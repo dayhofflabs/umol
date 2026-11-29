@@ -1852,7 +1852,7 @@ def test_reaction_apply_precondition_error(method):
     )
     with pytest.raises(
         InvalidStructureError,
-        match=r"^invalid reaction: deleted atom AtomId\(0\) leaves dangling bond BondId\(0\)$",
+        match=r"^invalid reaction: deleted atom 0 leaves dangling bond 0$",
     ):
         getattr(reaction, method)(Molecule())
 
@@ -1979,7 +1979,7 @@ def test_molecule_react_precondition_error():
 
     with pytest.raises(
         InvalidStructureError,
-        match=r"^invalid reaction: deleted atom AtomId\(0\) leaves dangling bond BondId\(0\)$",
+        match=r"^invalid reaction: deleted atom 0 leaves dangling bond 0$",
     ):
         Molecule().react(reaction)
 
@@ -2264,7 +2264,7 @@ def test_prepared_reaction_contract_and_errors():
     )
     with pytest.raises(
         InvalidStructureError,
-        match=r"^invalid reaction: deleted atom AtomId\(0\) leaves dangling bond BondId\(0\)$",
+        match=r"^invalid reaction: deleted atom 0 leaves dangling bond 0$",
     ):
         PreparedReaction(invalid_dpo)
 

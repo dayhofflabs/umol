@@ -23,7 +23,8 @@ use umol_graph::ops::transform::{
 };
 use umol_graph_ir::dsl::{MetadataError as GraphIrMetadataError, ParseError as GraphIrParseError};
 use umol_graph_ir::ir::{
-    Contradiction as GraphIrContradiction, MoleculeApplyError as GraphIrMoleculeApplyError,
+    ApplyError as GraphIrApplyError, Contradiction as GraphIrContradiction,
+    MoleculeApplyError as GraphIrMoleculeApplyError,
     MoleculeIntegrityError as GraphIrMoleculeIntegrityError,
     ReactionIntegrityError as GraphIrReactionIntegrityError,
     TransactionError as GraphIrTransactionError,
@@ -137,6 +138,15 @@ pub(crate) fn molecule_apply_error(error: GraphIrMoleculeApplyError) -> PyErr {
     match error {
         GraphIrMoleculeApplyError::Transaction(error) => transaction_error(error),
         GraphIrMoleculeApplyError::Integrity(error) => molecule_integrity_error(error),
+    }
+}
+
+/// Map reaction-application failures onto the existing Python exception taxonomy.
+pub(crate) fn apply_error(error: GraphIrApplyError) -> PyErr {
+    match error {
+        GraphIrApplyError::Transaction(error) => transaction_error(error),
+        GraphIrApplyError::ReactionDpo(error) => InvalidStructureError::new_err(error.to_string()),
+        error => PyRuntimeError::new_err(error.to_string()),
     }
 }
 

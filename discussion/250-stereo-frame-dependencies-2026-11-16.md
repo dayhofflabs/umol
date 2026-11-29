@@ -260,7 +260,7 @@ dependencies:
       `StereoAtom`/`StereoBond` virtual ligands via `check_stereo_virtual_ligands` (only explicit
       `Remove` clears a stereo entity's dependency, not kind-changing `ModifyField`).
   - Add `ApplyError::ReactionDpo(DpoContradiction)` in `umol-graph-ir/src/ir/error.rs`.
-- **S1b** (`umol-graph-ir/src/ir/reaction.rs`, `umol-py/src/reaction.rs`) — **caller migration (red→green)** `[dep: S1a]`
+- **S1b** (`umol-graph-ir/src/ir/reaction.rs`, `umol-py/src/reaction.rs`, `umol-py/src/error.rs`) — **caller migration (red→green)** `[dep: S1a]` — **Done**
   - Migrate existing `DpoContradiction` match sites and unit tests in `dpo.rs` and `reaction.rs`.
   - Call `check_reaction_dpo(&self.lhs, &deltas).map_err(ApplyError::ReactionDpo)?` in
     `Reaction::tracked_apply_at` right after `bond_endpoints_are_disjoint`.
