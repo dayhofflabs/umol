@@ -28,7 +28,8 @@ use super::constraint::{
 use super::error::{Contradiction, NoJoinError};
 use super::frame::{StereoAtomsFrameAction, StereoBondsFrameAction};
 use super::id::{AtomId, BondId, StereoAtomId, StereoBondId};
-use super::ligand::StereoLigand;
+use super::ligand::{StereoLigand, StereoLigandKind};
+use super::num::NumForm;
 use super::span::EntitySpan;
 use super::traits::{AsColor, AsLit, FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
 
@@ -2645,6 +2646,54 @@ pub(crate) fn coset_apply_permutation(
     }
 }
 
+// TODO: replace with StereoInvariantsValidator once tier-2 invariants move to umol-graph-ir.
+#[allow(dead_code)]
+pub(crate) fn check_stereo_virtual_ligands(
+    ligands: &[StereoLigand],
+    atom: AtomId,
+    implicit_hydrogens: &NumForm,
+    lone_pairs: &NumForm,
+) -> bool {
+    let mut implicit_h_count = 0usize;
+    let mut lone_pair_count = 0usize;
+    let mut virtual_count = 0usize;
+    for ligand in ligands {
+        if ligand.atom_id != atom {
+            continue;
+        }
+        match ligand.kind {
+            StereoLigandKind::Atom => {}
+            StereoLigandKind::ImplicitHydrogen => implicit_h_count += 1,
+            StereoLigandKind::LonePair => lone_pair_count += 1,
+            StereoLigandKind::Virtual => virtual_count += 1,
+        }
+    }
+    if implicit_h_count > 1
+        || lone_pair_count > 1
+        || virtual_count > 1
+        || implicit_h_count + lone_pair_count + virtual_count > 2
+    {
+        return false;
+    }
+    let one = NumForm::Lit(1);
+    match (
+        implicit_h_count == 1,
+        lone_pair_count == 1,
+        virtual_count == 1,
+    ) {
+        (false, false, false) => true,
+        (true, false, false) => implicit_hydrogens.is_compatible(&one),
+        (false, true, false) => lone_pairs.is_compatible(&one),
+        (true, true, false) | (true, false, true) | (false, true, true) => {
+            implicit_hydrogens.is_compatible(&one) && lone_pairs.is_compatible(&one)
+        }
+        (false, false, true) => {
+            implicit_hydrogens.is_compatible(&one) || lone_pairs.is_compatible(&one)
+        }
+        (true, true, true) => unreachable!("checked virtual ligand count bound above"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod stereo_atom;
@@ -2662,6 +2711,8 @@ mod tests {
     use super::super::constraint::{StereogenicityForm, TopicityRelationForm};
     use super::super::id::{AtomId, StereoLigandPosition};
     use super::super::ligand::StereoLigandKind;
+    use super::super::num::{ArithExpr, PredExpr};
+    use super::super::operators::RelOp;
     use super::*;
 
     #[rstest]
@@ -6149,5 +6200,321 @@ mod tests {
             StereoBondForm::new(StereoKind::CisTrans, 0u32),
         )]);
         assert!(!stored.framed_eq(&other_coset));
+    }
+
+    #[rstest]
+    #[case::no_virtual_ligands(
+        vec![
+            StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+        ],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(2),
+        true,
+    )]
+    #[case::virtual_on_other_atom_ignored(
+        vec![
+            StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(1), StereoLigandKind::LonePair),
+        ],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_lit_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(2),
+        true,
+    )]
+    #[case::implicit_h_lit_zero(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_lit_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Lit(2),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_lit_negative(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Lit(-1),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_singleton_set_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([1]),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_singleton_set_zero(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([0]),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_empty_set(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([]),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_set_with_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([0, 1]),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_set_without_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([0, 2]),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_range_from_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::RangeFrom(1),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_range_from_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::RangeFrom(2),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_range_to_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::RangeTo(2),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_range_to_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::RangeTo(1),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_undetermined(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Undetermined,
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_arith_folds_to_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::arith_expr(ArithExpr::Sum(vec![ArithExpr::Lit(1), ArithExpr::Lit(0)])),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_arith_folds_to_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::arith_expr(ArithExpr::Sum(vec![ArithExpr::Lit(1), ArithExpr::Lit(1)])),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_pred_unsatisfiable(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::pred_expr(PredExpr::Rel(ArithExpr::Lit(0), RelOp::Eq, ArithExpr::Lit(1))),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_pred_tautology(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::pred_expr(PredExpr::Rel(ArithExpr::Lit(1), RelOp::Eq, ArithExpr::Lit(1))),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::lone_pair_lit_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::LonePair)],
+        AtomId(0),
+        NumForm::Lit(2),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::lone_pair_lit_zero(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::LonePair)],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::lone_pair_lit_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::LonePair)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(2),
+        false,
+    )]
+    #[case::lone_pair_undetermined(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::LonePair)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Undetermined,
+        true,
+    )]
+    #[case::both_h_and_lp_compatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::both_h_and_lp_one_incompatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+        ],
+        AtomId(0),
+        NumForm::Undetermined,
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::both_h_and_lp_open(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Undetermined,
+        true,
+    )]
+    #[case::virtual_alone_backed_by_h(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::virtual_alone_backed_by_lp(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::virtual_alone_backed_by_both(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::virtual_alone_both_incompatible(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(2),
+        false,
+    )]
+    #[case::virtual_alone_one_open(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Undetermined,
+        true,
+    )]
+    #[case::virtual_with_h_compatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::virtual_with_h_lp_incompatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::virtual_with_h_lp_open(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Undetermined,
+        true,
+    )]
+    #[case::virtual_with_lp_h_incompatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(2),
+        NumForm::Lit(1),
+        false,
+    )]
+    #[case::virtual_with_lp_h_open(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::lit_set([0, 1]),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::all_three_virtual_kinds(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(1),
+        false,
+    )]
+    fn test_check_stereo_virtual_ligands(
+        #[case] ligands: Vec<StereoLigand>,
+        #[case] atom: AtomId,
+        #[case] implicit_hydrogens: NumForm,
+        #[case] lone_pairs: NumForm,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            check_stereo_virtual_ligands(&ligands, atom, &implicit_hydrogens, &lone_pairs),
+            expected,
+        );
     }
 }

@@ -298,7 +298,9 @@ the statuses recorded here remain authoritative.
 | [247-aromatic-system-bonds-2026-11-16.md](247-aromatic-system-bonds-2026-11-16.md)                             | Informational | 2026-11-16   | |
 | [248-explicit-import-repair-2026-11-16.md](248-explicit-import-repair-2026-11-16.md)                           | Proposed      | 2026-11-16   | Deferred beyond 0.11; settle repair interfaces and fix semantics before planning. |
 | [249-release-0-11-preparation-2026-11-16.md](249-release-0-11-preparation-2026-11-16.md)                         | Completed     | 2026-11-16   | |
+| [250-stereo-frame-dependencies-2026-11-16.md](250-stereo-frame-dependencies-2026-11-16.md)                       | In Progress   | 2026-11-28   | S0a done; awaiting review before S1a. |
 | [253-resolver-undetermined-elements-2026-11-23.md](253-resolver-undetermined-elements-2026-11-23.md)             | Completed     | 2026-11-23   | |
 | [254-edge-colored-automorphisms-2026-11-26.md](254-edge-colored-automorphisms-2026-11-26.md)                     | Completed     | 2026-11-27   | |
 | [255-reaction-span-bond-normalization-2026-11-26.md](255-reaction-span-bond-normalization-2026-11-26.md)         | Proposed      | 2026-11-26   | Follow-up after 233 and 254: reconcile participant-key structural identity vs. 238 same-key Remove+Add across bonds and overlays, and revisit ReactionSpanIntegrityError::ParallelBonds. |
 | [256-subgraph-isomorphism-performance-2026-11-27.md](256-subgraph-isomorphism-performance-2026-11-27.md)         | Completed     | 2026-11-27   | |
+| [257-tier2-invariants-relocation-2026-11-28.md](257-tier2-invariants-relocation-2026-11-28.md)                   | Proposed      | 2026-11-28   | Review and relocate Tier-2 invariants validators to umol-graph-ir, design StereoInvariantsValidator, consolidate scattered checks, and retire Doc 250's temporary helper. |
