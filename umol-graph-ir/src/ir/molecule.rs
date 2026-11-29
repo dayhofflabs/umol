@@ -2730,8 +2730,7 @@ impl Molecule {
             Constraint::Relational(relational) => self.relational_constraint_atoms(relational),
             Constraint::Molecule(molecule) => match molecule {
                 MoleculeConstraint::ChargeSum { atoms, .. }
-                | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. }
-                | MoleculeConstraint::Connected { atoms } => {
+                | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. } => {
                     atoms.clone().unwrap_or_else(all_atoms)
                 }
                 MoleculeConstraint::BondOrderSum { bonds, .. } => match bonds {
@@ -2741,6 +2740,8 @@ impl Molecule {
                         .collect(),
                     None => all_atoms(),
                 },
+                MoleculeConstraint::Connected => all_atoms(),
+                MoleculeConstraint::Path { start, end, .. } => vec![*start, *end],
             },
             Constraint::And(constraints) | Constraint::Or(constraints) => constraints
                 .iter()

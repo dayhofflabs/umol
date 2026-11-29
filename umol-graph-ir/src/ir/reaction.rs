@@ -3558,7 +3558,7 @@ mod tests {
         AromaticSystemConstraintForm, AtomConstraintForm, BondConstraintForm, Constraint,
         Constraints, DativeBondConstraintForm, LigandPermutation, LigandSymmetryForm,
         MoleculeConstraint, MulticenterBondConstraintForm, NoncovalentBondConstraintForm,
-        OrientedLigandPermutation, RelationalConstraint, StereoAtomConstraintForm,
+        OrientedLigandPermutation, PathExpr, RelationalConstraint, StereoAtomConstraintForm,
         StereoBondConstraintForm, StereoLigandPair, StereogenicityForm, TopicityForm,
         TopicityRelationForm,
     };
@@ -6640,7 +6640,7 @@ mod tests {
 
     #[rstest]
     fn test_reaction_apply_at_non_normal_constraint() {
-        let connected = Constraint::Molecule(MoleculeConstraint::Connected { atoms: None });
+        let connected = Constraint::Molecule(MoleculeConstraint::Connected);
         let lhs = Molecule::from_entries(MoleculeEntries {
             constraints: Constraints::from(Constraint::And(vec![connected.clone()])),
             ..Default::default()
@@ -11417,5 +11417,78 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[rstest]
+    #[case::connected(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+        MoleculeConstraint::Connected,
+    )))])]
+    #[case::path_lhs_atoms(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::default()),
+        },
+    )))])]
+    #[case::path_same_endpoint(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(0),
+            expr: PathExpr::bond(BondForm::default()),
+        },
+    )))])]
+    #[case::path_added_atom(vec![
+        Delta::Atom(AtomDelta::Add {
+            id: AtomId(2),
+            attributes: AtomForm::from_element(Element::N),
+        }),
+        Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+            MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(2),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+            },
+        ))),
+    ])]
+    fn test_reaction_try_new_path_constraint(#[case] deltas: Vec<Delta>) {
+        let lhs = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C),
+                AtomForm::from_element(Element::O),
+            ],
+            ..Default::default()
+        });
+        let deltas = Deltas::from_iter(deltas);
+        let reaction = Reaction::try_new(lhs.clone(), deltas.clone()).unwrap();
+        assert_eq!(reaction.lhs(), &lhs);
+        assert_eq!(reaction.deltas(), &deltas);
+    }
+
+    #[rstest]
+    #[case::invalid_start(AtomId(2), AtomId(0), Entity::Atom(AtomId(2)))]
+    #[case::invalid_end(AtomId(0), AtomId(2), Entity::Atom(AtomId(2)))]
+    fn test_reaction_try_new_path_constraint_error(
+        #[case] start: AtomId,
+        #[case] end: AtomId,
+        #[case] entity: Entity,
+    ) {
+        let lhs = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C),
+                AtomForm::from_element(Element::O),
+            ],
+            ..Default::default()
+        });
+        let deltas = Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start,
+                end,
+                expr: PathExpr::bond(BondForm::default()),
+            }),
+        ))]);
+        assert_eq!(
+            Reaction::try_new(lhs, deltas),
+            Err(ReactionIntegrityError::InvalidReference { entity }),
+        );
     }
 }

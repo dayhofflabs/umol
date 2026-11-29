@@ -518,7 +518,7 @@ fn test_reaction_span_canonicalize_colors(
             ..Default::default()
         }),
         [Delta::Constraint(ConstraintDelta::Add(
-            Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+            Constraint::Molecule(MoleculeConstraint::Connected),
         ))]
         .into_iter()
         .collect(),
@@ -611,7 +611,7 @@ fn test_reaction_canonicalize_level(
             ..Default::default()
         }),
         [Delta::Constraint(ConstraintDelta::Add(
-            Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+            Constraint::Molecule(MoleculeConstraint::Connected),
         ))]
         .into_iter()
         .collect(),

@@ -1,4 +1,4 @@
-//! Multicenter bonds: the molecule's collection and one bond's attribute form.
+//! Multicenter bond form and containers.
 
 use std::borrow::Cow;
 use std::mem;
@@ -21,6 +21,230 @@ use super::num::NumForm;
 use super::span::EntitySpan;
 use super::spin::{UnpairedElectronsForm, UnpairedElectronsUpdate};
 use super::traits::{AsColor, FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
+
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Normalize, Lattice)]
+pub struct MulticenterBondForm {
+    pub electrons: ElectronCountsForm,
+    pub charge: NumForm,
+    pub unpaired_electrons: UnpairedElectronsForm,
+    pub constraints: MulticenterBondConstraintsForm,
+}
+
+/// Attribute update for a multicenter bond. Ordinary fields are optional,
+/// unpaired-electron components are updated independently, and undetermined constraints remove
+/// their key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MulticenterBondUpdate {
+    pub electrons: Option<ElectronCountsForm>,
+    pub charge: Option<NumForm>,
+    pub unpaired_electrons: UnpairedElectronsUpdate,
+    pub constraints: MulticenterBondConstraintsForm,
+}
+
+/// Field discriminants of [`MulticenterBondForm`], mirroring `MulticenterBondFieldChange`'s variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
+pub enum MulticenterBondFieldKind {
+    Electrons,
+    Charge,
+    UnpairedElectrons,
+}
+
+impl MulticenterBondFieldKind {
+    /// The behavior of the field under an action on the participant frame of its entity.
+    pub fn reframe_kind(self) -> ReframeKind {
+        match self {
+            Self::Electrons => ReframeKind::Positional,
+            Self::Charge | Self::UnpairedElectrons => ReframeKind::Independent,
+        }
+    }
+}
+
+impl From<&str> for MulticenterBondForm {
+    fn from(s: &str) -> Self {
+        s.parse().expect("invalid multicenter bond string")
+    }
+}
+
+impl MulticenterBondForm {
+    pub fn new(electrons: ElectronCountsForm) -> Self {
+        Self {
+            electrons,
+            ..Default::default()
+        }
+    }
+
+    pub fn from_electrons(electrons: Vec<i64>) -> Self {
+        Self::new(ElectronCountsForm::Lit(electrons))
+    }
+
+    pub fn with_charge(mut self, charge: impl Into<NumForm>) -> Self {
+        self.charge = charge.into();
+        self
+    }
+
+    pub fn with_unpaired_electrons(
+        mut self,
+        unpaired_electrons: impl Into<UnpairedElectronsForm>,
+    ) -> Self {
+        self.unpaired_electrons = unpaired_electrons.into();
+        self
+    }
+
+    /// Add a single constraint, replacing any existing entry of the same
+    /// kind (last-wins per `MulticenterBondConstraintsForm::set`). Chainable.
+    pub fn with_constraint(mut self, constraint: impl Into<MulticenterBondConstraintForm>) -> Self {
+        self.constraints.set(constraint.into());
+        self
+    }
+
+    /// Add each constraint from the iterator, replacing any existing entry
+    /// of the same kind (last-wins per `MulticenterBondConstraintsForm::set`).
+    /// Does not clear existing constraints; use `bond.constraints.clear()`
+    /// or direct field assignment for wipe-and-replace.
+    pub fn with_constraints<I>(mut self, constraints: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<MulticenterBondConstraintForm>,
+    {
+        for c in constraints {
+            self.constraints.set(c.into());
+        }
+        self
+    }
+
+    /// Fill non-principal inherent fields bearing `Undetermined`. charge → `Lit(0)`,
+    /// unpaired electrons → high-spin default.
+    pub fn into_concrete(mut self) -> Self {
+        if self.charge.is_undetermined() {
+            self.charge = NumForm::Lit(0);
+        }
+        if self.unpaired_electrons.is_undetermined() {
+            self.unpaired_electrons = self.unpaired_electrons.into_high_spin();
+        }
+        self
+    }
+
+    /// Return true exactly when the stored electron counts are [`ElectronCountsForm::Undetermined`].
+    pub fn is_wildcard(&self) -> bool {
+        self.electrons.is_undetermined()
+    }
+
+    /// Return true if all inherent fields are ground, constraints are ignored.
+    pub fn is_concrete(&self) -> bool {
+        let MulticenterBondForm {
+            electrons,
+            charge,
+            unpaired_electrons,
+            constraints: _,
+        } = self;
+        electrons.is_ground() && charge.is_ground() && unpaired_electrons.is_ground()
+    }
+
+    /// Apply an attribute update, leaving omitted leaves and constraint keys unchanged.
+    pub fn update(&self, update: &MulticenterBondUpdate) -> Self {
+        let mut constraints = self.constraints.clone();
+        constraints.update(&update.constraints);
+        MulticenterBondForm {
+            electrons: update
+                .electrons
+                .clone()
+                .unwrap_or_else(|| self.electrons.clone()),
+            charge: update.charge.clone().unwrap_or_else(|| self.charge.clone()),
+            unpaired_electrons: self.unpaired_electrons.update(&update.unpaired_electrons),
+            constraints,
+        }
+    }
+
+    /// Reorder the positional `electrons` by `positions`.
+    pub fn permute(&mut self, positions: &[ParticipantPosition]) {
+        self.electrons.permute(positions);
+    }
+
+    /// Derive the minimal normalized attribute update carrying `self` to `other`.
+    pub fn difference_to(&self, other: &Self) -> MulticenterBondUpdate {
+        let mut constraints = MulticenterBondConstraintsForm::new();
+        for new in other.constraints.iter() {
+            if self
+                .constraints
+                .get(new.key())
+                .is_none_or(|old| !old.normalized_eq(new))
+            {
+                constraints.set(new.clone());
+            }
+        }
+        for old in self.constraints.iter() {
+            if other.constraints.get(old.key()).is_none() {
+                constraints.set(old.as_undetermined());
+            }
+        }
+        MulticenterBondUpdate {
+            electrons: (!self.electrons.normalized_eq(&other.electrons))
+                .then(|| other.electrons.clone()),
+            charge: (!self.charge.normalized_eq(&other.charge)).then(|| other.charge.clone()),
+            unpaired_electrons: self
+                .unpaired_electrons
+                .difference_to(&other.unpaired_electrons),
+            constraints,
+        }
+    }
+
+}
+
+impl FrameTransport for MulticenterBondForm {
+    type Action = DynPermutation;
+
+    fn reframe_by(self, action: &Self::Action) -> Option<Self> {
+        let Self {
+            electrons,
+            charge,
+            unpaired_electrons,
+            constraints,
+        } = self;
+        Some(Self {
+            electrons: electrons.reframe_by(action)?,
+            charge,
+            unpaired_electrons,
+            constraints: constraints.reframe_by(action)?,
+        })
+    }
+}
+
+/// The color of a [`MulticenterBondForm`]: the charge, the unpaired electrons, and the constraints.
+/// The electron counts are positional and are not part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct MulticenterBondColor<'a> {
+    charge: &'a NumForm,
+    unpaired_electrons: &'a UnpairedElectronsForm,
+    constraints: &'a MulticenterBondConstraintsForm,
+}
+
+/// The field color of [`MulticenterBondForm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct MulticenterBondFieldColor<'a> {
+    charge: &'a NumForm,
+    unpaired_electrons: &'a UnpairedElectronsForm,
+}
+
+impl AsColor for MulticenterBondForm {
+    type Color<'a> = MulticenterBondColor<'a>;
+    type FieldColor<'a> = MulticenterBondFieldColor<'a>;
+
+    fn as_color(&self) -> Self::Color<'_> {
+        MulticenterBondColor {
+            charge: &self.charge,
+            unpaired_electrons: &self.unpaired_electrons,
+            constraints: &self.constraints,
+        }
+    }
+
+    fn as_field_color(&self) -> Self::FieldColor<'_> {
+        MulticenterBondFieldColor {
+            charge: &self.charge,
+            unpaired_electrons: &self.unpaired_electrons,
+        }
+    }
+}
 
 /// A multicenter bond's atom frame and attributes.
 ///
@@ -611,231 +835,6 @@ fn participant_order(action: &DynPermutation) -> Vec<ParticipantPosition> {
         .iter()
         .map(|&position| ParticipantPosition(position as u32))
         .collect()
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Normalize, Lattice)]
-pub struct MulticenterBondForm {
-    pub electrons: ElectronCountsForm,
-    pub charge: NumForm,
-    pub unpaired_electrons: UnpairedElectronsForm,
-    pub constraints: MulticenterBondConstraintsForm,
-}
-
-/// Attribute update for a multicenter bond. Ordinary fields are optional,
-/// unpaired-electron components are updated independently, and undetermined constraints remove
-/// their key.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MulticenterBondUpdate {
-    pub electrons: Option<ElectronCountsForm>,
-    pub charge: Option<NumForm>,
-    pub unpaired_electrons: UnpairedElectronsUpdate,
-    pub constraints: MulticenterBondConstraintsForm,
-}
-
-/// Field discriminants of [`MulticenterBondForm`], mirroring `MulticenterBondFieldChange`'s variants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
-pub enum MulticenterBondFieldKind {
-    Electrons,
-    Charge,
-    UnpairedElectrons,
-}
-
-impl MulticenterBondFieldKind {
-    /// The behavior of the field under an action on the participant frame of its entity.
-    pub fn reframe_kind(self) -> ReframeKind {
-        match self {
-            Self::Electrons => ReframeKind::Positional,
-            Self::Charge | Self::UnpairedElectrons => ReframeKind::Independent,
-        }
-    }
-}
-
-impl From<&str> for MulticenterBondForm {
-    fn from(s: &str) -> Self {
-        s.parse().expect("invalid multicenter bond string")
-    }
-}
-
-impl MulticenterBondForm {
-    /// Concrete: every inherent field is ground; the constraint channel does
-    /// not bear on concreteness.
-    pub fn is_concrete(&self) -> bool {
-        let MulticenterBondForm {
-            electrons,
-            charge,
-            unpaired_electrons,
-            constraints: _,
-        } = self;
-        electrons.is_ground() && charge.is_ground() && unpaired_electrons.is_ground()
-    }
-    pub fn new(electrons: ElectronCountsForm) -> Self {
-        Self {
-            electrons,
-            ..Default::default()
-        }
-    }
-
-    pub fn from_electrons(electrons: Vec<i64>) -> Self {
-        Self::new(ElectronCountsForm::Lit(electrons))
-    }
-
-    pub fn with_charge(mut self, charge: impl Into<NumForm>) -> Self {
-        self.charge = charge.into();
-        self
-    }
-
-    pub fn with_unpaired_electrons(
-        mut self,
-        unpaired_electrons: impl Into<UnpairedElectronsForm>,
-    ) -> Self {
-        self.unpaired_electrons = unpaired_electrons.into();
-        self
-    }
-
-    /// Add a single constraint, replacing any existing entry of the same
-    /// kind (last-wins per `MulticenterBondConstraintsForm::set`). Chainable.
-    pub fn with_constraint(mut self, constraint: impl Into<MulticenterBondConstraintForm>) -> Self {
-        self.constraints.set(constraint.into());
-        self
-    }
-
-    /// Add each constraint from the iterator, replacing any existing entry
-    /// of the same kind (last-wins per `MulticenterBondConstraintsForm::set`).
-    /// Does not clear existing constraints; use `bond.constraints.clear()`
-    /// or direct field assignment for wipe-and-replace.
-    pub fn with_constraints<I>(mut self, constraints: I) -> Self
-    where
-        I: IntoIterator,
-        I::Item: Into<MulticenterBondConstraintForm>,
-    {
-        for c in constraints {
-            self.constraints.set(c.into());
-        }
-        self
-    }
-
-    /// Returns true exactly when the stored electron counts are [`ElectronCountsForm::Undetermined`].
-    pub fn is_wildcard(&self) -> bool {
-        self.electrons.is_undetermined()
-    }
-
-    /// Fill `Undetermined` value-bearing struct fields with zero defaults:
-    /// charge → `Lit(0)`, unpaired electrons → closed-shell singlet `(0, 1)`. `electrons`
-    /// and `constraints` are preserved. The result is concrete iff `electrons`
-    /// is already `Lit`.
-    pub fn into_concrete(mut self) -> Self {
-        if self.charge.is_undetermined() {
-            self.charge = NumForm::Lit(0);
-        }
-        if self.unpaired_electrons.is_undetermined() {
-            self.unpaired_electrons = UnpairedElectronsForm::from((0_u8, 1_u8));
-        }
-        self
-    }
-
-    /// Apply an attribute update, leaving omitted leaves and constraint keys unchanged.
-    pub fn update(&self, update: &MulticenterBondUpdate) -> Self {
-        let mut constraints = self.constraints.clone();
-        constraints.update(&update.constraints);
-        MulticenterBondForm {
-            electrons: update
-                .electrons
-                .clone()
-                .unwrap_or_else(|| self.electrons.clone()),
-            charge: update.charge.clone().unwrap_or_else(|| self.charge.clone()),
-            unpaired_electrons: self.unpaired_electrons.update(&update.unpaired_electrons),
-            constraints,
-        }
-    }
-
-    /// Derive the minimal normalized attribute update carrying `self` to `other`.
-    pub fn difference_to(&self, other: &Self) -> MulticenterBondUpdate {
-        let mut constraints = MulticenterBondConstraintsForm::new();
-        for new in other.constraints.iter() {
-            if self
-                .constraints
-                .get(new.key())
-                .is_none_or(|old| !old.normalized_eq(new))
-            {
-                constraints.set(new.clone());
-            }
-        }
-        for old in self.constraints.iter() {
-            if other.constraints.get(old.key()).is_none() {
-                constraints.set(old.as_undetermined());
-            }
-        }
-        MulticenterBondUpdate {
-            electrons: (!self.electrons.normalized_eq(&other.electrons))
-                .then(|| other.electrons.clone()),
-            charge: (!self.charge.normalized_eq(&other.charge)).then(|| other.charge.clone()),
-            unpaired_electrons: self
-                .unpaired_electrons
-                .difference_to(&other.unpaired_electrons),
-            constraints,
-        }
-    }
-
-    /// Reorder the positional `electrons` by `order`, tracking a participant
-    /// reordering; charge / unpaired electrons / constraints are positionless and unchanged.
-    pub fn permute(&mut self, order: &[ParticipantPosition]) {
-        self.electrons.permute(order);
-    }
-}
-
-impl FrameTransport for MulticenterBondForm {
-    type Action = DynPermutation;
-
-    fn reframe_by(self, action: &Self::Action) -> Option<Self> {
-        let Self {
-            electrons,
-            charge,
-            unpaired_electrons,
-            constraints,
-        } = self;
-        Some(Self {
-            electrons: electrons.reframe_by(action)?,
-            charge,
-            unpaired_electrons,
-            constraints: constraints.reframe_by(action)?,
-        })
-    }
-}
-
-/// The color of a [`MulticenterBondForm`]: the charge, the unpaired electrons, and the constraints.
-/// The electron counts are positional and are not part of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct MulticenterBondColor<'a> {
-    charge: &'a NumForm,
-    unpaired_electrons: &'a UnpairedElectronsForm,
-    constraints: &'a MulticenterBondConstraintsForm,
-}
-
-/// The field color of [`MulticenterBondForm`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct MulticenterBondFieldColor<'a> {
-    charge: &'a NumForm,
-    unpaired_electrons: &'a UnpairedElectronsForm,
-}
-
-impl AsColor for MulticenterBondForm {
-    type Color<'a> = MulticenterBondColor<'a>;
-    type FieldColor<'a> = MulticenterBondFieldColor<'a>;
-
-    fn as_color(&self) -> Self::Color<'_> {
-        MulticenterBondColor {
-            charge: &self.charge,
-            unpaired_electrons: &self.unpaired_electrons,
-            constraints: &self.constraints,
-        }
-    }
-
-    fn as_field_color(&self) -> Self::FieldColor<'_> {
-        MulticenterBondFieldColor {
-            charge: &self.charge,
-            unpaired_electrons: &self.unpaired_electrons,
-        }
-    }
 }
 
 #[cfg(test)]

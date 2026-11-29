@@ -1,5 +1,4 @@
-//! Stereochemistry forms: the configuration value and the operator-expression
-//! tree over it.
+//! Stereochemistry forms and containers.
 //!
 //! A configuration value is a dense coset index per stereo kind, corresponds to OpenSMILES
 //! numbering for SP, TB, and OH.
@@ -32,1209 +31,6 @@ use super::ligand::{StereoLigand, StereoLigandKind};
 use super::num::NumForm;
 use super::span::EntitySpan;
 use super::traits::{AsColor, AsLit, FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
-
-/// A stereo atom's site, ligand frame, and attributes.
-///
-/// Normalization preserves ligand order. Reframing sorts complete ligand values
-/// and transports the configuration and ligand-position constraints.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StereoAtomEntry<'a> {
-    pub(crate) site: AtomId,
-    pub(crate) ligands: Cow<'a, [StereoLigand]>,
-    pub(crate) attributes: Cow<'a, StereoAtomForm>,
-}
-
-impl Normalize for StereoAtomEntry<'_> {
-    fn normalize(mut self) -> Result<Self, Contradiction> {
-        self.attributes = match self.attributes {
-            Cow::Borrowed(attributes) => Cow::Owned(attributes.clone().normalize()?),
-            Cow::Owned(attributes) => Cow::Owned(attributes.normalize()?),
-        };
-        Ok(self)
-    }
-}
-
-impl FrameTransport for StereoAtomEntry<'_> {
-    type Action = Permutation;
-
-    fn reframe_by(mut self, action: &Self::Action) -> Option<Self> {
-        if action.degree() != self.ligands.len() {
-            return None;
-        }
-        self.attributes = Cow::Owned(self.attributes.into_owned().reframe_by(action)?);
-        self.ligands = Cow::Owned(action.act(&self.ligands));
-        Some(self)
-    }
-}
-
-impl Reframe for StereoAtomEntry<'_> {
-    /// # Panics
-    ///
-    /// Panics if the ligand frame exceeds the supported permutation degree.
-    fn representative_action(&self) -> Self::Action {
-        stereo_atom_representative_action(&self.ligands)
-            .expect("stereo atom ligand frame has a supported degree")
-    }
-
-    fn reframe(self) -> Result<Self, Contradiction> {
-        let action = stereo_atom_representative_action(&self.ligands).ok_or(Contradiction)?;
-        self.normalize()?
-            .reframe_by(&action)
-            .ok_or(Contradiction)?
-            .normalize()
-    }
-
-    fn framed_eq(&self, other: &Self) -> bool {
-        if self == other {
-            return true;
-        }
-        if self.site == other.site
-            && other.ligands.len() <= MAX_DEGREE
-            && Permutation::between(&other.ligands, &self.ligands)
-                .and_then(|action| other.attributes.as_ref().clone().reframe_by(&action))
-                .is_some_and(|attributes| self.attributes.normalized_eq(&attributes))
-        {
-            return true;
-        }
-        self.clone().reframe() == other.clone().reframe()
-    }
-}
-
-/// The molecule's stereo atoms. The ligands bear the frame the configuration is read against; the
-/// site is an atom.
-///
-/// Owns the frame structure its storage shape cannot state: which factor bears the participant
-/// frame, and which is a site. Values are issued by checked molecule construction and trusted
-/// graph-IR transformations; raw assembly is not a public construction path.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct StereoAtoms(Arc<FixedVarBirelationSet<NodeId, 1, StereoLigand, StereoAtomForm>>);
-
-impl StereoAtoms {
-    pub(crate) fn new(entries: Vec<(AtomId, Vec<StereoLigand>, StereoAtomForm)>) -> Self {
-        Self(Arc::new(FixedVarBirelationSet::new(
-            entries
-                .into_iter()
-                .map(|(site, ligands, attributes)| ([NodeId::from(site)], ligands, attributes))
-                .collect(),
-        )))
-    }
-
-    pub fn count(&self) -> usize {
-        self.0.count()
-    }
-
-    pub fn contains(&self, id: StereoAtomId) -> bool {
-        self.0.contains(RelationId::from(id))
-    }
-
-    pub fn ids(&self) -> impl ExactSizeIterator<Item = StereoAtomId> {
-        self.0.ids().map(StereoAtomId::from)
-    }
-
-    /// The atom `id` is borne by.
-    pub fn site(&self, id: StereoAtomId) -> AtomId {
-        AtomId::from(self.0.participants_1(RelationId::from(id))[0])
-    }
-
-    /// The ligands of `id`, in the frame its configuration is read against.
-    pub fn ligands(&self, id: StereoAtomId) -> &[StereoLigand] {
-        self.0.participants_2(RelationId::from(id))
-    }
-
-    pub fn attributes(&self, id: StereoAtomId) -> &StereoAtomForm {
-        self.0.data(RelationId::from(id))
-    }
-
-    /// The complete stereo atom value, borrowing its ligands and attributes.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `id` is not a stereo atom in this set.
-    pub(crate) fn entry(&self, id: StereoAtomId) -> StereoAtomEntry<'_> {
-        StereoAtomEntry {
-            site: self.site(id),
-            ligands: Cow::Borrowed(self.ligands(id)),
-            attributes: Cow::Borrowed(self.attributes(id)),
-        }
-    }
-
-    /// Ids of the stereo atoms `atom` takes part in, as site or as ligand.
-    pub fn incident_ids(&self, atom: AtomId) -> impl ExactSizeIterator<Item = StereoAtomId> + '_ {
-        self.0
-            .incident_to_node(NodeId::from(atom))
-            .iter()
-            .map(|&id| StereoAtomId::from(id))
-    }
-
-    pub fn has_incident(&self, atom: AtomId) -> bool {
-        self.0.has_incident_to_node(NodeId::from(atom))
-    }
-
-    /// Whether stereo atom `id` is the one on `site` over `ligands` — the known-id sibling of
-    /// [`coincident_id`](Self::coincident_id).
-    pub fn is_coincident(&self, id: StereoAtomId, site: AtomId, ligands: &[StereoLigand]) -> bool {
-        self.0
-            .is_coincident(RelationId::from(id), &[NodeId::from(site)], ligands)
-    }
-
-    /// Id of the entity coinciding with these participants — the one whose participants equal
-    /// them as a multiset. The identity question, distinct from lookup.
-    pub fn coincident_id(&self, site: AtomId, ligands: &[StereoLigand]) -> Option<StereoAtomId> {
-        // A stereo atom's site is an atom, and integrity makes it unique, so it is the sharpest
-        // node anchor available.
-        self.0
-            .coincident_to_node(NodeId::from(site), &[NodeId::from(site)], ligands)
-            .map(StereoAtomId::from)
-    }
-
-    pub(crate) fn attributes_mut(&mut self, id: StereoAtomId) -> &mut StereoAtomForm {
-        Arc::make_mut(&mut self.0).data_mut(RelationId::from(id))
-    }
-
-    pub(crate) fn attributes_iter_mut(
-        &mut self,
-    ) -> impl ExactSizeIterator<Item = &mut StereoAtomForm> {
-        Arc::make_mut(&mut self.0)
-            .iter_mut()
-            .map(|(_, _, _, attributes)| attributes)
-    }
-
-    pub(crate) fn add(
-        &mut self,
-        site: AtomId,
-        ligands: &[StereoLigand],
-        attributes: StereoAtomForm,
-    ) -> StereoAtomId {
-        Arc::make_mut(&mut self.0)
-            .add([site.into()], ligands, attributes)
-            .into()
-    }
-
-    /// Append entries in input order and return their ids without retaining a borrow.
-    pub(crate) fn extend(
-        &mut self,
-        entries: Vec<(AtomId, &[StereoLigand], StereoAtomForm)>,
-    ) -> IdRange<StereoAtomId> {
-        let start = self.count();
-        if !entries.is_empty() {
-            let entries = entries
-                .into_iter()
-                .map(|(site, ligands, attributes)| ([NodeId::from(site)], ligands, attributes))
-                .collect();
-            Arc::make_mut(&mut self.0).extend(entries);
-        }
-        IdRange::new(start, self.count())
-    }
-
-    pub(crate) fn remove(&mut self, ids: &[StereoAtomId]) {
-        if ids.is_empty() {
-            return;
-        }
-        let mut ids: Vec<RelationId> = ids.iter().copied().map(RelationId::from).collect();
-        let remove_all = ids.len() >= self.count() && Arc::strong_count(&self.0) > 1 && {
-            ids.sort_unstable();
-            ids.dedup();
-            ids.len() == self.count()
-        };
-        if remove_all {
-            Compaction::new(self.count(), ids).expect("removed relations belong to the source set");
-            self.0 = Arc::default();
-        } else {
-            Arc::make_mut(&mut self.0).remove(ids);
-        }
-    }
-
-    pub(crate) fn tracked_remove(&mut self, ids: &[StereoAtomId]) -> Compaction<StereoAtomId> {
-        if ids.is_empty() {
-            return Compaction::identity(self.count());
-        }
-        let mut ids: Vec<RelationId> = ids.iter().copied().map(RelationId::from).collect();
-        let remove_all = ids.len() >= self.count() && Arc::strong_count(&self.0) > 1 && {
-            ids.sort_unstable();
-            ids.dedup();
-            ids.len() == self.count()
-        };
-        let compaction = if remove_all {
-            let compaction = Compaction::new(self.count(), ids)
-                .expect("removed relations belong to the source set");
-            self.0 = Arc::default();
-            compaction
-        } else {
-            Arc::make_mut(&mut self.0).tracked_remove(ids)
-        };
-        let (source_count, removed) = compaction.into_parts();
-        Compaction::new(
-            source_count,
-            removed.into_iter().map(StereoAtomId::from).collect(),
-        )
-        .expect("relation compaction contains valid stereo atom ids")
-    }
-
-    /// Reinsert saved entries at their original ids after restoring surviving topology ids.
-    pub(crate) fn restore(
-        &mut self,
-        compaction: &Compaction<StereoAtomId>,
-        removed: Vec<(StereoAtomId, AtomId, Vec<StereoLigand>, StereoAtomForm)>,
-    ) {
-        if compaction.removed().is_empty() {
-            return;
-        }
-        let relations = Compaction::new(
-            compaction.source_count(),
-            compaction
-                .removed()
-                .iter()
-                .copied()
-                .map(RelationId::from)
-                .collect(),
-        )
-        .expect("stereo atom compaction contains valid relation ids");
-        let removed = removed
-            .into_iter()
-            .map(|(id, site, ligands, attributes)| {
-                (
-                    RelationId::from(id),
-                    [NodeId::from(site)],
-                    ligands,
-                    attributes,
-                )
-            })
-            .collect();
-        Arc::make_mut(&mut self.0).restore(&relations, removed);
-    }
-
-    /// Restore the original atom ids in sites and ligands, preserving entry ids and attributes.
-    pub(crate) fn restore_topology_ids(&mut self, compaction: &GraphCompaction) {
-        if compaction.nodes().removed().is_empty() && compaction.edges().removed().is_empty() {
-            return;
-        }
-        Arc::make_mut(&mut self.0).restore_participants(compaction);
-    }
-
-    pub(crate) fn replace_site(&mut self, id: StereoAtomId, site: AtomId) {
-        Arc::make_mut(&mut self.0).replace_participants_1(id.into(), [site.into()]);
-    }
-
-    pub(crate) fn replace_ligands(&mut self, id: StereoAtomId, ligands: &[StereoLigand]) {
-        Arc::make_mut(&mut self.0).replace_participants_2(id.into(), ligands);
-    }
-
-    pub(crate) fn replace_ligand(
-        &mut self,
-        id: StereoAtomId,
-        position: usize,
-        ligand: StereoLigand,
-    ) {
-        let position = ParticipantPosition(position as u32);
-        Arc::make_mut(&mut self.0).replace_participant_2(id.into(), position, ligand);
-    }
-
-    pub(crate) fn insert_ligand(
-        &mut self,
-        id: StereoAtomId,
-        position: usize,
-        ligand: StereoLigand,
-    ) {
-        let position = ParticipantPosition(position as u32);
-        Arc::make_mut(&mut self.0).insert_participant_2(id.into(), position, ligand);
-    }
-
-    pub(crate) fn remove_ligand(&mut self, id: StereoAtomId, position: usize) {
-        let position = ParticipantPosition(position as u32);
-        Arc::make_mut(&mut self.0).remove_participant_2(id.into(), position);
-    }
-
-    /// Translate surviving references without changing row ids, participant order, or attributes.
-    ///
-    /// # Assumes
-    ///
-    /// Every stored reference is in the corresponding source domain and has a surviving image.
-    pub(crate) fn compact_topology_ids(&mut self, topology: &GraphCompaction) {
-        if topology.nodes().removed().is_empty() || self.count() == 0 {
-            return;
-        }
-        Arc::make_mut(&mut self.0).compact_participants(topology);
-    }
-
-    /// Map participant references, preserving entity ids, row order, attributes, and frames.
-    ///
-    /// # Panics
-    /// Panics if a referenced node or edge has no image in `correspondence`.
-    pub fn map(self, correspondence: &GraphCorrespondence) -> Self {
-        self.try_map(correspondence)
-            .expect("correspondence must cover every participant reference")
-    }
-
-    /// Map participant references, or return `None` if any reference has no image.
-    /// Unreferenced nodes and edges need not have images. No entity is dropped.
-    pub fn try_map(self, correspondence: &GraphCorrespondence) -> Option<Self> {
-        Some(Self(Arc::new(self.0.try_map(correspondence)?)))
-    }
-
-    pub(crate) fn remap(self, remapping: &GraphRemapping) -> Self {
-        Self(Arc::new(self.0.remap(remapping)))
-    }
-
-    /// Glue `right`, relabelled into this molecule's id space, onto `self`: a coinciding entry has
-    /// its configuration reframed into the retained `self` ligand frame and then meets, a
-    /// non-coinciding entry is carried in its own frame. `None` when a reframing is inadmissible or
-    /// a coincident meet is bottom.
-    pub(crate) fn glue(&self, right: &Self, correspondence: &GraphCorrespondence) -> Option<Self> {
-        self.0
-            .pushout(
-                &right.clone().map(correspondence).0,
-                // A stereo atom's site is an atom, unique by integrity: the sharpest node anchor.
-                |set, site, ligands| {
-                    site.first()
-                        .and_then(|&node| set.coincident_to_node(node, site, ligands))
-                },
-                |(_, left_ligands, left), (_, right_ligands, right)| {
-                    let action = Permutation::between(right_ligands, left_ligands)?;
-                    right.clone().reframe_by(&action)?.meet(left)
-                },
-            )
-            .map(|object| Self(Arc::new(object)))
-    }
-
-    pub(crate) fn into_entries(self) -> Vec<(AtomId, Vec<StereoLigand>, StereoAtomForm)> {
-        Arc::try_unwrap(self.0)
-            .unwrap_or_else(|shared| (*shared).clone())
-            .into_entries()
-            .into_iter()
-            .map(|(site, ligands, attributes)| (AtomId::from(site[0]), ligands, attributes))
-            .collect()
-    }
-}
-
-pub(crate) fn reframe_stereo_atoms_with(
-    mut stereo_atoms: StereoAtoms,
-    mut visit: impl FnMut(StereoAtomId, Permutation),
-) -> Result<StereoAtoms, Contradiction> {
-    let set = Arc::make_mut(&mut stereo_atoms.0);
-    for relation_id in set.ids().collect::<Vec<_>>() {
-        let id = StereoAtomId::from(relation_id);
-        let action = stereo_atom_representative_action(set.participants_2(relation_id))
-            .ok_or(Contradiction)?;
-        let attributes = mem::take(set.data_mut(relation_id)).normalize()?;
-        *set.data_mut(relation_id) = attributes
-            .reframe_by(&action)
-            .ok_or(Contradiction)?
-            .normalize()?;
-        set.permute_participants_2(relation_id, &participant_order(action));
-        visit(id, action);
-    }
-    Ok(stereo_atoms)
-}
-
-pub(crate) fn stereo_atom_representative_action(frame: &[StereoLigand]) -> Option<Permutation> {
-    let mut image: Vec<usize> = (0..frame.len()).collect();
-    image.sort_by(|&left, &right| frame[left].cmp(&frame[right]).then(left.cmp(&right)));
-    Permutation::try_from(image.as_slice()).ok()
-}
-
-pub(crate) fn stereo_bond_representative_action(frame: &[StereoLigand]) -> Option<Permutation> {
-    ClassKey::CisTrans.space().normalizer(frame)
-}
-
-fn participant_order(action: Permutation) -> Vec<ParticipantPosition> {
-    (0..action.degree())
-        .map(|position| ParticipantPosition(action.apply(position) as u32))
-        .collect()
-}
-
-impl Normalize for StereoAtoms {
-    fn normalize(mut self) -> Result<Self, Contradiction> {
-        for attributes in self.attributes_iter_mut() {
-            *attributes = mem::take(attributes).normalize()?;
-        }
-        Ok(self)
-    }
-}
-
-impl FrameTransport for StereoAtoms {
-    type Action = StereoAtomsFrameAction;
-
-    fn reframe_by(mut self, actions: &Self::Action) -> Option<Self> {
-        let set = Arc::make_mut(&mut self.0);
-        for relation_id in set.ids().collect::<Vec<_>>() {
-            let action = actions.action(StereoAtomId::from(relation_id))?;
-            if action.degree() != set.participants_2(relation_id).len() {
-                return None;
-            }
-            *set.data_mut(relation_id) = mem::take(set.data_mut(relation_id)).reframe_by(action)?;
-            set.permute_participants_2(relation_id, &participant_order(*action));
-        }
-        Some(self)
-    }
-}
-
-impl Reframe for StereoAtoms {
-    fn representative_action(&self) -> Self::Action {
-        let actions = self
-            .ids()
-            .map(|id| {
-                stereo_atom_representative_action(self.ligands(id))
-                    .expect("integrity-valid stereo-atom frames fit the bounded action")
-            })
-            .collect();
-        StereoAtomsFrameAction::from_vec(actions)
-            .expect("every bounded permutation is a stereo-atom action")
-    }
-
-    fn reframe(self) -> Result<Self, Contradiction> {
-        reframe_stereo_atoms_with(self, |_, _| {})
-    }
-}
-
-/// A stereo bond's site, ligand frame, and attributes.
-///
-/// Normalization preserves ligand order. Reframing sorts ligands within each
-/// endpoint block and orders the blocks, transporting the configuration and
-/// ligand-position constraints.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StereoBondEntry<'a> {
-    pub(crate) site: BondId,
-    pub(crate) ligands: Cow<'a, [StereoLigand]>,
-    pub(crate) attributes: Cow<'a, StereoBondForm>,
-}
-
-impl Normalize for StereoBondEntry<'_> {
-    fn normalize(mut self) -> Result<Self, Contradiction> {
-        self.attributes = match self.attributes {
-            Cow::Borrowed(attributes) => Cow::Owned(attributes.clone().normalize()?),
-            Cow::Owned(attributes) => Cow::Owned(attributes.normalize()?),
-        };
-        Ok(self)
-    }
-}
-
-impl FrameTransport for StereoBondEntry<'_> {
-    type Action = Permutation;
-
-    fn reframe_by(mut self, action: &Self::Action) -> Option<Self> {
-        if action.degree() != self.ligands.len() {
-            return None;
-        }
-        self.attributes = Cow::Owned(self.attributes.into_owned().reframe_by(action)?);
-        self.ligands = Cow::Owned(action.act(&self.ligands));
-        Some(self)
-    }
-}
-
-impl Reframe for StereoBondEntry<'_> {
-    /// # Panics
-    ///
-    /// Panics if the ligand frame does not contain two blocks of two ligands.
-    fn representative_action(&self) -> Self::Action {
-        stereo_bond_representative_action(&self.ligands)
-            .expect("stereo bond ligand frame has two endpoint blocks")
-    }
-
-    fn reframe(self) -> Result<Self, Contradiction> {
-        let action = stereo_bond_representative_action(&self.ligands).ok_or(Contradiction)?;
-        self.normalize()?
-            .reframe_by(&action)
-            .ok_or(Contradiction)?
-            .normalize()
-    }
-
-    fn framed_eq(&self, other: &Self) -> bool {
-        if self == other {
-            return true;
-        }
-        if self.site == other.site
-            && other.ligands.len() == 4
-            && Permutation::between(&other.ligands, &self.ligands)
-                .and_then(|action| other.attributes.as_ref().clone().reframe_by(&action))
-                .is_some_and(|attributes| self.attributes.normalized_eq(&attributes))
-        {
-            return true;
-        }
-        self.clone().reframe() == other.clone().reframe()
-    }
-}
-
-/// The molecule's stereo bonds. The ligands bear the frame the configuration is read against; the
-/// site is a bond.
-///
-/// Owns the frame structure its storage shape cannot state: which factor bears the participant
-/// frame, and which is a site. Values are issued by checked molecule construction and trusted
-/// graph-IR transformations; raw assembly is not a public construction path.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct StereoBonds(Arc<FixedVarBirelationSet<EdgeId, 1, StereoLigand, StereoBondForm>>);
-
-impl StereoBonds {
-    pub(crate) fn new(entries: Vec<(BondId, Vec<StereoLigand>, StereoBondForm)>) -> Self {
-        Self(Arc::new(FixedVarBirelationSet::new(
-            entries
-                .into_iter()
-                .map(|(site, ligands, attributes)| ([EdgeId::from(site)], ligands, attributes))
-                .collect(),
-        )))
-    }
-
-    pub fn count(&self) -> usize {
-        self.0.count()
-    }
-
-    pub fn contains(&self, id: StereoBondId) -> bool {
-        self.0.contains(RelationId::from(id))
-    }
-
-    pub fn ids(&self) -> impl ExactSizeIterator<Item = StereoBondId> {
-        self.0.ids().map(StereoBondId::from)
-    }
-
-    /// The bond `id` is borne by.
-    pub fn site(&self, id: StereoBondId) -> BondId {
-        BondId::from(self.0.participants_1(RelationId::from(id))[0])
-    }
-
-    /// The ligands of `id`, in the frame its configuration is read against.
-    pub fn ligands(&self, id: StereoBondId) -> &[StereoLigand] {
-        self.0.participants_2(RelationId::from(id))
-    }
-
-    pub fn attributes(&self, id: StereoBondId) -> &StereoBondForm {
-        self.0.data(RelationId::from(id))
-    }
-
-    /// The complete stereo bond value, borrowing its ligands and attributes.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `id` is not a stereo bond in this set.
-    pub(crate) fn entry(&self, id: StereoBondId) -> StereoBondEntry<'_> {
-        StereoBondEntry {
-            site: self.site(id),
-            ligands: Cow::Borrowed(self.ligands(id)),
-            attributes: Cow::Borrowed(self.attributes(id)),
-        }
-    }
-
-    /// Ids of stereo bonds with a ligand anchored on `atom`.
-    ///
-    /// Includes atom and virtual ligands. A site-bond endpoint contributes only
-    /// when a ligand is anchored on it.
-    pub fn incident_to_atom_ids(
-        &self,
-        atom: AtomId,
-    ) -> impl ExactSizeIterator<Item = StereoBondId> + '_ {
-        self.0
-            .incident_to_node(NodeId::from(atom))
-            .iter()
-            .map(|&id| StereoBondId::from(id))
-    }
-
-    /// Whether a stereo bond has a ligand anchored on `atom`.
-    pub fn has_incident_to_atom(&self, atom: AtomId) -> bool {
-        self.0.has_incident_to_node(NodeId::from(atom))
-    }
-
-    /// Ids of the stereo bonds `bond` is the site of.
-    pub fn incident_to_bond_ids(
-        &self,
-        bond: BondId,
-    ) -> impl ExactSizeIterator<Item = StereoBondId> + '_ {
-        self.0
-            .incident_to_edge(EdgeId::from(bond))
-            .iter()
-            .map(|&id| StereoBondId::from(id))
-    }
-
-    /// Whether `bond` is the site of any stereo bond.
-    pub fn has_incident_to_bond(&self, bond: BondId) -> bool {
-        self.0.has_incident_to_edge(EdgeId::from(bond))
-    }
-
-    /// Whether stereo bond `id` is the one on `site` over `ligands` — the known-id sibling of
-    /// [`coincident_id`](Self::coincident_id).
-    pub fn is_coincident(&self, id: StereoBondId, site: BondId, ligands: &[StereoLigand]) -> bool {
-        self.0
-            .is_coincident(RelationId::from(id), &[EdgeId::from(site)], ligands)
-    }
-
-    /// Id of the entity coinciding with these participants — the one whose participants equal
-    /// them as a multiset. The identity question, distinct from lookup.
-    pub fn coincident_id(&self, site: BondId, ligands: &[StereoLigand]) -> Option<StereoBondId> {
-        // A stereo bond's site is a bond, so this is the one entity kind that scans the edge index.
-        self.0
-            .coincident_to_edge(EdgeId::from(site), &[EdgeId::from(site)], ligands)
-            .map(StereoBondId::from)
-    }
-
-    pub(crate) fn attributes_mut(&mut self, id: StereoBondId) -> &mut StereoBondForm {
-        Arc::make_mut(&mut self.0).data_mut(RelationId::from(id))
-    }
-
-    pub(crate) fn attributes_iter_mut(
-        &mut self,
-    ) -> impl ExactSizeIterator<Item = &mut StereoBondForm> {
-        Arc::make_mut(&mut self.0)
-            .iter_mut()
-            .map(|(_, _, _, attributes)| attributes)
-    }
-
-    pub(crate) fn add(
-        &mut self,
-        site: BondId,
-        ligands: &[StereoLigand],
-        attributes: StereoBondForm,
-    ) -> StereoBondId {
-        Arc::make_mut(&mut self.0)
-            .add([site.into()], ligands, attributes)
-            .into()
-    }
-
-    /// Append entries in input order and return their ids without retaining a borrow.
-    pub(crate) fn extend(
-        &mut self,
-        entries: Vec<(BondId, &[StereoLigand], StereoBondForm)>,
-    ) -> IdRange<StereoBondId> {
-        let start = self.count();
-        if !entries.is_empty() {
-            let entries = entries
-                .into_iter()
-                .map(|(site, ligands, attributes)| ([EdgeId::from(site)], ligands, attributes))
-                .collect();
-            Arc::make_mut(&mut self.0).extend(entries);
-        }
-        IdRange::new(start, self.count())
-    }
-
-    pub(crate) fn remove(&mut self, ids: &[StereoBondId]) {
-        if ids.is_empty() {
-            return;
-        }
-        let mut ids: Vec<RelationId> = ids.iter().copied().map(RelationId::from).collect();
-        let remove_all = ids.len() >= self.count() && Arc::strong_count(&self.0) > 1 && {
-            ids.sort_unstable();
-            ids.dedup();
-            ids.len() == self.count()
-        };
-        if remove_all {
-            Compaction::new(self.count(), ids).expect("removed relations belong to the source set");
-            self.0 = Arc::default();
-        } else {
-            Arc::make_mut(&mut self.0).remove(ids);
-        }
-    }
-
-    pub(crate) fn tracked_remove(&mut self, ids: &[StereoBondId]) -> Compaction<StereoBondId> {
-        if ids.is_empty() {
-            return Compaction::identity(self.count());
-        }
-        let mut ids: Vec<RelationId> = ids.iter().copied().map(RelationId::from).collect();
-        let remove_all = ids.len() >= self.count() && Arc::strong_count(&self.0) > 1 && {
-            ids.sort_unstable();
-            ids.dedup();
-            ids.len() == self.count()
-        };
-        let compaction = if remove_all {
-            let compaction = Compaction::new(self.count(), ids)
-                .expect("removed relations belong to the source set");
-            self.0 = Arc::default();
-            compaction
-        } else {
-            Arc::make_mut(&mut self.0).tracked_remove(ids)
-        };
-        let (source_count, removed) = compaction.into_parts();
-        Compaction::new(
-            source_count,
-            removed.into_iter().map(StereoBondId::from).collect(),
-        )
-        .expect("relation compaction contains valid stereo bond ids")
-    }
-
-    /// Reinsert saved entries at their original ids after restoring surviving topology ids.
-    pub(crate) fn restore(
-        &mut self,
-        compaction: &Compaction<StereoBondId>,
-        removed: Vec<(StereoBondId, BondId, Vec<StereoLigand>, StereoBondForm)>,
-    ) {
-        if compaction.removed().is_empty() {
-            return;
-        }
-        let relations = Compaction::new(
-            compaction.source_count(),
-            compaction
-                .removed()
-                .iter()
-                .copied()
-                .map(RelationId::from)
-                .collect(),
-        )
-        .expect("stereo bond compaction contains valid relation ids");
-        let removed = removed
-            .into_iter()
-            .map(|(id, site, ligands, attributes)| {
-                (
-                    RelationId::from(id),
-                    [EdgeId::from(site)],
-                    ligands,
-                    attributes,
-                )
-            })
-            .collect();
-        Arc::make_mut(&mut self.0).restore(&relations, removed);
-    }
-
-    /// Restore the original atom and bond ids in sites and ligands, preserving entry ids and attributes.
-    pub(crate) fn restore_topology_ids(&mut self, compaction: &GraphCompaction) {
-        if compaction.nodes().removed().is_empty() && compaction.edges().removed().is_empty() {
-            return;
-        }
-        Arc::make_mut(&mut self.0).restore_participants(compaction);
-    }
-
-    pub(crate) fn replace_site(&mut self, id: StereoBondId, site: BondId) {
-        Arc::make_mut(&mut self.0).replace_participants_1(id.into(), [site.into()]);
-    }
-
-    pub(crate) fn replace_ligands(&mut self, id: StereoBondId, ligands: &[StereoLigand]) {
-        Arc::make_mut(&mut self.0).replace_participants_2(id.into(), ligands);
-    }
-
-    pub(crate) fn replace_ligand(
-        &mut self,
-        id: StereoBondId,
-        position: usize,
-        ligand: StereoLigand,
-    ) {
-        let position = ParticipantPosition(position as u32);
-        Arc::make_mut(&mut self.0).replace_participant_2(id.into(), position, ligand);
-    }
-
-    pub(crate) fn insert_ligand(
-        &mut self,
-        id: StereoBondId,
-        position: usize,
-        ligand: StereoLigand,
-    ) {
-        let position = ParticipantPosition(position as u32);
-        Arc::make_mut(&mut self.0).insert_participant_2(id.into(), position, ligand);
-    }
-
-    pub(crate) fn remove_ligand(&mut self, id: StereoBondId, position: usize) {
-        let position = ParticipantPosition(position as u32);
-        Arc::make_mut(&mut self.0).remove_participant_2(id.into(), position);
-    }
-
-    /// Translate surviving references without changing row ids, participant order, or attributes.
-    ///
-    /// # Assumes
-    ///
-    /// Every stored reference is in the corresponding source domain and has a surviving image.
-    pub(crate) fn compact_topology_ids(&mut self, topology: &GraphCompaction) {
-        if (topology.nodes().removed().is_empty() && topology.edges().removed().is_empty())
-            || self.count() == 0
-        {
-            return;
-        }
-        Arc::make_mut(&mut self.0).compact_participants(topology);
-    }
-
-    /// Map participant references, preserving entity ids, row order, attributes, and frames.
-    ///
-    /// # Panics
-    /// Panics if a referenced node or edge has no image in `correspondence`.
-    pub fn map(self, correspondence: &GraphCorrespondence) -> Self {
-        self.try_map(correspondence)
-            .expect("correspondence must cover every participant reference")
-    }
-
-    /// Map participant references, or return `None` if any reference has no image.
-    /// Unreferenced nodes and edges need not have images. No entity is dropped.
-    pub fn try_map(self, correspondence: &GraphCorrespondence) -> Option<Self> {
-        Some(Self(Arc::new(self.0.try_map(correspondence)?)))
-    }
-
-    pub(crate) fn remap(self, remapping: &GraphRemapping) -> Self {
-        Self(Arc::new(self.0.remap(remapping)))
-    }
-
-    /// Glue `right`, relabelled into this molecule's id space, onto `self`: a coinciding entry has
-    /// its configuration reframed into the retained `self` ligand frame and then meets, a
-    /// non-coinciding entry is carried in its own frame. `None` when a reframing is inadmissible or
-    /// a coincident meet is bottom.
-    pub(crate) fn glue(&self, right: &Self, correspondence: &GraphCorrespondence) -> Option<Self> {
-        self.0
-            .pushout(
-                &right.clone().map(correspondence).0,
-                // A stereo bond's site is a bond: the one entity kind scanning the edge index.
-                |set, site, ligands| {
-                    site.first()
-                        .and_then(|&edge| set.coincident_to_edge(edge, site, ligands))
-                },
-                |(_, left_ligands, left), (_, right_ligands, right)| {
-                    let action = Permutation::between(right_ligands, left_ligands)?;
-                    right.clone().reframe_by(&action)?.meet(left)
-                },
-            )
-            .map(|object| Self(Arc::new(object)))
-    }
-
-    pub(crate) fn into_entries(self) -> Vec<(BondId, Vec<StereoLigand>, StereoBondForm)> {
-        Arc::try_unwrap(self.0)
-            .unwrap_or_else(|shared| (*shared).clone())
-            .into_entries()
-            .into_iter()
-            .map(|(site, ligands, attributes)| (BondId::from(site[0]), ligands, attributes))
-            .collect()
-    }
-}
-
-pub(crate) fn reframe_stereo_bonds_with(
-    mut stereo_bonds: StereoBonds,
-    mut visit: impl FnMut(StereoBondId, Permutation),
-) -> Result<StereoBonds, Contradiction> {
-    let set = Arc::make_mut(&mut stereo_bonds.0);
-    for relation_id in set.ids().collect::<Vec<_>>() {
-        let id = StereoBondId::from(relation_id);
-        let action = stereo_bond_representative_action(set.participants_2(relation_id))
-            .ok_or(Contradiction)?;
-        let attributes = mem::take(set.data_mut(relation_id)).normalize()?;
-        *set.data_mut(relation_id) = attributes
-            .reframe_by(&action)
-            .ok_or(Contradiction)?
-            .normalize()?;
-        set.permute_participants_2(relation_id, &participant_order(action));
-        visit(id, action);
-    }
-    Ok(stereo_bonds)
-}
-
-impl Normalize for StereoBonds {
-    fn normalize(mut self) -> Result<Self, Contradiction> {
-        for attributes in self.attributes_iter_mut() {
-            *attributes = mem::take(attributes).normalize()?;
-        }
-        Ok(self)
-    }
-}
-
-impl FrameTransport for StereoBonds {
-    type Action = StereoBondsFrameAction;
-
-    fn reframe_by(mut self, actions: &Self::Action) -> Option<Self> {
-        let set = Arc::make_mut(&mut self.0);
-        for relation_id in set.ids().collect::<Vec<_>>() {
-            let action = actions.action(StereoBondId::from(relation_id))?;
-            if action.degree() != set.participants_2(relation_id).len() {
-                return None;
-            }
-            *set.data_mut(relation_id) = mem::take(set.data_mut(relation_id)).reframe_by(action)?;
-            set.permute_participants_2(relation_id, &participant_order(*action));
-        }
-        Some(self)
-    }
-}
-
-impl Reframe for StereoBonds {
-    fn representative_action(&self) -> Self::Action {
-        let actions = self
-            .ids()
-            .map(|id| {
-                stereo_bond_representative_action(self.ligands(id))
-                    .expect("integrity-valid stereo-bond frames have four ligands")
-            })
-            .collect();
-        StereoBondsFrameAction::from_vec(actions)
-            .expect("every selected stereo-bond action is block-preserving")
-    }
-
-    fn reframe(self) -> Result<Self, Contradiction> {
-        reframe_stereo_bonds_with(self, |_, _| {})
-    }
-}
-
-/// The reaction span's stereo atoms, one [`EntitySpan`] per entity against a single ligand frame.
-/// The `Molecule` peer is [`StereoAtoms`]. Values are issued by
-/// [`ReactionSpan`](super::reaction_span::ReactionSpan).
-///
-/// Clones share storage until mutation.
-///
-/// # Semantic properties
-///
-/// Transforming one clone leaves the other unchanged.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct StereoAtomSpans(
-    Arc<FixedVarBirelationSet<NodeId, 1, StereoLigand, EntitySpan<StereoAtomForm>>>,
-);
-
-impl StereoAtomSpans {
-    pub(crate) fn into_entries(
-        self,
-    ) -> Vec<(AtomId, Vec<StereoLigand>, EntitySpan<StereoAtomForm>)> {
-        Arc::unwrap_or_clone(self.0)
-            .into_entries()
-            .into_iter()
-            .map(|(site, ligands, span)| (AtomId::from(site[0]), ligands, span))
-            .collect()
-    }
-
-    pub(crate) fn new(
-        entries: Vec<(AtomId, Vec<StereoLigand>, EntitySpan<StereoAtomForm>)>,
-    ) -> Self {
-        Self(Arc::new(FixedVarBirelationSet::new(
-            entries
-                .into_iter()
-                .map(|(site, ligands, span)| ([NodeId::from(site)], ligands, span))
-                .collect(),
-        )))
-    }
-
-    pub fn count(&self) -> usize {
-        self.0.count()
-    }
-
-    pub fn contains(&self, id: StereoAtomId) -> bool {
-        self.0.contains(RelationId::from(id))
-    }
-
-    pub fn ids(&self) -> impl ExactSizeIterator<Item = StereoAtomId> {
-        self.0.ids().map(StereoAtomId::from)
-    }
-
-    /// The atom `id` is borne by.
-    pub fn site(&self, id: StereoAtomId) -> AtomId {
-        AtomId::from(self.0.participants_1(RelationId::from(id))[0])
-    }
-
-    /// The ligands of `id`, in the frame both carried sides are read against.
-    pub fn ligands(&self, id: StereoAtomId) -> &[StereoLigand] {
-        self.0.participants_2(RelationId::from(id))
-    }
-
-    pub fn attributes(&self, id: StereoAtomId) -> &EntitySpan<StereoAtomForm> {
-        self.0.data(RelationId::from(id))
-    }
-
-    /// Map participant references, preserving entity ids, row order, attributes, and frames.
-    ///
-    /// # Panics
-    /// Panics if a referenced node or edge has no image in `correspondence`.
-    pub fn map(self, correspondence: &GraphCorrespondence) -> Self {
-        self.try_map(correspondence)
-            .expect("correspondence must cover every participant reference")
-    }
-
-    /// Map participant references, or return `None` if any reference has no image.
-    /// Unreferenced nodes and edges need not have images. No entity is dropped.
-    pub fn try_map(self, correspondence: &GraphCorrespondence) -> Option<Self> {
-        Some(Self(Arc::new(self.0.try_map(correspondence)?)))
-    }
-
-    pub(crate) fn remap(self, remapping: &GraphRemapping) -> Self {
-        Self(Arc::new(self.0.remap(remapping)))
-    }
-}
-
-impl Normalize for StereoAtomSpans {
-    fn normalize(mut self) -> Result<Self, Contradiction> {
-        let set = Arc::make_mut(&mut self.0);
-        for id in set.ids().collect::<Vec<_>>() {
-            *set.data_mut(id) = mem::take(set.data_mut(id)).normalize()?;
-        }
-        Ok(self)
-    }
-}
-
-impl FrameTransport for StereoAtomSpans {
-    type Action = StereoAtomsFrameAction;
-
-    fn reframe_by(mut self, actions: &Self::Action) -> Option<Self> {
-        let set = Arc::make_mut(&mut self.0);
-        for relation_id in set.ids().collect::<Vec<_>>() {
-            let action = actions.action(StereoAtomId::from(relation_id))?;
-            if action.degree() != set.participants_2(relation_id).len() {
-                return None;
-            }
-            *set.data_mut(relation_id) = mem::take(set.data_mut(relation_id)).reframe_by(action)?;
-            set.permute_participants_2(relation_id, &participant_order(*action));
-        }
-        Some(self)
-    }
-}
-
-impl Reframe for StereoAtomSpans {
-    fn representative_action(&self) -> Self::Action {
-        let actions = self
-            .ids()
-            .map(|id| {
-                stereo_atom_representative_action(self.ligands(id))
-                    .expect("integrity-valid stereo-atom frames fit the bounded action")
-            })
-            .collect();
-        StereoAtomsFrameAction::from_vec(actions)
-            .expect("every bounded permutation is a stereo-atom action")
-    }
-
-    fn reframe(self) -> Result<Self, Contradiction> {
-        reframe_stereo_atom_spans_with(self, |_, _| {})
-    }
-}
-
-pub(crate) fn reframe_stereo_atom_spans_with(
-    mut stereo_atoms: StereoAtomSpans,
-    mut visit: impl FnMut(StereoAtomId, Permutation),
-) -> Result<StereoAtomSpans, Contradiction> {
-    let set = Arc::make_mut(&mut stereo_atoms.0);
-    for relation_id in set.ids().collect::<Vec<_>>() {
-        let id = StereoAtomId::from(relation_id);
-        let action = stereo_atom_representative_action(set.participants_2(relation_id))
-            .ok_or(Contradiction)?;
-        let span = mem::take(set.data_mut(relation_id)).normalize()?;
-        *set.data_mut(relation_id) = span.reframe_by(&action).ok_or(Contradiction)?.normalize()?;
-        set.permute_participants_2(relation_id, &participant_order(action));
-        visit(id, action);
-    }
-    Ok(stereo_atoms)
-}
-
-/// The reaction span's stereo bonds, one [`EntitySpan`] per entity against a single ligand frame.
-/// The `Molecule` peer is [`StereoBonds`]. Values are issued by
-/// [`ReactionSpan`](super::reaction_span::ReactionSpan).
-///
-/// Clones share storage until mutation.
-///
-/// # Semantic properties
-///
-/// Transforming one clone leaves the other unchanged.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct StereoBondSpans(
-    Arc<FixedVarBirelationSet<EdgeId, 1, StereoLigand, EntitySpan<StereoBondForm>>>,
-);
-
-impl StereoBondSpans {
-    pub(crate) fn into_entries(
-        self,
-    ) -> Vec<(BondId, Vec<StereoLigand>, EntitySpan<StereoBondForm>)> {
-        Arc::unwrap_or_clone(self.0)
-            .into_entries()
-            .into_iter()
-            .map(|(site, ligands, span)| (BondId::from(site[0]), ligands, span))
-            .collect()
-    }
-
-    pub(crate) fn new(
-        entries: Vec<(BondId, Vec<StereoLigand>, EntitySpan<StereoBondForm>)>,
-    ) -> Self {
-        Self(Arc::new(FixedVarBirelationSet::new(
-            entries
-                .into_iter()
-                .map(|(site, ligands, span)| ([EdgeId::from(site)], ligands, span))
-                .collect(),
-        )))
-    }
-
-    pub fn count(&self) -> usize {
-        self.0.count()
-    }
-
-    pub fn contains(&self, id: StereoBondId) -> bool {
-        self.0.contains(RelationId::from(id))
-    }
-
-    pub fn ids(&self) -> impl ExactSizeIterator<Item = StereoBondId> {
-        self.0.ids().map(StereoBondId::from)
-    }
-
-    /// The bond `id` is borne by.
-    pub fn site(&self, id: StereoBondId) -> BondId {
-        BondId::from(self.0.participants_1(RelationId::from(id))[0])
-    }
-
-    /// The ligands of `id`, in the frame both carried sides are read against.
-    pub fn ligands(&self, id: StereoBondId) -> &[StereoLigand] {
-        self.0.participants_2(RelationId::from(id))
-    }
-
-    pub fn attributes(&self, id: StereoBondId) -> &EntitySpan<StereoBondForm> {
-        self.0.data(RelationId::from(id))
-    }
-
-    /// Map participant references, preserving entity ids, row order, attributes, and frames.
-    ///
-    /// # Panics
-    /// Panics if a referenced node or edge has no image in `correspondence`.
-    pub fn map(self, correspondence: &GraphCorrespondence) -> Self {
-        self.try_map(correspondence)
-            .expect("correspondence must cover every participant reference")
-    }
-
-    /// Map participant references, or return `None` if any reference has no image.
-    /// Unreferenced nodes and edges need not have images. No entity is dropped.
-    pub fn try_map(self, correspondence: &GraphCorrespondence) -> Option<Self> {
-        Some(Self(Arc::new(self.0.try_map(correspondence)?)))
-    }
-
-    pub(crate) fn remap(self, remapping: &GraphRemapping) -> Self {
-        Self(Arc::new(self.0.remap(remapping)))
-    }
-}
-
-impl Normalize for StereoBondSpans {
-    fn normalize(mut self) -> Result<Self, Contradiction> {
-        let set = Arc::make_mut(&mut self.0);
-        for id in set.ids().collect::<Vec<_>>() {
-            *set.data_mut(id) = mem::take(set.data_mut(id)).normalize()?;
-        }
-        Ok(self)
-    }
-}
-
-impl FrameTransport for StereoBondSpans {
-    type Action = StereoBondsFrameAction;
-
-    fn reframe_by(mut self, actions: &Self::Action) -> Option<Self> {
-        let set = Arc::make_mut(&mut self.0);
-        for relation_id in set.ids().collect::<Vec<_>>() {
-            let action = actions.action(StereoBondId::from(relation_id))?;
-            if action.degree() != set.participants_2(relation_id).len() {
-                return None;
-            }
-            *set.data_mut(relation_id) = mem::take(set.data_mut(relation_id)).reframe_by(action)?;
-            set.permute_participants_2(relation_id, &participant_order(*action));
-        }
-        Some(self)
-    }
-}
-
-impl Reframe for StereoBondSpans {
-    fn representative_action(&self) -> Self::Action {
-        let actions = self
-            .ids()
-            .map(|id| {
-                stereo_bond_representative_action(self.ligands(id))
-                    .expect("integrity-valid stereo-bond frames have four ligands")
-            })
-            .collect();
-        StereoBondsFrameAction::from_vec(actions)
-            .expect("every selected stereo-bond action is block-preserving")
-    }
-
-    fn reframe(self) -> Result<Self, Contradiction> {
-        reframe_stereo_bond_spans_with(self, |_, _| {})
-    }
-}
-
-pub(crate) fn reframe_stereo_bond_spans_with(
-    mut stereo_bonds: StereoBondSpans,
-    mut visit: impl FnMut(StereoBondId, Permutation),
-) -> Result<StereoBondSpans, Contradiction> {
-    let set = Arc::make_mut(&mut stereo_bonds.0);
-    for relation_id in set.ids().collect::<Vec<_>>() {
-        let id = StereoBondId::from(relation_id);
-        let action = stereo_bond_representative_action(set.participants_2(relation_id))
-            .ok_or(Contradiction)?;
-        let span = mem::take(set.data_mut(relation_id)).normalize()?;
-        *set.data_mut(relation_id) = span.reframe_by(&action).ok_or(Contradiction)?.normalize()?;
-        set.permute_participants_2(relation_id, &participant_order(action));
-        visit(id, action);
-    }
-    Ok(stereo_bonds)
-}
 
 /// Defines the stereo entity forms.
 macro_rules! stereo_element {
@@ -1351,19 +147,6 @@ macro_rules! stereo_element {
             }
         }
 
-        impl $name {
-            /// Concrete: every inherent field is ground; the constraint
-            /// channel does not bear on concreteness.
-            pub fn is_concrete(&self) -> bool {
-                let $name {
-                    configuration,
-                    constraints: _,
-                } = self;
-                configuration.is_ground()
-            }
-        }
-
-
         impl FrameTransport for $constraint {
             type Action = Permutation;
 
@@ -1457,6 +240,24 @@ macro_rules! stereo_element {
                 }
             }
 
+            /// Return true when the stored stereo kind or coset is undetermined.
+            pub fn is_wildcard(&self) -> bool {
+                matches!(
+                    self.configuration,
+                    StereoConfigurationForm::Undetermined
+                        | StereoConfigurationForm::Kinded(_, StereoCoset::Undetermined)
+                )
+            }
+
+            /// Return true if all inherent fields are ground, ignore constraints.
+            pub fn is_concrete(&self) -> bool {
+                let $name {
+                    configuration,
+                    constraints: _,
+                } = self;
+                configuration.is_ground()
+            }
+
             /// Add a single constraint, replacing any existing entry with the same key.
             pub fn with_constraint(mut self, constraint: impl Into<$constraint>) -> Self {
                 self.constraints.set(constraint.into());
@@ -1473,16 +274,7 @@ macro_rules! stereo_element {
                 self
             }
 
-            /// Returns true when the stored stereo kind or coset is undetermined.
-            pub fn is_wildcard(&self) -> bool {
-                matches!(
-                    self.configuration,
-                    StereoConfigurationForm::Undetermined
-                        | StereoConfigurationForm::Kinded(_, StereoCoset::Undetermined)
-                )
-            }
-
-            /// Retain the description unchanged; stereo configurations have no concrete default.
+            /// Fill all non-principal inherent fields.
             pub fn into_concrete(self) -> Self {
                 self
             }
@@ -2692,6 +1484,1211 @@ pub(crate) fn check_stereo_virtual_ligands(
         (true, true, true) => unreachable!("checked virtual ligand count bound above"),
     }
 }
+
+/// A stereo atom's site, ligand frame, and attributes.
+///
+/// Normalization preserves ligand order. Reframing sorts complete ligand values
+/// and transports the configuration and ligand-position constraints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StereoAtomEntry<'a> {
+    pub(crate) site: AtomId,
+    pub(crate) ligands: Cow<'a, [StereoLigand]>,
+    pub(crate) attributes: Cow<'a, StereoAtomForm>,
+}
+
+impl Normalize for StereoAtomEntry<'_> {
+    fn normalize(mut self) -> Result<Self, Contradiction> {
+        self.attributes = match self.attributes {
+            Cow::Borrowed(attributes) => Cow::Owned(attributes.clone().normalize()?),
+            Cow::Owned(attributes) => Cow::Owned(attributes.normalize()?),
+        };
+        Ok(self)
+    }
+}
+
+impl FrameTransport for StereoAtomEntry<'_> {
+    type Action = Permutation;
+
+    fn reframe_by(mut self, action: &Self::Action) -> Option<Self> {
+        if action.degree() != self.ligands.len() {
+            return None;
+        }
+        self.attributes = Cow::Owned(self.attributes.into_owned().reframe_by(action)?);
+        self.ligands = Cow::Owned(action.act(&self.ligands));
+        Some(self)
+    }
+}
+
+impl Reframe for StereoAtomEntry<'_> {
+    /// # Panics
+    ///
+    /// Panics if the ligand frame exceeds the supported permutation degree.
+    fn representative_action(&self) -> Self::Action {
+        stereo_atom_representative_action(&self.ligands)
+            .expect("stereo atom ligand frame has a supported degree")
+    }
+
+    fn reframe(self) -> Result<Self, Contradiction> {
+        let action = stereo_atom_representative_action(&self.ligands).ok_or(Contradiction)?;
+        self.normalize()?
+            .reframe_by(&action)
+            .ok_or(Contradiction)?
+            .normalize()
+    }
+
+    fn framed_eq(&self, other: &Self) -> bool {
+        if self == other {
+            return true;
+        }
+        if self.site == other.site
+            && other.ligands.len() <= MAX_DEGREE
+            && Permutation::between(&other.ligands, &self.ligands)
+                .and_then(|action| other.attributes.as_ref().clone().reframe_by(&action))
+                .is_some_and(|attributes| self.attributes.normalized_eq(&attributes))
+        {
+            return true;
+        }
+        self.clone().reframe() == other.clone().reframe()
+    }
+}
+
+/// The molecule's stereo atoms. The ligands bear the frame the configuration is read against; the
+/// site is an atom.
+///
+/// Owns the frame structure its storage shape cannot state: which factor bears the participant
+/// frame, and which is a site. Values are issued by checked molecule construction and trusted
+/// graph-IR transformations; raw assembly is not a public construction path.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StereoAtoms(Arc<FixedVarBirelationSet<NodeId, 1, StereoLigand, StereoAtomForm>>);
+
+impl StereoAtoms {
+    pub(crate) fn new(entries: Vec<(AtomId, Vec<StereoLigand>, StereoAtomForm)>) -> Self {
+        Self(Arc::new(FixedVarBirelationSet::new(
+            entries
+                .into_iter()
+                .map(|(site, ligands, attributes)| ([NodeId::from(site)], ligands, attributes))
+                .collect(),
+        )))
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.count()
+    }
+
+    pub fn contains(&self, id: StereoAtomId) -> bool {
+        self.0.contains(RelationId::from(id))
+    }
+
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = StereoAtomId> {
+        self.0.ids().map(StereoAtomId::from)
+    }
+
+    /// The atom `id` is borne by.
+    pub fn site(&self, id: StereoAtomId) -> AtomId {
+        AtomId::from(self.0.participants_1(RelationId::from(id))[0])
+    }
+
+    /// The ligands of `id`, in the frame its configuration is read against.
+    pub fn ligands(&self, id: StereoAtomId) -> &[StereoLigand] {
+        self.0.participants_2(RelationId::from(id))
+    }
+
+    pub fn attributes(&self, id: StereoAtomId) -> &StereoAtomForm {
+        self.0.data(RelationId::from(id))
+    }
+
+    /// The complete stereo atom value, borrowing its ligands and attributes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` is not a stereo atom in this set.
+    pub(crate) fn entry(&self, id: StereoAtomId) -> StereoAtomEntry<'_> {
+        StereoAtomEntry {
+            site: self.site(id),
+            ligands: Cow::Borrowed(self.ligands(id)),
+            attributes: Cow::Borrowed(self.attributes(id)),
+        }
+    }
+
+    /// Ids of the stereo atoms `atom` takes part in, as site or as ligand.
+    pub fn incident_ids(&self, atom: AtomId) -> impl ExactSizeIterator<Item = StereoAtomId> + '_ {
+        self.0
+            .incident_to_node(NodeId::from(atom))
+            .iter()
+            .map(|&id| StereoAtomId::from(id))
+    }
+
+    pub fn has_incident(&self, atom: AtomId) -> bool {
+        self.0.has_incident_to_node(NodeId::from(atom))
+    }
+
+    /// Whether stereo atom `id` is the one on `site` over `ligands` — the known-id sibling of
+    /// [`coincident_id`](Self::coincident_id).
+    pub fn is_coincident(&self, id: StereoAtomId, site: AtomId, ligands: &[StereoLigand]) -> bool {
+        self.0
+            .is_coincident(RelationId::from(id), &[NodeId::from(site)], ligands)
+    }
+
+    /// Id of the entity coinciding with these participants — the one whose participants equal
+    /// them as a multiset. The identity question, distinct from lookup.
+    pub fn coincident_id(&self, site: AtomId, ligands: &[StereoLigand]) -> Option<StereoAtomId> {
+        // A stereo atom's site is an atom, and integrity makes it unique, so it is the sharpest
+        // node anchor available.
+        self.0
+            .coincident_to_node(NodeId::from(site), &[NodeId::from(site)], ligands)
+            .map(StereoAtomId::from)
+    }
+
+    pub(crate) fn attributes_mut(&mut self, id: StereoAtomId) -> &mut StereoAtomForm {
+        Arc::make_mut(&mut self.0).data_mut(RelationId::from(id))
+    }
+
+    pub(crate) fn attributes_iter_mut(
+        &mut self,
+    ) -> impl ExactSizeIterator<Item = &mut StereoAtomForm> {
+        Arc::make_mut(&mut self.0)
+            .iter_mut()
+            .map(|(_, _, _, attributes)| attributes)
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        site: AtomId,
+        ligands: &[StereoLigand],
+        attributes: StereoAtomForm,
+    ) -> StereoAtomId {
+        Arc::make_mut(&mut self.0)
+            .add([site.into()], ligands, attributes)
+            .into()
+    }
+
+    /// Append entries in input order and return their ids without retaining a borrow.
+    pub(crate) fn extend(
+        &mut self,
+        entries: Vec<(AtomId, &[StereoLigand], StereoAtomForm)>,
+    ) -> IdRange<StereoAtomId> {
+        let start = self.count();
+        if !entries.is_empty() {
+            let entries = entries
+                .into_iter()
+                .map(|(site, ligands, attributes)| ([NodeId::from(site)], ligands, attributes))
+                .collect();
+            Arc::make_mut(&mut self.0).extend(entries);
+        }
+        IdRange::new(start, self.count())
+    }
+
+    pub(crate) fn remove(&mut self, ids: &[StereoAtomId]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut ids: Vec<RelationId> = ids.iter().copied().map(RelationId::from).collect();
+        let remove_all = ids.len() >= self.count() && Arc::strong_count(&self.0) > 1 && {
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len() == self.count()
+        };
+        if remove_all {
+            Compaction::new(self.count(), ids).expect("removed relations belong to the source set");
+            self.0 = Arc::default();
+        } else {
+            Arc::make_mut(&mut self.0).remove(ids);
+        }
+    }
+
+    pub(crate) fn tracked_remove(&mut self, ids: &[StereoAtomId]) -> Compaction<StereoAtomId> {
+        if ids.is_empty() {
+            return Compaction::identity(self.count());
+        }
+        let mut ids: Vec<RelationId> = ids.iter().copied().map(RelationId::from).collect();
+        let remove_all = ids.len() >= self.count() && Arc::strong_count(&self.0) > 1 && {
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len() == self.count()
+        };
+        let compaction = if remove_all {
+            let compaction = Compaction::new(self.count(), ids)
+                .expect("removed relations belong to the source set");
+            self.0 = Arc::default();
+            compaction
+        } else {
+            Arc::make_mut(&mut self.0).tracked_remove(ids)
+        };
+        let (source_count, removed) = compaction.into_parts();
+        Compaction::new(
+            source_count,
+            removed.into_iter().map(StereoAtomId::from).collect(),
+        )
+        .expect("relation compaction contains valid stereo atom ids")
+    }
+
+    /// Reinsert saved entries at their original ids after restoring surviving topology ids.
+    pub(crate) fn restore(
+        &mut self,
+        compaction: &Compaction<StereoAtomId>,
+        removed: Vec<(StereoAtomId, AtomId, Vec<StereoLigand>, StereoAtomForm)>,
+    ) {
+        if compaction.removed().is_empty() {
+            return;
+        }
+        let relations = Compaction::new(
+            compaction.source_count(),
+            compaction
+                .removed()
+                .iter()
+                .copied()
+                .map(RelationId::from)
+                .collect(),
+        )
+        .expect("stereo atom compaction contains valid relation ids");
+        let removed = removed
+            .into_iter()
+            .map(|(id, site, ligands, attributes)| {
+                (
+                    RelationId::from(id),
+                    [NodeId::from(site)],
+                    ligands,
+                    attributes,
+                )
+            })
+            .collect();
+        Arc::make_mut(&mut self.0).restore(&relations, removed);
+    }
+
+    /// Restore the original atom ids in sites and ligands, preserving entry ids and attributes.
+    pub(crate) fn restore_topology_ids(&mut self, compaction: &GraphCompaction) {
+        if compaction.nodes().removed().is_empty() && compaction.edges().removed().is_empty() {
+            return;
+        }
+        Arc::make_mut(&mut self.0).restore_participants(compaction);
+    }
+
+    pub(crate) fn replace_site(&mut self, id: StereoAtomId, site: AtomId) {
+        Arc::make_mut(&mut self.0).replace_participants_1(id.into(), [site.into()]);
+    }
+
+    pub(crate) fn replace_ligands(&mut self, id: StereoAtomId, ligands: &[StereoLigand]) {
+        Arc::make_mut(&mut self.0).replace_participants_2(id.into(), ligands);
+    }
+
+    pub(crate) fn replace_ligand(
+        &mut self,
+        id: StereoAtomId,
+        position: usize,
+        ligand: StereoLigand,
+    ) {
+        let position = ParticipantPosition(position as u32);
+        Arc::make_mut(&mut self.0).replace_participant_2(id.into(), position, ligand);
+    }
+
+    pub(crate) fn insert_ligand(
+        &mut self,
+        id: StereoAtomId,
+        position: usize,
+        ligand: StereoLigand,
+    ) {
+        let position = ParticipantPosition(position as u32);
+        Arc::make_mut(&mut self.0).insert_participant_2(id.into(), position, ligand);
+    }
+
+    pub(crate) fn remove_ligand(&mut self, id: StereoAtomId, position: usize) {
+        let position = ParticipantPosition(position as u32);
+        Arc::make_mut(&mut self.0).remove_participant_2(id.into(), position);
+    }
+
+    /// Translate surviving references without changing row ids, participant order, or attributes.
+    ///
+    /// # Assumes
+    ///
+    /// Every stored reference is in the corresponding source domain and has a surviving image.
+    pub(crate) fn compact_topology_ids(&mut self, topology: &GraphCompaction) {
+        if topology.nodes().removed().is_empty() || self.count() == 0 {
+            return;
+        }
+        Arc::make_mut(&mut self.0).compact_participants(topology);
+    }
+
+    /// Map participant references, preserving entity ids, row order, attributes, and frames.
+    ///
+    /// # Panics
+    /// Panics if a referenced node or edge has no image in `correspondence`.
+    pub fn map(self, correspondence: &GraphCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every participant reference")
+    }
+
+    /// Map participant references, or return `None` if any reference has no image.
+    /// Unreferenced nodes and edges need not have images. No entity is dropped.
+    pub fn try_map(self, correspondence: &GraphCorrespondence) -> Option<Self> {
+        Some(Self(Arc::new(self.0.try_map(correspondence)?)))
+    }
+
+    pub(crate) fn remap(self, remapping: &GraphRemapping) -> Self {
+        Self(Arc::new(self.0.remap(remapping)))
+    }
+
+    /// Glue `right`, relabelled into this molecule's id space, onto `self`: a coinciding entry has
+    /// its configuration reframed into the retained `self` ligand frame and then meets, a
+    /// non-coinciding entry is carried in its own frame. `None` when a reframing is inadmissible or
+    /// a coincident meet is bottom.
+    pub(crate) fn glue(&self, right: &Self, correspondence: &GraphCorrespondence) -> Option<Self> {
+        self.0
+            .pushout(
+                &right.clone().map(correspondence).0,
+                // A stereo atom's site is an atom, unique by integrity: the sharpest node anchor.
+                |set, site, ligands| {
+                    site.first()
+                        .and_then(|&node| set.coincident_to_node(node, site, ligands))
+                },
+                |(_, left_ligands, left), (_, right_ligands, right)| {
+                    let action = Permutation::between(right_ligands, left_ligands)?;
+                    right.clone().reframe_by(&action)?.meet(left)
+                },
+            )
+            .map(|object| Self(Arc::new(object)))
+    }
+
+    pub(crate) fn into_entries(self) -> Vec<(AtomId, Vec<StereoLigand>, StereoAtomForm)> {
+        Arc::try_unwrap(self.0)
+            .unwrap_or_else(|shared| (*shared).clone())
+            .into_entries()
+            .into_iter()
+            .map(|(site, ligands, attributes)| (AtomId::from(site[0]), ligands, attributes))
+            .collect()
+    }
+}
+
+pub(crate) fn reframe_stereo_atoms_with(
+    mut stereo_atoms: StereoAtoms,
+    mut visit: impl FnMut(StereoAtomId, Permutation),
+) -> Result<StereoAtoms, Contradiction> {
+    let set = Arc::make_mut(&mut stereo_atoms.0);
+    for relation_id in set.ids().collect::<Vec<_>>() {
+        let id = StereoAtomId::from(relation_id);
+        let action = stereo_atom_representative_action(set.participants_2(relation_id))
+            .ok_or(Contradiction)?;
+        let attributes = mem::take(set.data_mut(relation_id)).normalize()?;
+        *set.data_mut(relation_id) = attributes
+            .reframe_by(&action)
+            .ok_or(Contradiction)?
+            .normalize()?;
+        set.permute_participants_2(relation_id, &participant_order(action));
+        visit(id, action);
+    }
+    Ok(stereo_atoms)
+}
+
+pub(crate) fn stereo_atom_representative_action(frame: &[StereoLigand]) -> Option<Permutation> {
+    let mut image: Vec<usize> = (0..frame.len()).collect();
+    image.sort_by(|&left, &right| frame[left].cmp(&frame[right]).then(left.cmp(&right)));
+    Permutation::try_from(image.as_slice()).ok()
+}
+
+pub(crate) fn stereo_bond_representative_action(frame: &[StereoLigand]) -> Option<Permutation> {
+    ClassKey::CisTrans.space().normalizer(frame)
+}
+
+fn participant_order(action: Permutation) -> Vec<ParticipantPosition> {
+    (0..action.degree())
+        .map(|position| ParticipantPosition(action.apply(position) as u32))
+        .collect()
+}
+
+impl Normalize for StereoAtoms {
+    fn normalize(mut self) -> Result<Self, Contradiction> {
+        for attributes in self.attributes_iter_mut() {
+            *attributes = mem::take(attributes).normalize()?;
+        }
+        Ok(self)
+    }
+}
+
+impl FrameTransport for StereoAtoms {
+    type Action = StereoAtomsFrameAction;
+
+    fn reframe_by(mut self, actions: &Self::Action) -> Option<Self> {
+        let set = Arc::make_mut(&mut self.0);
+        for relation_id in set.ids().collect::<Vec<_>>() {
+            let action = actions.action(StereoAtomId::from(relation_id))?;
+            if action.degree() != set.participants_2(relation_id).len() {
+                return None;
+            }
+            *set.data_mut(relation_id) = mem::take(set.data_mut(relation_id)).reframe_by(action)?;
+            set.permute_participants_2(relation_id, &participant_order(*action));
+        }
+        Some(self)
+    }
+}
+
+impl Reframe for StereoAtoms {
+    fn representative_action(&self) -> Self::Action {
+        let actions = self
+            .ids()
+            .map(|id| {
+                stereo_atom_representative_action(self.ligands(id))
+                    .expect("integrity-valid stereo-atom frames fit the bounded action")
+            })
+            .collect();
+        StereoAtomsFrameAction::from_vec(actions)
+            .expect("every bounded permutation is a stereo-atom action")
+    }
+
+    fn reframe(self) -> Result<Self, Contradiction> {
+        reframe_stereo_atoms_with(self, |_, _| {})
+    }
+}
+
+/// A stereo bond's site, ligand frame, and attributes.
+///
+/// Normalization preserves ligand order. Reframing sorts ligands within each
+/// endpoint block and orders the blocks, transporting the configuration and
+/// ligand-position constraints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StereoBondEntry<'a> {
+    pub(crate) site: BondId,
+    pub(crate) ligands: Cow<'a, [StereoLigand]>,
+    pub(crate) attributes: Cow<'a, StereoBondForm>,
+}
+
+impl Normalize for StereoBondEntry<'_> {
+    fn normalize(mut self) -> Result<Self, Contradiction> {
+        self.attributes = match self.attributes {
+            Cow::Borrowed(attributes) => Cow::Owned(attributes.clone().normalize()?),
+            Cow::Owned(attributes) => Cow::Owned(attributes.normalize()?),
+        };
+        Ok(self)
+    }
+}
+
+impl FrameTransport for StereoBondEntry<'_> {
+    type Action = Permutation;
+
+    fn reframe_by(mut self, action: &Self::Action) -> Option<Self> {
+        if action.degree() != self.ligands.len() {
+            return None;
+        }
+        self.attributes = Cow::Owned(self.attributes.into_owned().reframe_by(action)?);
+        self.ligands = Cow::Owned(action.act(&self.ligands));
+        Some(self)
+    }
+}
+
+impl Reframe for StereoBondEntry<'_> {
+    /// # Panics
+    ///
+    /// Panics if the ligand frame does not contain two blocks of two ligands.
+    fn representative_action(&self) -> Self::Action {
+        stereo_bond_representative_action(&self.ligands)
+            .expect("stereo bond ligand frame has two endpoint blocks")
+    }
+
+    fn reframe(self) -> Result<Self, Contradiction> {
+        let action = stereo_bond_representative_action(&self.ligands).ok_or(Contradiction)?;
+        self.normalize()?
+            .reframe_by(&action)
+            .ok_or(Contradiction)?
+            .normalize()
+    }
+
+    fn framed_eq(&self, other: &Self) -> bool {
+        if self == other {
+            return true;
+        }
+        if self.site == other.site
+            && other.ligands.len() == 4
+            && Permutation::between(&other.ligands, &self.ligands)
+                .and_then(|action| other.attributes.as_ref().clone().reframe_by(&action))
+                .is_some_and(|attributes| self.attributes.normalized_eq(&attributes))
+        {
+            return true;
+        }
+        self.clone().reframe() == other.clone().reframe()
+    }
+}
+
+/// The molecule's stereo bonds. The ligands bear the frame the configuration is read against; the
+/// site is a bond.
+///
+/// Owns the frame structure its storage shape cannot state: which factor bears the participant
+/// frame, and which is a site. Values are issued by checked molecule construction and trusted
+/// graph-IR transformations; raw assembly is not a public construction path.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StereoBonds(Arc<FixedVarBirelationSet<EdgeId, 1, StereoLigand, StereoBondForm>>);
+
+impl StereoBonds {
+    pub(crate) fn new(entries: Vec<(BondId, Vec<StereoLigand>, StereoBondForm)>) -> Self {
+        Self(Arc::new(FixedVarBirelationSet::new(
+            entries
+                .into_iter()
+                .map(|(site, ligands, attributes)| ([EdgeId::from(site)], ligands, attributes))
+                .collect(),
+        )))
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.count()
+    }
+
+    pub fn contains(&self, id: StereoBondId) -> bool {
+        self.0.contains(RelationId::from(id))
+    }
+
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = StereoBondId> {
+        self.0.ids().map(StereoBondId::from)
+    }
+
+    /// The bond `id` is borne by.
+    pub fn site(&self, id: StereoBondId) -> BondId {
+        BondId::from(self.0.participants_1(RelationId::from(id))[0])
+    }
+
+    /// The ligands of `id`, in the frame its configuration is read against.
+    pub fn ligands(&self, id: StereoBondId) -> &[StereoLigand] {
+        self.0.participants_2(RelationId::from(id))
+    }
+
+    pub fn attributes(&self, id: StereoBondId) -> &StereoBondForm {
+        self.0.data(RelationId::from(id))
+    }
+
+    /// The complete stereo bond value, borrowing its ligands and attributes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` is not a stereo bond in this set.
+    pub(crate) fn entry(&self, id: StereoBondId) -> StereoBondEntry<'_> {
+        StereoBondEntry {
+            site: self.site(id),
+            ligands: Cow::Borrowed(self.ligands(id)),
+            attributes: Cow::Borrowed(self.attributes(id)),
+        }
+    }
+
+    /// Ids of stereo bonds with a ligand anchored on `atom`.
+    ///
+    /// Includes atom and virtual ligands. A site-bond endpoint contributes only
+    /// when a ligand is anchored on it.
+    pub fn incident_to_atom_ids(
+        &self,
+        atom: AtomId,
+    ) -> impl ExactSizeIterator<Item = StereoBondId> + '_ {
+        self.0
+            .incident_to_node(NodeId::from(atom))
+            .iter()
+            .map(|&id| StereoBondId::from(id))
+    }
+
+    /// Whether a stereo bond has a ligand anchored on `atom`.
+    pub fn has_incident_to_atom(&self, atom: AtomId) -> bool {
+        self.0.has_incident_to_node(NodeId::from(atom))
+    }
+
+    /// Ids of the stereo bonds `bond` is the site of.
+    pub fn incident_to_bond_ids(
+        &self,
+        bond: BondId,
+    ) -> impl ExactSizeIterator<Item = StereoBondId> + '_ {
+        self.0
+            .incident_to_edge(EdgeId::from(bond))
+            .iter()
+            .map(|&id| StereoBondId::from(id))
+    }
+
+    /// Whether `bond` is the site of any stereo bond.
+    pub fn has_incident_to_bond(&self, bond: BondId) -> bool {
+        self.0.has_incident_to_edge(EdgeId::from(bond))
+    }
+
+    /// Whether stereo bond `id` is the one on `site` over `ligands` — the known-id sibling of
+    /// [`coincident_id`](Self::coincident_id).
+    pub fn is_coincident(&self, id: StereoBondId, site: BondId, ligands: &[StereoLigand]) -> bool {
+        self.0
+            .is_coincident(RelationId::from(id), &[EdgeId::from(site)], ligands)
+    }
+
+    /// Id of the entity coinciding with these participants — the one whose participants equal
+    /// them as a multiset. The identity question, distinct from lookup.
+    pub fn coincident_id(&self, site: BondId, ligands: &[StereoLigand]) -> Option<StereoBondId> {
+        // A stereo bond's site is a bond, so this is the one entity kind that scans the edge index.
+        self.0
+            .coincident_to_edge(EdgeId::from(site), &[EdgeId::from(site)], ligands)
+            .map(StereoBondId::from)
+    }
+
+    pub(crate) fn attributes_mut(&mut self, id: StereoBondId) -> &mut StereoBondForm {
+        Arc::make_mut(&mut self.0).data_mut(RelationId::from(id))
+    }
+
+    pub(crate) fn attributes_iter_mut(
+        &mut self,
+    ) -> impl ExactSizeIterator<Item = &mut StereoBondForm> {
+        Arc::make_mut(&mut self.0)
+            .iter_mut()
+            .map(|(_, _, _, attributes)| attributes)
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        site: BondId,
+        ligands: &[StereoLigand],
+        attributes: StereoBondForm,
+    ) -> StereoBondId {
+        Arc::make_mut(&mut self.0)
+            .add([site.into()], ligands, attributes)
+            .into()
+    }
+
+    /// Append entries in input order and return their ids without retaining a borrow.
+    pub(crate) fn extend(
+        &mut self,
+        entries: Vec<(BondId, &[StereoLigand], StereoBondForm)>,
+    ) -> IdRange<StereoBondId> {
+        let start = self.count();
+        if !entries.is_empty() {
+            let entries = entries
+                .into_iter()
+                .map(|(site, ligands, attributes)| ([EdgeId::from(site)], ligands, attributes))
+                .collect();
+            Arc::make_mut(&mut self.0).extend(entries);
+        }
+        IdRange::new(start, self.count())
+    }
+
+    pub(crate) fn remove(&mut self, ids: &[StereoBondId]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut ids: Vec<RelationId> = ids.iter().copied().map(RelationId::from).collect();
+        let remove_all = ids.len() >= self.count() && Arc::strong_count(&self.0) > 1 && {
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len() == self.count()
+        };
+        if remove_all {
+            Compaction::new(self.count(), ids).expect("removed relations belong to the source set");
+            self.0 = Arc::default();
+        } else {
+            Arc::make_mut(&mut self.0).remove(ids);
+        }
+    }
+
+    pub(crate) fn tracked_remove(&mut self, ids: &[StereoBondId]) -> Compaction<StereoBondId> {
+        if ids.is_empty() {
+            return Compaction::identity(self.count());
+        }
+        let mut ids: Vec<RelationId> = ids.iter().copied().map(RelationId::from).collect();
+        let remove_all = ids.len() >= self.count() && Arc::strong_count(&self.0) > 1 && {
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len() == self.count()
+        };
+        let compaction = if remove_all {
+            let compaction = Compaction::new(self.count(), ids)
+                .expect("removed relations belong to the source set");
+            self.0 = Arc::default();
+            compaction
+        } else {
+            Arc::make_mut(&mut self.0).tracked_remove(ids)
+        };
+        let (source_count, removed) = compaction.into_parts();
+        Compaction::new(
+            source_count,
+            removed.into_iter().map(StereoBondId::from).collect(),
+        )
+        .expect("relation compaction contains valid stereo bond ids")
+    }
+
+    /// Reinsert saved entries at their original ids after restoring surviving topology ids.
+    pub(crate) fn restore(
+        &mut self,
+        compaction: &Compaction<StereoBondId>,
+        removed: Vec<(StereoBondId, BondId, Vec<StereoLigand>, StereoBondForm)>,
+    ) {
+        if compaction.removed().is_empty() {
+            return;
+        }
+        let relations = Compaction::new(
+            compaction.source_count(),
+            compaction
+                .removed()
+                .iter()
+                .copied()
+                .map(RelationId::from)
+                .collect(),
+        )
+        .expect("stereo bond compaction contains valid relation ids");
+        let removed = removed
+            .into_iter()
+            .map(|(id, site, ligands, attributes)| {
+                (
+                    RelationId::from(id),
+                    [EdgeId::from(site)],
+                    ligands,
+                    attributes,
+                )
+            })
+            .collect();
+        Arc::make_mut(&mut self.0).restore(&relations, removed);
+    }
+
+    /// Restore the original atom and bond ids in sites and ligands, preserving entry ids and attributes.
+    pub(crate) fn restore_topology_ids(&mut self, compaction: &GraphCompaction) {
+        if compaction.nodes().removed().is_empty() && compaction.edges().removed().is_empty() {
+            return;
+        }
+        Arc::make_mut(&mut self.0).restore_participants(compaction);
+    }
+
+    pub(crate) fn replace_site(&mut self, id: StereoBondId, site: BondId) {
+        Arc::make_mut(&mut self.0).replace_participants_1(id.into(), [site.into()]);
+    }
+
+    pub(crate) fn replace_ligands(&mut self, id: StereoBondId, ligands: &[StereoLigand]) {
+        Arc::make_mut(&mut self.0).replace_participants_2(id.into(), ligands);
+    }
+
+    pub(crate) fn replace_ligand(
+        &mut self,
+        id: StereoBondId,
+        position: usize,
+        ligand: StereoLigand,
+    ) {
+        let position = ParticipantPosition(position as u32);
+        Arc::make_mut(&mut self.0).replace_participant_2(id.into(), position, ligand);
+    }
+
+    pub(crate) fn insert_ligand(
+        &mut self,
+        id: StereoBondId,
+        position: usize,
+        ligand: StereoLigand,
+    ) {
+        let position = ParticipantPosition(position as u32);
+        Arc::make_mut(&mut self.0).insert_participant_2(id.into(), position, ligand);
+    }
+
+    pub(crate) fn remove_ligand(&mut self, id: StereoBondId, position: usize) {
+        let position = ParticipantPosition(position as u32);
+        Arc::make_mut(&mut self.0).remove_participant_2(id.into(), position);
+    }
+
+    /// Translate surviving references without changing row ids, participant order, or attributes.
+    ///
+    /// # Assumes
+    ///
+    /// Every stored reference is in the corresponding source domain and has a surviving image.
+    pub(crate) fn compact_topology_ids(&mut self, topology: &GraphCompaction) {
+        if (topology.nodes().removed().is_empty() && topology.edges().removed().is_empty())
+            || self.count() == 0
+        {
+            return;
+        }
+        Arc::make_mut(&mut self.0).compact_participants(topology);
+    }
+
+    /// Map participant references, preserving entity ids, row order, attributes, and frames.
+    ///
+    /// # Panics
+    /// Panics if a referenced node or edge has no image in `correspondence`.
+    pub fn map(self, correspondence: &GraphCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every participant reference")
+    }
+
+    /// Map participant references, or return `None` if any reference has no image.
+    /// Unreferenced nodes and edges need not have images. No entity is dropped.
+    pub fn try_map(self, correspondence: &GraphCorrespondence) -> Option<Self> {
+        Some(Self(Arc::new(self.0.try_map(correspondence)?)))
+    }
+
+    pub(crate) fn remap(self, remapping: &GraphRemapping) -> Self {
+        Self(Arc::new(self.0.remap(remapping)))
+    }
+
+    /// Glue `right`, relabelled into this molecule's id space, onto `self`: a coinciding entry has
+    /// its configuration reframed into the retained `self` ligand frame and then meets, a
+    /// non-coinciding entry is carried in its own frame. `None` when a reframing is inadmissible or
+    /// a coincident meet is bottom.
+    pub(crate) fn glue(&self, right: &Self, correspondence: &GraphCorrespondence) -> Option<Self> {
+        self.0
+            .pushout(
+                &right.clone().map(correspondence).0,
+                // A stereo bond's site is a bond: the one entity kind scanning the edge index.
+                |set, site, ligands| {
+                    site.first()
+                        .and_then(|&edge| set.coincident_to_edge(edge, site, ligands))
+                },
+                |(_, left_ligands, left), (_, right_ligands, right)| {
+                    let action = Permutation::between(right_ligands, left_ligands)?;
+                    right.clone().reframe_by(&action)?.meet(left)
+                },
+            )
+            .map(|object| Self(Arc::new(object)))
+    }
+
+    pub(crate) fn into_entries(self) -> Vec<(BondId, Vec<StereoLigand>, StereoBondForm)> {
+        Arc::try_unwrap(self.0)
+            .unwrap_or_else(|shared| (*shared).clone())
+            .into_entries()
+            .into_iter()
+            .map(|(site, ligands, attributes)| (BondId::from(site[0]), ligands, attributes))
+            .collect()
+    }
+}
+
+pub(crate) fn reframe_stereo_bonds_with(
+    mut stereo_bonds: StereoBonds,
+    mut visit: impl FnMut(StereoBondId, Permutation),
+) -> Result<StereoBonds, Contradiction> {
+    let set = Arc::make_mut(&mut stereo_bonds.0);
+    for relation_id in set.ids().collect::<Vec<_>>() {
+        let id = StereoBondId::from(relation_id);
+        let action = stereo_bond_representative_action(set.participants_2(relation_id))
+            .ok_or(Contradiction)?;
+        let attributes = mem::take(set.data_mut(relation_id)).normalize()?;
+        *set.data_mut(relation_id) = attributes
+            .reframe_by(&action)
+            .ok_or(Contradiction)?
+            .normalize()?;
+        set.permute_participants_2(relation_id, &participant_order(action));
+        visit(id, action);
+    }
+    Ok(stereo_bonds)
+}
+
+impl Normalize for StereoBonds {
+    fn normalize(mut self) -> Result<Self, Contradiction> {
+        for attributes in self.attributes_iter_mut() {
+            *attributes = mem::take(attributes).normalize()?;
+        }
+        Ok(self)
+    }
+}
+
+impl FrameTransport for StereoBonds {
+    type Action = StereoBondsFrameAction;
+
+    fn reframe_by(mut self, actions: &Self::Action) -> Option<Self> {
+        let set = Arc::make_mut(&mut self.0);
+        for relation_id in set.ids().collect::<Vec<_>>() {
+            let action = actions.action(StereoBondId::from(relation_id))?;
+            if action.degree() != set.participants_2(relation_id).len() {
+                return None;
+            }
+            *set.data_mut(relation_id) = mem::take(set.data_mut(relation_id)).reframe_by(action)?;
+            set.permute_participants_2(relation_id, &participant_order(*action));
+        }
+        Some(self)
+    }
+}
+
+impl Reframe for StereoBonds {
+    fn representative_action(&self) -> Self::Action {
+        let actions = self
+            .ids()
+            .map(|id| {
+                stereo_bond_representative_action(self.ligands(id))
+                    .expect("integrity-valid stereo-bond frames have four ligands")
+            })
+            .collect();
+        StereoBondsFrameAction::from_vec(actions)
+            .expect("every selected stereo-bond action is block-preserving")
+    }
+
+    fn reframe(self) -> Result<Self, Contradiction> {
+        reframe_stereo_bonds_with(self, |_, _| {})
+    }
+}
+
+/// The reaction span's stereo atoms, one [`EntitySpan`] per entity against a single ligand frame.
+/// The `Molecule` peer is [`StereoAtoms`]. Values are issued by
+/// [`ReactionSpan`](super::reaction_span::ReactionSpan).
+///
+/// Clones share storage until mutation.
+///
+/// # Semantic properties
+///
+/// Transforming one clone leaves the other unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StereoAtomSpans(
+    Arc<FixedVarBirelationSet<NodeId, 1, StereoLigand, EntitySpan<StereoAtomForm>>>,
+);
+
+impl StereoAtomSpans {
+    pub(crate) fn into_entries(
+        self,
+    ) -> Vec<(AtomId, Vec<StereoLigand>, EntitySpan<StereoAtomForm>)> {
+        Arc::unwrap_or_clone(self.0)
+            .into_entries()
+            .into_iter()
+            .map(|(site, ligands, span)| (AtomId::from(site[0]), ligands, span))
+            .collect()
+    }
+
+    pub(crate) fn new(
+        entries: Vec<(AtomId, Vec<StereoLigand>, EntitySpan<StereoAtomForm>)>,
+    ) -> Self {
+        Self(Arc::new(FixedVarBirelationSet::new(
+            entries
+                .into_iter()
+                .map(|(site, ligands, span)| ([NodeId::from(site)], ligands, span))
+                .collect(),
+        )))
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.count()
+    }
+
+    pub fn contains(&self, id: StereoAtomId) -> bool {
+        self.0.contains(RelationId::from(id))
+    }
+
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = StereoAtomId> {
+        self.0.ids().map(StereoAtomId::from)
+    }
+
+    /// The atom `id` is borne by.
+    pub fn site(&self, id: StereoAtomId) -> AtomId {
+        AtomId::from(self.0.participants_1(RelationId::from(id))[0])
+    }
+
+    /// The ligands of `id`, in the frame both carried sides are read against.
+    pub fn ligands(&self, id: StereoAtomId) -> &[StereoLigand] {
+        self.0.participants_2(RelationId::from(id))
+    }
+
+    pub fn attributes(&self, id: StereoAtomId) -> &EntitySpan<StereoAtomForm> {
+        self.0.data(RelationId::from(id))
+    }
+
+    /// Map participant references, preserving entity ids, row order, attributes, and frames.
+    ///
+    /// # Panics
+    /// Panics if a referenced node or edge has no image in `correspondence`.
+    pub fn map(self, correspondence: &GraphCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every participant reference")
+    }
+
+    /// Map participant references, or return `None` if any reference has no image.
+    /// Unreferenced nodes and edges need not have images. No entity is dropped.
+    pub fn try_map(self, correspondence: &GraphCorrespondence) -> Option<Self> {
+        Some(Self(Arc::new(self.0.try_map(correspondence)?)))
+    }
+
+    pub(crate) fn remap(self, remapping: &GraphRemapping) -> Self {
+        Self(Arc::new(self.0.remap(remapping)))
+    }
+}
+
+impl Normalize for StereoAtomSpans {
+    fn normalize(mut self) -> Result<Self, Contradiction> {
+        let set = Arc::make_mut(&mut self.0);
+        for id in set.ids().collect::<Vec<_>>() {
+            *set.data_mut(id) = mem::take(set.data_mut(id)).normalize()?;
+        }
+        Ok(self)
+    }
+}
+
+impl FrameTransport for StereoAtomSpans {
+    type Action = StereoAtomsFrameAction;
+
+    fn reframe_by(mut self, actions: &Self::Action) -> Option<Self> {
+        let set = Arc::make_mut(&mut self.0);
+        for relation_id in set.ids().collect::<Vec<_>>() {
+            let action = actions.action(StereoAtomId::from(relation_id))?;
+            if action.degree() != set.participants_2(relation_id).len() {
+                return None;
+            }
+            *set.data_mut(relation_id) = mem::take(set.data_mut(relation_id)).reframe_by(action)?;
+            set.permute_participants_2(relation_id, &participant_order(*action));
+        }
+        Some(self)
+    }
+}
+
+impl Reframe for StereoAtomSpans {
+    fn representative_action(&self) -> Self::Action {
+        let actions = self
+            .ids()
+            .map(|id| {
+                stereo_atom_representative_action(self.ligands(id))
+                    .expect("integrity-valid stereo-atom frames fit the bounded action")
+            })
+            .collect();
+        StereoAtomsFrameAction::from_vec(actions)
+            .expect("every bounded permutation is a stereo-atom action")
+    }
+
+    fn reframe(self) -> Result<Self, Contradiction> {
+        reframe_stereo_atom_spans_with(self, |_, _| {})
+    }
+}
+
+pub(crate) fn reframe_stereo_atom_spans_with(
+    mut stereo_atoms: StereoAtomSpans,
+    mut visit: impl FnMut(StereoAtomId, Permutation),
+) -> Result<StereoAtomSpans, Contradiction> {
+    let set = Arc::make_mut(&mut stereo_atoms.0);
+    for relation_id in set.ids().collect::<Vec<_>>() {
+        let id = StereoAtomId::from(relation_id);
+        let action = stereo_atom_representative_action(set.participants_2(relation_id))
+            .ok_or(Contradiction)?;
+        let span = mem::take(set.data_mut(relation_id)).normalize()?;
+        *set.data_mut(relation_id) = span.reframe_by(&action).ok_or(Contradiction)?.normalize()?;
+        set.permute_participants_2(relation_id, &participant_order(action));
+        visit(id, action);
+    }
+    Ok(stereo_atoms)
+}
+
+/// The reaction span's stereo bonds, one [`EntitySpan`] per entity against a single ligand frame.
+/// The `Molecule` peer is [`StereoBonds`]. Values are issued by
+/// [`ReactionSpan`](super::reaction_span::ReactionSpan).
+///
+/// Clones share storage until mutation.
+///
+/// # Semantic properties
+///
+/// Transforming one clone leaves the other unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StereoBondSpans(
+    Arc<FixedVarBirelationSet<EdgeId, 1, StereoLigand, EntitySpan<StereoBondForm>>>,
+);
+
+impl StereoBondSpans {
+    pub(crate) fn into_entries(
+        self,
+    ) -> Vec<(BondId, Vec<StereoLigand>, EntitySpan<StereoBondForm>)> {
+        Arc::unwrap_or_clone(self.0)
+            .into_entries()
+            .into_iter()
+            .map(|(site, ligands, span)| (BondId::from(site[0]), ligands, span))
+            .collect()
+    }
+
+    pub(crate) fn new(
+        entries: Vec<(BondId, Vec<StereoLigand>, EntitySpan<StereoBondForm>)>,
+    ) -> Self {
+        Self(Arc::new(FixedVarBirelationSet::new(
+            entries
+                .into_iter()
+                .map(|(site, ligands, span)| ([EdgeId::from(site)], ligands, span))
+                .collect(),
+        )))
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.count()
+    }
+
+    pub fn contains(&self, id: StereoBondId) -> bool {
+        self.0.contains(RelationId::from(id))
+    }
+
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = StereoBondId> {
+        self.0.ids().map(StereoBondId::from)
+    }
+
+    /// The bond `id` is borne by.
+    pub fn site(&self, id: StereoBondId) -> BondId {
+        BondId::from(self.0.participants_1(RelationId::from(id))[0])
+    }
+
+    /// The ligands of `id`, in the frame both carried sides are read against.
+    pub fn ligands(&self, id: StereoBondId) -> &[StereoLigand] {
+        self.0.participants_2(RelationId::from(id))
+    }
+
+    pub fn attributes(&self, id: StereoBondId) -> &EntitySpan<StereoBondForm> {
+        self.0.data(RelationId::from(id))
+    }
+
+    /// Map participant references, preserving entity ids, row order, attributes, and frames.
+    ///
+    /// # Panics
+    /// Panics if a referenced node or edge has no image in `correspondence`.
+    pub fn map(self, correspondence: &GraphCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every participant reference")
+    }
+
+    /// Map participant references, or return `None` if any reference has no image.
+    /// Unreferenced nodes and edges need not have images. No entity is dropped.
+    pub fn try_map(self, correspondence: &GraphCorrespondence) -> Option<Self> {
+        Some(Self(Arc::new(self.0.try_map(correspondence)?)))
+    }
+
+    pub(crate) fn remap(self, remapping: &GraphRemapping) -> Self {
+        Self(Arc::new(self.0.remap(remapping)))
+    }
+}
+
+impl Normalize for StereoBondSpans {
+    fn normalize(mut self) -> Result<Self, Contradiction> {
+        let set = Arc::make_mut(&mut self.0);
+        for id in set.ids().collect::<Vec<_>>() {
+            *set.data_mut(id) = mem::take(set.data_mut(id)).normalize()?;
+        }
+        Ok(self)
+    }
+}
+
+impl FrameTransport for StereoBondSpans {
+    type Action = StereoBondsFrameAction;
+
+    fn reframe_by(mut self, actions: &Self::Action) -> Option<Self> {
+        let set = Arc::make_mut(&mut self.0);
+        for relation_id in set.ids().collect::<Vec<_>>() {
+            let action = actions.action(StereoBondId::from(relation_id))?;
+            if action.degree() != set.participants_2(relation_id).len() {
+                return None;
+            }
+            *set.data_mut(relation_id) = mem::take(set.data_mut(relation_id)).reframe_by(action)?;
+            set.permute_participants_2(relation_id, &participant_order(*action));
+        }
+        Some(self)
+    }
+}
+
+impl Reframe for StereoBondSpans {
+    fn representative_action(&self) -> Self::Action {
+        let actions = self
+            .ids()
+            .map(|id| {
+                stereo_bond_representative_action(self.ligands(id))
+                    .expect("integrity-valid stereo-bond frames have four ligands")
+            })
+            .collect();
+        StereoBondsFrameAction::from_vec(actions)
+            .expect("every selected stereo-bond action is block-preserving")
+    }
+
+    fn reframe(self) -> Result<Self, Contradiction> {
+        reframe_stereo_bond_spans_with(self, |_, _| {})
+    }
+}
+
+pub(crate) fn reframe_stereo_bond_spans_with(
+    mut stereo_bonds: StereoBondSpans,
+    mut visit: impl FnMut(StereoBondId, Permutation),
+) -> Result<StereoBondSpans, Contradiction> {
+    let set = Arc::make_mut(&mut stereo_bonds.0);
+    for relation_id in set.ids().collect::<Vec<_>>() {
+        let id = StereoBondId::from(relation_id);
+        let action = stereo_bond_representative_action(set.participants_2(relation_id))
+            .ok_or(Contradiction)?;
+        let span = mem::take(set.data_mut(relation_id)).normalize()?;
+        *set.data_mut(relation_id) = span.reframe_by(&action).ok_or(Contradiction)?.normalize()?;
+        set.permute_participants_2(relation_id, &participant_order(action));
+        visit(id, action);
+    }
+    Ok(stereo_bonds)
+}
+
+
 
 #[cfg(test)]
 mod tests {

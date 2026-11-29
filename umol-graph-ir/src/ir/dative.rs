@@ -1,4 +1,4 @@
-//! Dative bond form.
+//! Dative bond form and containers.
 
 use std::borrow::Cow;
 use std::mem;
@@ -19,6 +19,171 @@ use super::id::{AtomId, DativeBondId};
 use super::num::NumForm;
 use super::span::EntitySpan;
 use super::traits::{AsColor, FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
+
+/// Dative bond data: bond order (number of electron pairs donated) and
+/// constraints. The acceptor and donor atoms are the participants of the
+/// owning molecule's dative relation; this value holds no participant refs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Normalize, Lattice)]
+pub struct DativeBondForm {
+    /// Bond order — number of electron pairs donated.
+    pub order: NumForm,
+    pub constraints: DativeBondConstraintsForm,
+}
+
+/// Attribute update for a dative bond. The order is optional, and
+/// undetermined constraints remove their key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DativeBondUpdate {
+    pub order: Option<NumForm>,
+    pub constraints: DativeBondConstraintsForm,
+}
+
+/// Field discriminants of [`DativeBondForm`], mirroring `DativeBondFieldChange`'s variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
+pub enum DativeBondFieldKind {
+    Order,
+}
+
+impl DativeBondFieldKind {
+    /// The behavior of the field under an action on the participant frame of its entity.
+    pub fn reframe_kind(self) -> ReframeKind {
+        match self {
+            Self::Order => ReframeKind::Independent,
+        }
+    }
+}
+
+impl DativeBondForm {
+    pub fn new(order: NumForm) -> Self {
+        Self {
+            order,
+            constraints: DativeBondConstraintsForm::new(),
+        }
+    }
+
+    pub fn from_order(order: u8) -> Self {
+        Self::new(NumForm::Lit(order as i64))
+    }
+
+    pub fn with_order(mut self, order: impl Into<NumForm>) -> Self {
+        self.order = order.into();
+        self
+    }
+
+    /// Add a single constraint, replacing any existing entry of the same
+    /// key (last-wins per `DativeBondConstraintsForm::set`). Chainable.
+    pub fn with_constraint(mut self, constraint: impl Into<DativeBondConstraintForm>) -> Self {
+        self.constraints.set(constraint.into());
+        self
+    }
+
+    /// Add each constraint from the iterator, replacing any existing entry
+    /// of the same key (last-wins per `DativeBondConstraintsForm::set`). Does
+    /// not clear existing constraints; use `bond.constraints.clear()` or
+    /// direct field assignment for wipe-and-replace.
+    pub fn with_constraints<I>(mut self, constraints: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<DativeBondConstraintForm>,
+    {
+        self.constraints
+            .extend(constraints.into_iter().map(Into::into));
+        self
+    }
+
+    /// Fill non-principal inherent fields bearing `Undetermined`.
+    pub fn into_concrete(self) -> Self {
+        self
+    }
+
+    /// Return true exactly when the stored bond order is [`NumForm::Undetermined`].
+    pub fn is_wildcard(&self) -> bool {
+        self.order.is_undetermined()
+    }
+
+    /// Return true if all inherent fields are ground, constraints are ignored.
+    pub fn is_concrete(&self) -> bool {
+        let DativeBondForm {
+            order,
+            constraints: _,
+        } = self;
+        order.is_ground()
+    }
+
+    /// Apply an attribute update, leaving omitted leaves and constraint keys unchanged.
+    pub fn update(&self, update: &DativeBondUpdate) -> Self {
+        let mut constraints = self.constraints.clone();
+        constraints.update(&update.constraints);
+        DativeBondForm {
+            order: update.order.clone().unwrap_or_else(|| self.order.clone()),
+            constraints,
+        }
+    }
+
+    pub fn difference_to(&self, other: &Self) -> DativeBondUpdate {
+        let mut constraints = DativeBondConstraintsForm::new();
+        for new in other.constraints.iter() {
+            if self
+                .constraints
+                .get(new.key())
+                .is_none_or(|old| !old.normalized_eq(new))
+            {
+                constraints.set(new.clone());
+            }
+        }
+        for old in self.constraints.iter() {
+            if other.constraints.get(old.key()).is_none() {
+                constraints.set(old.as_undetermined());
+            }
+        }
+        DativeBondUpdate {
+            order: (!self.order.normalized_eq(&other.order)).then(|| other.order.clone()),
+            constraints,
+        }
+    }
+}
+
+impl FrameTransport for DativeBondForm {
+    type Action = DynPermutation;
+
+    fn reframe_by(self, action: &Self::Action) -> Option<Self> {
+        let Self { order, constraints } = self;
+        Some(Self {
+            order,
+            constraints: constraints.reframe_by(action)?,
+        })
+    }
+}
+
+impl From<&str> for DativeBondForm {
+    fn from(s: &str) -> Self {
+        s.parse().expect("invalid dative bond string")
+    }
+}
+
+/// The inherent fields and constraint container of a [`DativeBondForm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct DativeBondColor<'a>(&'a DativeBondForm);
+
+/// The field color of [`DativeBondForm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct DativeBondFieldColor<'a> {
+    order: &'a NumForm,
+}
+
+impl AsColor for DativeBondForm {
+    type Color<'a> = DativeBondColor<'a>;
+    type FieldColor<'a> = DativeBondFieldColor<'a>;
+
+    fn as_color(&self) -> Self::Color<'_> {
+        DativeBondColor(self)
+    }
+
+    fn as_field_color(&self) -> Self::FieldColor<'_> {
+        DativeBondFieldColor { order: &self.order }
+    }
+}
+
 
 /// A dative bond's donor frame, acceptor, and attributes.
 ///
@@ -645,171 +810,6 @@ fn participant_order(action: &DynPermutation) -> Vec<ParticipantPosition> {
         .iter()
         .map(|&position| ParticipantPosition(position as u32))
         .collect()
-}
-
-/// Dative bond data: bond order (number of electron pairs donated) and
-/// constraints. The acceptor and donor atoms are the participants of the
-/// owning molecule's dative relation; this value holds no participant refs.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Normalize, Lattice)]
-pub struct DativeBondForm {
-    /// Bond order — number of electron pairs donated.
-    pub order: NumForm,
-    pub constraints: DativeBondConstraintsForm,
-}
-
-/// Attribute update for a dative bond. The order is optional, and
-/// undetermined constraints remove their key.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DativeBondUpdate {
-    pub order: Option<NumForm>,
-    pub constraints: DativeBondConstraintsForm,
-}
-
-/// Field discriminants of [`DativeBondForm`], mirroring `DativeBondFieldChange`'s variants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
-pub enum DativeBondFieldKind {
-    Order,
-}
-
-impl DativeBondFieldKind {
-    /// The behavior of the field under an action on the participant frame of its entity.
-    pub fn reframe_kind(self) -> ReframeKind {
-        match self {
-            Self::Order => ReframeKind::Independent,
-        }
-    }
-}
-
-impl DativeBondForm {
-    /// Concrete: every inherent field is ground; the constraint channel does
-    /// not bear on concreteness.
-    pub fn is_concrete(&self) -> bool {
-        let DativeBondForm {
-            order,
-            constraints: _,
-        } = self;
-        order.is_ground()
-    }
-    pub fn new(order: NumForm) -> Self {
-        Self {
-            order,
-            constraints: DativeBondConstraintsForm::new(),
-        }
-    }
-
-    pub fn from_order(order: u8) -> Self {
-        Self::new(NumForm::Lit(order as i64))
-    }
-
-    pub fn with_order(mut self, order: impl Into<NumForm>) -> Self {
-        self.order = order.into();
-        self
-    }
-
-    /// Add a single constraint, replacing any existing entry of the same
-    /// key (last-wins per `DativeBondConstraintsForm::set`). Chainable.
-    pub fn with_constraint(mut self, constraint: impl Into<DativeBondConstraintForm>) -> Self {
-        self.constraints.set(constraint.into());
-        self
-    }
-
-    /// Add each constraint from the iterator, replacing any existing entry
-    /// of the same key (last-wins per `DativeBondConstraintsForm::set`). Does
-    /// not clear existing constraints; use `bond.constraints.clear()` or
-    /// direct field assignment for wipe-and-replace.
-    pub fn with_constraints<I>(mut self, constraints: I) -> Self
-    where
-        I: IntoIterator,
-        I::Item: Into<DativeBondConstraintForm>,
-    {
-        self.constraints
-            .extend(constraints.into_iter().map(Into::into));
-        self
-    }
-
-    /// Returns true exactly when the stored bond order is [`NumForm::Undetermined`].
-    pub fn is_wildcard(&self) -> bool {
-        self.order.is_undetermined()
-    }
-
-    /// No-op: `DativeBondForm` has no value-bearing fields besides `order`,
-    /// which is essential and never filled. Provided for API symmetry.
-    pub fn into_concrete(self) -> Self {
-        self
-    }
-
-    /// Apply an attribute update, leaving omitted leaves and constraint keys unchanged.
-    pub fn update(&self, update: &DativeBondUpdate) -> Self {
-        let mut constraints = self.constraints.clone();
-        constraints.update(&update.constraints);
-        DativeBondForm {
-            order: update.order.clone().unwrap_or_else(|| self.order.clone()),
-            constraints,
-        }
-    }
-
-    pub fn difference_to(&self, other: &Self) -> DativeBondUpdate {
-        let mut constraints = DativeBondConstraintsForm::new();
-        for new in other.constraints.iter() {
-            if self
-                .constraints
-                .get(new.key())
-                .is_none_or(|old| !old.normalized_eq(new))
-            {
-                constraints.set(new.clone());
-            }
-        }
-        for old in self.constraints.iter() {
-            if other.constraints.get(old.key()).is_none() {
-                constraints.set(old.as_undetermined());
-            }
-        }
-        DativeBondUpdate {
-            order: (!self.order.normalized_eq(&other.order)).then(|| other.order.clone()),
-            constraints,
-        }
-    }
-}
-
-impl FrameTransport for DativeBondForm {
-    type Action = DynPermutation;
-
-    fn reframe_by(self, action: &Self::Action) -> Option<Self> {
-        let Self { order, constraints } = self;
-        Some(Self {
-            order,
-            constraints: constraints.reframe_by(action)?,
-        })
-    }
-}
-
-impl From<&str> for DativeBondForm {
-    fn from(s: &str) -> Self {
-        s.parse().expect("invalid dative bond string")
-    }
-}
-
-/// The inherent fields and constraint container of a [`DativeBondForm`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct DativeBondColor<'a>(&'a DativeBondForm);
-
-/// The field color of [`DativeBondForm`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct DativeBondFieldColor<'a> {
-    order: &'a NumForm,
-}
-
-impl AsColor for DativeBondForm {
-    type Color<'a> = DativeBondColor<'a>;
-    type FieldColor<'a> = DativeBondFieldColor<'a>;
-
-    fn as_color(&self) -> Self::Color<'_> {
-        DativeBondColor(self)
-    }
-
-    fn as_field_color(&self) -> Self::FieldColor<'_> {
-        DativeBondFieldColor { order: &self.order }
-    }
 }
 
 #[cfg(test)]

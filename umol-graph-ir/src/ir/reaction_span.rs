@@ -2857,7 +2857,7 @@ mod tests {
     use super::super::constraint::{
         AromaticSystemConstraintForm, AtomConstraintForm, BondConstraintForm, Constraint,
         Constraints, DativeBondConstraintForm, MoleculeConstraint, MulticenterBondConstraintForm,
-        NoncovalentBondConstraintForm, RelationalConstraint, StereoAtomConstraintForm,
+        NoncovalentBondConstraintForm, PathExpr, RelationalConstraint, StereoAtomConstraintForm,
         StereoBondConstraintForm, StereogenicityForm,
     };
     use super::super::delta::Deltas;
@@ -2952,14 +2952,29 @@ mod tests {
                 EntitySpan::Unchanged(StereoBondForm::default()),
             )],
             constraints: vec![
-                ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(0), AtomId(1)]),
+                ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 })),
-                ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(1), AtomId(2)]),
+                ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(1),
+                    end: AtomId(2),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 })),
-                ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(1), AtomId(3)]),
+                ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(1),
+                    end: AtomId(3),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 })),
             ],
         });
@@ -3007,11 +3022,21 @@ mod tests {
                     StereoBondForm::default(),
                 )],
                 constraints: Constraints::from_iter([
-                    Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(0), AtomId(1)]),
+                    Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(0),
+                        end: AtomId(1),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
                     }),
-                    Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(1), AtomId(2)]),
+                    Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(1),
+                        end: AtomId(2),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
                     }),
                 ]),
             }),
@@ -3059,11 +3084,21 @@ mod tests {
                     StereoBondForm::default(),
                 )],
                 constraints: Constraints::from_iter([
-                    Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(0), AtomId(1)]),
+                    Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(0),
+                        end: AtomId(1),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
                     }),
-                    Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(1), AtomId(2)]),
+                    Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(1),
+                        end: AtomId(2),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
                     }),
                 ]),
             }),
@@ -3089,16 +3124,16 @@ mod tests {
 
     #[rstest]
     #[case::unchanged(
-        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected))
     )]
     #[case::added(
-        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected))
     )]
     #[case::removed(
-        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected))
     )]
     fn test_reverse_constraint_span(
         #[case] input: ConstraintSpan,
@@ -3246,43 +3281,43 @@ mod tests {
     #[rstest]
     #[case::added_conjunction(
         vec![ConstraintSpan::Added(Constraint::And(vec![
-            Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+            Constraint::Molecule(MoleculeConstraint::Connected),
             Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }),
         ]))],
         vec![ConstraintSpan::Added(Constraint::And(vec![
             Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }),
-            Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+            Constraint::Molecule(MoleculeConstraint::Connected),
         ]))],
     )]
     #[case::conjunction_overlaps_unchanged(
         vec![
             ConstraintSpan::Added(Constraint::And(vec![
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
                 Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }),
             ])),
-            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
         ],
         vec![
-            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
             ConstraintSpan::Added(Constraint::And(vec![
                 Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }),
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
             ])),
         ],
     )]
     #[case::removed_conjunction_overlaps_unchanged(
         vec![
             ConstraintSpan::Removed(Constraint::And(vec![
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
                 Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }),
             ])),
-            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
         ],
         vec![
-            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
             ConstraintSpan::Removed(Constraint::And(vec![
                 Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }),
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
             ])),
         ],
     )]
@@ -3304,9 +3339,11 @@ mod tests {
     #[rstest]
     fn test_reaction_span_normalize(#[values(false, true)] shared: bool) {
         let lhs_atom = AtomForm::from_element(Element::C).with_charge(NumForm::Lit(1));
-        let connected = |atoms| {
-            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected {
-                atoms: Some(atoms),
+        let path = |start, end| {
+            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Path {
+                start,
+                end,
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
             }))
         };
         let entries = ReactionSpanEntries {
@@ -3375,10 +3412,7 @@ mod tests {
                     rhs: StereoBondForm::default(),
                 },
             )],
-            constraints: vec![
-                connected(vec![AtomId(1), AtomId(0)]),
-                connected(vec![AtomId(0), AtomId(1)]),
-            ],
+            constraints: vec![path(AtomId(1), AtomId(0)), path(AtomId(0), AtomId(1))],
         };
         let source = ReactionSpan::from_entries(entries.clone());
         let retained = shared.then(|| source.clone());
@@ -3432,7 +3466,7 @@ mod tests {
                 ],
                 EntitySpan::Unchanged(StereoBondForm::default()),
             )],
-            constraints: vec![connected(vec![AtomId(0), AtomId(1)])],
+            constraints: vec![path(AtomId(0), AtomId(1))],
         });
 
         assert_eq!(source.normalize(), Ok(expected));
@@ -3674,7 +3708,7 @@ mod tests {
                 },
             )],
             constraints: vec![ConstraintSpan::Unchanged(Constraint::And(vec![
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
             ]))],
             ..Default::default()
         };
@@ -3707,7 +3741,7 @@ mod tests {
                 },
             )],
             constraints: vec![ConstraintSpan::Unchanged(Constraint::Molecule(
-                MoleculeConstraint::Connected { atoms: None },
+                MoleculeConstraint::Connected,
             ))],
             ..Default::default()
         });
@@ -3948,8 +3982,8 @@ mod tests {
     #[case::constraint_copies(
         ReactionSpanEntries {
             constraints: vec![
-                ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-                ConstraintSpan::Unchanged(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })])),
+                ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
+                ConstraintSpan::Unchanged(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected)])),
             ],
             ..Default::default()
         },
@@ -3957,8 +3991,8 @@ mod tests {
         Vec::new(),
         Vec::new(),
         vec![
-            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-            ConstraintSpan::Unchanged(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })])),
+            ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
+            ConstraintSpan::Unchanged(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected)])),
         ],
     )]
     fn test_reaction_span_try_from_entries(
@@ -4560,7 +4594,11 @@ mod tests {
         ReactionSpanEntries {
             atoms: vec![EntitySpan::Unchanged(AtomForm::default())],
             constraints: vec![ConstraintSpan::Unchanged(Constraint::Molecule(
-                MoleculeConstraint::Connected { atoms: Some(vec![AtomId(1)]) },
+                MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::bond(BondForm::default()),
+                },
             ))],
             ..Default::default()
         },
@@ -5175,28 +5213,28 @@ mod tests {
     #[rustfmt::skip]
     #[rstest]
     #[case::unchanged_added(
-        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected)),
     )]
     #[case::unchanged_removed(
-        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected)),
     )]
     #[case::added_removed(
-        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected)),
     )]
     #[case::unchanged_added_equivalent(
-        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Added(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })])),
+        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Added(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected)])),
     )]
     #[case::unchanged_removed_equivalent(
-        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Removed(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })])),
+        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Removed(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected)])),
     )]
     #[case::added_removed_equivalent(
-        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
-        ConstraintSpan::Removed(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })])),
+        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ConstraintSpan::Removed(Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected)])),
     )]
     fn test_reaction_span_try_from_entries_constraint_state_error(
         #[case] first: ConstraintSpan,
@@ -5229,9 +5267,9 @@ mod tests {
     )]
     #[case::conflicting_constraint_spans(
         ReactionSpanIntegrityError::ConflictingConstraintSpans {
-            constraint: Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+            constraint: Constraint::Molecule(MoleculeConstraint::Connected),
         },
-        "constraint spans give Molecule(Connected { atoms: None }) more than one state",
+        "constraint spans give Molecule(Connected) more than one state",
     )]
     fn test_reaction_span_entries_error_display(
         #[case] error: ReactionSpanIntegrityError,
@@ -5494,11 +5532,21 @@ mod tests {
                         StereoBondForm::default(),
                     )],
                     constraints: Constraints::from_iter([
-                        Constraint::Molecule(MoleculeConstraint::Connected {
-                            atoms: Some(vec![AtomId(0), AtomId(1)]),
+                        Constraint::Molecule(MoleculeConstraint::Path {
+                            start: AtomId(0),
+                            end: AtomId(1),
+                            expr: PathExpr::repeat(
+                                PathExpr::bond(BondForm::default()),
+                                NumForm::RangeFrom(1),
+                            ),
                         }),
-                        Constraint::Molecule(MoleculeConstraint::Connected {
-                            atoms: Some(vec![AtomId(1), AtomId(2)]),
+                        Constraint::Molecule(MoleculeConstraint::Path {
+                            start: AtomId(1),
+                            end: AtomId(2),
+                            expr: PathExpr::repeat(
+                                PathExpr::bond(BondForm::default()),
+                                NumForm::RangeFrom(1),
+                            ),
                         }),
                     ]),
                 }),
@@ -5604,13 +5652,23 @@ mod tests {
                         attributes: StereoBondForm::default(),
                     }),
                     Delta::Constraint(ConstraintDelta::Remove(Constraint::Molecule(
-                        MoleculeConstraint::Connected {
-                            atoms: Some(vec![AtomId(1), AtomId(2)]),
+                        MoleculeConstraint::Path {
+                            start: AtomId(1),
+                            end: AtomId(2),
+                            expr: PathExpr::repeat(
+                                PathExpr::bond(BondForm::default()),
+                                NumForm::RangeFrom(1),
+                            ),
                         },
                     ))),
                     Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
-                        MoleculeConstraint::Connected {
-                            atoms: Some(vec![AtomId(1), AtomId(4)]),
+                        MoleculeConstraint::Path {
+                            start: AtomId(1),
+                            end: AtomId(4),
+                            expr: PathExpr::repeat(
+                                PathExpr::bond(BondForm::default()),
+                                NumForm::RangeFrom(1),
+                            ),
                         },
                     ))),
                 ]),
@@ -5729,17 +5787,30 @@ mod tests {
                     ),
                 ],
                 constraints: vec![
-                    ConstraintSpan::Unchanged(Constraint::Molecule(
-                        MoleculeConstraint::Connected {
-                            atoms: Some(vec![AtomId(0), AtomId(1)]),
-                        },
-                    )),
-                    ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(1), AtomId(2)]),
-                    },)),
-                    ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(1), AtomId(4)]),
-                    },)),
+                    ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(0),
+                        end: AtomId(1),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
+                    })),
+                    ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(1),
+                        end: AtomId(2),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
+                    })),
+                    ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(1),
+                        end: AtomId(4),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
+                    })),
                 ],
             })),
         );
@@ -5754,11 +5825,14 @@ mod tests {
                     AtomForm::from_element(Element::O),
                 ],
                 bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
-                constraints: Constraints::from(Constraint::Molecule(
-                    MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(0), AtomId(1)]),
-                    },
-                )),
+                constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
+                })),
                 ..Default::default()
             }),
             Deltas::from_iter([
@@ -5772,8 +5846,13 @@ mod tests {
                     attributes: BondForm::from_order(1),
                 }),
                 Delta::Constraint(ConstraintDelta::Remove(Constraint::Molecule(
-                    MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(0), AtomId(1)]),
+                    MoleculeConstraint::Path {
+                        start: AtomId(0),
+                        end: AtomId(1),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
                     },
                 ))),
             ]),
@@ -5789,8 +5868,13 @@ mod tests {
                 EntitySpan::Removed(BondForm::from_order(1)),
             )],
             constraints: vec![ConstraintSpan::Removed(Constraint::Molecule(
-                MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(0), AtomId(1)]),
+                MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 },
             ))],
             ..Default::default()
@@ -5805,15 +5889,25 @@ mod tests {
                 ],
                 bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
                 constraints: Constraints::from(Constraint::And(vec![Constraint::Molecule(
-                    MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(0), AtomId(1)]),
+                    MoleculeConstraint::Path {
+                        start: AtomId(0),
+                        end: AtomId(1),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
                     },
                 )])),
                 ..Default::default()
             }),
             Deltas::from_iter([Delta::Constraint(ConstraintDelta::Remove(Constraint::And(
-                vec![Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(0), AtomId(1)]),
+                vec![Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 })],
             )))]),
         ),
@@ -5828,8 +5922,13 @@ mod tests {
                 EntitySpan::Unchanged(BondForm::from_order(1)),
             )],
             constraints: vec![ConstraintSpan::Removed(Constraint::Molecule(
-                MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(0), AtomId(1)]),
+                MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 },
             ))],
             ..Default::default()
@@ -5840,19 +5939,19 @@ mod tests {
             Molecule::from_entries(MoleculeEntries {
                 atoms: vec![AtomForm::from_element(Element::C)],
                 constraints: Constraints::from_iter([
-                    Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
-                    Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })]),
+                    Constraint::Molecule(MoleculeConstraint::Connected),
+                    Constraint::And(vec![Constraint::Molecule(MoleculeConstraint::Connected)]),
                 ]),
                 ..Default::default()
             }),
             Deltas::from_iter([Delta::Constraint(ConstraintDelta::Remove(Constraint::Molecule(
-                MoleculeConstraint::Connected { atoms: None },
+                MoleculeConstraint::Connected,
             )))]),
         ),
         ReactionSpan::from_entries(ReactionSpanEntries {
             atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C))],
             constraints: vec![ConstraintSpan::Removed(Constraint::Molecule(
-                MoleculeConstraint::Connected { atoms: None },
+                MoleculeConstraint::Connected,
             ))],
             ..Default::default()
         }),
@@ -5866,8 +5965,10 @@ mod tests {
 
     #[rstest]
     fn test_reaction_to_reaction_span_constraint_error() {
-        let constraint = Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(0), AtomId(1)]),
+        let constraint = Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
         });
         let reaction = Reaction::new(
             Molecule::from_entries(MoleculeEntries {
@@ -6232,12 +6333,12 @@ mod tests {
             Molecule::from_entries(MoleculeEntries {
                 atoms: vec![AtomForm::from_element(Element::C), AtomForm::from_element(Element::O)],
                 bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
-                constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+                constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected)),
                 ..Default::default()
             }),
             Deltas::new(),
         ),
-        vec![ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }))],
+        vec![ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected))],
     )]
     #[case::added(
         Reaction::new(
@@ -6247,24 +6348,24 @@ mod tests {
                 ..Default::default()
             }),
             Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
             ))]),
         ),
-        vec![ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }))],
+        vec![ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected))],
     )]
     #[case::removed(
         Reaction::new(
             Molecule::from_entries(MoleculeEntries {
                 atoms: vec![AtomForm::from_element(Element::C), AtomForm::from_element(Element::O)],
                 bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
-                constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+                constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected)),
                 ..Default::default()
             }),
             Deltas::from_iter([Delta::Constraint(ConstraintDelta::Remove(
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
             ))]),
         ),
-        vec![ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }))],
+        vec![ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected))],
     )]
     fn test_reaction_span_constraints(
         #[case] reaction: Reaction,
@@ -6381,7 +6482,7 @@ mod tests {
 
     #[rstest]
     #[case::add_present(ConstraintDelta::Add(Constraint::Molecule(
-        MoleculeConstraint::Connected { atoms: None },
+        MoleculeConstraint::Connected,
     )))]
     #[case::remove_absent(ConstraintDelta::Remove(Constraint::Molecule(
         MoleculeConstraint::ChargeSum {
@@ -6393,9 +6494,7 @@ mod tests {
         let reaction = Reaction::new(
             Molecule::from_entries(MoleculeEntries {
                 atoms: vec![AtomForm::from_element(Element::C)],
-                constraints: Constraints::from(Constraint::Molecule(
-                    MoleculeConstraint::Connected { atoms: None },
-                )),
+                constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected)),
                 ..Default::default()
             }),
             Deltas::from_iter([Delta::Constraint(delta)]),
@@ -6423,18 +6522,18 @@ mod tests {
             ..Default::default()
         }),
         Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(
-            Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+            Constraint::Molecule(MoleculeConstraint::Connected),
         ))]),
     ))]
     #[case::remove(Reaction::new(
         Molecule::from_entries(MoleculeEntries {
             atoms: vec![AtomForm::from_element(Element::C), AtomForm::from_element(Element::O)],
             bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
-            constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+            constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected)),
             ..Default::default()
         }),
         Deltas::from_iter([Delta::Constraint(ConstraintDelta::Remove(
-            Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+            Constraint::Molecule(MoleculeConstraint::Connected),
         ))]),
     ))]
     #[case::dative_add(Reaction::new(
@@ -6888,11 +6987,21 @@ mod tests {
                 StereoBondForm::default(),
             )],
             constraints: Constraints::from_iter([
-                Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(0), AtomId(1)]),
+                Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 }),
-                Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(1), AtomId(2)]),
+                Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(1),
+                    end: AtomId(2),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 }),
             ]),
         });
@@ -6937,11 +7046,21 @@ mod tests {
                 StereoBondForm::default(),
             )],
             constraints: Constraints::from_iter([
-                Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(0), AtomId(1)]),
+                Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 }),
-                Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(1), AtomId(3)]),
+                Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(1),
+                    end: AtomId(3),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
                 }),
             ]),
         });
@@ -7084,17 +7203,30 @@ mod tests {
                     ),
                 ],
                 constraints: vec![
-                    ConstraintSpan::Unchanged(Constraint::Molecule(
-                        MoleculeConstraint::Connected {
-                            atoms: Some(vec![AtomId(0), AtomId(1)]),
-                        },
-                    )),
-                    ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(1), AtomId(2)]),
-                    },)),
-                    ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(1), AtomId(4)]),
-                    },)),
+                    ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(0),
+                        end: AtomId(1),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
+                    })),
+                    ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(1),
+                        end: AtomId(2),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
+                    })),
+                    ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(1),
+                        end: AtomId(4),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
+                    })),
                 ],
             }),
         );
@@ -7140,7 +7272,7 @@ mod tests {
 
     #[rstest]
     fn test_reaction_span_superimpose_constraint_set() {
-        let constraint = Constraint::Molecule(MoleculeConstraint::Connected { atoms: None });
+        let constraint = Constraint::Molecule(MoleculeConstraint::Connected);
         let left = Molecule::from_entries(MoleculeEntries {
             atoms: vec![AtomForm::from_element(Element::C)],
             constraints: Constraints::from_iter([constraint.clone(), constraint.clone()]),

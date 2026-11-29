@@ -135,9 +135,49 @@ impl AtomForm {
         self
     }
 
-    /// Returns true exactly when the stored element is [`ElementForm::Undetermined`].
+    /// Fill non-principal inherent fields bearing `Undetermined`. isotope → Natural;
+    /// charge / implicit hydrogens / lone pairs → 0; unpaired electrons → high-spin default.
+    pub fn into_concrete(mut self) -> Self {
+        if self.isotope_mass.is_undetermined() {
+            self.isotope_mass = IsotopeMassForm::Natural;
+        }
+        if self.charge.is_undetermined() {
+            self.charge = NumForm::Lit(0);
+        }
+        if self.implicit_hydrogens.is_undetermined() {
+            self.implicit_hydrogens = NumForm::Lit(0);
+        }
+        if self.lone_pairs.is_undetermined() {
+            self.lone_pairs = NumForm::Lit(0);
+        }
+        if self.unpaired_electrons.is_undetermined() {
+            self.unpaired_electrons = self.unpaired_electrons.into_high_spin();
+        }
+        self
+    }
+
+    /// Return true exactly when the stored element is [`ElementForm::Undetermined`].
     pub fn is_wildcard(&self) -> bool {
         self.element.is_undetermined()
+    }
+
+    /// Return true if every inherent field is ground, constraints are ignored.
+    pub fn is_concrete(&self) -> bool {
+        let AtomForm {
+            element,
+            isotope_mass,
+            charge,
+            implicit_hydrogens,
+            lone_pairs,
+            unpaired_electrons,
+            constraints: _,
+        } = self;
+        element.is_ground()
+            && isotope_mass.is_ground()
+            && charge.is_ground()
+            && implicit_hydrogens.is_ground()
+            && lone_pairs.is_ground()
+            && unpaired_electrons.is_ground()
     }
 
     /// Apply an attribute update, leaving omitted fields and constraint keys unchanged.
@@ -202,54 +242,6 @@ impl AtomForm {
         }
     }
 
-    /// Concreteness: every inherent field is ground, excludes constraints.
-    pub fn is_concrete(&self) -> bool {
-        let AtomForm {
-            element,
-            isotope_mass,
-            charge,
-            implicit_hydrogens,
-            lone_pairs,
-            unpaired_electrons,
-            constraints: _,
-        } = self;
-        element.is_ground()
-            && isotope_mass.is_ground()
-            && charge.is_ground()
-            && implicit_hydrogens.is_ground()
-            && lone_pairs.is_ground()
-            && unpaired_electrons.is_ground()
-    }
-
-    /// Fill `Undetermined` value-bearing struct fields with defaults: isotope→
-    /// Natural; charge / implicit hydrogens / lone pairs → 0; unpaired-electron count → 0
-    /// and, for the (possibly already-set) count, the maximal
-    /// multiplicity `count + 1` (so a fully unset pair becomes the
-    /// closed-shell singlet). Existing literal or expression values and all
-    /// constraints are preserved. The result is concrete iff `element` is
-    /// already ground.
-    pub fn into_concrete(mut self) -> Self {
-        if self.isotope_mass.is_undetermined() {
-            self.isotope_mass = IsotopeMassForm::Natural;
-        }
-        if self.charge.is_undetermined() {
-            self.charge = NumForm::Lit(0);
-        }
-        if self.implicit_hydrogens.is_undetermined() {
-            self.implicit_hydrogens = NumForm::Lit(0);
-        }
-        if self.lone_pairs.is_undetermined() {
-            self.lone_pairs = NumForm::Lit(0);
-        }
-        if self.unpaired_electrons.count.is_undetermined() {
-            self.unpaired_electrons.count = NumForm::Lit(0);
-        }
-        if self.unpaired_electrons.multiplicity.is_undetermined() {
-            let count = self.unpaired_electrons.count.as_lit().unwrap_or(0);
-            self.unpaired_electrons.multiplicity = NumForm::Lit(count + 1);
-        }
-        self
-    }
 }
 
 impl From<Element> for AtomForm {

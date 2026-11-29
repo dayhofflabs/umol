@@ -5,6 +5,8 @@ Date: 2026-11-28
 Relates: [118](118-validator-architecture-2026-06-20.md),
 [129](129-crate-organization-2026-06-24.md),
 [134](134-reaction-application-overlays-2026-06-26.md),
+[195](195-molecule-constraint-matching-2026-08-12.md),
+[219](219-path-constraints-2026-09-01.md),
 [250](250-stereo-frame-dependencies-2026-11-16.md),
 [data type contracts](../docs/development/data-types.md),
 [operations guide](../docs/development/operations.md)
@@ -63,6 +65,15 @@ Moving Tier-2 invariants into `umol-graph-ir` aligns the crate split with model 
      [representation integrity](../docs/development/integrity.md).
    - Reaction-level Tier-2 validation (`check_reaction_dpo` / `DpoValidator` noted in
      [134](134-reaction-application-overlays-2026-06-26.md)).
+5. **Molecule-level constraint Tier-2 evaluation (jointly with [195](195-molecule-constraint-matching-2026-08-12.md)):**
+   - Relocate `ConstraintInvariantsValidator`, `MoleculeConstraintInvariantsValidator`, and
+     `RelationalConstraintInvariantsValidator` into `umol-graph-ir` directly alongside
+     `ConstraintEvaluator` (`ir/constraint/evaluation.rs`, seeded in
+     [219](219-path-constraints-2026-09-01.md) Stage 1) and `BooleanValue` (`ir/boolean.rs`).
+   - Retire `StereoEnumerator`'s duplicate `StereoAssignmentEvaluation` (`umol-graph/src/ops/transform/stereo/enumeration.rs`)
+     and reconcile `ConstraintInvariantsValidator`'s lifted `StereoAtom`/`StereoBond` evaluation
+     and `SpinInvariantsValidator`'s polarity-blind `UnpairedElectronCoupling` walk against the
+     contract settled in [195](195-molecule-constraint-matching-2026-08-12.md).
 
 ## Open questions
 

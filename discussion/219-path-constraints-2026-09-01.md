@@ -1,6 +1,6 @@
 # 219 — Path constraints in substructure matching
 
-Status: Proposed
+Status: In Progress
 Date: 2026-09-01
 Relates: [060](060-molecule-builder-dsl-2026-03-21.md),
 [079](079-pattern-language-design-2026-04-10.md),
@@ -12,6 +12,8 @@ Relates: [060](060-molecule-builder-dsl-2026-03-21.md),
 [197](197-deferred-dsl-features-2026-08-16.md),
 [207](207-reaction-network-spike-2026-08-24.md),
 [223](223-pattern-semantics-spike-2026-09-05.md),
+[257](257-tier2-invariants-relocation-2026-11-28.md),
+[258](258-graph-logic-constraint-basis-2026-11-29.md),
 [DSL specification](../umol-graph-ir/spec/umol-dsl-spec.md),
 [nomenclature guide](../docs/development/nomenclature.md)
 
@@ -24,8 +26,8 @@ graph-theoretic model, the placement under the homoiconicity requirement, the le
 shape that grows into regular path queries without a second leaf, and the two-stage evaluation that
 makes the leaf usable in matching before the graph-core search learns about it.
 
-Names introduced below are proposals. Doc 079 used `Path` and `PathExpr`; the constructor names
-follow regular-expression vocabulary.
+Stage 1 names, semantics, DSL syntax, and contract are settled below; Stage 2 graph-core pair
+checks, candidate domain restriction, and later `PathExpr` constructors remain deferred.
 
 ## Problem
 
@@ -179,10 +181,14 @@ start, populated with the constructors the metric layer needs.
 
 ```rust
 pub enum MoleculeConstraint {
-    // existing variants unchanged
+    ChargeSum { atoms: Option<Vec<AtomId>>, sum: NumForm },
+    UnpairedElectronCoupling { atoms: Option<Vec<AtomId>>, unpaired_electrons: UnpairedElectronsForm },
+    BondOrderSum { bonds: Option<Vec<BondId>>, sum: NumForm },
+    /// Global whole-molecule connectivity (at most one localized-bond component).
+    Connected,
     Path {
-        from: AtomId,
-        to: AtomId,
+        start: AtomId,
+        end: AtomId,
         expr: PathExpr,
     },
 }
@@ -191,9 +197,26 @@ pub enum PathExpr {
     /// One localized bond satisfying the pattern.
     Bond(BondForm),
     /// The inner expression repeated; the repetition count satisfies the form.
-    Repeat(Box<PathExpr>, NumForm),
+    Repeat {
+        expr: Box<PathExpr>,
+        count: NumForm,
+    },
 }
 ```
+
+Endpoints are named `start` and `end` (not `from` and `to`) so Rust, EDN, and Python share one
+identifier pair without colliding with Python's `from` keyword. `PathExpr` and `expr` follow the
+established `ArithExpr` / `PredExpr` naming convention and provide `PathExpr::bond` and
+`PathExpr::repeat` convenience constructors alongside direct variant construction.
+
+`MoleculeConstraint::Connected` is narrowed to a global-only unit variant (whole molecule has at
+most one localized-bond component), eliminating overlap with `Path` in the IR, canonicalization,
+validators, and Python bindings. Whole-molecule connectivity cannot be expressed by binary `Path`,
+while subset connectivity (`Some([a, b])`) is exact reachability `Path(a, b, Repeat(Bond(*), 1..))`
+evaluated in O(1) via the shared `components` cache. Narrowing `Connected` also removes vacuous
+`[]`/`[a]` cases, the `Connected([a, a])` vs. `Path(a, a, 1..)` truth divergence, the
+`Not(Connected([a, b, c]))` vs. pairwise-disjointness footgun, and host-vs-image scoping ambiguity
+on `Connected`.
 
 The metric layer in this vocabulary, with `Not` from the constraint tree:
 
@@ -201,102 +224,191 @@ The metric layer in this vocabulary, with `Not` from the constraint tree:
 |---|---|
 | bonded | `Path(Bond(any))` |
 | not bonded | `Not(Path(Bond(any)))` |
-| same component | `Path(Repeat(Bond(any), 1..))` |
-| different component | `Not(Path(Repeat(Bond(any), 1..)))` |
-| some path of length k to l | `Path(Repeat(Bond(any), k..=l))` |
-| shortest distance at least k | `Not(Path(Repeat(Bond(any), 1..=k-1)))` |
+| same component | `Path(Repeat { expr: Bond(any), count: 1.. })` |
+| different component | `Not(Path(Repeat { expr: Bond(any), count: 1.. }))` |
+| some path of length k to l | `Path(Repeat { expr: Bond(any), count: k..=l })` |
+| shortest distance at least k | `Not(Path(Repeat { expr: Bond(any), count: 1..=k-1 }))` |
 
-The later constructors are additions to the same enum: `Atom(AtomForm)` as a zero-length test on
-the atom reached, `Concat(Vec<PathExpr>)`, and `Alt(Vec<PathExpr>)`. That is the nested regular
-expression with node tests. Nothing written for the initial fragment moves, and no second leaf
-appears: a distance leaf, a non-adjacency leaf, or a pair form of the connectedness leaf would each
-duplicate an expression above.
+The later constructors are additions to the same enum (deferred beyond Stage 1): `Atom(AtomForm)`
+as a zero-length test on the atom reached, `Concat(Vec<PathExpr>)`, and `Alt(Vec<PathExpr>)`. That
+is the nested regular expression with node tests. Nothing written for the initial fragment moves,
+and no second leaf appears: a distance leaf, a non-adjacency leaf, or a pair form of the
+connectedness leaf would each duplicate an expression above.
 
 Three properties carry the extension:
 
 - **Recursive from day one.** A flat step-with-bounds struct is smaller today, but adding
-  concatenation turns it into the `Repeat(Bond(..))` case of a recursive enum and rewrites the
-  payload type, its serialization, and its Python class. The two-constructor enum is already the
-  final type.
+  concatenation turns it into the `Repeat` case of a recursive enum and rewrites the payload type,
+  its serialization, and its Python class. The two-constructor enum is already the final type.
 - **Steps reuse the pattern bond type.** A step's `BondForm` is the value a pattern bond entry
   carries, so a path step and a bond entry have one matching semantics, including derived
   predicates such as ring membership on the step bond, and no second bond-pattern grammar exists.
 - **The count slot is a `NumForm`.** It reads, serializes, and matches like every other numeric
-  slot and inherits the same deferred treatment of variable and expression forms. The alternative
-  is an explicit minimum and optional maximum in regular-expression style, which simplifies the
-  evaluator at the price of a second way to write a numeric constraint. Open below.
+  slot (`Lit`, `LitSet`, `RangeFrom`, `RangeTo`, `Undetermined`), supports non-contiguous length
+  sets without adding a second range form, and inherits the same deferred treatment of symbolic
+  `ArithExpr`/`PredExpr` forms.
 
 ### Semantics
 
-- **Endpoints are ordered.** An expression with concatenation reads from `from` to `to`.
-  Normalization may swap the endpoints only by reversing the expression, which is the identity for
-  the initial fragment. `from` and `to` must be distinct atoms of the term; distinctness and
-  reference validity are tier-1 integrity.
+- **Endpoints are ordered.** An expression with future concatenation reads from `start` to `end`.
+  Because the underlying graph is undirected, `Path(a, b, e)` is always equivalent to
+  `Path(b, a, reverse(e))`, where `reverse` is the identity for Stage 1 `Bond`/`Repeat`.
+- **Tier-1 integrity checks reference validity only.** Both `start` and `end` must refer to valid
+  atoms (`InvalidReference`). Identical endpoints (`start == end`) are permitted (no distinctness
+  error variant is added, matching `ChargeSum`): under simple-path semantics, the
+  only simple path from `v` to `v` is the trivial 0-edge path `(v)` (cycles repeat `v` and are not
+  simple paths), so `Bond(_)` and `Repeat` requiring length `>= 1` evaluate to `false`, while
+  `Repeat` admitting count `0` (such as `Lit(0)` or `Undetermined`) evaluates to `true`.
+- **`is_vacuous` and `Normalize`.** `MoleculeConstraint::Path::is_vacuous()` is always `false`
+  (asserting path existence, even for `Bond(*)` or `Repeat { count: Undetermined }`).
+  `PathExpr::normalize` normalizes inner `BondForm` and `NumForm` (propagating `Contradiction` on
+  unsatisfiable forms) and collapses `Repeat { expr, count: NumForm::Lit(1) }` to `*expr`.
+  `MoleculeConstraint::Path::normalize` normalizes `expr` and, when `start > end`, swaps
+  `(start, end)` and reverses `expr`.
 - **Paths are simple paths in the host, blind to the embedding.** Interior atoms are distinct from
   each other and from both endpoints, are not part of the correspondence, and may coincide with
   images of other pattern atoms. This keeps the predicate binary in the two endpoints, which is
-  what stage two below depends on.
+  what Stage 2 below depends on.
 - **Scope is the host.** Evaluation reads the host's localized bonds at the images. The pattern's
   own topology is not consulted, exactly as for the degree predicate.
 - **Topology is localized bonds.** Overlays do not carry paths. This follows the topology
   definition in the nomenclature guide and the existing intramolecular derivation.
 - **Negation is tree-level.** The expression algebra has no complement; `Not` wraps the leaf.
-- **Lower bounds alone.** `Repeat(Bond(any), k..)` with k above one asks for some simple path of
-  length at least k, a long-path question rather than reachability. It is well defined and
-  computable at molecular size, and the shortest-distance readings above avoid it. The operative
-  shapes are bounded counts and the open range from one.
+- **Arbitrary nested `Repeat`.** On a finite host of `N` atoms, a simple path has length in
+  `0..N`. For any Stage 1 `PathExpr` (one innermost `Bond(form)` under zero or more `Repeat`
+  layers), evaluation computes the exact admissible length set `S ⊆ 0..N` (including length `0`
+  for `start == end`).
+- **Lower bounds alone.** `Repeat { expr: Bond(any), count: k.. }` with `k > 1` asks for some
+  simple path of length at least `k`, a long-path question rather than reachability. It is well
+  defined and computable at molecular size, and the shortest-distance readings above avoid it. The
+  operative shapes are bounded counts and the open range from one.
 
 ### DSL surface
 
-One production joins `molecule-constraint` in specification §7.12. A structured form with one map
-per constructor and the count as a value-expression string is the proposal:
+One production joins `molecule-constraint` in specification §7.12, admitted to the normative DSL
+specification with tree (`FromEdn`/`ToEdn`), streaming (`EdnStreamDeserializer`), and edit-DSL
+parity:
 
 ```
 molecule-constraint ::= ...
-  | { :path { :from atom-ref :to atom-ref :expr path-expr } }
+  | :connected                                              ; global Connected
+  | { :intramolecular [atom-ref atom-ref] }                 ; 2-atom pair sugar -> Path(Repeat(Bond(*), 1..))
+  | { :path { :start atom-ref :end atom-ref :expr path-expr } }
 
-path-expr ::= { :bond bond-string }
-            | { :repeat [ path-expr value-expr ] }
+path-expr ::= { :bond bond-dsl }
+            | { :repeat { :expr path-expr :count num-form } }
 ```
 
-The bond-string is the §7.4 form, so `{:bond "*"}` is any bond and `{:bond "1#R+"}` is a single
-ring bond. Later constructors add `{:atom atom-string}`, `{:concat [path-expr+]}`, and
-`{:alt [path-expr+]}`. The keyword names and the shape of the repeat form are open. Reading and
-rendering follow the DSL serialization rules for molecule-scope leaves; structural atom refs are
-accepted as everywhere.
+`MoleculeConstraintDsl` stays 1-to-1 faithful to `MoleculeConstraint` (`Connected` unit variant +
+`Path { start: AtomRef, end: AtomRef, expr: PathExprDsl }`). On parsing (`FromEdn` tree, streaming
+`EdnStreamDeserializer`, and `dsl/edit.rs`), bare keyword `:connected` produces `Connected` (LL(1)
+`b':'` vs. `b'{'` in streaming), while `{:intramolecular [a b]}` (restricted to a 2-vector of
+syntactically distinct `AtomRef`s; rejecting wrong arity or `a == b`) desugars directly to
+`MoleculeConstraintDsl::Path { start: a, end: b, expr: PathExprDsl(Repeat(Bond(*), 1..)) }`.
+Canonical `ToEdn` renders one spelling per IR variant (`:connected` and `{:path ...}`), mirroring
+`BondDsl` keyword sugar (`:single` → `"1"`).
+
+`PathExprDsl(pub PathExpr)` is a `#[repr(transparent)]` DSL boundary wrapper. `:bond` accepts any
+`BondDsl` form (bond-string such as `"*"` or `"1#R+"`, or bond keyword shorthand such as `:single`,
+`:double`, `:aromatic`), always raised and lowered with `BondDefaults::new()` so
+`MoleculeDefaults::concrete()` never injects `charge = 0` or spin defaults onto a pattern path
+step. `:repeat` uses a keyed map `{:expr ... :count ...}` mirroring the Rust struct fields and
+allowing arbitrary key order in streaming EDN. Later constructors (deferred) will add
+`{:atom atom-dsl}`, `{:concat [path-expr+]}`, and `{:alt [path-expr+]}`.
 
 ### Evaluation
 
-The evaluator is one function of the host, two host atoms, and the expression:
+Constraint evaluation lives in a shared lower-level module owned by `umol-graph-ir` —
+`umol-graph-ir/src/ir/constraint/evaluation.rs` (re-exported from `umol_graph_ir::ir`), **not**
+inside `ir/substructure/` and **not** as a user-facing `Molecule` view. Substructure matching,
+Tier-2 validators, and future `umol-graph` operations (`StereoEnumerator`, resolvers, transformers)
+are consumers of this core rather than separate owners of constraint semantics.
 
-```rust
-fn path_satisfied(
-    host: &Molecule,
-    from: AtomId,
-    to: AtomId,
-    expr: &PathExpr,
-    bond_satisfies: &impl Fn(BondId, &BondForm) -> bool,
-) -> bool
-```
+Three computational / IR layers stay strictly separate (recorded in `docs/development/nomenclature.md`):
 
-`bond_satisfies` is the per-key satisfies closure the matcher already builds for pattern bonds from
-its constraint tables and ring context, so step semantics are borrowed. For the initial fragment the
-body is a bounded depth-first search over satisfying bonds, with plain reachability when the count
-has no upper bound and an adjacency lookup for a single step. Host component labels are built once
-per match run for the reachability case, the way the ring set is built once when a ring key occurs.
-When discharge of molecule-scope constraints on ground molecules is designed under doc 195, this
-function is its evaluator for the path leaf.
+1. **`*Form` (`BooleanForm`, `NumForm`, ...)** — IR representation and information-lattice carriers
+   (`Lattice`, `Normalize`).
+2. **`*Value` (`BooleanValue` in `ir/boolean.rs`; future `NumValue`)** — computational partial
+   values. `BooleanValue` (`True`, `False`, `Unknown`) implements strong Kleene `K₃` logic
+   (`not`, `and`, `or`, `all`, `any`, `as_bool`, `From<bool>`, `From<Option<bool>>`,
+   `From<BooleanForm>`), separating the truth order from `BooleanForm`'s information order.
+3. **`Solution<T, C, U>`** — constraint-satisfaction / validator / resolver outcomes carrying
+   domain payloads (never `Solution<(), ()>` as a computational substitute).
 
-**Stage one, graph-IR only.** The blanket gate in `visit_substructure_matches` becomes an admission
-walk. A molecule-scope list whose entries are path leaves, alone or under `Not` and `And`, is
-admitted; any other entry returns the existing rejection. Admitted trees are evaluated in the
-visitor after overlay verification by calling the function above on the images. This is a local
-change to the two strategy functions, and the incidence strategy is covered without further work
-because the function reads localized bonds on the host regardless of the graph searched.
+`ConstraintEvaluator<'a>` borrows `molecule: &'a Molecule` and accepts caller-owned auxiliaries so
+hot loops avoid redundant recomputation:
 
-**Stage two, graph-core pair check.** The subgraph-isomorphism search gains a pair check beside the
-node and edge predicates: a set of constrained query pairs and a callback over their two images,
-invoked at the extension step when the second endpoint of a pair becomes mapped.
+- `with_rings(&'a RingSet)` — required when evaluating ring predicates (callers scan
+  `Constraint::needs_rings()` / `PathExpr::needs_rings()`, matching `AtomConstraintsView` /
+  `BondConstraintsView`);
+- `with_components(&'a [u32])` or `with_connected_components_algorithm(ConnectedComponentsAlgorithm)`
+  — caller-cached component labels (e.g. `HostCaches`'s lazy `OnceLock<Vec<u32>>`) or lazy
+  computation on demand using the caller's explicit algorithm selector (gated by
+  `PathExpr::needs_components()`);
+- `with_closure(bool)` — selects `evidenced_complete` (default `true`) vs. open `evidenced`.
+
+Both 3-valued evaluation (`evaluate_path(&mut self, start, end, expr) -> BooleanValue`) and
+2-valued closure matching (`matches_path` / `matches_constraint`) share one internal `path_exists`
+engine parameterized by the step-bond predicate (`definite`, `compatible`, or `satisfies`).
+Evaluation dispatches by the exact admissible length set `S ⊆ 0..N`:
+
+- `start == end`: `true` iff `0 ∈ S`;
+- `S ∩ 1..N` empty: `false`;
+- single step (`S = {1}`): direct edge lookup `find_edge(start, end)` + step-bond predicate;
+- unbounded any-bond reachability (`Bond(any)` and `S ⊇ 1..N`): O(1) component-label lookup
+  (built once lazily via `Graph::visit_connected_components`);
+- unweighted bounded prefix (`Bond(any)` and `S ∩ 1..N = 1..=max`): BFS up to `max`;
+- general bounded or bond-filtered `Repeat`: bounded simple-path DFS up to `max(S ∩ 1..N)` over
+  edges satisfying the step-bond predicate.
+
+**Stage one, graph-IR core + thin consumers (active scope).** `ir/constraint/evaluation.rs` is
+designed to accommodate every `Constraint` variant over time and is populated in Stage 1 with
+`MoleculeConstraint::Path` under `And`/`Or`/`Not`:
+
+- **Structural queries** (`PathExpr::needs_rings`, `Constraint::needs_rings`,
+  `PathExpr::needs_components`, `Constraint::needs_components`): single source of truth shared by
+  matching and validators.
+- **Matcher admission walk** (`check_match_admissible` over `Constraint`): admits
+  `MoleculeConstraint::Path` leaves (whose `Repeat.count` normalizes to a non-symbolic `NumForm` or
+  `Contradiction`) under `And`, `Or`, and `Not` (`And([]) == true` and `Or([]) == true`, matching
+  `Constraint::normalize` and `ConstraintInvariantsValidator`). Any other leaf (`ChargeSum`,
+  `BondOrderSum`, `UnpairedElectronCoupling`, `Connected`, `Relational`, entity leaves, or
+  unresolved symbolic `ArithExpr`/`PredExpr` in `Repeat.count`) retains the current infallible
+  matching signatures and panics naming the rejected construct; once Doc 195 populates the
+  remaining leaf arms in `ConstraintEvaluator`, the temporary panic is removed with no signature
+  churn.
+- **Thin matcher consumer (`umol-graph-ir/src/ir/substructure/prepared.rs`):** scans
+  `Constraint::needs_rings` and `Constraint::needs_components`, runs `check_match_admissible` once
+  at prepare time, lazily caches host component labels on `HostCaches` (`OnceLock<Vec<u32>>`), and
+  evaluates pattern constraints post-hoc via `ConstraintEvaluator::matches_constraint` (passing a
+  zero-allocation pattern-to-host `AtomId` mapping) after overlay verification in
+  `visit_matches_in_host` and `visit_embeddings_in_host`. `has_match_in_host` and
+  `count_matches_in_host` bypass their raw fast paths whenever
+  `present_overlays != 0 || has_molecule_constraints`. Both `GraphAndOverlays` and `Incidence`
+  share this path without further strategy work.
+
+**Pattern symmetry (`reduce_pattern_symmetry: true`).** `Molecule::proper_incidence_generators`
+(which `Molecule::proper_atom_generators` delegates to) is updated to check
+`symmetry.config.include_constraints && !self.constraints.is_empty()` by extracting the
+`framed_eq_under`-preserving subgroup via Schreier–Sims base extension and
+`extract_subgroup_generators`, matching `ReactionSpan::proper_incidence_generators` verbatim.
+Because it operates via `framed_eq_under`, it automatically handles every `Constraint` variant
+without `Path`-specific special cases. Public `Molecule::graph_symmetry` remains at level
+`Structure` per `docs/development/data-types.md` and `docs/development/nomenclature.md`.
+
+**Tier-2 validation (`umol-graph`).** `MoleculeConstraintInvariantsValidator` checks `start`/`end`
+`InvalidReference`, builds `ConstraintEvaluator` with `RingSet` (only if `expr.needs_rings()`),
+`config.connected_components_algorithm`, and `with_closure(matches!(config.derived_kind, DerivedKind::DerivedComplete))`,
+and delegates directly to `ConstraintEvaluator::evaluate_path(*start, *end, expr)`:
+- `BooleanValue::True` → `Solution::Determined(())` (a path exists using definitely-matching bonds);
+- `BooleanValue::False` → `Solution::Contradictory(...)` (no path exists even using compatible bonds);
+- `BooleanValue::Unknown` → `Solution::Underdetermined(())` (relies on non-ground bond attributes or
+  an unresolved symbolic `Repeat.count`).
+No duplicate `Path` evaluator exists in `umol-graph`.
+
+**Stage two, graph-core pair check (deferred).** The subgraph-isomorphism search gains a pair check
+beside the node and edge predicates: a set of constrained query pairs and a callback over their two
+images, invoked at the extension step when the second endpoint of a pair becomes mapped.
 
 ```rust
 pub fn visit_subgraph_isomorphisms<B, F>(
@@ -317,22 +429,56 @@ in ArcMatch may ignore the pairs soundly. The callback is the evaluator with the
 Graph-IR compiles the admitted tree into per-pair predicates, conjunctions and negations of leaves
 on one pair, and anything that does not factor into pairs, such as a disjunction across two pairs,
 keeps using stage-one post-verification. Nothing at the IR, DSL, or Python level changes between
-the stages, and the post-verification path remains as the permanent fallback. Whether the pairs are
-passed as a slice or as a second graph over the query nodes is open.
+the stages, and the post-verification path remains as the permanent fallback. Stage 2 will be moved
+to a linked `Proposed` document when Stage 1 closes.
 
-**Later, domain restriction.** A positive pair predicate restricts the second endpoint's candidates
-once the first is mapped: the first image's component for reachability, a ball of bounded radius
-for a bounded count. This is the move the RDKit VF2 variant makes for bonds, it is where the
-disconnected rule left-hand sides in doc 207 stop seeding the second atom from every host atom, and
-it lives inside candidate generation per algorithm. It is separable from both stages and not
-designed here.
+**Later, domain restriction (deferred).** A positive pair predicate restricts the second endpoint's
+candidates once the first is mapped: the first image's component for reachability, a ball of
+bounded radius for a bounded count. This is separable from both stages and will move with Stage 2
+at closeout.
 
-### Reactions
+### Reactions and cross-operation contract
 
 A path constraint on a reaction left-hand side is a precondition. It is evaluated by matching and is
-not transported to the product; the product's constraints are the host's own. `apply` matches
-through `substructure_matches`, so stage-one admission is sufficient for the doc 207 catalogs. The
-six tests ignored under the doc 195 gate stay ignored until the leaf kinds they carry are admitted.
+not transported to the product; the product's constraints are the host's own. `Reaction::apply*`
+and `PreparedReaction::new` match through `PreparedSubstructurePattern`, while `Reaction::apply_at`
+remains unchanged (trusting the supplied correspondence). The six tests ignored under the Doc 195
+gate use `Connected` and stay ignored until Doc 195 admits `Connected`.
+
+**`Reaction::compose` guard.** Pulling a second rule's `lhs` constraints (`Path`, `ChargeSum`,
+`Connected`, `Relational`, or lifted entity leaves) backward across `A`'s edits onto
+`composite.lhs` requires Habel–Pennemann backward-shifting (`Shift`) of application conditions, not
+naive ID transport across `A⁻¹`. Until constraint shifting is designed, `Reaction::compose` fails
+loudly (panics, matching `substructure_matches`'s temporary guard) when either reaction carries
+molecule-level constraints on `lhs` or `ConstraintDelta` entries, rather than silently emitting
+unsound composites.
+
+**Cross-operation contract and migration roadmap for `Molecule.constraints()`.** Following
+`docs/development/operations.md`, `Path` is active in substructure matching, canonicalization
+(`Full`), validation (`ConstraintInvariantsValidator`, `ConnectivityConformanceValidator`),
+`HydrogenFolder` (endpoint protection), and `StereoEnumerator`, and passively preserved via
+`compact` in `Resolver`, projection, bond-editing transforms, and `host.constraints()` during
+`Reaction::apply`. The full cross-operation patchwork audit across all existing `Constraint`
+variants and the open design questions for migrating them out of ad-hoc per-op handling are
+recorded in [195](195-molecule-constraint-matching-2026-08-12.md). Migration proceeds in four
+steps:
+1. **Doc 219 Stage 1 (this work):** Build `BooleanValue` (`ir/boolean.rs`), the shared
+   `ConstraintEvaluator` core (`ir/constraint/evaluation.rs`), `Full`-level
+   `Molecule::proper_incidence_generators`, and the `Reaction::compose` guard; populate with
+   `MoleculeConstraint::Path` across `umol-graph-ir`, `umol-graph`, and `umol-py`.
+2. **[195](195-molecule-constraint-matching-2026-08-12.md):** Settle the recorded cross-operation
+   contract (lifted entity leaves, `atoms: None`/`bonds: None` scoping, `Or([])`,
+   `UnpairedElectronCoupling`, `HydrogenFolder`/`Resolver` interaction), populate all remaining
+   leaf arms in `ConstraintEvaluator`, migrate `ConstraintInvariantsValidator` /
+   `RelationalConstraintInvariantsValidator` / `StereoEnumerator` / `SpinInvariantsValidator` onto
+   `ConstraintEvaluator` + `BooleanValue`, retire the temporary matching panic, and un-ignore the
+   six `Connected` reaction tests.
+3. **[257](257-tier2-invariants-relocation-2026-11-28.md):** Relocate Tier-2 `*InvariantsValidator`
+   wrappers (`ConstraintInvariantsValidator`, `MoleculeConstraintInvariantsValidator`, etc.) into
+   `umol-graph-ir` right alongside `ConstraintEvaluator`.
+4. **Deferred Stage 2 follow-up doc (extracted at Doc 219 closeout):** `umol-graph-core` pair
+   checks, candidate domain restriction, future `PathExpr` constructors (`Atom`, `Concat`, `Alt`),
+   and Habel–Pennemann `Shift` for `Reaction::compose` on constrained rules.
 
 The pair leaf completes a vocabulary the bond side already has. The inverse of a bond formation with
 a different-component precondition is a bond removal whose bond carries the not-in-ring predicate,
@@ -340,36 +486,133 @@ since a bond whose removal disconnects is exactly a non-ring bond. The inverse o
 with a same-component precondition is a bond removal on a ring bond. Doc 207's reversibility
 invariant can state both.
 
+## Contract sheet
+
+```text
+Type and role:
+  PathExpr — recursive simple-path predicate algebra over localized bonds (Stage 1: Bond, Repeat).
+  MoleculeConstraint::Path — binary atom-pair path constraint on Molecule::constraints().
+  PathExprDsl — #[repr(transparent)] EDN/DSL boundary wrapper around PathExpr.
+  BooleanValue — computational 3-valued strong-Kleene boolean (True, False, Unknown) in ir/boolean.rs.
+  ConstraintEvaluator — lower-level molecule-backed constraint evaluation core in ir/constraint/evaluation.rs.
+
+Open carrier or operation-issued value:
+  PathExpr, MoleculeConstraint::Path, PathExprDsl, and BooleanValue are open value carriers.
+  ConstraintEvaluator is a borrowed evaluation context over &Molecule + optional caller-owned caches.
+
+Intrinsic representation invariants:
+  None on PathExpr, detached MoleculeConstraint::Path, or BooleanValue.
+  Inside a published Molecule, Reaction, or ReactionSpan, start and end must resolve in the owning
+  atom namespace (InvalidReference); start == end is allowed.
+
+Contextual properties and supplied context:
+  Host topology, bond attributes, and optional auxiliaries (RingSet via with_rings, component
+  labels via with_components or ConnectedComponentsAlgorithm via with_connected_components_algorithm,
+  and open/closure mode via with_closure) supplied to ConstraintEvaluator by the evaluated Molecule
+  and caller.
+
+Semantic predicates and validators:
+  ConstraintEvaluator::evaluate_path computes 3-valued BooleanValue (True / False / Unknown) used
+  directly by MoleculeConstraintInvariantsValidator.
+  ConstraintEvaluator::matches_path / matches_constraint computes 2-valued closure satisfaction
+  used by substructure matching.
+
+Public constructors:
+  PathExpr::Bond(BondForm), PathExpr::Repeat { expr: Box<PathExpr>, count: NumForm },
+  PathExpr::bond(BondForm), PathExpr::repeat(PathExpr, NumForm).
+  MoleculeConstraint::Connected (unit variant, global whole-molecule connectivity).
+  MoleculeConstraint::Path { start: AtomId, end: AtomId, expr: PathExpr }.
+  PathExprDsl(PathExpr), PathExprDsl::from_ref(&PathExpr).
+  BooleanValue::{True, False, Unknown}; From<bool>, From<Option<bool>>, From<BooleanForm>.
+  ConstraintEvaluator::new(&Molecule) with with_rings, with_components,
+  with_connected_components_algorithm, with_closure.
+
+Conversions and preserved information:
+  PathExprDsl <-> PathExpr via FromIr / IntoIr (Context = ()) and FromEdn / ToEdn (tree and
+  streaming); preserves exact BondForm and NumForm variants without applying MoleculeDefaults.
+  MoleculeConstraintDsl::Path resolves/denotes AtomRef <-> AtomId via Namespace / Metadata.
+  DSL parse sugar {:intramolecular [a b]} (2 distinct AtomRefs) lowers to Path(a, b, Repeat(Bond(*), 1..))
+  in FromEdn (tree, streaming, edit DSL); ToEdn renders canonical :connected and {:path ...}.
+  BooleanValue::as_bool -> Option<bool>; From<BooleanForm> maps Undetermined -> Unknown and Lit(b) -> True/False.
+
+Explicit transformations:
+  PathExpr::normalize normalizes BondForm and NumForm (Result<Self, Contradiction>) and collapses
+  Repeat { expr, count: Lit(1) } -> *expr.
+  MoleculeConstraint::Path::normalize normalizes expr and orders start <= end (reversing expr).
+  compact drops Path if either endpoint is removed; try_map / map transport both endpoints.
+  BooleanValue implements strong Kleene K3 not, and, or, all, any (plus Not, BitAnd, BitOr).
+
+First public consumer requiring each contextual property:
+  Molecule::try_from_entries / Reaction::try_new / ReactionSpan::try_from_entries (InvalidReference);
+  ConstraintEvaluator::evaluate_path / matches_path / matches_constraint (valid atom IDs, RingSet
+  when needs_rings(), components or algorithm when needs_components());
+  Molecule::substructure_matches* / PreparedSubstructurePattern::new / Reaction::apply* /
+  PreparedReaction::new (admission walk and host topology/ring evaluation);
+  MoleculeConstraintInvariantsValidator::validate (InvalidReference and 3-valued evaluation via
+  ConstraintEvaluator::evaluate_path).
+
+Failure, absence, and panic behavior:
+  Invalid atom references return MoleculeIntegrityError::InvalidReference /
+  ReactionIntegrityError::InvalidReference / ConstraintInvariantsError::InvalidReference.
+  Unsatisfiable BondForm/NumForm returns Err(Contradiction) from Normalize.
+  ConstraintEvaluator panics on missing RingSet when a ring predicate is evaluated (matching
+  AtomConstraintsView / BondConstraintsView) or missing component source when unbounded reachability
+  is evaluated.
+  Substructure matching keeps infallible signatures and temporarily panics naming any non-admitted
+  constraint or unresolved symbolic Repeat.count; Reaction::compose panics on reactions carrying
+  molecule-level lhs constraints or ConstraintDelta entries.
+
+Algebraic, preservation, or roundtrip properties:
+  BooleanValue satisfies strong Kleene K3 laws (De Morgan, commutativity, associativity, absorption,
+  identity: all([]) == True, any([]) == False).
+  Tree and streaming FromEdn agree on all PathExprDsl / MoleculeConstraintDsl::Path inputs and
+  roundtrip through ToEdn (including under MoleculeDefaults::concrete()).
+  Normalize is idempotent; Path(a, b, e).normalized_eq(&Path(b, a, e)) holds for Stage 1.
+  Constrained matches are a subset of unconstrained matches; Not(Path) is the exact complement;
+  Bond(any) matches iff adjacent; Repeat(Bond(any), 1..) is symmetric and monotone under bond
+  addition; bounded Repeat is monotone under bond addition; all strategies, algorithms, and
+  symmetry-reduction modes agree on canonical match sets.
+
+Rust/Python boundary:
+  umol.PathExpr (frozen pyclass enum: Bond(_0), Repeat(expr, count)) with __eq__, __repr__,
+  normalize, normalized_eq, and PEP 634 pattern matching.
+  umol.MoleculeConstraint.Connected() (global unit variant, no atoms parameter).
+  umol.MoleculeConstraint.Path(start, end, expr) with identical field names and semantics.
+  BooleanValue and ConstraintEvaluator are Rust-only operation-layer APIs in Stage 1.
+```
+
 ## Consequences
 
-- **Specification.** §6.2 changes from rejecting every non-empty molecule-scope list to rejecting
-  entries outside the admitted set; §7.12 gains the production above; §6.1 lists the path leaf
-  among derived predicates. Admission under the doc 197 policy, normative with conformance coverage
-  or experimental, is open.
-- **Graph IR.** One variant, one expression type, one evaluator, the admission walk, and a sibling
-  arm in every match over `MoleculeConstraint` that the compiler enumerates: reference validation,
-  distinct-endpoint integrity, compaction, remapping, normalization, the atom-set cascade used by
-  edits, and the reaction span.
-- **Graph-core.** Stage two only; nothing in stage one.
-- **Python.** The molecule constraint class gains the variant and the expression type with
-  construction parity.
-- **Nomenclature guide.** The embedding-kind entry is corrected to the common-subgraph operations;
-  an entry for the path constraint and its simple-path semantics is added.
-- **Doc 197.** The molecule-scope matching entry records that the path leaf is admitted and the
-  rest remains deferred to doc 195.
-- **Doc 195.** The evaluation surface it designs receives its first leaf; scope and evaluation
-  point are settled here for this leaf only.
-- **Doc 165.** The optional atom-subset scope item is unaffected; the fixed pair index does not use
-  that shape.
-- **Tests as specifications.** The constrained match set equals the unconstrained match set minus
-  the embeddings the host relation excludes; `Not(Path)` selects exactly the complement within the
-  unconstrained set; a single any-bond step holds exactly when the images are bonded; reachability
-  is symmetric and never lost under bond addition; a bounded count never gains under bond removal.
+- **Specification.** §6.1 lists the path leaf among derived predicates; §6.2 changes from rejecting
+  every non-empty molecule-scope list to evaluating admitted `:path` trees under `:and`/`:or`/`:not`
+  and rejecting deferred constructs; §7.12 adds `{:path {:start ... :end ... :expr ...}}` and
+  `path-expr` normatively.
+- **Graph IR.** `PathExpr`, `MoleculeConstraint::Path`, `PathExprDsl`, `BooleanValue` (`ir/boolean.rs`),
+  `ConstraintEvaluator` (`ir/constraint/evaluation.rs`), thin matcher wiring in `substructure/`,
+  constraint-preserving `Molecule::proper_incidence_generators`, the `Reaction::compose` guard, and
+  one arm in each exhaustive `MoleculeConstraint` match (integrity, compaction, remapping,
+  normalization, `constraint_atoms`, edit collection/mapping, tree/streaming/edit DSL).
+- **Graph-core.** None in Stage 1; Stage 2 pair checks are deferred.
+- **Graph (`umol-graph`).** `hydrogens.rs` marks `[start, end]` as referenced;
+  `MoleculeConstraintInvariantsValidator` delegates `Path` validation directly to
+  `ConstraintEvaluator::evaluate_path` with zero duplicate path-search logic.
+- **Python (`umol-py`).** Exports `PathExpr` and `MoleculeConstraint.Path` with full parity.
+- **Nomenclature guide.** Embedding-kind entry scoped to common-subgraph operations; path
+  constraint and simple-path semantics added; `Expr` recorded alongside `Ir`, `Dsl`, `Id`, `Config`;
+  the three-layer boundary between `*Form` (IR information lattice), `*Value` (computational partial
+  values, seeded with `BooleanValue`), and `Solution` (CP/validation/resolution outcomes) recorded.
+- **Doc 197.** Molecule-scope matching entry records that `:path` under `:and`/`:or`/`:not` is
+  admitted and the remaining leaves stay deferred to Doc 195.
+- **Doc 195.** Receives `BooleanValue` and `ConstraintEvaluator` as its shared evaluation core,
+  with `:path` as the first evaluated leaf; the remaining leaves, cross-operation migrations, and
+  six ignored `Connected` tests stay deferred to Doc 195.
+- **Doc 257.** Relocates the thin Tier-2 validator wrappers into `umol-graph-ir` directly alongside
+  `ConstraintEvaluator`.
 
 ## Rejected alternatives
 
 - **A length form over an extended domain with an unreachable value.** Duplicates
-  `Repeat(Bond(any), _)` under negation and adds a lattice type.
+  `Repeat { expr: Bond(any), .. }` under negation and adds a lattice type.
 - **Boolean leaves for not bonded and same component.** Smallest today, no seam to counts or
   paths, and the third leaf arrives anyway.
 - **A path kind in the bond relation.** Reads like Cypher, but places a non-bond in the topology
@@ -378,16 +621,182 @@ invariant can state both.
 - **A ninth entity kind.** Has no ground meaning and costs deltas, spans, remapping, and bindings.
 - **An embedding-kind parameter on substructure matching.** Closed-world, an embedding property
   rather than a term property, and subsumed by per-pair predicates.
+- **Component-factored lowering in `PreparedSubstructurePattern` in Stage 1.** Preserving global
+  Schreier–Sims double-orbit canonicality across isomorphic host/pattern components adds ~600–900
+  lines of slicing/symmetry plumbing without removing the intra-component path evaluator; deferred
+  as a benchmark-driven optimization behind the same contract.
+- **Tier-1 `start != end` prohibition.** Fails `docs/development/integrity.md`'s admission test:
+  `start == end` causes no panic or ambiguity and has exact 0-edge simple-path semantics.
+- **Reintroducing `Result<..., SubstructureMatchError>` for temporary gaps.** Substructure matching
+  has no permanent domain error once Doc 195 lands; keeping infallible signatures with a temporary
+  panic avoids a temporary error type in the public API.
 
-## Open questions
+## Stage 1 implementation plan
 
-- Leaf keyword, expression constructor names, and the EDN shape of the repeat form.
-- Count slot as `NumForm` or as an explicit minimum and optional maximum.
-- Admission of the leaf to the normative specification with conformance coverage, or experimental
-  status under doc 197.
-- Whether the existing connectedness leaf is evaluated in stage one with the same component labels,
-  retained as the n-ary convenience, or folded into the path leaf.
-- Whether the rejection error for non-admitted entries keeps its count or names the construct, as
-  doc 195 asks.
-- The stage-two carrier for constrained pairs: a slice of pairs or a second graph over the query
-  nodes.
+Every stage ends green (`cargo test --workspace` + Python suite after `S0e`). Because adding a
+variant to `MoleculeConstraint` is an exhaustive-match change across `umol-graph-ir`, `umol-graph`,
+and `umol-py`, `S0` batches the IR variant and all exhaustive-match consumers into one green
+milestone; `S1`–`S3` stay green after every subitem.
+
+### S0 — `PathExpr`, `MoleculeConstraint::Path`, `BooleanValue`, and `ConstraintEvaluator`
+
+- **S0a — IR types, `Connected` split, transport, integrity, and edit wiring** — **Completed**
+  (`umol-graph-ir/src/ir/{constraint/molecule.rs, constraint.rs, molecule.rs,
+  molecule/integrity.rs, molecule/canonicalize/tests.rs, molecule/editor.rs, molecule/tests.rs,
+  molecule/transact/tests.rs, canonicalize/tests.rs, reaction.rs, reaction/integrity.rs,
+  reaction_span.rs, reaction_span/canonicalize/tests.rs, edit.rs}`, `umol-graph-ir/src/ir.rs`) —
+  **breaking (red→green within S0)** `[dep: none]`
+  - Split current `MoleculeConstraint::Connected { atoms: Option<Vec<AtomId>> }` into two IR
+    variants: global-only unit `MoleculeConstraint::Connected` (whole molecule) and
+    `MoleculeConstraint::Path { start: AtomId, end: AtomId, expr: PathExpr }` with
+    `PathExpr` (`Bond(BondForm)`, `Repeat { expr: Box<PathExpr>, count: NumForm }`, `bond`,
+    `repeat`, `Normalize`, `reverse`).
+  - Implement `is_vacuous` (`false`), `compact`, `try_map`, `Normalize` (normalize inner forms,
+    order `start <= end` reversing `expr`, collapse `Repeat { expr, count: Lit(1) }`),
+    `Molecule::constraint_atoms` (`[start, end]` for `Path`, all atoms for `Connected`),
+    `ConstraintEdit` entity collection/mapping, and `InvalidReference` checks in
+    `Molecule::check_integrity` and `Reaction::check_integrity`.
+  - Migrate all existing `umol-graph-ir` IR sites/tests from `Connected { atoms: None }` to unit
+    `Connected`, and from `Connected { atoms: Some([a, b]) }` to `Path`.
+  - Unit tests for `PathExpr`, `MoleculeConstraint::Path`, and unit `Connected` (normalization,
+    vacuity, compaction, remapping, `combine`, `split`, `canonicalize`, integrity
+    `InvalidReference`, and `start == end` acceptance).
+- **S0b — Tree, streaming, and edit DSL, benches, and fuzz seeds**
+  (`umol-graph-ir/src/dsl/{constraint.rs, edit.rs, molecule/tests.rs, reaction.rs,
+  reaction_span.rs}`, `umol-graph-ir/src/dsl.rs`,
+  `umol-graph-ir/src/ir/{substructure.rs, substructure/prepared.rs}`,
+  `umol-graph-ir/benches/{fixtures.rs, parsing.rs}`, `umol-graph-ir/fuzz/seeds/*`) — **restores
+  `umol-graph-ir` green** `[dep: S0a]`
+  - Add `#[repr(transparent)] pub struct PathExprDsl(pub PathExpr)` with `from_ref`,
+    `FromIr`/`IntoIr` (`Context = ()`, using `BondDefaults::new()`), `FromEdn` (tree +
+    `from_edn_str` → `read_path_expr_dsl`), and `ToEdn`.
+  - Split `MoleculeConstraintDsl::Connected { atoms }` into unit `MoleculeConstraintDsl::Connected`
+    and `MoleculeConstraintDsl::Path { start: AtomRef, end: AtomRef, expr: PathExprDsl }`. Wire
+    bare `:connected`, `{:intramolecular [a b]}` (2 distinct `AtomRef`s → `Path(a, b,
+    Repeat(Bond(*), 1..))`, rejecting wrong arity or `a == b`), and `"path"` in tree and streaming
+    `ConstraintDsl` / `MoleculeConstraintDsl`, `dsl/edit.rs`, and `dsl/reaction_span.rs`
+    (rejecting old `{:connected {}}` / `{:connected {:atoms [...]}}` map forms).
+  - Migrate existing DSL tests (including `mol_dsl!` temporary gate strings in `substructure.rs`
+    and `substructure/prepared.rs`), `benches/{fixtures.rs, parsing.rs}`, and `fuzz/seeds/*` from
+    `{:connected {}}` to `:connected` and from `{:connected {:atoms [...]}}` to
+    `{:intramolecular [a b]}` / `:path` / parse-rejection tests.
+  - Unit tests covering tree/streaming parity, edit and reaction-span DSL roundtrip, bare
+    `:connected` roundtrip, `{:intramolecular [a b]}` desugaring and arity/`a == b` rejection, old
+    `{:connected ...}` map rejection, `BondDsl` keyword shorthands, `MoleculeDefaults::concrete()`
+    non-raising of step bond forms, unknown/missing field errors, and canonical EDN roundtrip.
+- **S0c — `BooleanValue` and shared `ConstraintEvaluator` core**
+  (`umol-graph-ir/src/ir/{boolean.rs, constraint/evaluation.rs, constraint.rs}`,
+  `umol-graph-ir/src/ir.rs`) — **additive (`umol-graph-ir` stays green)** `[dep: S0a, S0b]`
+  - Add `BooleanValue` (`True`, `False`, `Unknown`, strong Kleene `K₃` `not`/`and`/`or`/`all`/`any`,
+    `as_bool`, `From<bool>`, `From<Option<bool>>`, `From<BooleanForm>`) in `ir/boolean.rs`.
+  - Add `ConstraintEvaluator<'a>` in `ir/constraint/evaluation.rs` with `with_rings`,
+    `with_components`, `with_connected_components_algorithm`, `with_closure`,
+    `PathExpr::needs_rings`/`needs_components`, `Constraint::needs_rings`/`needs_components`,
+    `check_match_admissible`, `evaluate_path` (`-> BooleanValue`), `matches_path` (`-> bool`), and
+    `matches_constraint` (`-> bool`, `And`/`Or`/`Not` + `Molecule(Path)`, panicking naming deferred
+    constructs). Shared internal `path_exists` engine covers exact admissible-length set `S ⊆ 0..N`
+    (nested `Repeat`), `start == end`, direct adjacency, O(1) components, BFS for unweighted
+    `1..=max`, and bounded simple-path DFS.
+  - Unit tests for `BooleanValue` Kleene laws and `ConstraintEvaluator` (`evaluate_path` 3-valued
+    cases, `matches_path`/`matches_constraint`, nested `Repeat`, bond/ring predicates,
+    `start == end`, vacuous `And([])`/`Or([])`, symbolic `Repeat.count`, missing-auxiliary panics,
+    and admission panics).
+- **S0d — `umol-graph` consumers**
+  (`umol-graph/src/ops/transform/hydrogens.rs`, `umol-graph/src/ops/validate.rs`,
+  `umol-graph/src/ops/validate/spin.rs`, `umol-graph/src/ops/validate/constraint.rs`,
+  `umol-graph/src/ops/validate/constraint/molecule.rs`) — **restores `umol-graph` green**
+  `[dep: S0c]`
+  - Protect `[start, end]` for `Path` (and update unit `Connected`) in
+    `collect_topology_references` (`hydrogens.rs`).
+  - Migrate existing `Connected { atoms: None }` / `Connected { atoms: Some(...) }` checks and
+    tests across `validate.rs`, `validate/spin.rs`, `validate/constraint.rs`, and
+    `validate/constraint/molecule.rs` to unit `Connected` (global connectivity) and `Path`.
+  - Implement `MoleculeConstraint::Path` in `MoleculeConstraintInvariantsValidator` by validating
+    endpoint `InvalidReference` and delegating directly to `ConstraintEvaluator::evaluate_path`
+    (mapping `BooleanValue` to `Solution`, zero duplicate path search).
+  - Unit tests for hydrogen folding preservation and `MoleculeConstraintInvariantsValidator` /
+    `ConstraintInvariantsValidator` outcomes.
+- **S0e — Python bindings**
+  (`umol-py/src/{constraint/molecule.rs, molecule.rs, reaction.rs, reaction_span.rs, edit.rs,
+  lib.rs}`, `umol-py/python/umol/__init__.py`, `umol-py/tests/`) — **restores full workspace green**
+  `[dep: S0a, S0b]`
+  - Expose frozen `PathExpr` pyclass enum (`Bond(_0)`, `Repeat { expr, count }`) with `__eq__`,
+    `__repr__`, `normalize`, `normalized_eq`, `from_rust`/`to_rust`, and export in `umol`.
+  - Split `MoleculeConstraint::Connected { atoms }` into global unit `MoleculeConstraint::Connected`
+    and `MoleculeConstraint::Path { start: u32, end: u32, expr: Py<PathExpr> }`, migrating all
+    existing `umol-py` Rust/pytest call sites (`molecule.rs`, `reaction.rs`, `reaction_span.rs`,
+    `edit.rs`, `tests/test_reaction.py`).
+  - Rust and pytest tests covering construction, `__eq__`, `__repr__`, `normalize`,
+    `normalized_eq`, `test_import.py`, and structural pattern matching.
+
+### S1 — Constraint-preserving molecule pattern symmetry
+
+- **S1a — `Molecule::proper_incidence_generators` constraint filtering**
+  (`umol-graph-ir/src/ir/molecule/symmetry.rs`) — **additive (green)** `[dep: S0a]`
+  - When `symmetry.config.include_constraints && !self.constraints.is_empty()`, filter
+    `proper_incidence_generators` (and thus `proper_atom_generators`) to the
+    `framed_eq_under`-preserving subgroup via Schreier–Sims base extension with
+    constraint-referenced entities and `extract_subgroup_generators`, mirroring
+    `ReactionSpan::proper_incidence_generators` (falling back to `{1}` if `reframe()` fails).
+    Leave public `Molecule::graph_symmetry` at level `Structure`.
+  - Unit tests covering symmetric vs. asymmetric `Path` constraints, endpoint-swap `(start end)`
+    preservation, `TrailIr`/`Nauty` agreement, contradictory constraint fallback, and unchanged
+    public `graph_symmetry`.
+
+### S2 — Matcher integration, `compose` guard, and property suites
+
+- **S2a — Thin matcher wiring onto `ConstraintEvaluator` and `compose` guard**
+  (`umol-graph-ir/src/ir/substructure/prepared.rs`, `umol-graph-ir/src/ir/substructure.rs`,
+  `umol-graph-ir/src/ir/compose.rs`) — **additive (green)** `[dep: S0c, S1a]`
+  - Wire `Constraint::needs_rings`, `Constraint::needs_components`, `check_match_admissible`, lazy
+    `OnceLock<Vec<u32>>` host components on `HostCaches`, and post-verification via
+    `ConstraintEvaluator::matches_constraint` into `PreparedSubstructurePattern::{
+    visit_matches_in_host, visit_embeddings_in_host, has_match_in_host, count_matches_in_host}` and
+    `Molecule::assert_matchable_pattern`.
+  - Add the explicit fail-loudly guard in `Reaction::compose` when `a` or `b` carries
+    molecule-level `lhs` constraints or `ConstraintDelta` entries (with rustdoc noting the
+    boundary).
+  - Unit tests across `GraphAndOverlays` / `Incidence`, all four `SubgraphIsomorphismAlgorithm`s,
+    both `AutomorphismAlgorithm`s, all `reduce_*_symmetry` flags, `PreparedSubstructurePattern` /
+    `PreparedSubstructureHost`, `Reaction::apply*` / `PreparedReaction`, and `Reaction::compose`
+    guard (intermolecular disjointness, intramolecular reachability, non-adjacency,
+    exact/ranged/nested tether lengths, bond- and ring-filtered paths, `start == end`, vacuous
+    `And([])`/`Or([])`, `Or` across pairs, and panic messages on deferred constructs and
+    constrained `compose`).
+- **S2b — Property suites and Python matching tests**
+  (`umol-graph-ir/tests/property/{strategies.rs, substructure.rs}`, `umol-py/tests/`) —
+  **additive (green)** `[dep: S0d, S0e, S2a]`
+  - Add `PathExpr` / `MoleculeConstraint::Path` generators to `strategies.rs` so canonicalization,
+    compaction, remapping, edit/delta, and DSL roundtrip property suites cover `Path`.
+  - Add path-matching property tests in `tests/property/substructure.rs` (constrained subset law,
+    `Not(Path)` complement, adjacency equivalence, reachability symmetry & bond-addition
+    monotonicity, bounded-count bond-removal monotonicity, strategy/algorithm/symmetry invariance,
+    prepared parity, independent brute-force simple-path reference agreement).
+  - Add Python substructure-matching and reaction-application tests using `MoleculeConstraint.Path`.
+
+### S3 — Specification, living guides, and closeout
+
+- **S3a — Spec, living guides, Doc 197, deferred Stage 2 extraction, and closeout**
+  (`umol-graph-ir/spec/umol-dsl-spec.md`, `docs/development/{nomenclature.md, operations.md}`,
+  `discussion/197-deferred-dsl-features-2026-08-16.md`,
+  `discussion/219-path-constraints-2026-09-01.md`, new `Proposed` doc for deferred Stage 2,
+  `discussion/000-status.md`) — **additive (green)** `[dep: S2b]`
+  - Update `umol-dsl-spec.md` (§6.1, §6.2, §7.12), `docs/development/nomenclature.md`
+    (embedding-kind scope, path constraint, `Expr`, and the `*Form` / `*Value` / `Solution`
+    three-layer boundary), `docs/development/operations.md` (cross-op `Molecule.constraints()`
+    contract and `Reaction::compose` boundary), and
+    `discussion/197-deferred-dsl-features-2026-08-16.md`.
+  - Extract deferred Stage 2 (`umol-graph-core` pair check, domain restriction, future `PathExpr`
+    constructors, and `Reaction::compose` constraint backward-shift) into a new linked `Proposed`
+    document with reciprocal `Relates` links, close Doc 219 as `Completed`, and update
+    `discussion/000-status.md`.
+
+**Critical path:** `S0a → S0b → S0c → S0d/S0e → S1a → S2a → S2b → S3a`.
+**Deferrable (excluded from Stage 1):** Stage 2 `umol-graph-core` pair checks, candidate domain
+restriction, component-factored lowering, additional `PathExpr` constructors (`Atom`, `Concat`,
+`Alt`), and `Reaction::compose` constraint backward-shift.
+
+## Open questions (deferred to Stage 2)
+
+- The stage-two carrier for constrained pairs in `umol-graph-core`: a slice of pairs or a second
+  graph over the query nodes.

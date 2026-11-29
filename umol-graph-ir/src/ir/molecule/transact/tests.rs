@@ -1025,7 +1025,7 @@ fn test_transaction_apply_set_bond_constraint(diatomic: MoleculeEditor) {
 
 #[rstest]
 fn test_transaction_apply_add_molecule_constraint(empty: MoleculeEditor) {
-    let c = Constraint::Molecule(MoleculeConstraint::Connected { atoms: None });
+    let c = Constraint::Molecule(MoleculeConstraint::Connected);
     let mut molecule = empty.finish().unwrap();
     let result = Transaction::run(
         &mut molecule,
@@ -1046,7 +1046,7 @@ fn test_transaction_apply_add_molecule_constraint(empty: MoleculeEditor) {
 
 #[rstest]
 fn test_transaction_apply_remove_molecule_constraint(mut empty: MoleculeEditor) {
-    let c = Constraint::Molecule(MoleculeConstraint::Connected { atoms: None });
+    let c = Constraint::Molecule(MoleculeConstraint::Connected);
     empty.constraints_mut().push(c.clone());
     let mut molecule = empty.finish().unwrap();
     let result = Transaction::run(
@@ -1068,7 +1068,7 @@ fn test_transaction_apply_remove_molecule_constraint(mut empty: MoleculeEditor) 
 
 #[rstest]
 fn test_transaction_apply_remove_molecule_constraint_absent_error(mut empty: MoleculeEditor) {
-    let c = Constraint::Molecule(MoleculeConstraint::Connected { atoms: None });
+    let c = Constraint::Molecule(MoleculeConstraint::Connected);
     empty.constraints_mut().push(c.clone());
     let mut molecule = empty.finish().unwrap();
     let result = Transaction::run(

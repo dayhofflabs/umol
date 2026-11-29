@@ -57,7 +57,7 @@ pub use constraint::{
     MoleculeConstraint, MulticenterBondConstraintForm, MulticenterBondConstraintKey,
     MulticenterBondConstraintsForm, MulticenterValence, MulticenterValenceForm,
     NoncovalentBondConstraintForm, NoncovalentBondConstraintKey, NoncovalentBondConstraintsForm,
-    OrientedLigandPermutation, RelationalConstraint, RingMembershipForm, RingScope,
+    OrientedLigandPermutation, PathExpr, RelationalConstraint, RingMembershipForm, RingScope,
     StereoAtomConstraintForm, StereoAtomConstraintKey, StereoAtomConstraintsForm,
     StereoBondConstraintForm, StereoBondConstraintKey, StereoBondConstraintsForm, StereoLigandPair,
     StereogenicityForm, TopicityForm, TopicityRelationForm,

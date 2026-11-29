@@ -46,17 +46,6 @@ impl BondFieldKind {
 }
 
 impl BondForm {
-    /// Concrete: every inherent field is ground; the constraint channel does
-    /// not bear on concreteness.
-    pub fn is_concrete(&self) -> bool {
-        let BondForm {
-            order,
-            charge,
-            unpaired_electrons,
-            constraints: _,
-        } = self;
-        order.is_ground() && charge.is_ground() && unpaired_electrons.is_ground()
-    }
     pub fn new(order: NumForm) -> Self {
         Self {
             order,
@@ -109,9 +98,32 @@ impl BondForm {
         self
     }
 
-    /// Returns true exactly when the stored bond order is [`NumForm::Undetermined`].
+    /// Fill non-principal inherent fields bearing `Undetermined`. charge → `Lit(0)`;
+    /// unpaired electrons → high-spin default.
+    pub fn into_concrete(mut self) -> Self {
+        if self.charge.is_undetermined() {
+            self.charge = NumForm::Lit(0);
+        }
+        if self.unpaired_electrons.is_undetermined() {
+            self.unpaired_electrons = self.unpaired_electrons.into_high_spin();
+        }
+        self
+    }
+
+    /// Return true exactly when the stored bond order is [`NumForm::Undetermined`].
     pub fn is_wildcard(&self) -> bool {
         self.order.is_undetermined()
+    }
+
+    /// Return true if every inherent field is ground, constraints are ignored.
+    pub fn is_concrete(&self) -> bool {
+        let BondForm {
+            order,
+            charge,
+            unpaired_electrons,
+            constraints: _,
+        } = self;
+        order.is_ground() && charge.is_ground() && unpaired_electrons.is_ground()
     }
 
     /// Apply an attribute update, leaving omitted leaves and constraint keys unchanged.
@@ -151,20 +163,6 @@ impl BondForm {
                 .difference_to(&other.unpaired_electrons),
             constraints,
         }
-    }
-
-    /// Fill `Undetermined` value-bearing struct fields with zero defaults:
-    /// charge → `Lit(0)`, unpaired electrons → closed-shell singlet `(0, 1)`. Existing
-    /// values and `constraints` are preserved. The result is concrete iff
-    /// `order` is already ground.
-    pub fn into_concrete(mut self) -> Self {
-        if self.charge.is_undetermined() {
-            self.charge = NumForm::Lit(0);
-        }
-        if self.unpaired_electrons.is_undetermined() {
-            self.unpaired_electrons = UnpairedElectronsForm::from((0_u8, 1_u8));
-        }
-        self
     }
 }
 

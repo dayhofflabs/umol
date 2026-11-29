@@ -5,7 +5,8 @@ Date: 2026-08-09
 Relates: [164](164-dsl-edn-worklist-2026-07-27.md),
 [165](165-ast-api-worklist-2026-07-27.md), [176](176-ast-naming-2026-07-31.md),
 [192](192-python-api-type-roles-2026-08-09.md),
-[223](223-pattern-semantics-spike-2026-09-05.md)
+[223](223-pattern-semantics-spike-2026-09-05.md),
+[258](258-graph-logic-constraint-basis-2026-11-29.md)
 
 ## Purpose
 
