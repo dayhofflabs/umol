@@ -394,7 +394,8 @@ fn split_span_entry<'a, 'de>(edn: &'a Edn<'de>) -> (Option<&'a str>, &'a Edn<'de
 }
 
 /// The verb + payload of a `{:add|:modify|:remove <p>}` wrapper, or `None` for a bare entry. A
-/// single-key map whose key is not a verb (e.g. a bare `{:connected …}` constraint) is `None`.
+/// single-key map whose key is not a verb (e.g. a bare `{:path …}` constraint) or a bare keyword
+/// (e.g. `:connected`) is `None`.
 fn verb_wrapper<'a, 'de>(edn: &'a Edn<'de>) -> Option<(&'a str, &'a Edn<'de>)> {
     let Edn::Map(m) = edn else { return None };
     if m.len() != 1 {
@@ -1726,7 +1727,7 @@ mod tests {
         Molecule::from_entries(MoleculeEntries {
             atoms: vec![AtomForm::from_element(Element::C), AtomForm::from_element(Element::C)],
             bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
-            constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })),
+            constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected)),
             ..Default::default()
         }),
         Deltas::from_iter([Delta::Bond(BondDelta::ModifyField {
@@ -1761,7 +1762,7 @@ mod tests {
                 attributes: BondForm::from_order(1),
             }),
             Delta::Constraint(ConstraintDelta::Add(
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
             )),
         ]),
     ))]
@@ -1849,15 +1850,24 @@ mod tests {
     }
 
     #[rstest]
-    #[case::unchanged(r#"{:connected {}}"#, ConstraintSpanInput::Unchanged(
-        ConstraintDsl::from_edn(&read_string(r#"{:connected {}}"#).unwrap()).unwrap(),
+    #[case::unchanged(r#":connected"#, ConstraintSpanInput::Unchanged(
+        ConstraintDsl::from_edn(&read_string(r#":connected"#).unwrap()).unwrap(),
     ))]
-    #[case::add(r#"{:add {:connected {}}}"#, ConstraintSpanInput::Added(
-        ConstraintDsl::from_edn(&read_string(r#"{:connected {}}"#).unwrap()).unwrap(),
+    #[case::add(r#"{:add :connected}"#, ConstraintSpanInput::Added(
+        ConstraintDsl::from_edn(&read_string(r#":connected"#).unwrap()).unwrap(),
     ))]
-    #[case::remove(r#"{:remove {:connected {}}}"#, ConstraintSpanInput::Removed(
-        ConstraintDsl::from_edn(&read_string(r#"{:connected {}}"#).unwrap()).unwrap(),
+    #[case::remove(r#"{:remove :connected}"#, ConstraintSpanInput::Removed(
+        ConstraintDsl::from_edn(&read_string(r#":connected"#).unwrap()).unwrap(),
     ))]
+    #[case::unchanged_intramolecular(r#"{:intramolecular [0 1]}"#, ConstraintSpanInput::Unchanged(
+        ConstraintDsl::from_edn(&read_string(r#"{:intramolecular [0 1]}"#).unwrap()).unwrap(),
+    ))]
+    #[case::add_path(
+        r#"{:add {:path {:start 0 :end 1 :expr {:bond :single}}}}"#,
+        ConstraintSpanInput::Added(
+            ConstraintDsl::from_edn(&read_string(r#"{:path {:start 0 :end 1 :expr {:bond :single}}}"#).unwrap()).unwrap(),
+        ),
+    )]
     fn test_parse_constraint_span_entry(
         #[case] input: &str,
         #[case] expected: ConstraintSpanInput,
@@ -2059,7 +2069,7 @@ mod tests {
 
     #[rstest]
     #[case::full(
-        r#"{:atoms ["C" {:add "O"}] :bonds [[0 1 :single]] :constraints [{:connected {}}]}"#,
+        r#"{:atoms ["C" {:add "O"}] :bonds [[0 1 :single]] :constraints [:connected]}"#,
         SpanInput {
             atoms: vec![
                 (None, EntitySpan::Unchanged(AtomSpecInput::Bare(Box::new(AtomDsl(AtomForm::from_element(Element::C)))))),
@@ -2077,7 +2087,7 @@ mod tests {
             stereo_atoms: vec![],
             stereo_bonds: vec![],
             constraints: vec![ConstraintSpanInput::Unchanged(
-                ConstraintDsl::from_edn(&read_string(r#"{:connected {}}"#).unwrap()).unwrap(),
+                ConstraintDsl::from_edn(&read_string(r#":connected"#).unwrap()).unwrap(),
             )],
             atom_aliases: vec![],
         },
@@ -2551,9 +2561,18 @@ mod tests {
     }
 
     #[rstest]
-    #[case::unchanged(ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })), "{:connected {}}")]
-    #[case::add(ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })), "{:add {:connected {}}}")]
-    #[case::remove(ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })), "{:remove {:connected {}}}")]
+    #[case::unchanged(
+        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ":connected"
+    )]
+    #[case::add(
+        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected)),
+        "{:add :connected}"
+    )]
+    #[case::remove(
+        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected)),
+        "{:remove :connected}"
+    )]
     fn test_render_constraint_span_entry(#[case] span: ConstraintSpan, #[case] expected: &str) {
         assert_eq!(
             render_constraint_span_entry(&span, &MoleculeMetadata::new()),
@@ -2707,7 +2726,7 @@ mod tests {
     #[case::modify(r#"{:atoms ["C" "C"] :bonds [{:modify [0 1 [:single :double]]}]}"#)]
     #[case::add_remove(r#"{:atoms ["C" {:remove "O"} {:add "N"}] :bonds [{:remove [0 1 :single]} {:add [0 2 :single]}]}"#)]
     #[case::constraint(
-        r#"{:atoms ["C"] :constraints [{:connected {}} {:add {:connected {:atoms [0]}}}]}"#
+        r#"{:atoms ["C" "O"] :constraints [:connected {:add {:path {:start 0 :end 1 :expr {:repeat {:expr {:bond "*"} :count "(1..)"}}}}}]}"#
     )]
     #[case::aliases(r#"{:atoms [:nu {:add "O"}] :atom-aliases [:nu "C"]}"#)]
     #[case::atom_keyword(r#"{:atoms [[:c "C"]]}"#)]
@@ -2778,13 +2797,13 @@ mod tests {
     // An `:add` constraint lands on the right projection only; `:remove` on the left only.
     #[rstest]
     #[case::add(
-        r#"{:atoms ["C"] :constraints [{:add {:connected {}}}]}"#,
+        r#"{:atoms ["C"] :constraints [{:add :connected}]}"#,
         vec![],
-        vec![Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })],
+        vec![Constraint::Molecule(MoleculeConstraint::Connected)],
     )]
     #[case::remove(
-        r#"{:atoms ["C"] :constraints [{:remove {:connected {}}}]}"#,
-        vec![Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })],
+        r#"{:atoms ["C"] :constraints [{:remove :connected}]}"#,
+        vec![Constraint::Molecule(MoleculeConstraint::Connected)],
         vec![],
     )]
     fn test_reaction_span_constraint_projection(

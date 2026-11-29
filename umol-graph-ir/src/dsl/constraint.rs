@@ -10,12 +10,13 @@ use umol_perm::{Orientation, Permutation};
 
 use super::aromatic::AromaticSystemConstraintDsl;
 use super::atom::{AromaticValenceDsl, AtomConstraintDsl, MulticenterValenceDsl};
-use super::bond::BondConstraintDsl;
+use super::bond::{read_bond_dsl, BondConstraintDsl, BondDsl};
 use super::boolean::read_boolean_dsl;
+use super::config::BondDefaults;
 use super::dative::DativeBondConstraintDsl;
 use super::edn_utils::{
     consume_single_key_map_close, eof_err, missing, read_edn_map_keys, read_map,
-    read_single_key_map_header, read_vec, unexpected_byte_kind,
+    read_single_key_map_header, read_vec, required_key, single_key_map, unexpected_byte_kind,
 };
 use super::error::ParseError;
 use super::metadata::Metadata;
@@ -34,11 +35,12 @@ use super::stereo::{
     read_stereogenicity_relation, read_topicity_relation, stereo_kind_from_name, RelationValue,
     StereoAtomConstraintDsl, StereoBondConstraintDsl,
 };
+use crate::ir::bond::BondForm;
 use crate::ir::boolean::BooleanForm;
 use crate::ir::constraint::{
     AromaticValenceForm, AtomConstraintForm, BondConstraintForm, Constraint, Constraints,
     LigandPermutation, LigandSymmetryForm, MoleculeConstraint, MulticenterValenceForm,
-    OrientedLigandPermutation, RingMembershipForm, RingScope, StereoAtomConstraintForm,
+    OrientedLigandPermutation, PathExpr, RingMembershipForm, RingScope, StereoAtomConstraintForm,
     StereoBondConstraintForm, StereoLigandPair, StereogenicityForm, TopicityForm,
 };
 use crate::ir::id::{AtomId, BondId, StereoLigandPosition};
@@ -844,7 +846,57 @@ pub(super) fn read_relational_constraint_dsl(
     Ok(c)
 }
 
-pub(super) fn read_molecule_constraint_dsl(
+pub(super) fn read_path_expr_dsl(
+    de: &mut EdnStreamDeserializer<'_>,
+) -> Result<PathExprDsl, EdnError> {
+    match de.peek_byte()?.ok_or_else(eof_err)? {
+        b'{' => {
+            let key = read_single_key_map_header(de)?;
+            let expr = match key.as_str() {
+                "bond" => PathExpr::Bond(read_bond_dsl(de)?.into_ir(&BondDefaults::new())),
+                "repeat" => {
+                    let mut expr = None;
+                    let mut count = None;
+                    read_map(de, |d, k| {
+                        match k {
+                            "expr" => expr = Some(read_path_expr_dsl(d)?.0),
+                            "count" => count = Some(read_num_dsl(d)?.into_ir(&())),
+                            other => {
+                                return Err(DeError::UnknownField {
+                                    key: other.to_string(),
+                                    path: vec!["repeat".into()],
+                                }
+                                .into());
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    PathExpr::repeat(
+                        expr.ok_or_else(|| missing("expr", "repeat"))?,
+                        count.ok_or_else(|| missing("count", "repeat"))?,
+                    )
+                }
+                other => {
+                    return Err(DeError::UnknownField {
+                        key: other.to_string(),
+                        path: vec!["path-expr".into()],
+                    }
+                    .into());
+                }
+            };
+            consume_single_key_map_close(de, "path-expr")?;
+            Ok(PathExprDsl(expr))
+        }
+        b => Err(DeError::TypeMismatch {
+            expected: "path-expr single-key map",
+            got: unexpected_byte_kind(b),
+            path: Vec::new(),
+        }
+        .into()),
+    }
+}
+
+fn read_molecule_constraint_body(
     de: &mut EdnStreamDeserializer<'_>,
     key: &str,
 ) -> Result<MoleculeConstraintDsl, EdnError> {
@@ -917,114 +969,209 @@ pub(super) fn read_molecule_constraint_dsl(
                 sum: sum.ok_or_else(|| missing("sum", "bond-order-sum"))?,
             }
         }
-        "connected" => {
-            let mut atoms = None;
+        "intramolecular" => {
+            let atoms = read_vec(de, read_atom_ref)?;
+            let [start, end]: [AtomRef; 2] = atoms.try_into().map_err(|v: Vec<AtomRef>| {
+                DeError::Custom(format!("intramolecular must have 2 atoms, got {}", v.len()))
+            })?;
+            if start == end {
+                return Err(
+                    DeError::Custom("intramolecular requires 2 distinct atoms".into()).into(),
+                );
+            }
+            MoleculeConstraintDsl::Path {
+                start,
+                end,
+                expr: PathExprDsl(PathExpr::repeat(
+                    PathExpr::bond(BondForm::default()),
+                    NumForm::RangeFrom(1),
+                )),
+            }
+        }
+        "path" => {
+            let mut start = None;
+            let mut end = None;
+            let mut expr = None;
             read_map(de, |d, k| {
                 match k {
-                    "atoms" => atoms = Some(read_vec(d, read_atom_ref)?),
+                    "start" => start = Some(read_atom_ref(d)?),
+                    "end" => end = Some(read_atom_ref(d)?),
+                    "expr" => expr = Some(read_path_expr_dsl(d)?),
                     other => {
                         return Err(DeError::UnknownField {
                             key: other.to_string(),
-                            path: vec!["connected".into()],
+                            path: vec!["path".into()],
                         }
                         .into());
                     }
                 }
                 Ok(())
             })?;
-            MoleculeConstraintDsl::Connected { atoms }
+            MoleculeConstraintDsl::Path {
+                start: start.ok_or_else(|| missing("start", "path"))?,
+                end: end.ok_or_else(|| missing("end", "path"))?,
+                expr: expr.ok_or_else(|| missing("expr", "path"))?,
+            }
         }
-        other => unreachable!("read_molecule_constraint_dsl called with non-molecule key {other}"),
+        other => unreachable!("read_molecule_constraint_body called with non-molecule key {other}"),
     };
     Ok(c)
+}
+
+pub(super) fn read_molecule_constraint_dsl(
+    de: &mut EdnStreamDeserializer<'_>,
+) -> Result<MoleculeConstraintDsl, EdnError> {
+    match de.peek_byte()?.ok_or_else(eof_err)? {
+        b':' => {
+            let name = de.read_keyword_name()?;
+            match name.as_ref() {
+                "connected" => Ok(MoleculeConstraintDsl::Connected),
+                other => Err(DeError::Custom(format!(
+                    "unknown molecule-constraint keyword :{}",
+                    other
+                ))
+                .into()),
+            }
+        }
+        b'{' => {
+            let key = read_single_key_map_header(de)?;
+            let c = match key.as_str() {
+                "charge-sum"
+                | "unpaired-electron-coupling"
+                | "bond-order-sum"
+                | "intramolecular"
+                | "path" => read_molecule_constraint_body(de, key.as_str())?,
+                other => {
+                    return Err(DeError::UnknownField {
+                        key: other.to_string(),
+                        path: vec!["molecule-constraint".into()],
+                    }
+                    .into());
+                }
+            };
+            consume_single_key_map_close(de, "molecule-constraint")?;
+            Ok(c)
+        }
+        b => Err(DeError::TypeMismatch {
+            expected: ":connected or molecule-constraint single-key map",
+            got: unexpected_byte_kind(b),
+            path: Vec::new(),
+        }
+        .into()),
+    }
 }
 
 pub(super) fn read_constraint_dsl(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<ConstraintDsl, EdnError> {
-    let key = read_single_key_map_header(de)?;
-    let c = match key.as_str() {
-        "atom" => {
-            let (r, inner) = read_entity_leaf(de, read_atom_ref, read_atom_constraint_dsl, "atom")?;
-            ConstraintDsl::Atom(r, inner)
-        }
-        "bond" => {
-            let (r, inner) = read_entity_leaf(de, read_bond_ref, read_bond_constraint_dsl, "bond")?;
-            ConstraintDsl::Bond(r, inner)
-        }
-        "dative-bond" => {
-            let (r, inner) = read_entity_leaf(
-                de,
-                read_dative_bond_ref,
-                read_dative_bond_constraint_dsl,
-                "dative-bond",
-            )?;
-            ConstraintDsl::DativeBond(r, inner)
-        }
-        "aromatic-system" => {
-            let (r, inner) = read_entity_leaf(
-                de,
-                read_aromatic_system_ref,
-                read_aromatic_system_constraint_dsl,
-                "aromatic-system",
-            )?;
-            ConstraintDsl::AromaticSystem(r, inner)
-        }
-        "multicenter-bond" => {
-            let (r, inner) = read_entity_leaf(
-                de,
-                read_multicenter_bond_ref,
-                read_multicenter_bond_constraint_dsl,
-                "multicenter-bond",
-            )?;
-            ConstraintDsl::MulticenterBond(r, inner)
-        }
-        "noncovalent-bond" => {
-            let (r, inner) = read_entity_leaf(
-                de,
-                read_noncovalent_bond_ref,
-                read_noncovalent_bond_constraint_dsl,
-                "noncovalent-bond",
-            )?;
-            ConstraintDsl::NoncovalentBond(r, inner)
-        }
-        "stereo-atom" => {
-            let (r, inner) = read_entity_leaf(
-                de,
-                read_stereo_atom_ref,
-                read_stereo_atom_constraint_dsl,
-                "stereo-atom",
-            )?;
-            ConstraintDsl::StereoAtom(r, inner)
-        }
-        "stereo-bond" => {
-            let (r, inner) = read_entity_leaf(
-                de,
-                read_stereo_bond_ref,
-                read_stereo_bond_constraint_dsl,
-                "stereo-bond",
-            )?;
-            ConstraintDsl::StereoBond(r, inner)
-        }
-        "and" => ConstraintDsl::And(read_vec(de, read_constraint_dsl)?),
-        "or" => ConstraintDsl::Or(read_vec(de, read_constraint_dsl)?),
-        "not" => ConstraintDsl::Not(Box::new(read_constraint_dsl(de)?)),
-        "charge-sum" | "unpaired-electron-coupling" | "bond-order-sum" | "connected" => {
-            ConstraintDsl::Molecule(read_molecule_constraint_dsl(de, key.as_str())?)
-        }
-        k if RELATIONAL_KEYS.contains(&k) => {
-            ConstraintDsl::Relational(read_relational_constraint_dsl(de, k)?)
-        }
-        other => {
-            return Err(DeError::UnknownField {
-                key: other.to_string(),
-                path: vec!["constraint".into()],
+    match de.peek_byte()?.ok_or_else(eof_err)? {
+        b':' => {
+            let name = de.read_keyword_name()?;
+            match name.as_ref() {
+                "connected" => Ok(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected)),
+                other => {
+                    Err(DeError::Custom(format!("unknown constraint keyword :{}", other)).into())
+                }
             }
-            .into());
         }
-    };
-    consume_single_key_map_close(de, "constraint")?;
-    Ok(c)
+        b'{' => {
+            let key = read_single_key_map_header(de)?;
+            let c = match key.as_str() {
+                "atom" => {
+                    let (r, inner) =
+                        read_entity_leaf(de, read_atom_ref, read_atom_constraint_dsl, "atom")?;
+                    ConstraintDsl::Atom(r, inner)
+                }
+                "bond" => {
+                    let (r, inner) =
+                        read_entity_leaf(de, read_bond_ref, read_bond_constraint_dsl, "bond")?;
+                    ConstraintDsl::Bond(r, inner)
+                }
+                "dative-bond" => {
+                    let (r, inner) = read_entity_leaf(
+                        de,
+                        read_dative_bond_ref,
+                        read_dative_bond_constraint_dsl,
+                        "dative-bond",
+                    )?;
+                    ConstraintDsl::DativeBond(r, inner)
+                }
+                "aromatic-system" => {
+                    let (r, inner) = read_entity_leaf(
+                        de,
+                        read_aromatic_system_ref,
+                        read_aromatic_system_constraint_dsl,
+                        "aromatic-system",
+                    )?;
+                    ConstraintDsl::AromaticSystem(r, inner)
+                }
+                "multicenter-bond" => {
+                    let (r, inner) = read_entity_leaf(
+                        de,
+                        read_multicenter_bond_ref,
+                        read_multicenter_bond_constraint_dsl,
+                        "multicenter-bond",
+                    )?;
+                    ConstraintDsl::MulticenterBond(r, inner)
+                }
+                "noncovalent-bond" => {
+                    let (r, inner) = read_entity_leaf(
+                        de,
+                        read_noncovalent_bond_ref,
+                        read_noncovalent_bond_constraint_dsl,
+                        "noncovalent-bond",
+                    )?;
+                    ConstraintDsl::NoncovalentBond(r, inner)
+                }
+                "stereo-atom" => {
+                    let (r, inner) = read_entity_leaf(
+                        de,
+                        read_stereo_atom_ref,
+                        read_stereo_atom_constraint_dsl,
+                        "stereo-atom",
+                    )?;
+                    ConstraintDsl::StereoAtom(r, inner)
+                }
+                "stereo-bond" => {
+                    let (r, inner) = read_entity_leaf(
+                        de,
+                        read_stereo_bond_ref,
+                        read_stereo_bond_constraint_dsl,
+                        "stereo-bond",
+                    )?;
+                    ConstraintDsl::StereoBond(r, inner)
+                }
+                "and" => ConstraintDsl::And(read_vec(de, read_constraint_dsl)?),
+                "or" => ConstraintDsl::Or(read_vec(de, read_constraint_dsl)?),
+                "not" => ConstraintDsl::Not(Box::new(read_constraint_dsl(de)?)),
+                "charge-sum"
+                | "unpaired-electron-coupling"
+                | "bond-order-sum"
+                | "intramolecular"
+                | "path" => {
+                    ConstraintDsl::Molecule(read_molecule_constraint_body(de, key.as_str())?)
+                }
+                k if RELATIONAL_KEYS.contains(&k) => {
+                    ConstraintDsl::Relational(read_relational_constraint_dsl(de, k)?)
+                }
+                other => {
+                    return Err(DeError::UnknownField {
+                        key: other.to_string(),
+                        path: vec!["constraint".into()],
+                    }
+                    .into());
+                }
+            };
+            consume_single_key_map_close(de, "constraint")?;
+            Ok(c)
+        }
+        b => Err(DeError::TypeMismatch {
+            expected: ":connected or constraint map",
+            got: unexpected_byte_kind(b),
+            path: vec!["constraint".into()],
+        }
+        .into()),
+    }
 }
 
 fn read_entity_leaf<R, C>(
@@ -1050,15 +1197,137 @@ pub(super) fn read_constraints_dsl(
     read_vec(de, read_constraint_dsl)
 }
 
-/// Surface DSL wrapper around `MoleculeConstraint`. EDN form is a single-key
-/// map keyed by the variant: `{:charge-sum {...}}`,
-/// `{:unpaired-electron-coupling {...}}`, `{:bond-order-sum {...}}`, or
-/// `{:connected {...}}`.
+/// Surface DSL wrapper around [`PathExpr`].
 ///
-/// For `ChargeSum` / `UnpairedElectronCoupling` / `BondOrderSum` /
-/// `Connected`, the `atoms` (or `bonds`) field is `None` to denote the entire
-/// molecule's atoms (or bonds). Empty subset must be expressed explicitly as
-/// `Some(vec![])`.
+/// EDN forms are single-key maps:
+/// - `{:bond <bond-dsl>}` for a single localized bond step (`BondDsl` string or
+///   bond keyword shorthand, raised/lowered with [`BondDefaults::new`]),
+/// - `{:repeat {:expr <path-expr> :count <num-form>}}` for repeated traversal.
+#[repr(transparent)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathExprDsl(pub PathExpr);
+
+impl PathExprDsl {
+    /// Zero-cost reference cast from `&PathExpr`. Relies on `#[repr(transparent)]`.
+    pub fn from_ref(expr: &PathExpr) -> &Self {
+        // SAFETY: `#[repr(transparent)]` guarantees identical layout.
+        unsafe { &*(expr as *const PathExpr as *const Self) }
+    }
+}
+
+impl From<PathExpr> for PathExprDsl {
+    fn from(expr: PathExpr) -> Self {
+        Self(expr)
+    }
+}
+
+impl FromIr<PathExpr> for PathExprDsl {
+    type Context = ();
+
+    fn from_ir(expr: &PathExpr, _context: &Self::Context) -> Self {
+        let defaults = BondDefaults::new();
+        Self(match expr {
+            PathExpr::Bond(bond) => PathExpr::Bond(BondDsl::from_ir(bond, &defaults).0),
+            PathExpr::Repeat { expr, count } => PathExpr::Repeat {
+                expr: Box::new(Self::from_ir(expr, &()).0),
+                count: count.clone(),
+            },
+        })
+    }
+}
+
+impl IntoIr<PathExpr> for PathExprDsl {
+    type Context = ();
+
+    fn into_ir(self, _context: &Self::Context) -> PathExpr {
+        let defaults = BondDefaults::new();
+        match self.0 {
+            PathExpr::Bond(bond) => PathExpr::Bond(BondDsl(bond).into_ir(&defaults)),
+            PathExpr::Repeat { expr, count } => PathExpr::Repeat {
+                expr: Box::new(Self(*expr).into_ir(&())),
+                count,
+            },
+        }
+    }
+}
+
+impl<'de> FromEdn<'de> for PathExprDsl {
+    fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
+        let Edn::Map(m) = edn else {
+            return Err(DeError::TypeMismatch {
+                expected: "path-expr single-key map",
+                got: edn.kind(),
+                path: Vec::new(),
+            });
+        };
+        if m.len() != 1 {
+            return Err(DeError::Custom(format!(
+                "path-expr must have exactly one key, got {}",
+                m.len()
+            )));
+        }
+        let (k, v) = m.iter().next().unwrap();
+        let Edn::Keyword(key) = k else {
+            return Err(DeError::TypeMismatch {
+                expected: "keyword key",
+                got: k.kind(),
+                path: vec!["path-expr".into()],
+            });
+        };
+        Ok(Self(match key.as_str() {
+            "bond" => PathExpr::Bond(BondDsl::from_edn(v)?.into_ir(&BondDefaults::new())),
+            "repeat" => {
+                let m = expect_map(v, "repeat")?;
+                read_edn_map_keys(m, &["expr", "count"], "repeat")?;
+                let expr = Self::from_edn(required_key(m, "expr", "repeat")?)?.0;
+                let count = NumDsl::from_edn(required_key(m, "count", "repeat")?)?.into_ir(&());
+                PathExpr::repeat(expr, count)
+            }
+            other => {
+                return Err(DeError::UnknownField {
+                    key: other.to_string(),
+                    path: vec!["path-expr".into()],
+                });
+            }
+        }))
+    }
+
+    fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
+        let mut de = EdnStreamDeserializer::new(input);
+        let expr = read_path_expr_dsl(&mut de)?;
+        de.expect_eof()?;
+        Ok(expr)
+    }
+}
+
+impl ToEdn for PathExprDsl {
+    fn to_edn(&self) -> Edn<'static> {
+        match &self.0 {
+            PathExpr::Bond(bond) => single_key_map(
+                "bond",
+                BondDsl::from_ir(bond, &BondDefaults::new()).to_edn(),
+            ),
+            PathExpr::Repeat { expr, count } => {
+                let mut m = EdnMap::with_capacity(2);
+                m.insert(Edn::keyword("expr"), Self::from_ref(expr).to_edn());
+                m.insert(Edn::keyword("count"), NumDsl::from_ir(count, &()).to_edn());
+                single_key_map("repeat", Edn::Map(m))
+            }
+        }
+    }
+}
+
+/// Surface DSL wrapper around [`MoleculeConstraint`].
+///
+/// EDN forms are `:connected` (global connectivity) or a single-key map keyed by
+/// the variant: `{:charge-sum {...}}`, `{:unpaired-electron-coupling {...}}`,
+/// `{:bond-order-sum {...}}`, or `{:path {:start <ref> :end <ref> :expr <path-expr>}}`.
+/// `{:intramolecular [<start> <end>]}` (two distinct atom refs) is accepted as
+/// parse sugar for `{:path {:start <start> :end <end> :expr {:repeat {:expr {:bond "*"} :count "(1..)"}}}}`.
+///
+/// For `ChargeSum` / `UnpairedElectronCoupling` / `BondOrderSum`, the `atoms`
+/// (or `bonds`) field is `None` to denote the entire molecule's atoms (or bonds).
+/// Empty subset must be expressed explicitly as `Some(vec![])`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MoleculeConstraintDsl {
     ChargeSum {
@@ -1073,8 +1342,11 @@ pub enum MoleculeConstraintDsl {
         bonds: Option<Vec<BondRef>>,
         sum: NumDsl,
     },
-    Connected {
-        atoms: Option<Vec<AtomRef>>,
+    Connected,
+    Path {
+        start: AtomRef,
+        end: AtomRef,
+        expr: PathExprDsl,
     },
 }
 
@@ -1137,8 +1409,11 @@ impl MoleculeConstraintDsl {
                 bonds: denote_bond_subset(bonds, meta),
                 sum: NumDsl::from_ir(sum, &()),
             },
-            MoleculeConstraint::Connected { atoms } => Self::Connected {
-                atoms: denote_atom_subset(atoms, meta),
+            MoleculeConstraint::Connected => Self::Connected,
+            MoleculeConstraint::Path { start, end, expr } => Self::Path {
+                start: AtomRef::denote(*start, meta),
+                end: AtomRef::denote(*end, meta),
+                expr: PathExprDsl::from_ir(expr, &()),
             },
         })
     }
@@ -1163,8 +1438,11 @@ impl MoleculeConstraintDsl {
                 bonds: resolve_bond_subset(bonds, namespace)?,
                 sum: sum.into_ir(&()),
             },
-            Self::Connected { atoms } => MoleculeConstraint::Connected {
-                atoms: resolve_atom_subset(atoms, namespace)?,
+            Self::Connected => MoleculeConstraint::Connected,
+            Self::Path { start, end, expr } => MoleculeConstraint::Path {
+                start: start.resolve(namespace)?,
+                end: end.resolve(namespace)?,
+                expr: expr.into_ir(&()),
             },
         })
     }
@@ -1172,9 +1450,18 @@ impl MoleculeConstraintDsl {
 
 impl<'de> FromEdn<'de> for MoleculeConstraintDsl {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
+        if let Edn::Keyword(key) = edn {
+            return match key.as_str() {
+                "connected" => Ok(Self::Connected),
+                other => Err(DeError::Custom(format!(
+                    "unknown molecule-constraint keyword :{}",
+                    other
+                ))),
+            };
+        }
         let Edn::Map(m) = edn else {
             return Err(DeError::TypeMismatch {
-                expected: "molecule-constraint single-key map",
+                expected: ":connected or molecule-constraint single-key map",
                 got: edn.kind(),
                 path: Vec::new(),
             });
@@ -1221,12 +1508,43 @@ impl<'de> FromEdn<'de> for MoleculeConstraintDsl {
                 let (bonds, sum) = parse_sum_map::<BondRef>(v, "bond-order-sum", "bonds")?;
                 Self::BondOrderSum { bonds, sum }
             }
-            "connected" => {
-                let m = expect_map(v, "connected")?;
-                read_edn_map_keys(m, &["atoms"], "connected")?;
-                Self::Connected {
-                    atoms: parse_optional_refs::<AtomRef>(m, "atoms")?,
+            "intramolecular" => {
+                let Edn::Vector(items) = v else {
+                    return Err(DeError::TypeMismatch {
+                        expected: "2-element vector [start end]",
+                        got: v.kind(),
+                        path: vec!["intramolecular".into()],
+                    });
+                };
+                if items.len() != 2 {
+                    return Err(DeError::Custom(format!(
+                        "intramolecular must have 2 atoms, got {}",
+                        items.len()
+                    )));
                 }
+                let start = AtomRef::from_edn(&items[0])?;
+                let end = AtomRef::from_edn(&items[1])?;
+                if start == end {
+                    return Err(DeError::Custom(
+                        "intramolecular requires 2 distinct atoms".into(),
+                    ));
+                }
+                Self::Path {
+                    start,
+                    end,
+                    expr: PathExprDsl(PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    )),
+                }
+            }
+            "path" => {
+                let m = expect_map(v, "path")?;
+                read_edn_map_keys(m, &["start", "end", "expr"], "path")?;
+                let start = AtomRef::from_edn(required_key(m, "start", "path")?)?;
+                let end = AtomRef::from_edn(required_key(m, "end", "path")?)?;
+                let expr = PathExprDsl::from_edn(required_key(m, "expr", "path")?)?;
+                Self::Path { start, end, expr }
             }
             other => {
                 return Err(DeError::UnknownField {
@@ -1236,12 +1554,21 @@ impl<'de> FromEdn<'de> for MoleculeConstraintDsl {
             }
         })
     }
+
+    fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
+        let mut de = EdnStreamDeserializer::new(input);
+        let c = read_molecule_constraint_dsl(&mut de)?;
+        de.expect_eof()?;
+        Ok(c)
+    }
 }
 
 impl ToEdn for MoleculeConstraintDsl {
     fn to_edn(&self) -> Edn<'static> {
-        let (key, value) = match self {
-            Self::ChargeSum { atoms, sum } => ("charge-sum", render_sum_map("atoms", atoms, sum)),
+        match self {
+            Self::ChargeSum { atoms, sum } => {
+                single_key_map("charge-sum", render_sum_map("atoms", atoms, sum))
+            }
             Self::UnpairedElectronCoupling {
                 atoms,
                 unpaired_electrons,
@@ -1254,22 +1581,20 @@ impl ToEdn for MoleculeConstraintDsl {
                     Edn::keyword("unpaired-electrons"),
                     render_unpaired_electrons(unpaired_electrons),
                 );
-                ("unpaired-electron-coupling", Edn::Map(m))
+                single_key_map("unpaired-electron-coupling", Edn::Map(m))
             }
             Self::BondOrderSum { bonds, sum } => {
-                ("bond-order-sum", render_sum_map("bonds", bonds, sum))
+                single_key_map("bond-order-sum", render_sum_map("bonds", bonds, sum))
             }
-            Self::Connected { atoms } => {
-                let mut m = EdnMap::with_capacity(1);
-                if let Some(refs) = atoms {
-                    m.insert(Edn::keyword("atoms"), render_refs(refs));
-                }
-                ("connected", Edn::Map(m))
+            Self::Connected => Edn::keyword("connected"),
+            Self::Path { start, end, expr } => {
+                let mut m = EdnMap::with_capacity(3);
+                m.insert(Edn::keyword("start"), start.to_edn());
+                m.insert(Edn::keyword("end"), end.to_edn());
+                m.insert(Edn::keyword("expr"), expr.to_edn());
+                single_key_map("path", Edn::Map(m))
             }
-        };
-        let mut outer = EdnMap::with_capacity(1);
-        outer.insert(Edn::Keyword(EdnKeyword::owned(key.into())), value);
-        Edn::Map(outer)
+        }
     }
 }
 
@@ -1406,7 +1731,22 @@ pub enum ConstraintDsl {
 
 impl<'de> FromEdn<'de> for ConstraintDsl {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
-        let m = expect_map(edn, "constraint")?;
+        if let Edn::Keyword(key) = edn {
+            return match key.as_str() {
+                "connected" => Ok(Self::Molecule(MoleculeConstraintDsl::Connected)),
+                other => Err(DeError::Custom(format!(
+                    "unknown constraint keyword :{}",
+                    other
+                ))),
+            };
+        }
+        let Edn::Map(m) = edn else {
+            return Err(DeError::TypeMismatch {
+                expected: ":connected or constraint map",
+                got: edn.kind(),
+                path: vec!["constraint".into()],
+            });
+        };
         if m.len() != 1 {
             return Err(DeError::Custom(format!(
                 "constraint must have exactly one key, got {}",
@@ -1470,9 +1810,11 @@ impl<'de> FromEdn<'de> for ConstraintDsl {
             "or" => Self::Or(parse_constraint_vec(v, "or")?),
             "not" => Self::Not(Box::new(ConstraintDsl::from_edn(v)?)),
             // Molecule-scope keys: delegate to MoleculeConstraintDsl.
-            "charge-sum" | "unpaired-electron-coupling" | "bond-order-sum" | "connected" => {
-                Self::Molecule(MoleculeConstraintDsl::from_edn(edn)?)
-            }
+            "charge-sum"
+            | "unpaired-electron-coupling"
+            | "bond-order-sum"
+            | "intramolecular"
+            | "path" => Self::Molecule(MoleculeConstraintDsl::from_edn(edn)?),
             k if RELATIONAL_KEYS.contains(&k) => {
                 Self::Relational(RelationalConstraintDsl::from_edn(edn)?)
             }
@@ -1483,6 +1825,13 @@ impl<'de> FromEdn<'de> for ConstraintDsl {
                 });
             }
         })
+    }
+
+    fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
+        let mut de = EdnStreamDeserializer::new(input);
+        let c = read_constraint_dsl(&mut de)?;
+        de.expect_eof()?;
+        Ok(c)
     }
 }
 
@@ -1619,6 +1968,13 @@ impl<'de> FromEdn<'de> for ConstraintsDsl {
                 .map(ConstraintDsl::from_edn)
                 .collect::<Result<_, _>>()?,
         ))
+    }
+
+    fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
+        let mut de = EdnStreamDeserializer::new(input);
+        let cs = read_constraints_dsl(&mut de)?;
+        de.expect_eof()?;
+        Ok(Self(cs))
     }
 }
 
@@ -1776,7 +2132,11 @@ mod tests {
     #[case::coupling("{:unpaired-electron-coupling {:unpaired-electrons {:count 1 :multiplicity 2} :unexpected 0}}", "unpaired-electron-coupling")]
     #[case::unpaired_electrons("{:unpaired-electron-coupling {:unpaired-electrons {:count 1 :multiplicity 2 :unexpected 0}}}", "unpaired-electrons")]
     #[case::bond_order_sum("{:bond-order-sum {:sum 2 :unexpected 0}}", "bond-order-sum")]
-    #[case::connected("{:connected {:atoms [0 1] :unexpected 0}}", "connected")]
+    #[case::path("{:path {:start 0 :end 1 :expr {:bond \"*\"} :unexpected 0}}", "path")]
+    #[case::repeat(
+        "{:path {:start 0 :end 1 :expr {:repeat {:expr {:bond \"*\"} :count \"(1..)\" :unexpected 0}}}}",
+        "repeat"
+    )]
     #[case::ligand_symmetry(
         "{:stereo-atom [0 [:tetrahedral {:ligand-symmetry {:permutation [[0 1]] :unexpected 0}}]]}",
         "ligand-symmetry"
@@ -1838,6 +2198,11 @@ mod tests {
     )]
     #[case::orientation("{:stereo-atom [0 [:tetrahedral {:ligand-symmetry {:permutation [[0 1]] :orientation :proper :orientation :improper}}]]}", ":orientation")]
     #[case::relation("{:stereo-atom [0 [:tetrahedral {:stereogenicity {:relation {:not-in [:nonstereogenic] :not-in [:stereogenic]}}}]]}", ":not-in")]
+    #[case::path_start("{:path {:start 0 :end 1 :expr {:bond \"*\"} :start 2}}", ":start")]
+    #[case::repeat_count(
+        "{:path {:start 0 :end 1 :expr {:repeat {:expr {:bond \"*\"} :count 1 :count 2}}}}",
+        ":count"
+    )]
     fn test_read_constraint_dsl_duplicate_keys(#[case] source: &str, #[case] key: &str) {
         let expected = EdnError::from(umol_edn::ParseError::DuplicateKey {
             offset: source.rfind(key).unwrap(),
@@ -1886,8 +2251,23 @@ mod tests {
     #[case::valence(MoleculeConstraint::BondOrderSum { bonds: Some(vec![BondId(0), BondId(1)]), sum: NumForm::Lit(4) },
         "{:bond-order-sum {:bonds [0 1] :sum 4}}")]
     #[case::bond_order_sum_all(MoleculeConstraint::BondOrderSum { bonds: None, sum: NumForm::Lit(0) }, "{:bond-order-sum {:sum 0}}")]
-    #[case::connected(MoleculeConstraint::Connected { atoms: Some(vec![AtomId(0), AtomId(1), AtomId(2)]) }, "{:connected {:atoms [0 1 2]}}")]
-    #[case::connected_all(MoleculeConstraint::Connected { atoms: None }, "{:connected {}}")]
+    #[case::connected(MoleculeConstraint::Connected, ":connected")]
+    #[case::path_bond(
+        MoleculeConstraint::Path { start: AtomId(0), end: AtomId(1), expr: PathExpr::bond(BondForm::from_order(1)) },
+        "{:path {:start 0 :end 1 :expr {:bond :single}}}"
+    )]
+    #[case::path_same_endpoint(
+        MoleculeConstraint::Path { start: AtomId(2), end: AtomId(2), expr: PathExpr::bond(BondForm::default()) },
+        "{:path {:start 2 :end 2 :expr {:bond \"*\"}}}"
+    )]
+    #[case::path_repeat(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(2),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        },
+        "{:path {:start 0 :end 2 :expr {:repeat {:expr {:bond \"*\"} :count \"(1..)\"}}}}"
+    )]
     fn test_molecule_constraint_dsl_roundtrip(
         #[from(full_namespace)] namespace: MoleculeContext,
         #[case] input: MoleculeConstraint,
@@ -1899,6 +2279,8 @@ mod tests {
         let expected = read_string(edn_source).unwrap();
         assert_eq!(edn, expected, "render mismatch");
         let parsed = MoleculeConstraintDsl::from_edn(&edn).unwrap();
+        let streamed = MoleculeConstraintDsl::from_edn_str(edn_source).unwrap();
+        assert_eq!(streamed, parsed, "stream/tree mismatch");
         let back = parsed.into_ir(&namespace).unwrap();
         assert_eq!(back, input, "parse-back mismatch");
     }
@@ -1996,7 +2378,16 @@ mod tests {
     #[case::noncovalent_leaf_ends_satisfy(Constraint::Relational(RelationalConstraint::NoncovalentBondEndsSatisfy { bond: NoncovalentBondId(0),
         predicates: [Box::new(AtomConstraintForm::Valence(NumForm::Lit(2))), Box::new(AtomConstraintForm::Valence(NumForm::Lit(3)))] }),
         "{:noncovalent-bond-ends-satisfy [0 [{:valence 2} {:valence 3}]]}")]
-    #[case::molecule_connected(Constraint::Molecule(MoleculeConstraint::Connected { atoms: Some(vec![AtomId(0), AtomId(1)]) }), "{:connected {:atoms [0 1]}}")]
+    #[case::molecule_connected(Constraint::Molecule(MoleculeConstraint::Connected), ":connected")]
+    #[case::molecule_path(
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        }),
+        "{:path {:start 0 :end 1 :expr {:repeat {:expr {:bond \"*\"} :count \"(1..)\"}}}}"
+    )]
+    #[case::not_connected(Constraint::Not(Box::new(Constraint::Molecule(MoleculeConstraint::Connected))), "{:not :connected}")]
     #[case::molecule_charge_sum(Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: Some(vec![AtomId(0), AtomId(1)]), sum: NumForm::Lit(0) }),
         "{:charge-sum {:atoms [0 1] :sum 0}}")]
     #[case::molecule_unpaired_electron_coupling(Constraint::Molecule(MoleculeConstraint::UnpairedElectronCoupling { atoms: Some(vec![AtomId(0)]), unpaired_electrons: (1_u8, 2_u8).into() }),
@@ -2019,6 +2410,8 @@ mod tests {
         let expected = read_string(edn_source).unwrap();
         assert_eq!(edn, expected, "render mismatch");
         let parsed = ConstraintDsl::from_edn(&edn).unwrap();
+        let streamed = ConstraintDsl::from_edn_str(edn_source).unwrap();
+        assert_eq!(streamed, parsed, "stream/tree mismatch");
         let back = parsed.into_ir(&namespace).unwrap();
         assert_eq!(back, input, "parse-back mismatch");
     }
@@ -2137,16 +2530,248 @@ mod tests {
             AtomId(0),
             AtomConstraintForm::Valence(NumForm::Lit(4)),
         ));
-        cs.push(Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(0), AtomId(1)]),
+        cs.push(Constraint::Molecule(MoleculeConstraint::Connected));
+        cs.push(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
         }));
         let dsl = ConstraintsDsl::from_ir(&cs, &meta).unwrap();
         let edn = dsl.to_edn();
-        let expected =
-            read_string("[{:atom [0 {:valence 4}]} {:connected {:atoms [0 1]}}]").unwrap();
+        let source = "[{:atom [0 {:valence 4}]} :connected {:path {:start 0 :end 1 :expr {:repeat {:expr {:bond \"*\"} :count \"(1..)\"}}}}]";
+        let expected = read_string(source).unwrap();
         assert_eq!(edn, expected);
         let parsed = ConstraintsDsl::from_edn(&edn).unwrap();
+        assert_eq!(ConstraintsDsl::from_edn_str(source).unwrap(), parsed);
         let back = parsed.into_ir(&namespace).unwrap();
         assert_eq!(back, cs);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::bond_any(PathExpr::bond(BondForm::default()), "{:bond \"*\"}")]
+    #[case::bond_single(PathExpr::bond(BondForm::from_order(1)), "{:bond :single}")]
+    #[case::bond_double(PathExpr::bond(BondForm::from_order(2)), "{:bond :double}")]
+    #[case::bond_triple(PathExpr::bond(BondForm::from_order(3)), "{:bond :triple}")]
+    #[case::bond_quadruple(PathExpr::bond(BondForm::from_order(4)), "{:bond :quadruple}")]
+    #[case::bond_aromatic(
+        PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true)))),
+        "{:bond :aromatic}"
+    )]
+    #[case::bond_ring_filtered(
+        PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)))),
+        "{:bond \"1#R+\"}"
+    )]
+    #[case::repeat_range_from(
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        "{:repeat {:expr {:bond \"*\"} :count \"(1..)\"}}"
+    )]
+    #[case::repeat_lit(
+        PathExpr::repeat(PathExpr::bond(BondForm::from_order(1)), NumForm::Lit(3)),
+        "{:repeat {:expr {:bond :single} :count 3}}"
+    )]
+    #[case::repeat_undetermined(
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Undetermined),
+        "{:repeat {:expr {:bond \"*\"} :count :undetermined}}"
+    )]
+    #[case::nested_repeat(
+        PathExpr::repeat(
+            PathExpr::repeat(PathExpr::bond(BondForm::from_order(2)), NumForm::Lit(2)),
+            NumForm::RangeTo(3),
+        ),
+        "{:repeat {:expr {:repeat {:expr {:bond :double} :count 2}} :count \"(..3)\"}}"
+    )]
+    fn test_path_expr_dsl_roundtrip(#[case] input: PathExpr, #[case] edn_source: &str) {
+        let dsl = PathExprDsl::from_ir(&input, &());
+        assert_eq!(PathExprDsl::from_ref(&input), &dsl);
+        let edn = dsl.to_edn();
+        assert_eq!(edn, read_string(edn_source).unwrap());
+        let via_tree = PathExprDsl::from_edn(&edn).unwrap();
+        let via_stream = PathExprDsl::from_edn_str(edn_source).unwrap();
+        assert_eq!(via_stream, via_tree);
+        assert_eq!(via_tree.into_ir(&()), input);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::bond_string_order("{:bond \"1\"}", PathExpr::bond(BondForm::from_order(1)))]
+    #[case::bond_string_aromatic(
+        "{:bond \"1#a\"}",
+        PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true))))
+    )]
+    #[case::repeat_reversed_keys(
+        "{:repeat {:count \"(1..)\" :expr {:bond \"*\"}}}",
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1))
+    )]
+    fn test_path_expr_dsl_parse_forms(#[case] source: &str, #[case] expected: PathExpr) {
+        let via_tree = PathExprDsl::from_edn(&read_string(source).unwrap()).unwrap();
+        let via_stream = PathExprDsl::from_edn_str(source).unwrap();
+        assert_eq!(via_stream, via_tree);
+        assert_eq!(via_tree.into_ir(&()), expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::vector(
+        "[1]",
+        DeError::TypeMismatch { expected: "path-expr single-key map", got: "vector", path: vec![] }
+    )]
+    #[case::string(
+        "\"*\"",
+        DeError::TypeMismatch { expected: "path-expr single-key map", got: "string", path: vec![] }
+    )]
+    #[case::keyword(
+        ":bond",
+        DeError::TypeMismatch { expected: "path-expr single-key map", got: "keyword", path: vec![] }
+    )]
+    #[case::unknown_key(
+        "{:concat []}",
+        DeError::UnknownField { key: "concat".into(), path: vec!["path-expr".into()] }
+    )]
+    #[case::repeat_missing_expr(
+        "{:repeat {:count 2}}",
+        DeError::MissingField { key: "expr".into(), path: vec!["repeat".into()] }
+    )]
+    #[case::repeat_missing_count(
+        "{:repeat {:expr {:bond \"*\"}}}",
+        DeError::MissingField { key: "count".into(), path: vec!["repeat".into()] }
+    )]
+    #[case::repeat_unknown_field(
+        "{:repeat {:expr {:bond \"*\"} :count 2 :extra 1}}",
+        DeError::UnknownField { key: "extra".into(), path: vec!["repeat".into()] }
+    )]
+    #[case::unknown_bond_keyword(
+        "{:bond :bogus}",
+        DeError::Custom("unknown bond keyword :bogus".into())
+    )]
+    fn test_path_expr_dsl_error(#[case] source: &str, #[case] expected: DeError) {
+        assert_eq!(
+            PathExprDsl::from_edn(&read_string(source).unwrap()),
+            Err(expected.clone())
+        );
+        assert_eq!(PathExprDsl::from_edn_str(source), Err(expected.into()));
+    }
+
+    #[rstest]
+    #[case::index_refs(
+        "{:intramolecular [0 1]}",
+        MoleculeConstraintDsl::Path {
+            start: AtomRef::Index(0),
+            end: AtomRef::Index(1),
+            expr: PathExprDsl(PathExpr::repeat(
+                PathExpr::bond(BondForm::default()),
+                NumForm::RangeFrom(1),
+            )),
+        },
+        "{:path {:start 0 :end 1 :expr {:repeat {:expr {:bond \"*\"} :count \"(1..)\"}}}}"
+    )]
+    #[case::keyword_refs(
+        "{:intramolecular [:a :b]}",
+        MoleculeConstraintDsl::Path {
+            start: AtomRef::Keyword("a".into()),
+            end: AtomRef::Keyword("b".into()),
+            expr: PathExprDsl(PathExpr::repeat(
+                PathExpr::bond(BondForm::default()),
+                NumForm::RangeFrom(1),
+            )),
+        },
+        "{:path {:start :a :end :b :expr {:repeat {:expr {:bond \"*\"} :count \"(1..)\"}}}}"
+    )]
+    #[case::path_reversed_keys(
+        "{:path {:expr {:bond :single} :end 1 :start 0}}",
+        MoleculeConstraintDsl::Path {
+            start: AtomRef::Index(0),
+            end: AtomRef::Index(1),
+            expr: PathExprDsl(PathExpr::bond(BondForm::from_order(1))),
+        },
+        "{:path {:start 0 :end 1 :expr {:bond :single}}}"
+    )]
+    fn test_molecule_constraint_dsl_parse_forms(
+        #[case] source: &str,
+        #[case] expected: MoleculeConstraintDsl,
+        #[case] canonical: &str,
+    ) {
+        let via_tree = MoleculeConstraintDsl::from_edn(&read_string(source).unwrap()).unwrap();
+        let via_stream = MoleculeConstraintDsl::from_edn_str(source).unwrap();
+        assert_eq!(via_tree, expected);
+        assert_eq!(via_stream, expected);
+        assert_eq!(via_tree.to_edn(), read_string(canonical).unwrap());
+        assert_eq!(
+            ConstraintDsl::from_edn(&read_string(source).unwrap()).unwrap(),
+            ConstraintDsl::Molecule(expected.clone()),
+        );
+        assert_eq!(
+            ConstraintDsl::from_edn_str(source).unwrap(),
+            ConstraintDsl::Molecule(expected),
+        );
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::connected_empty_map(
+        "{:connected {}}",
+        DeError::UnknownField { key: "connected".into(), path: vec!["molecule-constraint".into()] },
+        DeError::UnknownField { key: "connected".into(), path: vec!["constraint".into()] },
+    )]
+    #[case::connected_atoms_map(
+        "{:connected {:atoms [0 1]}}",
+        DeError::UnknownField { key: "connected".into(), path: vec!["molecule-constraint".into()] },
+        DeError::UnknownField { key: "connected".into(), path: vec!["constraint".into()] },
+    )]
+    #[case::unknown_keyword(
+        ":bogus",
+        DeError::Custom("unknown molecule-constraint keyword :bogus".into()),
+        DeError::Custom("unknown constraint keyword :bogus".into()),
+    )]
+    #[case::intramolecular_empty(
+        "{:intramolecular []}",
+        DeError::Custom("intramolecular must have 2 atoms, got 0".into()),
+        DeError::Custom("intramolecular must have 2 atoms, got 0".into()),
+    )]
+    #[case::intramolecular_one(
+        "{:intramolecular [0]}",
+        DeError::Custom("intramolecular must have 2 atoms, got 1".into()),
+        DeError::Custom("intramolecular must have 2 atoms, got 1".into()),
+    )]
+    #[case::intramolecular_three(
+        "{:intramolecular [0 1 2]}",
+        DeError::Custom("intramolecular must have 2 atoms, got 3".into()),
+        DeError::Custom("intramolecular must have 2 atoms, got 3".into()),
+    )]
+    #[case::intramolecular_same_index(
+        "{:intramolecular [0 0]}",
+        DeError::Custom("intramolecular requires 2 distinct atoms".into()),
+        DeError::Custom("intramolecular requires 2 distinct atoms".into()),
+    )]
+    #[case::intramolecular_same_keyword(
+        "{:intramolecular [:a :a]}",
+        DeError::Custom("intramolecular requires 2 distinct atoms".into()),
+        DeError::Custom("intramolecular requires 2 distinct atoms".into()),
+    )]
+    #[case::path_missing_start(
+        "{:path {:end 1 :expr {:bond \"*\"}}}",
+        DeError::MissingField { key: "start".into(), path: vec!["path".into()] },
+        DeError::MissingField { key: "start".into(), path: vec!["path".into()] },
+    )]
+    #[case::path_missing_end(
+        "{:path {:start 0 :expr {:bond \"*\"}}}",
+        DeError::MissingField { key: "end".into(), path: vec!["path".into()] },
+        DeError::MissingField { key: "end".into(), path: vec!["path".into()] },
+    )]
+    #[case::path_missing_expr(
+        "{:path {:start 0 :end 1}}",
+        DeError::MissingField { key: "expr".into(), path: vec!["path".into()] },
+        DeError::MissingField { key: "expr".into(), path: vec!["path".into()] },
+    )]
+    fn test_molecule_constraint_dsl_error(
+        #[case] source: &str,
+        #[case] expected_mol: DeError,
+        #[case] expected_constraint: DeError,
+    ) {
+        let edn = read_string(source).unwrap();
+        assert_eq!(MoleculeConstraintDsl::from_edn(&edn), Err(expected_mol.clone()));
+        assert_eq!(MoleculeConstraintDsl::from_edn_str(source), Err(expected_mol.into()));
+        assert_eq!(ConstraintDsl::from_edn(&edn), Err(expected_constraint.clone()));
+        assert_eq!(ConstraintDsl::from_edn_str(source), Err(expected_constraint.into()));
     }
 }

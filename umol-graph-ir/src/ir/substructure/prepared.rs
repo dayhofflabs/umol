@@ -2501,10 +2501,10 @@ mod tests {
 
     #[rstest]
     #[case::one_constraint(
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"#)
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#)
     )]
     #[case::two_constraints(
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}} {:charge-sum {:sum 0}}]}"#)
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected {:charge-sum {:sum 0}}]}"#)
     )]
     #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
     fn test_prepared_substructure_pattern_new_error(

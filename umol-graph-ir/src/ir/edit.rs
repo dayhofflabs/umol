@@ -4802,7 +4802,10 @@ mod tests {
             end: AtomId(0),
             expr: PathExpr::bond(BondForm::from_order(1)),
         }),
-        vec![(Entity::Atom(AtomId(2)), EntityHandle::Atom(AtomHandle::New(0)))],
+        vec![
+            (Entity::Atom(AtomId(0)), EntityHandle::Atom(AtomHandle::Id(AtomId(0)))),
+            (Entity::Atom(AtomId(2)), EntityHandle::Atom(AtomHandle::New(0))),
+        ],
         ConstraintEdit {
             constraint: Constraint::Molecule(MoleculeConstraint::Path {
                 start: AtomId(1),

@@ -2688,8 +2688,6 @@ pub(crate) fn reframe_stereo_bond_spans_with(
     Ok(stereo_bonds)
 }
 
-
-
 #[cfg(test)]
 mod tests {
     mod stereo_atom;

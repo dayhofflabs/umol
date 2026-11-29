@@ -661,12 +661,12 @@ milestone; `S1`–`S3` stay green after every subitem.
   - Unit tests for `PathExpr`, `MoleculeConstraint::Path`, and unit `Connected` (normalization,
     vacuity, compaction, remapping, `combine`, `split`, `canonicalize`, integrity
     `InvalidReference`, and `start == end` acceptance).
-- **S0b — Tree, streaming, and edit DSL, benches, and fuzz seeds**
-  (`umol-graph-ir/src/dsl/{constraint.rs, edit.rs, molecule/tests.rs, reaction.rs,
-  reaction_span.rs}`, `umol-graph-ir/src/dsl.rs`,
+- **S0b — Tree, streaming, and edit DSL, benches, and fuzz seeds** — **Completed**
+  (`umol-graph-ir/src/dsl/{bond.rs, constraint.rs, edit.rs, molecule.rs, molecule/tests.rs,
+  reaction.rs, reaction_span.rs}`, `umol-graph-ir/src/dsl.rs`,
   `umol-graph-ir/src/ir/{substructure.rs, substructure/prepared.rs}`,
-  `umol-graph-ir/benches/{fixtures.rs, parsing.rs}`, `umol-graph-ir/fuzz/seeds/*`) — **restores
-  `umol-graph-ir` green** `[dep: S0a]`
+  `umol-graph-ir/benches/{fixtures.rs, parsing.rs}`, `umol-graph-ir/fuzz/seeds/*`,
+  `umol-graph-ir/tests/property/strategies.rs`) — **restores `umol-graph-ir` green** `[dep: S0a]`
   - Add `#[repr(transparent)] pub struct PathExprDsl(pub PathExpr)` with `from_ref`,
     `FromIr`/`IntoIr` (`Context = ()`, using `BondDefaults::new()`), `FromEdn` (tree +
     `from_edn_str` → `read_path_expr_dsl`), and `ToEdn`.

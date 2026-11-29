@@ -184,7 +184,6 @@ impl AsColor for DativeBondForm {
     }
 }
 
-
 /// A dative bond's donor frame, acceptor, and attributes.
 ///
 /// Normalization preserves the donor order. Reframing sorts donors and transports

@@ -22,7 +22,6 @@ use super::span::EntitySpan;
 use super::spin::{UnpairedElectronsForm, UnpairedElectronsUpdate};
 use super::traits::{AsColor, FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
 
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Normalize, Lattice)]
 pub struct MulticenterBondForm {
     pub electrons: ElectronCountsForm,
@@ -188,7 +187,6 @@ impl MulticenterBondForm {
             constraints,
         }
     }
-
 }
 
 impl FrameTransport for MulticenterBondForm {

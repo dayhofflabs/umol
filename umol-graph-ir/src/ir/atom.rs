@@ -241,7 +241,6 @@ impl AtomForm {
             constraints,
         }
     }
-
 }
 
 impl From<Element> for AtomForm {

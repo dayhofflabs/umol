@@ -2055,10 +2055,7 @@ pub(crate) fn constraint_leaf_strategy(counts: ConstraintCounts) -> BoxedStrateg
         let max_atoms = counts.atom.min(3);
         let atoms_vec = prop::collection::vec(atom_id.clone(), 1..=max_atoms);
         let optional_atoms = prop::option::of(atoms_vec.clone()).boxed();
-        let molecule_connected = optional_atoms
-            .clone()
-            .prop_map(|atoms| Constraint::Molecule(MoleculeConstraint::Connected { atoms }))
-            .boxed();
+        let molecule_connected = Just(Constraint::Molecule(MoleculeConstraint::Connected)).boxed();
         // Vacuous molecule-level constraints (Undetermined sum / fully
         // undetermined unpaired-electron state) elide on render and would break round-trip;
         // restrict the value and unpaired-electron strategies accordingly.
@@ -2450,10 +2447,7 @@ pub(crate) fn constraint_leaf_strategy(counts: ConstraintCounts) -> BoxedStrateg
     }
 
     if choices.is_empty() {
-        return Just(Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: None,
-        }))
-        .boxed();
+        return Just(Constraint::Molecule(MoleculeConstraint::Connected)).boxed();
     }
     prop::strategy::Union::new(choices).boxed()
 }

@@ -37,13 +37,15 @@ impl UnpairedElectronsForm {
     pub fn into_high_spin(self) -> Self {
         match (&self.count, &self.multiplicity) {
             (NumForm::Undetermined, NumForm::Undetermined) => Self::closed_shell(),
-            (NumForm::Undetermined, NumForm::Lit(m)) => {
-                Self { count: NumForm::Lit(*m - 1), multiplicity: NumForm::Lit(*m) }
+            (NumForm::Undetermined, NumForm::Lit(m)) => Self {
+                count: NumForm::Lit(*m - 1),
+                multiplicity: NumForm::Lit(*m),
             },
-            (NumForm::Lit(u), NumForm::Undetermined) => {
-                Self { count: NumForm::Lit(*u), multiplicity: NumForm::Lit (*u + 1) }
+            (NumForm::Lit(u), NumForm::Undetermined) => Self {
+                count: NumForm::Lit(*u),
+                multiplicity: NumForm::Lit(*u + 1),
             },
-            _ => self
+            _ => self,
         }
     }
 
@@ -55,7 +57,6 @@ impl UnpairedElectronsForm {
                 .then(|| other.multiplicity.clone()),
         }
     }
-
 }
 
 impl Default for UnpairedElectronsForm {
@@ -191,7 +192,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::both_literal(UnpairedElectronsForm { count: NumForm::Lit(1), multiplicity: NumForm(2) }, UnpairedElectronsForm { count: NumForm::Lit(1), multiplicity: NumForm::Lit(2) })]
+    #[case::both_literal(UnpairedElectronsForm { count: NumForm::Lit(1), multiplicity: NumForm::Lit(2) }, UnpairedElectronsForm { count: NumForm::Lit(1), multiplicity: NumForm::Lit(2) })]
     #[case::count_undetermined(UnpairedElectronsForm { count: NumForm::Undetermined, multiplicity: NumForm::Lit(3) }, UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Lit(3) })]
     #[case::multiplicity_undetermined(UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Undetermined }, UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Lit(3) })]
     #[case::both_determined(UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Lit(3) }, UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Lit(3) })]

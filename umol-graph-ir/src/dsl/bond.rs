@@ -14,7 +14,7 @@ use winnow::Parser;
 use super::boolean::{boolean, BooleanDsl};
 use super::config::{BondDefaults, NumDefault, StereoDefault};
 use super::constraint::RingMembershipDsl;
-use super::edn_utils::single_key_map;
+use super::edn_utils::{eof_err, single_key_map};
 use super::error::{PResult, ParseError};
 use super::num::{fmt_num, num};
 use super::predicate::{
@@ -113,6 +113,22 @@ pub(crate) fn expand_bond_keyword(name: &str) -> Option<&'static str> {
         "aromatic" => Some("1#a"),
         _ => None,
     }
+}
+
+pub(super) fn read_bond_dsl(de: &mut EdnStreamDeserializer<'_>) -> Result<BondDsl, EdnError> {
+    let byte = de.peek_byte()?.ok_or_else(eof_err)?;
+    let text: Cow<'_, str> = match byte {
+        b':' => {
+            let name = de.read_keyword_name()?;
+            let expanded = expand_bond_keyword(name.as_ref())
+                .ok_or_else(|| DeError::Custom(format!("unknown bond keyword :{}", name)))?;
+            Cow::Borrowed(expanded)
+        }
+        _ => de.read_string()?,
+    };
+    text.as_ref()
+        .parse()
+        .map_err(|e| DeError::subgrammar("bond", e).into())
 }
 
 impl ToEdn for BondDsl {

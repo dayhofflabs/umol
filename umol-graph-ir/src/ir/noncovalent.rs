@@ -19,7 +19,6 @@ use super::id::{AtomId, NoncovalentBondId};
 use super::span::EntitySpan;
 use super::traits::{AsColor, AsLit, FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
 
-
 /// Noncovalent bond: two-atom non-bonded interaction tagged by an
 /// interaction kind. No bond order, no charge or spin — these do not apply
 /// to noncovalent interactions.

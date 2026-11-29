@@ -3011,16 +3011,12 @@ mod tests {
 
     #[rstest]
     #[case::add(
-        "{:constraint {:add {:connected {}}}}",
-        DeltaInput::ConstraintAdd(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected {
-            atoms: None,
-        }))
+        "{:constraint {:add :connected}}",
+        DeltaInput::ConstraintAdd(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected))
     )]
     #[case::remove(
-        "{:constraint {:remove {:connected {}}}}",
-        DeltaInput::ConstraintRemove(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected {
-            atoms: None,
-        }))
+        "{:constraint {:remove :connected}}",
+        DeltaInput::ConstraintRemove(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected))
     )]
     fn test_parse_delta_input_constraint(#[case] input: &str, #[case] expected: DeltaInput) {
         assert_eq!(
@@ -3031,16 +3027,12 @@ mod tests {
 
     #[rstest]
     #[case::add(
-        "{:constraint {:add {:connected {}}}}",
-        DeltaInput::ConstraintAdd(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected {
-            atoms: None,
-        }))
+        "{:constraint {:add :connected}}",
+        DeltaInput::ConstraintAdd(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected))
     )]
     #[case::remove(
-        "{:constraint {:remove {:connected {}}}}",
-        DeltaInput::ConstraintRemove(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected {
-            atoms: None,
-        }))
+        "{:constraint {:remove :connected}}",
+        DeltaInput::ConstraintRemove(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected))
     )]
     fn test_read_delta_input_constraint(#[case] input: &str, #[case] expected: DeltaInput) {
         assert_eq!(
@@ -3051,7 +3043,7 @@ mod tests {
 
     #[rstest]
     fn test_parse_reaction_input() {
-        let input = r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add "O"}} {:bond {:remove 0}} {:constraint {:add {:connected {}}}}]}"##;
+        let input = r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add "O"}} {:bond {:remove 0}} {:constraint {:add :connected}}]}"##;
         let expected = ReactionInput {
             lhs: MoleculeInput {
                 atoms: vec![AtomEntryInput {
@@ -3072,7 +3064,7 @@ mod tests {
                 }),
                 DeltaInput::BondRemove(BondRef::Index(0)),
                 DeltaInput::ConstraintAdd(ConstraintDsl::Molecule(
-                    MoleculeConstraintDsl::Connected { atoms: None },
+                    MoleculeConstraintDsl::Connected,
                 )),
             ],
         };
@@ -3084,7 +3076,7 @@ mod tests {
 
     #[rstest]
     fn test_read_reaction_input() {
-        let input = r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add "O"}} {:bond {:remove 0}} {:constraint {:add {:connected {}}}}]}"##;
+        let input = r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add "O"}} {:bond {:remove 0}} {:constraint {:add :connected}}]}"##;
         let expected = ReactionInput {
             lhs: MoleculeInput {
                 atoms: vec![AtomEntryInput {
@@ -3105,7 +3097,7 @@ mod tests {
                 }),
                 DeltaInput::BondRemove(BondRef::Index(0)),
                 DeltaInput::ConstraintAdd(ConstraintDsl::Molecule(
-                    MoleculeConstraintDsl::Connected { atoms: None },
+                    MoleculeConstraintDsl::Connected,
                 )),
             ],
         };
@@ -3690,7 +3682,7 @@ mod tests {
 
     #[rstest]
     fn test_reaction_input_into_ir_constraint_add() {
-        let input = r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add {:connected {}}}}]}"##;
+        let input = r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add :connected}}]}"##;
         let (reaction, _) = parse_reaction_input(&read_string(input).unwrap())
             .unwrap()
             .into_ir()
@@ -3698,14 +3690,14 @@ mod tests {
         assert_eq!(
             reaction.deltas(),
             &Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None },)
+                Constraint::Molecule(MoleculeConstraint::Connected)
             ))]),
         );
     }
 
     #[rstest]
     fn test_reaction_input_into_ir_constraint_remove() {
-        let input = r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:remove {:connected {}}}}]}"##;
+        let input = r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:remove :connected}}]}"##;
         let (reaction, _) = parse_reaction_input(&read_string(input).unwrap())
             .unwrap()
             .into_ir()
@@ -3713,7 +3705,7 @@ mod tests {
         assert_eq!(
             reaction.deltas(),
             &Deltas::from_iter([Delta::Constraint(ConstraintDelta::Remove(
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None },)
+                Constraint::Molecule(MoleculeConstraint::Connected)
             ))]),
         );
     }
@@ -3889,7 +3881,10 @@ mod tests {
         r##"{:lhs {:atoms [[:br "Br#c0"]]} :deltas [{:atom {:modify [:br "#c-1"]}}]}"##
     )]
     #[case::bond_modify_and_constraint(
-        r##"{:lhs {:atoms ["C" "O"] :bonds [{:id :b1 :atoms [0 1] :attrs "1"}]} :deltas [{:bond {:modify [:b1 "2"]}} {:constraint {:add {:connected {}}}}]}"##
+        r##"{:lhs {:atoms ["C" "O"] :bonds [{:id :b1 :atoms [0 1] :attrs "1"}]} :deltas [{:bond {:modify [:b1 "2"]}} {:constraint {:add :connected}}]}"##
+    )]
+    #[case::path_and_intramolecular_constraint(
+        r##"{:lhs {:atoms ["C" "O"] :constraints [{:not {:intramolecular [0 1]}}]} :deltas [{:bond {:add [0 1 :single]}} {:constraint {:add {:path {:start 0 :end 1 :expr {:bond :single}}}}}]}"##
     )]
     #[case::atom_add_bond_add(
         r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add [:o "O"]}} {:bond {:add [0 :o "1"]}}]}"##
@@ -4177,9 +4172,9 @@ mod tests {
 
     #[rustfmt::skip]
     #[rstest]
-    #[case::add_molecule(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })))], "{:constraint {:add {:connected {}}}}")]
+    #[case::add_molecule(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(MoleculeConstraint::Connected)))], "{:constraint {:add :connected}}")]
     #[case::add_entity_leaf(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Atom(AtomId(2), AtomConstraintForm::Valence(NumForm::Lit(2)))))], "{:constraint {:add {:atom [:n {:valence 2}]}}}")]
-    #[case::remove(vec![Delta::Constraint(ConstraintDelta::Remove(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None })))], "{:constraint {:remove {:connected {}}}}")]
+    #[case::remove(vec![Delta::Constraint(ConstraintDelta::Remove(Constraint::Molecule(MoleculeConstraint::Connected)))], "{:constraint {:remove :connected}}")]
     fn test_render_deltas_constraint(meta: ReactionMetadata, #[case] deltas: Vec<Delta>, #[case] expected: &str) {
         assert_eq!(render_deltas(&Deltas::from_iter(deltas), &meta), vec![read_string(expected).unwrap()]);
     }
@@ -4194,7 +4189,8 @@ mod tests {
     #[case::bond_modify_constraint_removal(r##"{:lhs {:atoms ["C" "N"] :bonds [{:id :b1 :atoms [0 1] :attrs "1#R(6)"}]} :deltas [{:bond {:modify [:b1 "#R(6)*"]}}]}"##)]
     #[case::reaction_alias(r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add :nu}}] :atom-aliases [:nu "O#h1#c-1"] }"##)]
     #[case::alias_scopes(r##"{:lhs {:atoms [:lo] :atom-aliases [:lo "C"]} :deltas [{:atom {:add :hi}}] :atom-aliases [:hi "N"]}"##)]
-    #[case::molecule_constraint(r##"{:lhs {:atoms ["C" "N"] :bonds [{:id :b1 :atoms [0 1] :attrs "1"}]} :deltas [{:bond {:modify [:b1 "2"]}} {:constraint {:add {:connected {}}}}]}"##)]
+    #[case::molecule_constraint(r##"{:lhs {:atoms ["C" "N"] :bonds [{:id :b1 :atoms [0 1] :attrs "1"}]} :deltas [{:bond {:modify [:b1 "2"]}} {:constraint {:add :connected}}]}"##)]
+    #[case::path_constraint(r##"{:lhs {:atoms ["C" "N"] :constraints [{:not {:intramolecular [0 1]}}]} :deltas [{:bond {:add [0 1 :single]}} {:constraint {:add {:path {:start 0 :end 1 :expr {:bond :single}}}}}]}"##)]
     #[case::entity_leaf_constraint(r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add [:o "O"]}} {:constraint {:add {:atom [:o {:valence 2}]}}}]}"##)]
     #[case::dative_add(r##"{:lhs {:atoms ["C" "N"]} :deltas [{:dative-bond {:add {:donors [0] :acceptor 1 :attrs "1#R"}}}]}"##)]
     #[case::dative_remove(r##"{:lhs {:atoms ["C" "N"] :dative-bonds [{:donors [0] :acceptor 1 :attrs "1#R"}]} :deltas [{:dative-bond {:remove 0}}]}"##)]
@@ -4261,7 +4257,7 @@ mod tests {
     #[rstest]
     #[case::modify(r##"{:lhs {:atoms ["Br#c0"]} :deltas [{:atom {:modify [0 "#c-1"]}}]}"##)]
     #[case::add_atom_and_bond(r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add "O"}} {:bond {:add [0 1 "1"]}}]}"##)]
-    #[case::molecule_constraint(r##"{:lhs {:atoms ["C" "N"] :bonds [[0 1 "1"]]} :deltas [{:constraint {:add {:connected {}}}}]}"##)]
+    #[case::molecule_constraint(r##"{:lhs {:atoms ["C" "N"] :bonds [[0 1 "1"]]} :deltas [{:constraint {:add :connected}}]}"##)]
     #[case::entity_leaf_constraint(r##"{:lhs {:atoms ["C"]} :deltas [{:atom {:add "O"}} {:constraint {:add {:atom [1 {:valence 2}]}}}]}"##)]
     fn test_reaction_to_edn(#[case] input: &str) {
         let reaction = Reaction::from_edn(&read_string(input).unwrap()).unwrap();

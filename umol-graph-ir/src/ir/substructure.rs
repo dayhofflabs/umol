@@ -603,10 +603,10 @@ mod tests {
 
     #[rstest]
     #[case::one_molecule_constraint(
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"#)
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#)
     )]
     #[case::two_molecule_constraints(
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}} {:charge-sum {:sum 0}}]}"#)
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected {:charge-sum {:sum 0}}]}"#)
     )]
     #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
     fn test_molecule_visit_substructure_matches_error(
@@ -1097,7 +1097,7 @@ mod tests {
 
     #[rstest]
     #[case::one_molecule_constraint(
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"#)
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#)
     )]
     #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
     fn test_molecule_substructure_matches_error(#[case] pattern: Molecule) {
@@ -1245,22 +1245,22 @@ mod tests {
     #[rstest]
     #[case::visit_embeddings(
         mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#),
         0
     )]
     #[case::has_match(
         mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#),
         1
     )]
     #[case::first_match(
         mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#),
         2
     )]
     #[case::count_matches(
         mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#),
         3
     )]
     #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]

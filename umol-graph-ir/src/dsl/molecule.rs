@@ -20,7 +20,7 @@ use umol_edn::{DeError, Edn, EdnError, EdnKeyword, EdnMap, EdnStreamDeserializer
 
 use super::aromatic::{lower_aromatic_system, raise_aromatic_system, AromaticSystemDsl};
 use super::atom::{lower_atom, raise_atom, AtomDsl};
-use super::bond::{expand_bond_keyword, lower_bond, raise_bond, BondDsl};
+use super::bond::{lower_bond, raise_bond, read_bond_dsl, BondDsl};
 use super::config::MoleculeDefaults;
 use super::constraint::{read_constraints_dsl, ConstraintDsl, ConstraintsDsl};
 use super::dative::{expand_dative_keyword, DativeBondDsl};
@@ -254,22 +254,6 @@ fn read_atom_spec(de: &mut EdnStreamDeserializer<'_>) -> Result<AtomSpecInput, E
         }
         .into()),
     }
-}
-
-fn read_bond_dsl(de: &mut EdnStreamDeserializer<'_>) -> Result<BondDsl, EdnError> {
-    let byte = de.peek_byte()?.ok_or_else(eof_err)?;
-    let text: Cow<'_, str> = match byte {
-        b':' => {
-            let name = de.read_keyword_name()?;
-            let expanded = expand_bond_keyword(name.as_ref())
-                .ok_or_else(|| DeError::Custom(format!("unknown bond keyword :{}", name)))?;
-            Cow::Borrowed(expanded)
-        }
-        _ => de.read_string()?,
-    };
-    text.as_ref()
-        .parse()
-        .map_err(|e| DeError::subgrammar("bond", e).into())
 }
 
 fn read_dative_dsl(de: &mut EdnStreamDeserializer<'_>) -> Result<DativeBondDsl, EdnError> {
