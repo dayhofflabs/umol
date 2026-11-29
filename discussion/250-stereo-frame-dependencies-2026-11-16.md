@@ -277,7 +277,7 @@ dependencies:
 
 ### Stage S2 — Stage 2 match-time virtual-ligand check and property / Python coverage
 
-- **S2a** (`umol-graph-ir/src/ir/reaction.rs`) — **additive (green)** `[dep: S0a, S1b]`
+- **S2a** (`umol-graph-ir/src/ir/reaction.rs`, `umol-graph-ir/src/ir/compose.rs`) — **additive (green)** `[dep: S0a, S1b]` — **Done**
   - In `Reaction::apply_deltas_at`, track surviving host atoms whose `implicit_hydrogens` or
     `lone_pairs` actually change (`!current.normalized_eq(new)`), and distinguish explicitly
     `Remove`d host stereo entities from kind-changing `ModifyField` replacements.

@@ -1186,4 +1186,146 @@ mod tests {
             )
             .contains(&expected));
     }
+
+    #[rstest]
+    fn test_reaction_compose_stereo_virtual_ligands() {
+        let a = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Undetermined,
+                    new: NumForm::Lit(1),
+                },
+            })]),
+        );
+        let b = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                    AtomForm::from_element(Element::Br),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::StereoAtom(StereoAtomDelta::ModifyField {
+                id: StereoAtomId(0),
+                change: StereoAtomFieldChange::Configuration {
+                    old: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 0_u32),
+                    new: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 1_u32),
+                },
+            })]),
+        );
+        let host = b.lhs().clone();
+        let expected_composite = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                    AtomForm::from_element(Element::Br),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([
+                Delta::Atom(AtomDelta::ModifyField {
+                    id: AtomId(0),
+                    change: AtomFieldChange::ImplicitHydrogens {
+                        old: NumForm::Undetermined,
+                        new: NumForm::Lit(1),
+                    },
+                }),
+                Delta::StereoAtom(StereoAtomDelta::ModifyField {
+                    id: StereoAtomId(0),
+                    change: StereoAtomFieldChange::Configuration {
+                        old: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 0_u32),
+                        new: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 1_u32),
+                    },
+                }),
+            ]),
+        );
+        let expected_product = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::Cl),
+                AtomForm::from_element(Element::Br),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                (AtomId(0), AtomId(3), BondForm::from_order(1)),
+            ],
+            stereo_atoms: vec![(
+                AtomId(0),
+                vec![
+                    StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                ],
+                StereoAtomForm::new(StereoKind::Tetrahedral, 1_u32),
+            )],
+            ..Default::default()
+        });
+
+        let composites = a.compose(
+            &b,
+            CommonSubgraphEnumerationAlgorithm::ModularProductBacktracking,
+        );
+        assert!(composites.contains(&expected_composite));
+
+        let composed: Vec<Molecule> = composites
+            .iter()
+            .flat_map(|c| c.apply(&host, MATCH_CONFIG).unwrap().map(Result::unwrap))
+            .collect();
+        let sequential: Vec<Molecule> = a
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(Result::unwrap)
+            .flat_map(|intermediate| {
+                b.apply(&intermediate, MATCH_CONFIG)
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        assert_eq!(composed, vec![expected_product.clone()]);
+        assert_eq!(sequential, vec![expected_product]);
+    }
 }
