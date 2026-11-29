@@ -2647,7 +2647,6 @@ pub(crate) fn coset_apply_permutation(
 }
 
 // TODO: replace with StereoInvariantsValidator once tier-2 invariants move to umol-graph-ir.
-#[allow(dead_code)]
 pub(crate) fn check_stereo_virtual_ligands(
     ligands: &[StereoLigand],
     atom: AtomId,

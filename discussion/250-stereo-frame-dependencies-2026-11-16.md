@@ -249,7 +249,7 @@ dependencies:
 
 ### Stage S1 — Stage 1 rule-intrinsic DPO parity and error surface
 
-- **S1a** (`umol-graph-ir/src/ir/reaction/dpo.rs`, `umol-graph-ir/src/ir/error.rs`) — **breaking (red→green)** `[dep: S0a]`
+- **S1a** (`umol-graph-ir/src/ir/reaction/dpo.rs`, `umol-graph-ir/src/ir/error.rs`) — **breaking (red→green)** `[dep: S0a]` — **Done**
   - Replace `DpoContradiction`'s per-kind variants with `Dangling { removed: Entity, dependent: Entity }`
     and `VirtualLigand { atom: AtomId, dependent: Entity }`.
   - Extend `check_reaction_dpo` to check:

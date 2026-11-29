@@ -33,6 +33,9 @@ pub enum ApplyError {
     /// The reaction's deltas are inconsistent (normalization failed).
     #[error("inconsistent reaction deltas")]
     Inconsistent,
+    /// The reaction violates its rule-intrinsic DPO condition.
+    #[error("invalid reaction: {0}")]
+    ReactionDpo(DpoContradiction),
     /// The lowered edits could not be applied to the host.
     #[error("apply transaction failed: {0}")]
     Transaction(#[from] TransactionError),
@@ -71,9 +74,23 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::ir::id::{AtomId, StereoAtomId};
+    use crate::ir::id::{AtomId, BondId, StereoAtomId};
 
     #[rstest]
+    #[case::reaction_dpo_dangling(
+        ApplyError::ReactionDpo(DpoContradiction::Dangling {
+            removed: Entity::Atom(AtomId(0)),
+            dependent: Entity::Bond(BondId(0)),
+        }),
+        "invalid reaction: deleted atom 0 leaves dangling bond 0",
+    )]
+    #[case::reaction_dpo_virtual_ligand(
+        ApplyError::ReactionDpo(DpoContradiction::VirtualLigand {
+            atom: AtomId(0),
+            dependent: Entity::StereoAtom(StereoAtomId(0)),
+        }),
+        "invalid reaction: modified atom 0 contradicts virtual ligands of stereo atom 0",
+    )]
     #[case::correspondence(
         ApplyError::CorrespondenceMismatch { entity: Entity::Atom(AtomId(3)) },
         "application correspondence does not map Atom(AtomId(3)) consistently into the host",
