@@ -32,9 +32,7 @@ use super::super::molecule::{GraphSymmetryConfig, Molecule};
 use super::super::num::NumForm;
 use super::super::ring::{RingConfig, RingModel, RingSet, RingSetKind};
 use super::super::traits::Lattice;
-use super::{
-    atom_fields_match, bond_fields_match, SubstructureMatchAlgorithm, SubstructureMatchConfig,
-};
+use super::{atom_fields_match, SubstructureMatchAlgorithm, SubstructureMatchConfig};
 
 const OVERLAY_DATIVE: u8 = 1 << 0;
 const OVERLAY_AROMATIC: u8 = 1 << 1;
@@ -483,7 +481,7 @@ impl PreparedSubstructureHost {
                     all_bonds_fast_lit_order = false;
                 }
             }
-            if all_bonds_fields_satisfiable && !bond_fields_match(&default_bond, form) {
+            if all_bonds_fields_satisfiable && !default_bond.inherent_matches(form) {
                 all_bonds_fields_satisfiable = false;
             }
         }
@@ -1721,7 +1719,7 @@ impl<'a> EntityMatcher<'a> {
         }
         let pat_form = self.pattern.pattern.bond(cls.representative).attributes();
         let host_form = self.host.molecule.bond(host_bond).attributes();
-        if !bond_fields_match(pat_form, host_form) {
+        if !pat_form.inherent_matches(host_form) {
             return false;
         }
         let Some(slot) = cls.constraint_slot else {

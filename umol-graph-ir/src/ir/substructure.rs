@@ -19,7 +19,6 @@ use umol_graph_core::{
 use umol_perm::{DynPermutation, Permutation};
 
 use super::atom::AtomForm;
-use super::bond::BondForm;
 use super::correspondence::{
     induced_aromatic_systems, induced_bonds, induced_dative_bonds, induced_multicenter_bonds,
     induced_noncovalent_bonds, map_atom, map_ligands, MoleculeCorrespondence,
@@ -462,19 +461,6 @@ fn atom_fields_match(pattern: &AtomForm, host: &AtomForm) -> bool {
         && charge.matches(&host.charge)
         && implicit_hydrogens.matches(&host.implicit_hydrogens)
         && lone_pairs.matches(&host.lone_pairs)
-        && unpaired_electrons.matches(&host.unpaired_electrons)
-}
-
-/// Inherent-field match for bonds; see [`atom_fields_match`].
-fn bond_fields_match(pattern: &BondForm, host: &BondForm) -> bool {
-    let BondForm {
-        order,
-        charge,
-        unpaired_electrons,
-        constraints: _,
-    } = pattern;
-    order.matches(&host.order)
-        && charge.matches(&host.charge)
         && unpaired_electrons.matches(&host.unpaired_electrons)
 }
 

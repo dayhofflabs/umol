@@ -52,7 +52,7 @@ use super::view::{
     BondViews, DativeBondEditorViewMut, DativeBondView, DativeBondViewMut, DativeBondViews,
     GraphView, MulticenterBondEditorViewMut, MulticenterBondView, MulticenterBondViewMut,
     MulticenterBondViews, NeighborView, NoncovalentBondEditorViewMut, NoncovalentBondView,
-    NoncovalentBondViewMut, NoncovalentBondViews, RingViews, StereoAtomEditorViewMut,
+    NoncovalentBondViewMut, NoncovalentBondViews, PathView, RingViews, StereoAtomEditorViewMut,
     StereoAtomView, StereoAtomViewMut, StereoAtomViews, StereoBondEditorViewMut, StereoBondView,
     StereoBondViewMut, StereoBondViews,
 };
@@ -613,6 +613,26 @@ impl Molecule {
     /// [`RingViews::from_ring_set`] while covalent topology and ids are unchanged.
     pub fn rings(&self, model: RingModel, config: RingConfig) -> RingViews<'_> {
         RingViews::new(self, RingSet::enumerate(&self.graph, model, config))
+    }
+
+    /// View of simple-path predicates between `start` and `end` over localized bonds.
+    ///
+    /// Identical endpoints (`start == end`) are permitted and admit only the trivial
+    /// 0-edge simple path.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `start` or `end` is not an atom in this molecule.
+    pub fn path(&self, start: AtomId, end: AtomId) -> PathView<'_> {
+        assert!(
+            self.atoms().contains(start),
+            "start atom id must refer to an atom in this molecule",
+        );
+        assert!(
+            self.atoms().contains(end),
+            "end atom id must refer to an atom in this molecule",
+        );
+        PathView::new(self, start, end)
     }
 
     /// Borrow atom attributes for mutation.

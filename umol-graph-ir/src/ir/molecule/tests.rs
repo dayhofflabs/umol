@@ -3608,14 +3608,11 @@ fn test_molecule_degree(#[case] molecule: Molecule, #[case] atom: AtomId, #[case
 #[case::single(chain(3), 1)]
 #[case::two(two_components(), 2)]
 #[case::empty(Molecule::default(), 0)]
-fn test_molecule_enumerate_connected_components(
-    #[case] molecule: Molecule,
-    #[case] expected: usize,
-) {
+fn test_molecule_connected_components(#[case] molecule: Molecule, #[case] expected: usize) {
     let cc = molecule
         .graph()
-        .enumerate_connected_components(ConnectedComponentsAlgorithm::Bfs);
-    assert_eq!(cc.len(), expected);
+        .connected_components(ConnectedComponentsAlgorithm::Bfs);
+    assert_eq!(cc.count(), expected);
 }
 
 #[rstest]

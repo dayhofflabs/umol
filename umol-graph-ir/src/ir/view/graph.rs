@@ -7,10 +7,12 @@ use umol_graph_core::{
     BiconnectedComponentsAlgorithm, BipartiteMaximumMatchingAlgorithm,
     ConnectedComponentsAlgorithm, EdgeId, GeneralMaximumMatchingAlgorithm, Graph,
     MatchingEnumerationAlgorithm, MaximumIndependentSetAlgorithm, NodeId, NonBipartiteGraphError,
-    PerfectMatchingAlgorithm, RelevantCycleEnumerationAlgorithm, ShortestCycleAlgorithm,
-    SimpleCycleEnumerationAlgorithm, SubgraphIsomorphismAlgorithm,
+    PathEnumerationAlgorithm, PerfectMatchingAlgorithm, RelevantCycleEnumerationAlgorithm,
+    ShortestCycleAlgorithm, ShortestPathAlgorithm, SimpleCycleEnumerationAlgorithm,
+    SubgraphIsomorphismAlgorithm,
 };
 
+use super::super::components::ConnectedComponents;
 use super::super::id::{AtomId, BondId};
 use super::super::matching::BondMatching;
 
@@ -32,15 +34,84 @@ impl<'a> GraphView<'a> {
         self.graph.degree(NodeId::from(atom))
     }
 
-    pub fn enumerate_connected_components(
+    /// Partition the localized-bond topology into connected components.
+    pub fn connected_components(&self, alg: ConnectedComponentsAlgorithm) -> ConnectedComponents {
+        ConnectedComponents::from_graph(self.graph, alg)
+    }
+
+    /// Shortest-path bond count between `start` and `end`, optionally bounded by
+    /// `max_length`. Returns `None` if either atom is out of range or no path
+    /// within the bound exists; returns `Some(0)` for `start == end` in range.
+    pub fn distance(
         &self,
-        alg: ConnectedComponentsAlgorithm,
-    ) -> Vec<Vec<AtomId>> {
+        start: AtomId,
+        end: AtomId,
+        max_length: Option<usize>,
+        alg: ShortestPathAlgorithm,
+    ) -> Option<usize> {
         self.graph
-            .enumerate_connected_components(alg)
-            .into_iter()
-            .map(|c| c.into_iter().map(AtomId::from).collect())
-            .collect()
+            .distance(NodeId::from(start), NodeId::from(end), max_length, alg)
+    }
+
+    /// One shortest path from `start` to `end` as an ordered sequence of bonds,
+    /// optionally bounded by `max_length`.
+    pub fn shortest_path(
+        &self,
+        start: AtomId,
+        end: AtomId,
+        max_length: Option<usize>,
+        alg: ShortestPathAlgorithm,
+    ) -> Option<Vec<BondId>> {
+        self.graph
+            .shortest_path(NodeId::from(start), NodeId::from(end), max_length, alg)
+            .map(|edges| edges.into_iter().map(BondId::from).collect())
+    }
+
+    /// Visits each simple path from `start` to `end` of at most `max_length`
+    /// localized bonds accepted by `bond_filter`, emitting each path as a
+    /// borrowed bond slice from `start` to `end`, until traversal completes or
+    /// `visitor` returns [`ControlFlow::Break`].
+    pub fn visit_simple_paths_between<B>(
+        &self,
+        start: AtomId,
+        end: AtomId,
+        max_length: usize,
+        mut bond_filter: impl FnMut(BondId) -> bool,
+        alg: PathEnumerationAlgorithm,
+        mut visitor: impl FnMut(&[BondId]) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let mut bonds = Vec::new();
+        self.graph.visit_simple_paths_between(
+            NodeId::from(start),
+            NodeId::from(end),
+            max_length,
+            |edge| bond_filter(BondId::from(edge)),
+            alg,
+            |edges| {
+                bonds.clear();
+                bonds.extend(edges.iter().copied().map(BondId::from));
+                visitor(&bonds)
+            },
+        )
+    }
+
+    /// Collects every simple path from `start` to `end` of at most `max_length`
+    /// localized bonds accepted by `bond_filter`.
+    pub fn enumerate_simple_paths_between(
+        &self,
+        start: AtomId,
+        end: AtomId,
+        max_length: usize,
+        bond_filter: impl FnMut(BondId) -> bool,
+        alg: PathEnumerationAlgorithm,
+    ) -> Vec<Vec<BondId>> {
+        let mut paths = Vec::new();
+        let _: ControlFlow<()> =
+            self.visit_simple_paths_between(start, end, max_length, bond_filter, alg, |bonds| {
+                paths.push(bonds.to_vec());
+                ControlFlow::Continue(())
+            });
+        paths
     }
 
     pub fn enumerate_biconnected_components(
@@ -651,6 +722,8 @@ mod tests {
     use crate::ir::bond::BondForm;
     use crate::ir::id::AtomId;
     use crate::ir::molecule::{Molecule, MoleculeEntries};
+    use crate::ir::num::NumForm;
+    use crate::mol_dsl;
 
     #[fixture]
     fn hexagon() -> Molecule {
@@ -948,5 +1021,75 @@ mod tests {
             assert_eq!(first_emb[anchor.0.index()], anchor.1);
             assert!(all_at.contains(&first_emb));
         }
+    }
+
+    #[rstest]
+    #[case::same_endpoint(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        AtomId(0),
+        AtomId(0),
+        None,
+        Some(vec![]),
+    )]
+    #[case::chain(
+        mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#),
+        AtomId(0),
+        AtomId(2),
+        None,
+        Some(vec![BondId(0), BondId(1)]),
+    )]
+    #[case::exceeds_bound(
+        mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#),
+        AtomId(0),
+        AtomId(2),
+        Some(1),
+        None,
+    )]
+    #[case::disconnected(
+        mol_dsl!(r#"{:atoms ["C" "O"] :bonds []}"#),
+        AtomId(0),
+        AtomId(1),
+        None,
+        None,
+    )]
+    fn test_graph_view_shortest_path(
+        #[case] molecule: Molecule,
+        #[case] start: AtomId,
+        #[case] end: AtomId,
+        #[case] max_length: Option<usize>,
+        #[case] expected: Option<Vec<BondId>>,
+    ) {
+        let graph = molecule.graph();
+        assert_eq!(
+            graph.shortest_path(start, end, max_length, ShortestPathAlgorithm::Bfs),
+            expected,
+        );
+        assert_eq!(
+            graph.distance(start, end, max_length, ShortestPathAlgorithm::Bfs),
+            expected.as_ref().map(Vec::len),
+        );
+    }
+
+    #[rstest]
+    fn test_graph_view_enumerate_simple_paths_between() {
+        let molecule = mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "2"]]}"#);
+        let mut all = molecule.graph().enumerate_simple_paths_between(
+            AtomId(0),
+            AtomId(2),
+            3,
+            |_| true,
+            PathEnumerationAlgorithm::Dfs,
+        );
+        all.sort();
+        assert_eq!(all, vec![vec![BondId(0), BondId(1)], vec![BondId(2)]]);
+
+        let single_only = molecule.graph().enumerate_simple_paths_between(
+            AtomId(0),
+            AtomId(2),
+            3,
+            |b| molecule.bond(b).order() == &NumForm::Lit(1),
+            PathEnumerationAlgorithm::Dfs,
+        );
+        assert_eq!(single_only, vec![vec![BondId(0), BondId(1)]]);
     }
 }

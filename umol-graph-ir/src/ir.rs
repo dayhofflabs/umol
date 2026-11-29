@@ -6,6 +6,7 @@ pub(crate) mod bond;
 pub(crate) mod boolean;
 pub(crate) mod canonicalize;
 pub(crate) mod compact;
+pub(crate) mod components;
 pub(crate) mod compose;
 pub(crate) mod constraint;
 pub(crate) mod correspondence;
@@ -42,12 +43,13 @@ pub use aromatic::{
 };
 pub use atom::{AtomFieldKind, AtomForm, AtomUpdate, ElementForm, IsotopeMass, IsotopeMassForm};
 pub use bond::{BondFieldKind, BondForm, BondUpdate};
-pub use boolean::BooleanForm;
+pub use boolean::{BooleanForm, BooleanValue};
 pub use canonicalize::{
     Canonicalize, CanonicalizeContext, MoleculeCanonicalizeError, ReactionCanonicalizeError,
     ReactionSpanCanonicalizeError,
 };
 pub use compact::{MoleculeCompaction, UndoCompaction};
+pub use components::ConnectedComponents;
 pub use constraint::{
     aromatic_covalence, AromaticSystemConstraintForm, AromaticSystemConstraintKey,
     AromaticSystemConstraintsForm, AromaticValence, AromaticValenceForm, AtomConstraintForm,
@@ -149,7 +151,7 @@ pub use view::{
     MulticenterBondConstraintsView, MulticenterBondEditorViewMut, MulticenterBondView,
     MulticenterBondViewMut, MulticenterBondViews, NeighborView, NoncovalentBondConstraintsView,
     NoncovalentBondEditorViewMut, NoncovalentBondView, NoncovalentBondViewMut,
-    NoncovalentBondViews, RingAtomView, RingBondView, RingView, RingViews,
+    NoncovalentBondViews, PathView, RingAtomView, RingBondView, RingView, RingViews,
     StereoAtomConstraintsView, StereoAtomEditorViewMut, StereoAtomView, StereoAtomViewMut,
     StereoAtomViews, StereoBondConstraintsView, StereoBondEditorViewMut, StereoBondView,
     StereoBondViewMut, StereoBondViews, StereoLigandView,

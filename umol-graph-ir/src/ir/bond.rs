@@ -126,6 +126,33 @@ impl BondForm {
         order.is_ground() && charge.is_ground() && unpaired_electrons.is_ground()
     }
 
+    // Revisit once constraint readings settle: molecule-backed bond matching
+    // currently splits inherent-field lattice checks here from constraint
+    // readings on `BondConstraintsView`.
+    pub(crate) fn inherent_matches(&self, target: &Self) -> bool {
+        let BondForm {
+            order,
+            charge,
+            unpaired_electrons,
+            constraints: _,
+        } = self;
+        order.matches(&target.order)
+            && charge.matches(&target.charge)
+            && unpaired_electrons.matches(&target.unpaired_electrons)
+    }
+
+    pub(crate) fn inherent_is_compatible(&self, other: &Self) -> bool {
+        let BondForm {
+            order,
+            charge,
+            unpaired_electrons,
+            constraints: _,
+        } = self;
+        order.is_compatible(&other.order)
+            && charge.is_compatible(&other.charge)
+            && unpaired_electrons.is_compatible(&other.unpaired_electrons)
+    }
+
     /// Apply an attribute update, leaving omitted leaves and constraint keys unchanged.
     pub fn update(&self, update: &BondUpdate) -> Self {
         let mut constraints = self.constraints.clone();

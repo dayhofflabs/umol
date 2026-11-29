@@ -5,9 +5,6 @@
 //! types group per-relation accessors (`count`, `ids`, `iter`, `get`,
 //! and `Index`) without burying them on `Molecule` itself.
 
-#[cfg(test)]
-use std::fmt::Debug;
-
 use super::num::read_num;
 
 mod aromatic;
@@ -20,8 +17,7 @@ mod ligand;
 mod multicenter;
 mod neighbor;
 mod noncovalent;
-#[cfg(test)]
-mod readings;
+mod path;
 mod ring;
 mod stereo;
 mod symmetry;
@@ -52,6 +48,7 @@ pub use noncovalent::{
     NoncovalentBondEditorView, NoncovalentBondEditorViewMut, NoncovalentBondView,
     NoncovalentBondViewMut, NoncovalentBondViews,
 };
+pub use path::PathView;
 pub use ring::{RingAtomView, RingBondView, RingView, RingViews};
 pub use stereo::{
     StereoAtomEditorView, StereoAtomEditorViewMut, StereoAtomView, StereoAtomViewMut,
@@ -61,24 +58,31 @@ pub use stereo::{
 pub use symmetry::GraphSymmetryView;
 
 #[cfg(test)]
-fn assert_exact_size_by<I, T, U>(mut iterator: I, expected: Vec<U>, mut project: impl FnMut(T) -> U)
-where
-    I: ExactSizeIterator<Item = T>,
-    U: Debug + PartialEq,
-{
-    assert_eq!(iterator.len(), expected.len());
-    assert_eq!(iterator.size_hint(), (expected.len(), Some(expected.len())));
-    while let Some(expected_item) = expected.get(expected.len() - iterator.len()) {
-        let previous = iterator.len();
-        assert_eq!(
-            iterator.next().map(&mut project).as_ref(),
-            Some(expected_item),
-        );
-        let remaining = iterator.len();
-        assert_eq!(remaining, previous - 1);
-        assert_eq!(iterator.size_hint(), (remaining, Some(remaining)));
+mod tests {
+    use std::fmt::Debug;
+
+    pub(super) fn assert_exact_size_by<I, T, U>(
+        mut iterator: I,
+        expected: Vec<U>,
+        mut project: impl FnMut(T) -> U,
+    ) where
+        I: ExactSizeIterator<Item = T>,
+        U: Debug + PartialEq,
+    {
+        assert_eq!(iterator.len(), expected.len());
+        assert_eq!(iterator.size_hint(), (expected.len(), Some(expected.len())));
+        while let Some(expected_item) = expected.get(expected.len() - iterator.len()) {
+            let previous = iterator.len();
+            assert_eq!(
+                iterator.next().map(&mut project).as_ref(),
+                Some(expected_item),
+            );
+            let remaining = iterator.len();
+            assert_eq!(remaining, previous - 1);
+            assert_eq!(iterator.size_hint(), (remaining, Some(remaining)));
+        }
+        assert_eq!(iterator.next().map(project), None);
+        assert_eq!(iterator.len(), 0);
+        assert_eq!(iterator.size_hint(), (0, Some(0)));
     }
-    assert_eq!(iterator.next().map(project), None);
-    assert_eq!(iterator.len(), 0);
-    assert_eq!(iterator.size_hint(), (0, Some(0)));
 }
