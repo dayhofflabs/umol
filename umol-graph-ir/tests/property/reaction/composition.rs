@@ -2,11 +2,17 @@
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence};
+use umol_chem::element::Element;
 use umol_graph_core::{
     AutomorphismAlgorithm, CommonSubgraphEnumerationAlgorithm, RelevantCycleEnumerationAlgorithm,
     SubgraphIsomorphismAlgorithm,
 };
-use umol_graph_ir::ir::{SubstructureMatchAlgorithm, SubstructureMatchConfig};
+use umol_graph_ir::ir::{
+    AtomDelta, AtomFieldChange, AtomForm, AtomId, BondForm, Canonicalize, CanonicalizeContext,
+    Delta, Deltas, Molecule, MoleculeEntries, NumForm, Reaction, StereoAtomDelta,
+    StereoAtomFieldChange, StereoAtomForm, StereoAtomId, StereoKind, StereoLigand,
+    StereoLigandKind, SubstructureMatchAlgorithm, SubstructureMatchConfig,
+};
 
 use crate::strategies::*;
 
@@ -360,6 +366,217 @@ proptest! {
                 noncovalent.len(),
                 noncovalent_count,
                 "duplicate noncovalent bonds"
+            );
+        }
+    }
+
+    /// Soundness, completeness, and Stage 1 well-formedness of `Reaction::compose` when `A`
+    /// modifies `#h`/`#n` and `B` operates on a stereo atom carrying a virtual ligand (`[:h]`,
+    /// `[:n]`, or `[:v]`) over arbitrary stereo frames on a Tier-2-consistent host.
+    #[test]
+    fn test_reaction_compose_stereo_virtual_ligands(
+        ligand_choice in 0_u8..3,
+        alt_count in 0_i64..=2,
+        a_lhs_h_open in any::<bool>(),
+        a_lhs_n_open in any::<bool>(),
+        a_rhs_h_choice in 0_u8..4,
+        a_rhs_n_choice in 0_u8..4,
+        b_lhs_h_concrete in any::<bool>(),
+        b_lhs_n_concrete in any::<bool>(),
+        b_removes_stereo in any::<bool>(),
+        coset in 0..StereoKind::Tetrahedral.count() as u32,
+        host_perm in stereo_frame_permutation_strategy(StereoKind::Tetrahedral),
+        b_perm in stereo_frame_permutation_strategy(StereoKind::Tetrahedral),
+    ) {
+        let (virtual_kind, host_h, host_n) = match ligand_choice {
+            0 => (StereoLigandKind::ImplicitHydrogen, 1_i64, alt_count),
+            1 => (StereoLigandKind::LonePair, alt_count, 1_i64),
+            _ => (StereoLigandKind::Virtual, 1_i64, alt_count),
+        };
+        let to_form = |choice: u8| match choice {
+            0 => NumForm::Undetermined,
+            1 => NumForm::Lit(0),
+            2 => NumForm::Lit(1),
+            _ => NumForm::Lit(2),
+        };
+        let a_lhs_h = if a_lhs_h_open { NumForm::Undetermined } else { NumForm::Lit(host_h) };
+        let a_lhs_n = if a_lhs_n_open { NumForm::Undetermined } else { NumForm::Lit(host_n) };
+        let a_rhs_h = to_form(a_rhs_h_choice);
+        let a_rhs_n = to_form(a_rhs_n_choice);
+
+        let mut a_deltas = Vec::new();
+        if a_lhs_h != a_rhs_h {
+            a_deltas.push(Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: a_lhs_h.clone(),
+                    new: a_rhs_h.clone(),
+                },
+            }));
+        }
+        if a_lhs_n != a_rhs_n {
+            a_deltas.push(Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::LonePairs {
+                    old: a_lhs_n.clone(),
+                    new: a_rhs_n.clone(),
+                },
+            }));
+        }
+        let a = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)
+                    .with_implicit_hydrogens(a_lhs_h)
+                    .with_lone_pairs(a_lhs_n)],
+                ..Default::default()
+            }),
+            Deltas::from_iter(a_deltas),
+        );
+
+        // Keep `L_B` compatible with `R_A` (never narrower than an open `R_A` field). For
+        // `Virtual` combined with stereo removal in `B`, pin `#n` when `B` removes the frame so
+        // intermediate disjunctive `#h || #n` survivability is expressible on the composite's LHS.
+        let b_lhs_h = if b_lhs_h_concrete && !matches!(a_rhs_h, NumForm::Undetermined) {
+            a_rhs_h.clone()
+        } else {
+            NumForm::Undetermined
+        };
+        let b_lhs_n = if (b_lhs_n_concrete
+            || (b_removes_stereo && virtual_kind == StereoLigandKind::Virtual))
+            && !matches!(a_rhs_n, NumForm::Undetermined)
+        {
+            a_rhs_n.clone()
+        } else {
+            NumForm::Undetermined
+        };
+        if b_removes_stereo
+            && virtual_kind == StereoLigandKind::Virtual
+            && matches!(b_lhs_n, NumForm::Undetermined)
+        {
+            return Ok(());
+        }
+
+        let base_ligands = vec![
+            StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(0), virtual_kind),
+        ];
+        let base_atoms = vec![
+            AtomForm::from_element(Element::C)
+                .with_implicit_hydrogens(host_h)
+                .with_lone_pairs(host_n),
+            AtomForm::from_element(Element::F),
+            AtomForm::from_element(Element::Cl),
+            AtomForm::from_element(Element::Br),
+        ];
+        let bonds = vec![
+            (AtomId(0), AtomId(1), BondForm::from_order(1)),
+            (AtomId(0), AtomId(2), BondForm::from_order(1)),
+            (AtomId(0), AtomId(3), BondForm::from_order(1)),
+        ];
+        let host = Molecule::from_entries(MoleculeEntries {
+            atoms: base_atoms,
+            bonds: bonds.clone(),
+            stereo_atoms: vec![(
+                AtomId(0),
+                host_perm.act(&base_ligands),
+                StereoAtomForm::new(StereoKind::Tetrahedral, coset)
+                    .apply(host_perm)
+                    .expect("tetrahedral frame permutation is valid"),
+            )],
+            ..Default::default()
+        });
+
+        let b_ligands = b_perm.act(&base_ligands);
+        let b_old_stereo = StereoAtomForm::new(StereoKind::Tetrahedral, coset)
+            .apply(b_perm)
+            .expect("tetrahedral frame permutation is valid");
+        let b_new_stereo = StereoAtomForm::new(StereoKind::Tetrahedral, 1 - coset)
+            .apply(b_perm)
+            .expect("tetrahedral frame permutation is valid");
+        let b_delta = if b_removes_stereo {
+            Delta::StereoAtom(StereoAtomDelta::Remove {
+                id: StereoAtomId(0),
+                site: AtomId(0),
+                ligands: b_ligands.clone(),
+                attributes: b_old_stereo.clone(),
+            })
+        } else {
+            Delta::StereoAtom(StereoAtomDelta::ModifyField {
+                id: StereoAtomId(0),
+                change: StereoAtomFieldChange::Configuration {
+                    old: b_old_stereo.configuration.clone(),
+                    new: b_new_stereo.configuration,
+                },
+            })
+        };
+        let b = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C)
+                        .with_implicit_hydrogens(b_lhs_h)
+                        .with_lone_pairs(b_lhs_n),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                    AtomForm::from_element(Element::Br),
+                ],
+                bonds,
+                stereo_atoms: vec![(AtomId(0), b_ligands, b_old_stereo)],
+                ..Default::default()
+            }),
+            Deltas::from_iter([b_delta]),
+        );
+
+        let composites = a.compose(&b, COMPOSITION_ALGORITHM);
+        let mut composed = Vec::new();
+        for composite in &composites {
+            prop_assert_eq!(
+                Reaction::try_new(composite.lhs().clone(), composite.deltas().clone()),
+                Ok(composite.clone()),
+            );
+            prop_assert!(composite.to_reaction_span().is_ok());
+            let products: Vec<Molecule> = composite
+                .apply(&host, MATCH_CONFIG)
+                .map_err(|error| {
+                    TestCaseError::fail(format!(
+                        "composite failed Stage 1 precondition on host: {error}"
+                    ))
+                })?
+                .collect::<Result<_, _>>()
+                .unwrap();
+            composed.extend(products);
+        }
+
+        let sequential: Vec<Molecule> = a
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(Result::unwrap)
+            .flat_map(|intermediate| {
+                b.apply(&intermediate, MATCH_CONFIG)
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        let context = CanonicalizeContext {
+            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
+        };
+        for product in &composed {
+            prop_assert!(
+                sequential
+                    .iter()
+                    .any(|expected| product.canonical_eq(expected, &context)),
+                "composed product missing from sequential set (soundness)"
+            );
+        }
+        for product in &sequential {
+            prop_assert!(
+                composed
+                    .iter()
+                    .any(|actual| product.canonical_eq(actual, &context)),
+                "sequential product missing from composed set (completeness)"
             );
         }
     }

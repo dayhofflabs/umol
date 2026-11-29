@@ -27,13 +27,15 @@ use super::super::num::NumForm;
 use super::super::stereo::check_stereo_virtual_ligands;
 use super::super::traits::Normalize;
 
-/// DPO dependency contradiction encountered when checking rule-intrinsic dependencies.
+/// Rule-intrinsic DPO dependency contradiction detected on a reaction's `lhs` and `deltas`.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DpoContradiction {
-    /// Removing `removed` leaves retained `dependent` dangling.
+    /// Explicitly removing `removed` leaves retained `dependent` dangling (including aromatic
+    /// internal bonds and stereo site or actual-atom ligand bonds).
     #[error("deleted {removed} leaves dangling {dependent}")]
     Dangling { removed: Entity, dependent: Entity },
-    /// Modifying virtual-ligand counts (`#h`/`#n`) on `atom` contradicts retained stereo `dependent`.
+    /// Modifying `implicit_hydrogens` or `lone_pairs` on surviving `atom` produces post-delta
+    /// counts incompatible with the virtual ligands of retained stereo `dependent`.
     #[error("modified atom {atom} contradicts virtual ligands of {dependent}")]
     VirtualLigand { atom: AtomId, dependent: Entity },
 }

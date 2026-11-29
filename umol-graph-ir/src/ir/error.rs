@@ -33,7 +33,9 @@ pub enum ApplyError {
     /// The reaction's deltas are inconsistent (normalization failed).
     #[error("inconsistent reaction deltas")]
     Inconsistent,
-    /// The reaction violates its rule-intrinsic DPO condition.
+    /// The reaction violates its rule-intrinsic DPO condition on `lhs` (a removed atom or bond
+    /// leaves a retained `lhs` bond or overlay dangling, or a `#h`/`#n` change contradicts a
+    /// retained `lhs` stereo frame's virtual ligands).
     #[error("invalid reaction: {0}")]
     ReactionDpo(DpoContradiction),
     /// The lowered edits could not be applied to the host.
@@ -58,7 +60,9 @@ pub enum ApplyPreconditionError {
     /// The reaction's delta sequence cannot be normalized.
     #[error("inconsistent reaction deltas")]
     InconsistentReaction,
-    /// The reaction violates its rule-local DPO invariant.
+    /// The reaction violates its rule-intrinsic DPO condition on `lhs` (a removed atom or bond
+    /// leaves a retained `lhs` bond or overlay dangling, or a `#h`/`#n` change contradicts a
+    /// retained `lhs` stereo frame's virtual ligands).
     #[error("invalid reaction: {0}")]
     ReactionDpo(DpoContradiction),
 }

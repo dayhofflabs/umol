@@ -15,10 +15,8 @@ use std::sync::Arc;
 use std::vec::IntoIter;
 
 pub use dpo::DpoContradiction;
-use dpo::{
-    check_dangling_dependencies, check_reaction_dpo, check_virtual_ligand_dependencies,
-    RemovedEntities,
-};
+use dpo::{check_dangling_dependencies, check_reaction_dpo};
+pub(super) use dpo::{check_virtual_ligand_dependencies, RemovedEntities};
 pub use integrity::ReactionIntegrityError;
 use umol_graph_core::{AutomorphismAlgorithm, Correspondence, NodeId};
 use umol_perm::{DynPermutation, Permutation};
@@ -330,14 +328,16 @@ pub struct PreparedReaction {
 }
 
 impl PreparedReaction {
-    /// Validate reaction-wide application preconditions and precompile `reaction.lhs()` under
-    /// `config`.
+    /// Validate reaction-wide application preconditions (delta normalization and rule-intrinsic
+    /// DPO validity on `reaction.lhs()`) and precompile `reaction.lhs()` under `config`.
     ///
     /// # Errors
     ///
-    /// Returns [`ApplyPreconditionError`] when `reaction` fails a reaction-wide structural
-    /// precondition (the same checks performed by [`Reaction::apply`]). Precondition checks run
-    /// before pattern preparation.
+    /// Returns [`ApplyPreconditionError::InconsistentReaction`] when deltas cannot be normalized
+    /// or [`ApplyPreconditionError::ReactionDpo`] when `reaction` violates its rule-intrinsic DPO
+    /// condition (dangling removals or `#h`/`#n` modifications incompatible with retained `lhs`
+    /// stereo virtual ligands), matching [`Reaction::apply`]. Precondition checks run before
+    /// pattern preparation.
     ///
     /// # Panics
     ///
@@ -1405,13 +1405,16 @@ impl Reaction {
     /// appended); removals compact their entity ids. The supplied correspondence must
     /// be total on the pattern and agree with the mapped topology, overlay incidence, and stereo
     /// sites; incompatible stereo ligand frames are reported separately.
-    /// Returns `Ok(None)` when this match is inapplicable because of dangling incidence or a
-    /// structural conflict in the product.
+    /// Returns `Ok(None)` when this match is inapplicable because of match-time host dangling
+    /// incidence, a `#h`/`#n` modification incompatible with a retained host stereo frame's
+    /// virtual ligands, or a structural conflict in the product.
     ///
     /// # Errors
     ///
-    /// Returns an error for inconsistent deltas, an invalid supplied correspondence or stereo
-    /// frame, failed edit execution, or a violated internal application invariant.
+    /// Returns [`ApplyError::ReactionDpo`] when this reaction violates its rule-intrinsic DPO
+    /// condition on `self.lhs`, and returns errors for inconsistent deltas, an invalid supplied
+    /// correspondence or stereo frame, failed edit execution, or a violated internal application
+    /// invariant.
     ///
     /// # Semantic properties
     ///
@@ -2664,7 +2667,7 @@ impl Reaction {
         Ok(Some((product, correspondence)))
     }
 
-    fn prepare_deltas(&self) -> Result<Deltas, ApplyPreconditionError> {
+    pub(super) fn prepare_deltas(&self) -> Result<Deltas, ApplyPreconditionError> {
         if !stereo_delta_domains_are_valid(&self.lhs, &self.deltas) {
             return Err(ApplyPreconditionError::InconsistentReaction);
         }
@@ -2762,7 +2765,9 @@ impl Reaction {
     }
 
     /// Every product of applying the reaction to `host`: one per injective match of `lhs` into
-    /// `host` under `match_config` that satisfies the match-local DPO and structural conditions.
+    /// `host` under `match_config` that satisfies the match-local DPO gluing conditions (no
+    /// dangling host dependents, retained host stereo virtual ligands compatible with `#h`/`#n`
+    /// changes, and no structural product conflict).
     ///
     /// The returned iterator owns snapshots of this reaction and `host`. Matching is eager;
     /// output construction is lazy and follows match order. Match-local rejection is skipped;
@@ -2771,8 +2776,9 @@ impl Reaction {
     /// # Errors
     ///
     /// Returns [`ApplyPreconditionError`] before match enumeration when this reaction fails a
-    /// reaction-wide structural precondition. Failures arising while realizing a selected match
-    /// remain [`ApplyError`] iterator items.
+    /// reaction-wide structural precondition (inconsistent deltas or a rule-intrinsic DPO
+    /// contradiction on `self.lhs` via [`ApplyPreconditionError::ReactionDpo`]). Failures arising
+    /// while realizing a selected match remain [`ApplyError`] iterator items.
     ///
     /// # Panics
     ///
