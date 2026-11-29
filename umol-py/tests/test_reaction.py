@@ -1783,6 +1783,150 @@ def test_reaction_apply_aromatic_bond(method, algorithm):
     assert list(getattr(reaction, method)(host, config=config)) == []
 
 
+@pytest.mark.parametrize(
+    "method", ["apply", "tracked_apply", "apply_to_reaction", "apply_to_reaction_span"],
+)
+@pytest.mark.parametrize(
+    "reaction_dsl, host_dsl, expected_dsl",
+    [
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "O#h1"] :bonds [[0 1 "1"]]} '
+            ':deltas [{:atom {:modify [0 "#h0"]}} '
+            '{:atom {:modify [1 "#h0"]}} '
+            '{:bond {:modify [0 "2"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "O#h1" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [3 4 "1"]] '
+            ':stereo-atoms [{:site 1 :ligands [0 [:h 1] 2 3] :attrs :ccw}]}',
+            None,
+            id="chiral-alcohol-oxidation-rejected",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "O#h1"] :bonds [[0 1 "1"]]} '
+            ':deltas [{:atom {:modify [0 "#h0"]}} '
+            '{:atom {:modify [1 "#h0"]}} '
+            '{:bond {:modify [0 "2"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "O#h1" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [3 4 "1"]]}',
+            '{:atoms ["C#h3" "C#h0" "O#h0" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [1 3 "1"] [3 4 "1"]]}',
+            id="achiral-alcohol-oxidation-applicable",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "O#h1" "C" "C"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th*"}]} '
+            ':deltas [{:stereo-atom {:remove 0}} '
+            '{:atom {:modify [0 "#h0"]}} '
+            '{:atom {:modify [1 "#h0"]}} '
+            '{:bond {:modify [0 "2"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "O#h1" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [3 4 "1"]] '
+            ':stereo-atoms [{:site 1 :ligands [0 [:h 1] 2 3] :attrs :ccw}]}',
+            '{:atoms ["C#h3" "C#h0" "O#h0" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [1 3 "1"] [3 4 "1"]]}',
+            id="chiral-alcohol-explicit-stereo-removal",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "C#h1"] :bonds [[0 1 "2"]]} '
+            ':deltas [{:atom {:modify [0 "#h2"]}} '
+            '{:atom {:modify [1 "#h2"]}} '
+            '{:bond {:modify [0 "1"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "C#h1" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]] '
+            ':stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 [:h 2]] :attrs :e}]}',
+            None,
+            id="e-but-2-ene-reduction-rejected",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "C#h1"] :bonds [[0 1 "2"]]} '
+            ':deltas [{:atom {:modify [0 "#h2"]}} '
+            '{:atom {:modify [1 "#h2"]}} '
+            '{:bond {:modify [0 "1"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "C#h1" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}',
+            '{:atoms ["C#h3" "C#h2" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}',
+            id="achiral-but-2-ene-reduction-applicable",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "C#h1" "C" "C"] '
+            ':bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"]] '
+            ':stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct*"}]} '
+            ':deltas [{:stereo-bond {:remove 0}} '
+            '{:atom {:modify [0 "#h2"]}} '
+            '{:atom {:modify [1 "#h2"]}} '
+            '{:bond {:modify [0 "1"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "C#h1" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]] '
+            ':stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 [:h 2]] :attrs :e}]}',
+            '{:atoms ["C#h3" "C#h2" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}',
+            id="e-but-2-ene-explicit-stereo-removal",
+        ),
+    ],
+)
+def test_reaction_apply_stereo_virtual_ligands(method, reaction_dsl, host_dsl, expected_dsl):
+    reaction = Reaction.parse(reaction_dsl)
+    host = Molecule.parse(host_dsl)
+    config = ReactionApplicationConfig(reduce_pattern_symmetry=True)
+    expected = [] if expected_dsl is None else [Molecule.parse(expected_dsl)]
+
+    for runner in (reaction, PreparedReaction(reaction, config=config)):
+        results = (
+            list(getattr(runner, method)(host, config=config))
+            if runner is reaction
+            else list(getattr(runner, method)(host))
+        )
+        if method == "tracked_apply":
+            assert [product for product, _ in results] == expected
+        elif method == "apply_to_reaction":
+            assert [result.to_reaction_span().rhs() for result in results] == expected
+        elif method == "apply_to_reaction_span":
+            assert [result.rhs() for result in results] == expected
+        else:
+            assert results == expected
+
+
+@pytest.mark.parametrize(
+    "method", ["apply", "tracked_apply", "apply_to_reaction", "apply_to_reaction_span"],
+)
+@pytest.mark.parametrize(
+    "reaction_dsl, message",
+    [
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]} '
+            ':deltas [{:atom {:modify [0 "#h0"]}}]}',
+            r"^invalid reaction: modified atom 0 contradicts virtual ligands of stereo atom 0$",
+            id="stereo-atom-virtual-ligand",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "C#h1" "F" "Cl"] '
+            ':bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"]] '
+            ':stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct0"}]} '
+            ':deltas [{:atom {:modify [0 "#h2"]}}]}',
+            r"^invalid reaction: modified atom 0 contradicts virtual ligands of stereo bond 0$",
+            id="stereo-bond-virtual-ligand",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]} '
+            ':deltas [{:bond {:remove 0}}]}',
+            r"^invalid reaction: deleted bond 0 leaves dangling stereo atom 0$",
+            id="stereo-atom-dangling-bond",
+        ),
+    ],
+)
+def test_reaction_apply_stereo_dpo_error(method, reaction_dsl, message):
+    reaction = Reaction.parse(reaction_dsl)
+    with pytest.raises(InvalidStructureError, match=message):
+        getattr(reaction, method)(reaction.lhs)
+    with pytest.raises(InvalidStructureError, match=message):
+        PreparedReaction(reaction)
+
+
 def test_reaction_tracked_apply_composition():
     first_step = Reaction.parse(
         '{:lhs {:atoms ["C#c0"]} :deltas [{:atom {:modify [0 "#c+"]}}]}'

@@ -75,10 +75,12 @@ the current atom or bond domain, and every retained stored reference must surviv
 Editor drafts can contain unavailable references, so removal reports TransactionError::InvalidReference
 or DanglingReference before mutation or journal capture. It does not run full molecule integrity
 checking. Explicit cascading removal instead selects rows with unavailable stored references before
-transport. These are representation prerequisites, distinct from reaction application checking
-aromatic internal-bond and stereo ligand-bond dependencies before mutation. Direct editing can
-temporarily break that adjacency and restore it before publication. Changing bond order or adding
-bonds is not a dangling violation; chemical acceptability remains Tier 3 validation.
+transport. These are representation prerequisites, distinct from reaction application's DPO checks,
+which enforce aromatic internal-bond, stereo site/ligand-bond, and stereo virtual-ligand `#h`/`#n`
+dependencies in two stages: rule-intrinsic contradictions on `lhs` fail with `ReactionDpo`, and
+match-time contradictions against a retained host entity return `Ok(None)`. Direct editing can
+temporarily break that adjacency or count agreement and restore it later. Changing bond order or
+adding bonds is not a dangling violation; chemical acceptability remains Tier 3 validation.
 
 Once published, an operation accepting only a closed aggregate relies on the contract. Do not call
 `check_integrity` defensively in every method. A trusted transformation must preserve the complete

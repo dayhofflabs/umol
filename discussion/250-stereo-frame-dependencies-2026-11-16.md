@@ -1,6 +1,6 @@
 # 250 — Stereo frame dependencies in reaction application
 
-Status: In Progress
+Status: Completed
 Date: 2026-11-16
 Relates: [134](134-reaction-application-overlays-2026-06-26.md),
 [238](238-non-cascading-removal-2026-10-16.md),
@@ -289,7 +289,10 @@ dependencies:
     `ModifyField`, lone-pair (`#n`) modifications, generic `Virtual` (`[:v]`), non-concrete
     `NumForm` (`#h*`, `#h{0,1}`, `#h{0,2}`, `#h>=2`), no-op `#h` deltas, unrelated broken host
     stereo, and `Reaction::compose` completeness on `#h* -> #h1` composed with a stereo rule.
-- **S2b** (`umol-graph-ir/tests/property/reaction/application.rs`, `umol-graph-ir/tests/property/reaction/composition.rs`, `umol-py/tests/test_reaction.py`) — **additive (green)** `[dep: S2a]`
+- **S2b** (`umol-graph-ir/src/ir/compose.rs`, `umol-graph-ir/tests/property/reaction/application.rs`, `umol-graph-ir/tests/property/reaction/composition.rs`, `umol-py/tests/test_reaction.py`) — **additive (green)** `[dep: S2a]` — **Done**
+  - In `compose_all`/`compose_overlap`, run `Reaction::prepare_deltas` on `a` and verify forward
+    `A` virtual-ligand compatibility on `lhs` via `check_virtual_ligand_dependencies` so
+    directional `#h`/`#n` modifications cannot produce Stage-1-invalid or unsound composites.
   - Add property tests verifying Stage 2 virtual-ligand applicability parity across all application
     entry points under arbitrary frame permutations, and `Reaction::compose` soundness/completeness
     with virtual-ligand `#h`/`#n` modifications.
@@ -299,7 +302,7 @@ dependencies:
 
 ### Stage S3 — Normative documentation and rustdoc
 
-- **S3a** (`docs/development/data-types.md`, `docs/development/integrity.md`, `umol-graph-ir/src/ir/reaction.rs`, `umol-graph-ir/src/ir/error.rs`) — **additive (green)** `[dep: S2a]`
+- **S3a** (`docs/development/data-types.md`, `docs/development/integrity.md`, `umol-graph-ir/src/ir/reaction.rs`, `umol-graph-ir/src/ir/reaction/dpo.rs`, `umol-graph-ir/src/ir/error.rs`) — **additive (green)** `[dep: S2a]` — **Done**
   - Clarify `data-types.md` (Validation and Supplied-match reaction application sections) and
     `integrity.md` to separate Stage 1 rule-intrinsic DPO validity (`Err`) from Stage 2 host-match
     gluing (`Ok(None)`) and document virtual-ligand `#h`/`#n` dependencies.
