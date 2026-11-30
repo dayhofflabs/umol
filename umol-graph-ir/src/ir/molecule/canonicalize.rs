@@ -559,7 +559,7 @@ fn color_key(
             ))
             .reframe()
             .expect("the molecule is normalized")
-            .constraints()
+            .raw_constraints()
             .clone();
     }
     key

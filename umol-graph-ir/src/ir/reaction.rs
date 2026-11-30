@@ -9019,7 +9019,7 @@ mod tests {
         .expect("the atom correspondence describes the molecule pair");
         let result = reaction.apply_at(&host, &correspondence).unwrap().unwrap();
         assert_eq!(
-            result.constraints(),
+            result.raw_constraints(),
             &Constraints::from(Constraint::Molecule(MoleculeConstraint::ChargeSum {
                 atoms: Some(vec![AtomId(1), AtomId(2)]),
                 sum: NumForm::Lit(0),
@@ -9151,7 +9151,7 @@ mod tests {
         .expect("the atom correspondence describes the molecule pair");
         let result = reaction.apply_at(&host, &correspondence).unwrap().unwrap();
 
-        assert_eq!(result.constraints(), &Constraints::from(constraint));
+        assert_eq!(result.raw_constraints(), &Constraints::from(constraint));
     }
 
     #[rstest]

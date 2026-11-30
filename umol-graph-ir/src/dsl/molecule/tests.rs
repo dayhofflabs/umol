@@ -638,7 +638,7 @@ fn test_molecule_dsl_intramolecular() {
         expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
     });
     assert_eq!(
-        via_tree.molecule().constraints(),
+        via_tree.molecule().raw_constraints(),
         &Constraints::from(expected_constraint),
     );
     assert_eq!(
@@ -670,7 +670,7 @@ fn test_molecule_dsl_path_concrete_defaults() {
         UnpairedElectronsForm::closed_shell(),
     );
     assert_eq!(
-        molecule.constraints(),
+        molecule.raw_constraints(),
         &Constraints::from(Constraint::Molecule(MoleculeConstraint::Path {
             start: AtomId(0),
             end: AtomId(1),

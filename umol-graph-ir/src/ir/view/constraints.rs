@@ -25,19 +25,22 @@
 //! yields bottom; unrelated fields do not participate in the reading.
 //! Successful participant reframing preserves the atom and bond stereo readings.
 
-use super::super::boolean::BooleanForm;
+use std::slice::Iter;
+
+use super::super::boolean::{BooleanForm, BooleanValue};
+use super::super::components::ConnectedComponents;
 use super::super::constraint::{
     read_atom_assertion, AromaticSystemConstraintForm, AromaticSystemConstraintKey,
     AromaticSystemConstraintsForm, AromaticValenceForm, AtomConstraintForm, AtomConstraintKey,
-    AtomConstraintsForm, BondConstraintForm, BondConstraintKey, BondConstraintsForm,
+    AtomConstraintsForm, BondConstraintForm, BondConstraintKey, BondConstraintsForm, Constraint,
     DativeBondConstraintForm, DativeBondConstraintKey, DativeBondConstraintsForm,
-    LigandSymmetryForm, MulticenterBondConstraintForm, MulticenterBondConstraintKey,
-    MulticenterBondConstraintsForm, MulticenterValenceForm, NoncovalentBondConstraintForm,
-    NoncovalentBondConstraintKey, NoncovalentBondConstraintsForm, OrientedLigandPermutation,
-    RingMembershipForm, StereoAtomConstraintForm, StereoAtomConstraintKey,
-    StereoAtomConstraintsForm, StereoBondConstraintForm, StereoBondConstraintKey,
-    StereoBondConstraintsForm, StereoLigandPair, StereogenicityForm, TopicityForm,
-    TopicityRelationForm,
+    LigandSymmetryForm, MoleculeConstraint, MulticenterBondConstraintForm,
+    MulticenterBondConstraintKey, MulticenterBondConstraintsForm, MulticenterValenceForm,
+    NoncovalentBondConstraintForm, NoncovalentBondConstraintKey, NoncovalentBondConstraintsForm,
+    OrientedLigandPermutation, RingMembershipForm, StereoAtomConstraintForm,
+    StereoAtomConstraintKey, StereoAtomConstraintsForm, StereoBondConstraintForm,
+    StereoBondConstraintKey, StereoBondConstraintsForm, StereoLigandPair, StereogenicityForm,
+    TopicityForm, TopicityRelationForm,
 };
 use super::super::id::{
     AromaticSystemId, AtomId, BondId, DativeBondId, MulticenterBondId, NoncovalentBondId,
@@ -62,6 +65,144 @@ use super::stereo::{
     stereo_atom_asserted_constraints, stereo_atom_derived_constraint,
     stereo_bond_asserted_constraints, stereo_bond_derived_constraint,
 };
+
+mod path;
+
+/// Constraint reading of a molecule: stored molecule-scope
+/// [`Constraints`](crate::ir::constraint::Constraints) under the container's
+/// read API, and derived 3-valued readings of [`MoleculeConstraint`] predicates
+/// against molecule topology and attributes.
+///
+/// Construct via [`Molecule::constraints`]. Attach ring context with
+/// [`Self::with_rings`] when reading path constraints containing `#R`
+/// ([`PathExpr::needs_rings`](crate::ir::constraint::PathExpr::needs_rings)).
+/// Attach precomputed [`ConnectedComponents`] with [`Self::with_components`] to
+/// accelerate reachability and disconnected short-circuiting to `O(1)`;
+/// omitting components falls back to single-pair traversal.
+///
+/// Derived path readings use [`umol_graph_core::ShortestPathAlgorithm::Bfs`]
+/// for unconstrained distance checks and
+/// [`umol_graph_core::PathEnumerationAlgorithm::Dfs`] for general simple-path
+/// search.
+///
+/// # Semantic properties
+///
+/// - Paths are simple paths (no repeated vertices) over localized bonds only;
+///   overlays do not carry paths.
+/// - For `Path` with `start == end`, the only simple path is the trivial 0-edge
+///   path.
+/// - Attaching a matching [`ConnectedComponents`] preserves every reading.
+///   Mismatched components do not panic but have no specified semantic result.
+#[derive(Clone, Copy, Debug)]
+pub struct MoleculeConstraintsView<'a> {
+    molecule: &'a Molecule,
+    rings: Option<&'a RingSet>,
+    components: Option<&'a ConnectedComponents>,
+}
+
+impl<'a> MoleculeConstraintsView<'a> {
+    pub(crate) fn new(molecule: &'a Molecule) -> Self {
+        Self {
+            molecule,
+            rings: None,
+            components: None,
+        }
+    }
+
+    /// Attach ring context required for `#R` predicates in path constraints.
+    pub fn with_rings(mut self, rings: &'a RingSet) -> Self {
+        self.rings = Some(rings);
+        self
+    }
+
+    /// Attach precomputed localized-bond connected components for `O(1)`
+    /// reachability and disconnected short-circuiting.
+    pub fn with_components(mut self, components: &'a ConnectedComponents) -> Self {
+        self.components = Some(components);
+        self
+    }
+
+    /// Derive the 3-valued truth of `constraint` from molecule structure and
+    /// open (`evidenced`) bond readings.
+    ///
+    /// Currently supports [`MoleculeConstraint::Path`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `constraint` is not yet supported, if `start` or `end` is not
+    /// an atom in this molecule, or if `expr.needs_rings()` is `true` and
+    /// [`Self::with_rings`] was not called.
+    pub fn derived(&self, constraint: &MoleculeConstraint) -> BooleanValue {
+        self.derived_with_closure(constraint, false)
+    }
+
+    /// Derive the 3-valued truth of `constraint` from molecule structure and
+    /// closed (`evidenced_complete`) bond readings.
+    ///
+    /// Currently supports [`MoleculeConstraint::Path`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `constraint` is not yet supported, if `start` or `end` is not
+    /// an atom in this molecule, or if `expr.needs_rings()` is `true` and
+    /// [`Self::with_rings`] was not called.
+    pub fn derived_complete(&self, constraint: &MoleculeConstraint) -> BooleanValue {
+        self.derived_with_closure(constraint, true)
+    }
+
+    fn derived_with_closure(
+        &self,
+        constraint: &MoleculeConstraint,
+        complete: bool,
+    ) -> BooleanValue {
+        match constraint {
+            MoleculeConstraint::Path { start, end, expr } => {
+                assert!(
+                    self.molecule.atoms().contains(*start),
+                    "start atom id must refer to an atom in this molecule",
+                );
+                assert!(
+                    self.molecule.atoms().contains(*end),
+                    "end atom id must refer to an atom in this molecule",
+                );
+                assert!(
+                    !expr.needs_rings() || self.rings.is_some(),
+                    "ring context required to evaluate ring predicate in PathExpr; attach with MoleculeConstraintsView::with_rings",
+                );
+                path::evaluate_path(
+                    self.molecule,
+                    *start,
+                    *end,
+                    expr,
+                    self.rings,
+                    self.components,
+                    complete,
+                )
+            }
+            other => {
+                unimplemented!("MoleculeConstraintsView::derived does not yet support {other:?}")
+            }
+        }
+    }
+
+    // The stored container's read API, inherited with its meanings intact.
+
+    pub fn is_empty(&self) -> bool {
+        self.molecule.raw_constraints().is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.molecule.raw_constraints().len()
+    }
+
+    pub fn as_slice(&self) -> &'a [Constraint] {
+        self.molecule.raw_constraints().as_slice()
+    }
+
+    pub fn iter(&self) -> Iter<'a, Constraint> {
+        self.molecule.raw_constraints().iter()
+    }
+}
 
 // Both inputs are normal readings at the same key.
 fn meet_readings<F: Lattice>(left: F, right: F) -> Option<F> {
@@ -750,15 +891,15 @@ mod tests {
     use crate::ir::constraint::{
         AromaticSystemConstraintForm, AromaticSystemConstraintKey, AromaticSystemConstraintsForm,
         AromaticValenceForm, AtomConstraintForm, AtomConstraintKey, AtomConstraintsForm,
-        BondConstraintForm, BondConstraintKey, BondConstraintsForm, DativeBondConstraintForm,
-        DativeBondConstraintKey, DativeBondConstraintsForm, LigandPermutation, LigandSymmetryForm,
-        MulticenterBondConstraintForm, MulticenterBondConstraintKey,
-        MulticenterBondConstraintsForm, MulticenterValenceForm, NoncovalentBondConstraintForm,
-        NoncovalentBondConstraintKey, NoncovalentBondConstraintsForm, OrientedLigandPermutation,
-        RingMembershipForm, RingScope, StereoAtomConstraintForm, StereoAtomConstraintKey,
-        StereoAtomConstraintsForm, StereoBondConstraintForm, StereoBondConstraintKey,
-        StereoBondConstraintsForm, StereoLigandPair, StereogenicityForm, TopicityForm,
-        TopicityRelationForm,
+        BondConstraintForm, BondConstraintKey, BondConstraintsForm, Constraint, Constraints,
+        DativeBondConstraintForm, DativeBondConstraintKey, DativeBondConstraintsForm,
+        LigandPermutation, LigandSymmetryForm, MoleculeConstraint, MulticenterBondConstraintForm,
+        MulticenterBondConstraintKey, MulticenterBondConstraintsForm, MulticenterValenceForm,
+        NoncovalentBondConstraintForm, NoncovalentBondConstraintKey,
+        NoncovalentBondConstraintsForm, OrientedLigandPermutation, PathExpr, RingMembershipForm,
+        RingScope, StereoAtomConstraintForm, StereoAtomConstraintKey, StereoAtomConstraintsForm,
+        StereoBondConstraintForm, StereoBondConstraintKey, StereoBondConstraintsForm,
+        StereoLigandPair, StereogenicityForm, TopicityForm, TopicityRelationForm,
     };
     use crate::ir::dative::DativeBondForm;
     use crate::ir::id::{
@@ -778,6 +919,47 @@ mod tests {
     use crate::ir::traits::Normalize;
     use crate::ir::MoleculeRemapping;
     use crate::mol_dsl;
+
+    #[rstest]
+    #[case::empty(mol_dsl!(r#"{:atoms ["C"] :bonds []}"#), Vec::new())]
+    #[case::populated(
+        mol_dsl!(
+            r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]] :constraints [:connected {:path {:start 0 :end 1 :expr {:bond "1"}}}]}"#
+        ),
+        vec![
+            Constraint::Molecule(MoleculeConstraint::Connected),
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::bond(BondForm::from_order(1)),
+            }),
+        ],
+    )]
+    fn test_molecule_constraints_view_stored(
+        #[case] molecule: Molecule,
+        #[case] expected: Vec<Constraint>,
+    ) {
+        let view = molecule.constraints();
+        assert_eq!(view.is_empty(), expected.is_empty());
+        assert_eq!(view.len(), expected.len());
+        assert_eq!(view.as_slice(), expected.as_slice());
+        assert_eq!(view.iter().cloned().collect::<Vec<_>>(), expected);
+        assert_eq!(molecule.raw_constraints(), &Constraints::from(expected));
+    }
+
+    #[rstest]
+    #[case::connected(MoleculeConstraint::Connected)]
+    #[case::charge_sum(MoleculeConstraint::ChargeSum {
+        atoms: None,
+        sum: NumForm::Lit(0),
+    })]
+    #[should_panic(expected = "does not yet support")]
+    fn test_molecule_constraints_view_derived_unsupported_error(
+        #[case] constraint: MoleculeConstraint,
+    ) {
+        let molecule = mol_dsl!(r#"{:atoms ["C"] :bonds []}"#);
+        let _ = molecule.constraints().derived(&constraint);
+    }
 
     #[rustfmt::skip]
     #[rstest]

@@ -679,7 +679,7 @@ pub(super) fn render_molecule_edn(molecule: &Molecule, meta: &MoleculeMetadata) 
     if meta.iter_atom_aliases().len() != 0 {
         map.insert(Edn::keyword("atom-aliases"), render_atom_aliases(meta));
     }
-    let constraints_dsl = ConstraintsDsl::from_ir(molecule.constraints(), meta)
+    let constraints_dsl = ConstraintsDsl::from_ir(molecule.raw_constraints(), meta)
         .expect("ConstraintsDsl::from_ir is infallible for well-formed graph IR");
     if !constraints_dsl.0.is_empty() {
         map.insert(Edn::keyword("constraints"), constraints_dsl.to_edn());

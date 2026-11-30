@@ -363,7 +363,7 @@ impl MoleculeEditor {
     }
 
     pub fn constraints(&self) -> &Constraints {
-        self.molecule.constraints()
+        self.molecule.raw_constraints()
     }
 
     pub fn constraints_mut(&mut self) -> &mut Constraints {

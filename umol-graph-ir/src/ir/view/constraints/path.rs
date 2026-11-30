@@ -1,292 +1,213 @@
-//! Simple-path predicate readings over an atom pair in a molecule.
+//! Internal simple-path evaluation engine backing `MoleculeConstraintsView::derived`
+//! and `MoleculeConstraintsView::derived_complete` for `MoleculeConstraint::Path`.
 
 use std::ops::ControlFlow;
 
 use smallvec::SmallVec;
 use umol_graph_core::{NodeId, PathEnumerationAlgorithm, ShortestPathAlgorithm};
 
-use super::super::bond::BondForm;
-use super::super::boolean::BooleanValue;
-use super::super::components::ConnectedComponents;
-use super::super::constraint::PathExpr;
-use super::super::id::{AtomId, BondId};
-use super::super::molecule::Molecule;
-use super::super::num::NumForm;
-use super::super::ring::RingSet;
-use super::super::traits::{Lattice, Normalize};
+use crate::ir::bond::BondForm;
+use crate::ir::boolean::BooleanValue;
+use crate::ir::components::ConnectedComponents;
+use crate::ir::constraint::PathExpr;
+use crate::ir::id::{AtomId, BondId};
+use crate::ir::molecule::Molecule;
+use crate::ir::num::NumForm;
+use crate::ir::ring::RingSet;
+use crate::ir::traits::{Lattice, Normalize};
 
-/// Stateless simple-path reading over an ordered pair of atoms `(start, end)`
-/// in a [`Molecule`]'s localized-bond topology.
-///
-/// Construct via [`Molecule::path`]. Attach ring context with
-/// [`Self::with_rings`] when evaluating expressions containing ring predicates
-/// (`PathExpr::needs_rings`). Attach precomputed [`ConnectedComponents`]
-/// with [`Self::with_components`] to accelerate reachability and disconnected
-/// short-circuiting to `O(1)`; omitting components falls back to single-pair
-/// traversal.
-///
-/// # Semantic properties
-///
-/// - Paths are simple paths (no repeated vertices) over localized bonds only;
-///   overlays do not carry paths.
-/// - For `start == end`, the only simple path is the trivial 0-edge path.
-/// - `satisfies(expr)` holds iff `evaluate_complete(expr) == BooleanValue::True`.
-/// - `is_compatible(expr)` holds iff `evaluate(expr) != BooleanValue::False`.
-/// - Attaching a matching [`ConnectedComponents`] preserves every reading.
-///   Mismatched components do not panic but have no specified semantic result.
-#[derive(Clone, Copy, Debug)]
-pub struct PathView<'a> {
-    molecule: &'a Molecule,
+pub(super) fn evaluate_path(
+    molecule: &Molecule,
     start: AtomId,
     end: AtomId,
-    rings: Option<&'a RingSet>,
-    components: Option<&'a ConnectedComponents>,
+    expr: &PathExpr,
+    rings: Option<&RingSet>,
+    components: Option<&ConnectedComponents>,
+    complete: bool,
+) -> BooleanValue {
+    let (step, lengths) = compile_expr(expr, molecule.atoms().count());
+    if matches!(lengths, PathLengthSet::Symbolic) {
+        return BooleanValue::Unknown;
+    }
+    if path_exists(
+        molecule,
+        start,
+        end,
+        step,
+        &lengths,
+        rings,
+        components,
+        BondStepMode::Definite,
+        complete,
+    ) {
+        BooleanValue::True
+    } else if step.is_undetermined() {
+        BooleanValue::False
+    } else if path_exists(
+        molecule,
+        start,
+        end,
+        step,
+        &lengths,
+        rings,
+        components,
+        BondStepMode::Compatible,
+        complete,
+    ) {
+        BooleanValue::Unknown
+    } else {
+        BooleanValue::False
+    }
 }
 
-impl<'a> PathView<'a> {
-    pub(crate) fn new(molecule: &'a Molecule, start: AtomId, end: AtomId) -> Self {
-        Self {
-            molecule,
-            start,
-            end,
-            rings: None,
-            components: None,
-        }
-    }
-
-    /// Start atom of this pair view.
-    pub fn start(&self) -> AtomId {
-        self.start
-    }
-
-    /// End atom of this pair view.
-    pub fn end(&self) -> AtomId {
-        self.end
-    }
-
-    /// Attach ring context required for `#R` predicates in [`PathExpr`].
-    pub fn with_rings(mut self, rings: &'a RingSet) -> Self {
-        self.rings = Some(rings);
-        self
-    }
-
-    /// Attach precomputed localized-bond connected components for `O(1)`
-    /// reachability and disconnected short-circuiting.
-    pub fn with_components(mut self, components: &'a ConnectedComponents) -> Self {
-        self.components = Some(components);
-        self
-    }
-
-    /// Whether this pair definitely satisfies `expr` under closed
-    /// (`evidenced_complete`) bond readings — the query-against-host reading
-    /// used by substructure matching.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `expr.needs_rings()` is `true` and [`Self::with_rings`] was
-    /// not called.
-    pub fn satisfies(&self, expr: &PathExpr) -> bool {
-        self.check_rings(expr);
-        let (step, lengths) = self.compile_expr(expr);
-        match lengths {
-            PathLengthSet::Symbolic => false,
-            _ => self.path_exists(step, &lengths, BondStepMode::Definite, true),
-        }
-    }
-
-    /// Whether `expr` is compatible with this pair under open (`evidenced`)
-    /// bond readings — the narrowing-admissibility reading.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `expr.needs_rings()` is `true` and [`Self::with_rings`] was
-    /// not called.
-    pub fn is_compatible(&self, expr: &PathExpr) -> bool {
-        self.check_rings(expr);
-        let (step, lengths) = self.compile_expr(expr);
-        match lengths {
-            PathLengthSet::Symbolic => true,
-            _ => self.path_exists(step, &lengths, BondStepMode::Compatible, false),
-        }
-    }
-
-    /// Evaluate `expr` to a 3-valued [`BooleanValue`] under open (`evidenced`)
-    /// bond readings.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `expr.needs_rings()` is `true` and [`Self::with_rings`] was
-    /// not called.
-    pub fn evaluate(&self, expr: &PathExpr) -> BooleanValue {
-        self.evaluate_with_closure(expr, false)
-    }
-
-    /// Evaluate `expr` to a 3-valued [`BooleanValue`] under closed
-    /// (`evidenced_complete`) bond readings.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `expr.needs_rings()` is `true` and [`Self::with_rings`] was
-    /// not called.
-    pub fn evaluate_complete(&self, expr: &PathExpr) -> BooleanValue {
-        self.evaluate_with_closure(expr, true)
-    }
-
-    fn evaluate_with_closure(&self, expr: &PathExpr, complete: bool) -> BooleanValue {
-        self.check_rings(expr);
-        let (step, lengths) = self.compile_expr(expr);
-        if matches!(lengths, PathLengthSet::Symbolic) {
-            return BooleanValue::Unknown;
-        }
-        if self.path_exists(step, &lengths, BondStepMode::Definite, complete) {
-            BooleanValue::True
-        } else if step.is_undetermined() {
-            BooleanValue::False
-        } else if self.path_exists(step, &lengths, BondStepMode::Compatible, complete) {
-            BooleanValue::Unknown
-        } else {
-            BooleanValue::False
-        }
-    }
-
-    fn check_rings(&self, expr: &PathExpr) {
-        assert!(
-            !expr.needs_rings() || self.rings.is_some(),
-            "ring context required to evaluate ring predicate in PathExpr; attach with PathView::with_rings",
-        );
-    }
-
-    fn compile_expr<'e>(&self, expr: &'e PathExpr) -> (&'e BondForm, PathLengthSet) {
-        let mut repeats: SmallVec<[&'e NumForm; 4]> = SmallVec::new();
-        let mut cursor = expr;
-        let step = loop {
-            match cursor {
-                PathExpr::Bond(bond) => break bond,
-                PathExpr::Repeat { expr: inner, count } => {
-                    repeats.push(count);
-                    cursor = inner;
-                }
+fn compile_expr(expr: &PathExpr, atom_count: usize) -> (&BondForm, PathLengthSet) {
+    let mut repeats: SmallVec<[&NumForm; 4]> = SmallVec::new();
+    let mut cursor = expr;
+    let step = loop {
+        match cursor {
+            PathExpr::Bond(bond) => break bond,
+            PathExpr::Repeat { expr: inner, count } => {
+                repeats.push(count);
+                cursor = inner;
             }
-        };
-        repeats.reverse();
-        let lengths = PathLengthSet::from_repeats(&repeats, self.molecule.atoms().count());
-        (step, lengths)
+        }
+    };
+    repeats.reverse();
+    let lengths = PathLengthSet::from_repeats(&repeats, atom_count);
+    (step, lengths)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn path_exists(
+    molecule: &Molecule,
+    start: AtomId,
+    end: AtomId,
+    step: &BondForm,
+    lengths: &PathLengthSet,
+    rings: Option<&RingSet>,
+    components: Option<&ConnectedComponents>,
+    mode: BondStepMode,
+    complete: bool,
+) -> bool {
+    if start == end {
+        return lengths.admits(0);
+    }
+    let Some(max_len) = lengths.max_positive() else {
+        return false;
+    };
+    if lengths.is_single_step() {
+        return single_step_matches(molecule, start, end, step, rings, mode, complete);
     }
 
-    fn path_exists(
-        &self,
-        step: &BondForm,
-        lengths: &PathLengthSet,
-        mode: BondStepMode,
-        complete: bool,
-    ) -> bool {
-        if self.start == self.end {
-            return lengths.admits(0);
-        }
-        let Some(max_len) = lengths.max_positive() else {
+    if let Some(components) = components {
+        if components.same_component(start, end) == Some(false) {
             return false;
-        };
-        if lengths.is_single_step() {
-            return self.single_step_matches(step, mode, complete);
         }
+    }
 
-        if let Some(components) = self.components {
-            if components.same_component(self.start, self.end) == Some(false) {
-                return false;
-            }
-        }
+    let start_node = NodeId::from(start);
+    let end_node = NodeId::from(end);
+    let graph = molecule.raw_graph();
 
-        let start = NodeId::from(self.start);
-        let end = NodeId::from(self.end);
-        let graph = self.molecule.raw_graph();
-
-        if step.is_undetermined() {
-            if let Some(prefix_max) = lengths.prefix_max() {
-                if prefix_max == self.molecule.atoms().count() - 1 {
-                    if let Some(components) = self.components {
-                        if let Some(same) = components.same_component(self.start, self.end) {
-                            return same;
-                        }
+    if step.is_undetermined() {
+        if let Some(prefix_max) = lengths.prefix_max() {
+            if prefix_max == molecule.atoms().count() - 1 {
+                if let Some(components) = components {
+                    if let Some(same) = components.same_component(start, end) {
+                        return same;
                     }
-                    return graph
-                        .distance(start, end, None, ShortestPathAlgorithm::Bfs)
-                        .is_some();
                 }
                 return graph
-                    .distance(start, end, Some(prefix_max), ShortestPathAlgorithm::Bfs)
+                    .distance(start_node, end_node, None, ShortestPathAlgorithm::Bfs)
                     .is_some();
             }
+            return graph
+                .distance(
+                    start_node,
+                    end_node,
+                    Some(prefix_max),
+                    ShortestPathAlgorithm::Bfs,
+                )
+                .is_some();
         }
-
-        graph
-            .visit_simple_paths_between(
-                start,
-                end,
-                max_len,
-                |edge| self.bond_matches(BondId::from(edge), step, mode, complete),
-                PathEnumerationAlgorithm::Dfs,
-                |edges| {
-                    if lengths.admits(edges.len()) {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    }
-                },
-            )
-            .is_break()
     }
 
-    fn single_step_matches(&self, step: &BondForm, mode: BondStepMode, complete: bool) -> bool {
-        let Some(edge) = self
-            .molecule
-            .raw_graph()
-            .find_edge(NodeId::from(self.start), NodeId::from(self.end))
-        else {
-            return false;
+    graph
+        .visit_simple_paths_between(
+            start_node,
+            end_node,
+            max_len,
+            |edge| bond_matches(molecule, BondId::from(edge), step, rings, mode, complete),
+            PathEnumerationAlgorithm::Dfs,
+            |edges| {
+                if lengths.admits(edges.len()) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        )
+        .is_break()
+}
+
+fn single_step_matches(
+    molecule: &Molecule,
+    start: AtomId,
+    end: AtomId,
+    step: &BondForm,
+    rings: Option<&RingSet>,
+    mode: BondStepMode,
+    complete: bool,
+) -> bool {
+    let Some(edge) = molecule
+        .raw_graph()
+        .find_edge(NodeId::from(start), NodeId::from(end))
+    else {
+        return false;
+    };
+    bond_matches(molecule, BondId::from(edge), step, rings, mode, complete)
+}
+
+// Revisit once constraint readings settle: this combines inherent-field
+// lattice checks on `BondForm` with open/closed constraint readings on
+// `BondConstraintsView`.
+fn bond_matches(
+    molecule: &Molecule,
+    bond_id: BondId,
+    step: &BondForm,
+    rings: Option<&RingSet>,
+    mode: BondStepMode,
+    complete: bool,
+) -> bool {
+    if step.is_undetermined() {
+        return true;
+    }
+    let host = molecule.bond(bond_id).attributes();
+    let fields_ok = match mode {
+        BondStepMode::Definite => step.inherent_matches(host),
+        BondStepMode::Compatible => step.inherent_is_compatible(host),
+    };
+    if !fields_ok {
+        return false;
+    }
+    if step.constraints.is_empty() {
+        return true;
+    }
+    let mut reading = molecule.bond(bond_id).constraints();
+    if let Some(rings) = rings {
+        reading = reading.with_rings(rings);
+    }
+    step.constraints.iter().all(|entry| {
+        let value = if complete {
+            reading.evidenced_complete(entry.key())
+        } else {
+            reading.evidenced(entry.key())
         };
-        self.bond_matches(BondId::from(edge), step, mode, complete)
-    }
-
-    // Revisit once constraint readings settle: this combines inherent-field
-    // lattice checks on `BondForm` with open/closed constraint readings on
-    // `BondConstraintsView`.
-    fn bond_matches(
-        &self,
-        bond_id: BondId,
-        step: &BondForm,
-        mode: BondStepMode,
-        complete: bool,
-    ) -> bool {
-        if step.is_undetermined() {
-            return true;
+        match mode {
+            BondStepMode::Definite => value.is_some_and(|host| host.satisfies(entry)),
+            BondStepMode::Compatible => value.is_some_and(|host| host.is_compatible(entry)),
         }
-        let host = self.molecule.bond(bond_id).attributes();
-        let fields_ok = match mode {
-            BondStepMode::Definite => step.inherent_matches(host),
-            BondStepMode::Compatible => step.inherent_is_compatible(host),
-        };
-        if !fields_ok {
-            return false;
-        }
-        if step.constraints.is_empty() {
-            return true;
-        }
-        let mut reading = self.molecule.bond(bond_id).constraints();
-        if let Some(rings) = self.rings {
-            reading = reading.with_rings(rings);
-        }
-        step.constraints.iter().all(|entry| {
-            let value = if complete {
-                reading.evidenced_complete(entry.key())
-            } else {
-                reading.evidenced(entry.key())
-            };
-            match mode {
-                BondStepMode::Definite => value.is_some_and(|host| host.satisfies(entry)),
-                BondStepMode::Compatible => value.is_some_and(|host| host.is_compatible(entry)),
-            }
-        })
-    }
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -565,7 +486,7 @@ mod tests {
 
     use super::*;
     use crate::ir::boolean::BooleanForm;
-    use crate::ir::constraint::{BondConstraintForm, RingScope};
+    use crate::ir::constraint::{BondConstraintForm, MoleculeConstraint, RingScope};
     use crate::ir::num::{ArithExpr, PredExpr};
     use crate::ir::operators::RelOp;
     use crate::ir::ring::{RingConfig, RingModel};
@@ -638,26 +559,23 @@ mod tests {
         ),
         BooleanValue::False,
     )]
-    fn test_path_view_same_endpoint(
+    fn test_molecule_constraints_view_derived_path_same_endpoint(
         #[case] molecule: Molecule,
         #[case] start: AtomId,
         #[case] end: AtomId,
         #[case] expr: PathExpr,
         #[case] expected: BooleanValue,
     ) {
+        let constraint = MoleculeConstraint::Path { start, end, expr };
         let components = molecule
             .graph()
             .connected_components(ConnectedComponentsAlgorithm::Bfs);
         for view in [
-            molecule.path(start, end),
-            molecule.path(start, end).with_components(&components),
+            molecule.constraints(),
+            molecule.constraints().with_components(&components),
         ] {
-            assert_eq!(view.start(), start);
-            assert_eq!(view.end(), end);
-            assert_eq!(view.evaluate(&expr), expected);
-            assert_eq!(view.evaluate_complete(&expr), expected);
-            assert_eq!(view.satisfies(&expr), expected == BooleanValue::True);
-            assert_eq!(view.is_compatible(&expr), expected != BooleanValue::False);
+            assert_eq!(view.derived(&constraint), expected);
+            assert_eq!(view.derived_complete(&constraint), expected);
         }
     }
 
@@ -791,24 +709,23 @@ mod tests {
         PathExpr::repeat(PathExpr::bond(BondForm::from_order(1)), NumForm::RangeFrom(1)),
         BooleanValue::False,
     )]
-    fn test_path_view_topology_and_lengths(
+    fn test_molecule_constraints_view_derived_path(
         #[case] molecule: Molecule,
         #[case] start: AtomId,
         #[case] end: AtomId,
         #[case] expr: PathExpr,
         #[case] expected: BooleanValue,
     ) {
+        let constraint = MoleculeConstraint::Path { start, end, expr };
         let components = molecule
             .graph()
             .connected_components(ConnectedComponentsAlgorithm::Bfs);
         for view in [
-            molecule.path(start, end),
-            molecule.path(start, end).with_components(&components),
+            molecule.constraints(),
+            molecule.constraints().with_components(&components),
         ] {
-            assert_eq!(view.evaluate(&expr), expected);
-            assert_eq!(view.evaluate_complete(&expr), expected);
-            assert_eq!(view.satisfies(&expr), expected == BooleanValue::True);
-            assert_eq!(view.is_compatible(&expr), expected != BooleanValue::False);
+            assert_eq!(view.derived(&constraint), expected);
+            assert_eq!(view.derived_complete(&constraint), expected);
         }
     }
 
@@ -896,24 +813,23 @@ mod tests {
         ),
         BooleanValue::True,
     )]
-    fn test_path_view_nested_repeat(
+    fn test_molecule_constraints_view_derived_path_nested_repeat(
         #[case] molecule: Molecule,
         #[case] start: AtomId,
         #[case] end: AtomId,
         #[case] expr: PathExpr,
         #[case] expected: BooleanValue,
     ) {
+        let constraint = MoleculeConstraint::Path { start, end, expr };
         let components = molecule
             .graph()
             .connected_components(ConnectedComponentsAlgorithm::Bfs);
         for view in [
-            molecule.path(start, end),
-            molecule.path(start, end).with_components(&components),
+            molecule.constraints(),
+            molecule.constraints().with_components(&components),
         ] {
-            assert_eq!(view.evaluate(&expr), expected);
-            assert_eq!(view.evaluate_complete(&expr), expected);
-            assert_eq!(view.satisfies(&expr), expected == BooleanValue::True);
-            assert_eq!(view.is_compatible(&expr), expected != BooleanValue::False);
+            assert_eq!(view.derived(&constraint), expected);
+            assert_eq!(view.derived_complete(&constraint), expected);
         }
     }
 
@@ -947,7 +863,10 @@ mod tests {
         AtomId(0),
         AtomId(3),
         PathExpr::repeat(
-            PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true)))),
+            PathExpr::bond(
+                BondForm::from_order(1)
+                    .with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true))),
+            ),
             NumForm::Lit(3),
         ),
         BooleanValue::True,
@@ -998,7 +917,7 @@ mod tests {
         BooleanValue::Unknown,
         BooleanValue::Unknown,
     )]
-    fn test_path_view_three_valued_readings(
+    fn test_molecule_constraints_view_derived_path_partial(
         #[case] molecule: Molecule,
         #[case] start: AtomId,
         #[case] end: AtomId,
@@ -1006,20 +925,16 @@ mod tests {
         #[case] expected_open: BooleanValue,
         #[case] expected_closed: BooleanValue,
     ) {
-        let view = molecule.path(start, end);
-        assert_eq!(view.evaluate(&expr), expected_open);
-        assert_eq!(view.evaluate_complete(&expr), expected_closed);
-        assert_eq!(view.satisfies(&expr), expected_closed == BooleanValue::True);
-        assert_eq!(
-            view.is_compatible(&expr),
-            expected_open != BooleanValue::False
-        );
+        let constraint = MoleculeConstraint::Path { start, end, expr };
+        let view = molecule.constraints();
+        assert_eq!(view.derived(&constraint), expected_open);
+        assert_eq!(view.derived_complete(&constraint), expected_closed);
     }
 
     #[rstest]
     #[case::ring_path_in_cycle(AtomId(0), AtomId(2), BooleanValue::True)]
     #[case::exocyclic_blocked(AtomId(0), AtomId(3), BooleanValue::False)]
-    fn test_path_view_ring_predicates(
+    fn test_molecule_constraints_view_derived_path_rings(
         #[case] start: AtomId,
         #[case] end: AtomId,
         #[case] expected: BooleanValue,
@@ -1030,52 +945,74 @@ mod tests {
         let rings = molecule
             .rings(RingModel::default(), RingConfig::default())
             .into_ring_set();
-        let expr = PathExpr::repeat(
-            PathExpr::bond(BondForm::from_order(1).with_constraint(
-                BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
-            )),
-            NumForm::RangeFrom(1),
-        );
-        let view = molecule.path(start, end).with_rings(&rings);
-        assert_eq!(view.evaluate(&expr), expected);
-        assert_eq!(view.evaluate_complete(&expr), expected);
-        assert_eq!(view.satisfies(&expr), expected == BooleanValue::True);
+        let constraint = MoleculeConstraint::Path {
+            start,
+            end,
+            expr: PathExpr::repeat(
+                PathExpr::bond(BondForm::from_order(1).with_constraint(
+                    BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+                )),
+                NumForm::RangeFrom(1),
+            ),
+        };
+        let view = molecule.constraints().with_rings(&rings);
+        assert_eq!(view.derived(&constraint), expected);
+        assert_eq!(view.derived_complete(&constraint), expected);
     }
 
     #[rstest]
     #[case::disconnected(AtomId(0), AtomId(2))]
     #[case::same_endpoint(AtomId(0), AtomId(0))]
     #[should_panic(expected = "ring context required")]
-    fn test_path_view_missing_rings_error(#[case] start: AtomId, #[case] end: AtomId) {
+    fn test_molecule_constraints_view_derived_path_missing_rings_error(
+        #[case] start: AtomId,
+        #[case] end: AtomId,
+    ) {
         let molecule = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"]]}"#);
-        let expr = PathExpr::bond(BondForm::from_order(1).with_constraint(
-            BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
-        ));
-        let _ = molecule.path(start, end).satisfies(&expr);
+        let constraint = MoleculeConstraint::Path {
+            start,
+            end,
+            expr: PathExpr::bond(BondForm::from_order(1).with_constraint(
+                BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+            )),
+        };
+        let _ = molecule.constraints().derived_complete(&constraint);
     }
 
     #[rstest]
     #[case::invalid_start(AtomId(2), AtomId(0))]
     #[case::invalid_end(AtomId(0), AtomId(2))]
     #[should_panic(expected = "atom id must refer to an atom in this molecule")]
-    fn test_molecule_path_invalid_atom_error(#[case] start: AtomId, #[case] end: AtomId) {
+    fn test_molecule_constraints_view_derived_path_invalid_atom_error(
+        #[case] start: AtomId,
+        #[case] end: AtomId,
+    ) {
         let molecule = mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#);
-        let _ = molecule.path(start, end);
+        let constraint = MoleculeConstraint::Path {
+            start,
+            end,
+            expr: PathExpr::bond(BondForm::default()),
+        };
+        let _ = molecule.constraints().derived(&constraint);
     }
 
     #[rstest]
-    fn test_path_view_mismatched_components() {
+    fn test_molecule_constraints_view_derived_path_mismatched_components() {
         let small = mol_dsl!(r#"{:atoms ["C"] :bonds []}"#);
         let large = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
         let small_components = small
             .graph()
             .connected_components(ConnectedComponentsAlgorithm::Bfs);
-        let expr = PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1));
+        let constraint = MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(2),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        };
         assert_eq!(
             large
-                .path(AtomId(0), AtomId(2))
+                .constraints()
                 .with_components(&small_components)
-                .evaluate_complete(&expr),
+                .derived_complete(&constraint),
             BooleanValue::True,
         );
     }

@@ -7353,7 +7353,7 @@ fn test_molecule_editor_constraints_mut(#[from(rich_molecule)] molecule: Molecul
         }));
     let result = b.finish().unwrap();
     assert_eq!(
-        result.constraints(),
+        result.raw_constraints(),
         &Constraints::from(vec![
             Constraint::Molecule(MoleculeConstraint::Path {
                 start: AtomId(0),
@@ -8327,7 +8327,7 @@ fn test_molecule_lift_constraints_drains_inline_stores(
         DativeBondId(0),
         DativeBondConstraintForm::ring_membership(RingScope::All, NumForm::Lit(1)),
     ));
-    assert_same_constraints(molecule.constraints(), &expected);
+    assert_same_constraints(molecule.raw_constraints(), &expected);
 }
 
 #[rstest]
@@ -8352,7 +8352,7 @@ fn test_molecule_lift_constraints_appends_to_existing(#[from(rich_molecule)] mol
         AtomId(0),
         AtomConstraintForm::Valence(NumForm::Lit(4)),
     ));
-    assert_same_constraints(molecule.constraints(), &expected);
+    assert_same_constraints(molecule.raw_constraints(), &expected);
 }
 
 #[rstest]
@@ -8458,7 +8458,7 @@ fn test_molecule_inline_constraints_skips_combinator_nested(
 
     let mut expected = Constraints::new();
     expected.push(nested);
-    assert_same_constraints(molecule.constraints(), &expected);
+    assert_same_constraints(molecule.raw_constraints(), &expected);
     assert!(molecule.atom(AtomId(0)).attributes().constraints.is_empty());
     assert!(molecule.bond(BondId(0)).attributes().constraints.is_empty());
 }
@@ -8489,7 +8489,7 @@ fn test_molecule_inline_constraints_skips_relational_and_molecule(
     let mut expected = Constraints::new();
     expected.push(rel);
     expected.push(mol);
-    assert_same_constraints(molecule.constraints(), &expected);
+    assert_same_constraints(molecule.raw_constraints(), &expected);
     assert_eq!(
         molecule.atom(AtomId(0)).attributes().constraints,
         AtomConstraintsForm::from_iter([AtomConstraintForm::Valence(NumForm::Lit(4))])
@@ -9491,7 +9491,7 @@ fn test_molecule_try_from_entries_molecule_constraint(#[case] constraint: Constr
         ..Default::default()
     };
     let molecule = Molecule::try_from_entries(entries).unwrap();
-    assert_eq!(molecule.constraints(), &Constraints::from(constraint));
+    assert_eq!(molecule.raw_constraints(), &Constraints::from(constraint));
 }
 
 #[rstest]

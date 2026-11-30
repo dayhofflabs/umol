@@ -5461,14 +5461,17 @@ mod tests {
         );
         let replay = expected.to_reaction();
         let mut expected_product = expected.rhs();
-        *expected_product.constraints_mut() =
-            expected_product.constraints().clone().normalize().unwrap();
+        *expected_product.constraints_mut() = expected_product
+            .raw_constraints()
+            .clone()
+            .normalize()
+            .unwrap();
         for reaction in [&reaction, &replay] {
             let (mut product, witness) = reaction
                 .tracked_apply_at(&lhs, &occurrence)
                 .unwrap()
                 .unwrap();
-            *product.constraints_mut() = product.constraints().clone().normalize().unwrap();
+            *product.constraints_mut() = product.raw_constraints().clone().normalize().unwrap();
             assert_eq!(product, expected_product);
             assert_eq!(witness, expected.correspondence());
         }

@@ -17,7 +17,6 @@ mod ligand;
 mod multicenter;
 mod neighbor;
 mod noncovalent;
-mod path;
 mod ring;
 mod stereo;
 mod symmetry;
@@ -30,8 +29,8 @@ pub use atom::{AtomEditorView, AtomEditorViewMut, AtomView, AtomViewMut, AtomVie
 pub use bond::{BondEditorView, BondEditorViewMut, BondView, BondViewMut, BondViews};
 pub use constraints::{
     AromaticSystemConstraintsView, AtomConstraintsView, BondConstraintsView,
-    DativeBondConstraintsView, MulticenterBondConstraintsView, NoncovalentBondConstraintsView,
-    StereoAtomConstraintsView, StereoBondConstraintsView,
+    DativeBondConstraintsView, MoleculeConstraintsView, MulticenterBondConstraintsView,
+    NoncovalentBondConstraintsView, StereoAtomConstraintsView, StereoBondConstraintsView,
 };
 pub use dative::{
     DativeBondEditorView, DativeBondEditorViewMut, DativeBondView, DativeBondViewMut,
@@ -48,7 +47,6 @@ pub use noncovalent::{
     NoncovalentBondEditorView, NoncovalentBondEditorViewMut, NoncovalentBondView,
     NoncovalentBondViewMut, NoncovalentBondViews,
 };
-pub use path::PathView;
 pub use ring::{RingAtomView, RingBondView, RingView, RingViews};
 pub use stereo::{
     StereoAtomEditorView, StereoAtomEditorViewMut, StereoAtomView, StereoAtomViewMut,

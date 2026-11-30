@@ -8,6 +8,7 @@ Relates: [118](118-validator-architecture-2026-06-20.md),
 [195](195-molecule-constraint-matching-2026-08-12.md),
 [219](219-path-constraints-2026-09-01.md),
 [250](250-stereo-frame-dependencies-2026-11-16.md),
+[259](259-algorithm-config-policy-2026-11-29.md),
 [data type contracts](../docs/development/data-types.md),
 [operations guide](../docs/development/operations.md)
 

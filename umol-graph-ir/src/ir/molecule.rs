@@ -50,11 +50,11 @@ use super::view::{
     AromaticSystemEditorViewMut, AromaticSystemView, AromaticSystemViewMut, AromaticSystemViews,
     AtomEditorViewMut, AtomView, AtomViewMut, AtomViews, BondEditorViewMut, BondView, BondViewMut,
     BondViews, DativeBondEditorViewMut, DativeBondView, DativeBondViewMut, DativeBondViews,
-    GraphView, MulticenterBondEditorViewMut, MulticenterBondView, MulticenterBondViewMut,
-    MulticenterBondViews, NeighborView, NoncovalentBondEditorViewMut, NoncovalentBondView,
-    NoncovalentBondViewMut, NoncovalentBondViews, PathView, RingViews, StereoAtomEditorViewMut,
-    StereoAtomView, StereoAtomViewMut, StereoAtomViews, StereoBondEditorViewMut, StereoBondView,
-    StereoBondViewMut, StereoBondViews,
+    GraphView, MoleculeConstraintsView, MulticenterBondEditorViewMut, MulticenterBondView,
+    MulticenterBondViewMut, MulticenterBondViews, NeighborView, NoncovalentBondEditorViewMut,
+    NoncovalentBondView, NoncovalentBondViewMut, NoncovalentBondViews, RingViews,
+    StereoAtomEditorViewMut, StereoAtomView, StereoAtomViewMut, StereoAtomViews,
+    StereoBondEditorViewMut, StereoBondView, StereoBondViewMut, StereoBondViews,
 };
 
 mod apply;
@@ -265,6 +265,11 @@ impl Molecule {
     /// Underlying stereo-bond set.
     pub fn raw_stereo_bonds(&self) -> &StereoBonds {
         &self.stereo_bonds
+    }
+
+    /// Underlying molecule-scope constraints list.
+    pub fn raw_constraints(&self) -> &Constraints {
+        &self.constraints
     }
 
     /// Complete framed equality under an entity-id remapping from `self` to `other`.
@@ -615,26 +620,6 @@ impl Molecule {
         RingViews::new(self, RingSet::enumerate(&self.graph, model, config))
     }
 
-    /// View of simple-path predicates between `start` and `end` over localized bonds.
-    ///
-    /// Identical endpoints (`start == end`) are permitted and admit only the trivial
-    /// 0-edge simple path.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `start` or `end` is not an atom in this molecule.
-    pub fn path(&self, start: AtomId, end: AtomId) -> PathView<'_> {
-        assert!(
-            self.atoms().contains(start),
-            "start atom id must refer to an atom in this molecule",
-        );
-        assert!(
-            self.atoms().contains(end),
-            "end atom id must refer to an atom in this molecule",
-        );
-        PathView::new(self, start, end)
-    }
-
     /// Borrow atom attributes for mutation.
     ///
     /// # Panics
@@ -786,8 +771,10 @@ impl Molecule {
         StereoBondEditorViewMut::new(&mut self.stereo_bonds, id)
     }
 
-    pub fn constraints(&self) -> &Constraints {
-        &self.constraints
+    /// Constraint reading of this molecule: stored molecule-scope constraints
+    /// and derived path-constraint predicates.
+    pub fn constraints(&self) -> MoleculeConstraintsView<'_> {
+        MoleculeConstraintsView::new(self)
     }
 
     pub(crate) fn constraints_mut(&mut self) -> &mut Constraints {
