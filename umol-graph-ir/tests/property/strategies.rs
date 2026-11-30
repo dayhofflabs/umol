@@ -54,7 +54,7 @@ pub(crate) use umol_graph_ir::ir::{
     TetrahedralStereoForm, Topicity, TopicityForm, TopicityRelationForm, TransactionError,
     UnpairedElectronsForm, UnpairedElectronsUpdate,
 };
-use umol_graph_ir::ir::{MoleculeRemapping, OverlaysFrameAction, Reframe};
+use umol_graph_ir::ir::{MoleculeRemapping, OverlaysFrameAction, PathExpr, Reframe};
 pub(crate) use umol_perm::{Orientation, Permutation};
 
 const ELEMENTS: &[Element] = &[
@@ -2038,6 +2038,33 @@ pub(crate) fn stereo_bond_id_strategy(count: usize) -> BoxedStrategy<StereoBondI
     (0u32..count as u32).prop_map(StereoBondId).boxed()
 }
 
+/// `PathExpr` generator covering single localized-bond steps (wildcard and constrained)
+/// and bounded/ranged/nested `Repeat` layers, roundtrip-safe across EDN and IR defaults.
+pub(crate) fn path_expr_strategy() -> BoxedStrategy<PathExpr> {
+    let bond_step = prop_oneof![
+        2 => Just(BondForm::default()),
+        3 => bond_form_strategy(),
+    ]
+    .prop_map(PathExpr::bond)
+    .boxed();
+    let count = prop_oneof![
+        3 => (0i64..=5).prop_map(NumForm::Lit),
+        2 => (0i64..=3).prop_map(NumForm::RangeFrom),
+        2 => (1i64..=5).prop_map(NumForm::RangeTo),
+        2 => constraint_inner_value_strategy(0..=5),
+        1 => Just(NumForm::Undetermined),
+        1 => value_basic(0..=5),
+    ]
+    .boxed();
+    bond_step
+        .prop_recursive(2, 4, 1, move |inner| {
+            (inner, count.clone())
+                .prop_map(|(expr, count)| PathExpr::repeat(expr, count))
+                .boxed()
+        })
+        .boxed()
+}
+
 /// Non-recursive constraint leaves: every value-only and relational
 /// variant. Combinators wrap these in `constraint_strategy` below.
 pub(crate) fn constraint_leaf_strategy(counts: ConstraintCounts) -> BoxedStrategy<Constraint> {
@@ -2076,9 +2103,15 @@ pub(crate) fn constraint_leaf_strategy(counts: ConstraintCounts) -> BoxedStrateg
                     })
                 })
                 .boxed();
+        let molecule_path = (atom_id.clone(), atom_id, path_expr_strategy())
+            .prop_map(|(start, end, expr)| {
+                Constraint::Molecule(MoleculeConstraint::Path { start, end, expr })
+            })
+            .boxed();
         choices.push(molecule_connected);
         choices.push(molecule_charge_sum);
         choices.push(molecule_unpaired_electron_coupling);
+        choices.push(molecule_path);
     }
 
     if counts.bond > 0 {

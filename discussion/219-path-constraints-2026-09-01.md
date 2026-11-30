@@ -936,14 +936,15 @@ milestone; `S1`–`S3` stay green after every subitem.
     `SubgraphIsomorphismAlgorithm`s, both `AutomorphismAlgorithm`s, all `reduce_*_symmetry` flags,
     `PreparedSubstructurePattern` / `PreparedSubstructureHost`, `Reaction::apply*` /
     `PreparedReaction`, and `Reaction::compose` guard.
-- **S2b — Property suites and Python matching tests**
-  (`umol-graph-ir/tests/property/{strategies.rs, substructure.rs}`, `umol-py/tests/`) —
-  **additive (green)** `[dep: S0e, S0f, S2a]`
+- **S2b — Property suites and Python matching tests** — **Completed**
+  (`umol-graph-ir/tests/property/{strategies.rs, substructure.rs}`,
+  `umol-py/tests/{test_substructure.py, test_reaction.py}`) — **additive (green)** `[dep: S0e, S0f, S2a]`
   - Add `PathExpr` / `MoleculeConstraint::Path` generators to `strategies.rs` so canonicalization,
     compaction, remapping, edit/delta, and DSL roundtrip property suites cover `Path`.
   - Add path-matching property tests in `tests/property/substructure.rs` (constrained subset law,
-    `Not(Path)` complement, adjacency equivalence, reachability symmetry & bond-addition
-    monotonicity, bounded-count bond-removal monotonicity, strategy/algorithm/symmetry invariance,
+    `Not(Path)` exact complement on concrete hosts and strong Kleene realization soundness on
+    partial hosts, adjacency equivalence, endpoint symmetry, bond-addition and bond-removal
+    monotonicity, strategy/algorithm/symmetry invariance with exact `(G_Q × G_H)`-orbit partitions,
     prepared parity, and direct comparison against `Graph::enumerate_simple_paths_between`).
   - Add Python substructure-matching and reaction-application tests using `MoleculeConstraint.Path`.
 

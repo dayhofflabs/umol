@@ -1,8 +1,15 @@
 import pytest
 
 from umol import (
+    AtomForm,
     AutomorphismAlgorithm,
+    BondForm,
+    Constraint,
+    Element,
     Molecule,
+    MoleculeConstraint,
+    NumForm,
+    PathExpr,
     PreparedSubstructureHost,
     PreparedSubstructurePattern,
     RelevantCycleEnumerationAlgorithm,
@@ -376,3 +383,215 @@ def test_prepared_substructure_pattern_contract_and_errors():
         prepared.first_match(object())
     with pytest.raises(TypeError):
         prepared.count_matches(None)
+
+
+@pytest.mark.parametrize(
+    ("host", "pattern", "expected_pairs"),
+    [
+        pytest.param(
+            Molecule.parse(
+                '{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}'
+            ),
+            Molecule.parse(
+                '{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}'
+            ),
+            [((0, 0), (1, 2))],
+            id="intramolecular-parsed",
+        ),
+        pytest.param(
+            Molecule.parse(
+                '{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}'
+            ),
+            Molecule.from_entries(
+                [AtomForm(Element("C")), AtomForm(Element("O"))],
+                constraints=[
+                    Constraint.Not(
+                        Constraint.Molecule(
+                            MoleculeConstraint.Path(
+                                0,
+                                1,
+                                PathExpr.Repeat(
+                                    PathExpr.Bond(BondForm(NumForm.Undetermined())),
+                                    NumForm.RangeFrom(1),
+                                ),
+                            )
+                        )
+                    )
+                ],
+            ),
+            [((0, 0), (1, 4)), ((0, 3), (1, 2)), ((0, 3), (1, 4))],
+            id="intermolecular-constructed",
+        ),
+        pytest.param(
+            Molecule.parse(
+                '{:atoms ["C" "C" "C" "O" "C" "O"] '
+                ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [0 4 "1"] [4 5 "2"]]}'
+            ),
+            Molecule.from_entries(
+                [AtomForm(Element("C")), AtomForm(Element("O"))],
+                constraints=[
+                    Constraint.Molecule(
+                        MoleculeConstraint.Path(
+                            0,
+                            1,
+                            PathExpr.Repeat(
+                                PathExpr.Bond(BondForm.single()),
+                                NumForm.LitSet({2, 3}),
+                            ),
+                        )
+                    )
+                ],
+            ),
+            [((0, 0), (1, 3)), ((0, 1), (1, 3))],
+            id="bounded-single-bond-tether",
+        ),
+        pytest.param(
+            Molecule.parse(
+                '{:atoms ["C" "C" "C" "O"] '
+                ':bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [2 3 "1"]]}'
+            ),
+            Molecule.from_entries(
+                [AtomForm(Element("C")), AtomForm(Element("C"))],
+                constraints=[
+                    Constraint.Molecule(
+                        MoleculeConstraint.Path(
+                            0,
+                            1,
+                            PathExpr.Bond(BondForm.parse("1#R+")),
+                        )
+                    )
+                ],
+            ),
+            [
+                ((0, 0), (1, 1)),
+                ((0, 0), (1, 2)),
+                ((0, 1), (1, 0)),
+                ((0, 1), (1, 2)),
+                ((0, 2), (1, 0)),
+                ((0, 2), (1, 1)),
+            ],
+            id="ring-filtered-bond-path",
+        ),
+        pytest.param(
+            Molecule.parse(
+                '{:atoms ["C" "C" "C" "C"] '
+                ':bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}'
+            ),
+            Molecule.from_entries(
+                [AtomForm(Element("C")), AtomForm(Element("C"))],
+                constraints=[
+                    Constraint.Or([
+                        Constraint.Molecule(
+                            MoleculeConstraint.Path(0, 1, PathExpr.Bond(BondForm.double()))
+                        ),
+                        Constraint.Molecule(
+                            MoleculeConstraint.Path(
+                                0,
+                                1,
+                                PathExpr.Repeat(
+                                    PathExpr.Bond(BondForm(NumForm.Undetermined())),
+                                    NumForm.Lit(3),
+                                ),
+                            )
+                        ),
+                    ])
+                ],
+            ),
+            [
+                ((0, 0), (1, 3)),
+                ((0, 1), (1, 2)),
+                ((0, 2), (1, 1)),
+                ((0, 3), (1, 0)),
+            ],
+            id="or-combinator-path",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        SubstructureMatchAlgorithm.GraphAndOverlays(),
+        SubstructureMatchAlgorithm.Incidence(),
+    ],
+)
+def test_molecule_substructure_matches_path(host, pattern, expected_pairs, strategy):
+    config = SubstructureSearchConfig(match_algorithm=strategy)
+    prepared_host = PreparedSubstructureHost(host)
+    prepared_pattern = PreparedSubstructurePattern(pattern, config=config)
+
+    direct = pattern.substructure_matches(host, config=config)
+    from_mol = prepared_pattern.matches(host)
+    from_host = prepared_pattern.matches(prepared_host)
+
+    assert sorted(match.atoms.matched_pairs for match in direct) == expected_pairs
+    assert from_mol == direct
+    assert from_host == direct
+    assert pattern.has_substructure_match(host, config=config) is bool(expected_pairs)
+    assert prepared_pattern.has_match(prepared_host) is bool(expected_pairs)
+    assert pattern.count_substructure_matches(host, config=config) == len(expected_pairs)
+    assert prepared_pattern.count_matches(prepared_host) == len(expected_pairs)
+    assert pattern.first_substructure_match(host, config=config) == direct[0]
+    assert prepared_pattern.first_match(prepared_host) == direct[0]
+
+
+@pytest.mark.parametrize(
+    ("reduce_pattern_symmetry", "reduce_host_symmetry", "expected_count"),
+    [
+        (False, False, 2),
+        (True, False, 2),
+        (False, True, 2),
+        (True, True, 2),
+    ],
+)
+def test_molecule_substructure_matches_path_symmetry(
+    reduce_pattern_symmetry,
+    reduce_host_symmetry,
+    expected_count,
+):
+    host = Molecule.parse(
+        '{:atoms ["C" "C" "C" "C" "O"] '
+        ':bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"] [3 4 "1"]]}'
+    )
+    pattern = Molecule.parse(
+        '{:atoms ["C" "C" "C"] :bonds [[0 1 "1"]] '
+        ':constraints [{:path {:start 1 :end 2 :expr {:bond "2"}}}]}'
+    )
+    config = SubstructureSearchConfig(
+        reduce_pattern_symmetry=reduce_pattern_symmetry,
+        reduce_host_symmetry=reduce_host_symmetry,
+    )
+    prepared_host = PreparedSubstructureHost(host)
+    prepared_pattern = PreparedSubstructurePattern(pattern, config=config)
+
+    direct = pattern.substructure_matches(host, config=config)
+    assert len(direct) == expected_count
+    assert prepared_pattern.matches(prepared_host) == direct
+    assert prepared_pattern.count_matches(prepared_host) == expected_count
+
+
+@pytest.mark.parametrize(
+    ("pattern_source", "expected_message"),
+    [
+        pytest.param(
+            '{:atoms ["C" "C"] :bonds [] :constraints [:connected]}',
+            "substructure matching does not evaluate Connected molecule constraint",
+            id="connected-rejected",
+        ),
+        pytest.param(
+            '{:atoms ["C"] :bonds [] :constraints [{:charge-sum {:sum 0}}]}',
+            "substructure matching does not evaluate ChargeSum molecule constraint",
+            id="charge-sum-rejected",
+        ),
+    ],
+)
+def test_molecule_substructure_matches_path_error(pattern_source, expected_message):
+    pattern = Molecule.parse(pattern_source)
+    host = Molecule.parse('{:atoms ["C" "C"] :bonds [[0 1 "1"]]}')
+
+    with pytest.raises(BaseException, match=expected_message) as exc_direct:
+        pattern.substructure_matches(host)
+    assert type(exc_direct.value).__name__ == "PanicException"
+
+    with pytest.raises(BaseException, match=expected_message) as exc_prepared:
+        PreparedSubstructurePattern(pattern)
+    assert type(exc_prepared.value).__name__ == "PanicException"

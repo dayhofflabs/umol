@@ -18,6 +18,8 @@ from umol import (
     BondForm,
     ChemistryModel,
     CommonSubgraphEnumerationAlgorithm,
+    Constraint,
+    ConstraintDelta,
     Correspondence,
     ContradictionError,
     Edits,
@@ -31,8 +33,10 @@ from umol import (
     ModelConversionError,
     IsotopePolicy,
     Molecule,
+    MoleculeConstraint,
     MoleculeCorrespondence,
     ParseError,
+    PathExpr,
     PreparedReaction,
     PreparedSubstructureHost,
     ReactionApplicationConfig,
@@ -2480,3 +2484,240 @@ def test_react_prepared_and_prepared_host_react():
         Molecule.react_all_prepared([Molecule(), "not a molecule"], prepared_reaction)
     with pytest.raises(TypeError):
         prepared_host.react(coupling, ReactionApplicationConfig())
+
+
+@pytest.mark.parametrize(
+    ("reaction", "host", "expected_products"),
+    [
+        pytest.param(
+            Reaction(
+                Molecule.parse(
+                    '{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}'
+                ),
+                Deltas([
+                    Delta.Bond(
+                        BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single())
+                    )
+                ]),
+            ),
+            Molecule.parse(
+                '{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}'
+            ),
+            [
+                Molecule.parse(
+                    '{:atoms ["C" "N" "O" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [0 2 "1"]]}'
+                )
+            ],
+            id="intramolecular-cyclization",
+        ),
+        pytest.param(
+            Reaction(
+                Molecule.parse(
+                    '{:atoms ["C" "O"] :bonds [] '
+                    ':constraints [{:not {:intramolecular [0 1]}}]}'
+                ),
+                Deltas([
+                    Delta.Bond(
+                        BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single())
+                    )
+                ]),
+            ),
+            Molecule.parse(
+                '{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}'
+            ),
+            [
+                Molecule.parse(
+                    '{:atoms ["C" "N" "O" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [0 4 "1"]]}'
+                ),
+                Molecule.parse(
+                    '{:atoms ["C" "N" "O" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}'
+                ),
+                Molecule.parse(
+                    '{:atoms ["C" "N" "O" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"]]}'
+                ),
+            ],
+            id="intermolecular-coupling",
+        ),
+        pytest.param(
+            Reaction(
+                Molecule.from_entries(
+                    [AtomForm(Element("C")), AtomForm(Element("O"))],
+                    constraints=[
+                        Constraint.Molecule(
+                            MoleculeConstraint.Path(
+                                0,
+                                1,
+                                PathExpr.Repeat(
+                                    PathExpr.Bond(BondForm.single()),
+                                    NumForm.Lit(2),
+                                ),
+                            )
+                        )
+                    ],
+                ),
+                Deltas([
+                    Delta.Bond(
+                        BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single())
+                    )
+                ]),
+            ),
+            Molecule.parse(
+                '{:atoms ["C" "C" "O" "C" "C" "C" "O"] '
+                ':bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"]]}'
+            ),
+            [
+                Molecule.parse(
+                    '{:atoms ["C" "C" "O" "C" "C" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"] [0 2 "1"]]}'
+                ),
+                Molecule.parse(
+                    '{:atoms ["C" "C" "O" "C" "C" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"] [4 6 "1"]]}'
+                ),
+            ],
+            id="constructed-exact-length-path",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        SubstructureMatchAlgorithm.GraphAndOverlays(),
+        SubstructureMatchAlgorithm.Incidence(),
+    ],
+)
+@pytest.mark.parametrize(
+    ("reduce_pattern_symmetry", "reduce_host_symmetry"),
+    [(False, False), (True, True)],
+)
+def test_reaction_apply_path_constraint(
+    reaction,
+    host,
+    expected_products,
+    strategy,
+    reduce_pattern_symmetry,
+    reduce_host_symmetry,
+):
+    config = ReactionApplicationConfig(
+        match_algorithm=strategy,
+        reduce_pattern_symmetry=reduce_pattern_symmetry,
+        reduce_host_symmetry=reduce_host_symmetry,
+    )
+    prepared_host = PreparedSubstructureHost(host)
+    prepared_reaction = PreparedReaction(reaction, config=config)
+
+    direct = sorted(list(reaction.apply(host, config=config)), key=repr)
+    via_prepared = sorted(list(prepared_reaction.apply(prepared_host)), key=repr)
+    expected = sorted(expected_products, key=repr)
+
+    assert direct == expected
+    assert via_prepared == expected
+
+
+def test_react_path_constraint():
+    intramolecular = Reaction(
+        Molecule.parse(
+            '{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}'
+        ),
+        Deltas([
+            Delta.Bond(BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single()))
+        ]),
+    )
+    intermolecular = Reaction(
+        Molecule.parse(
+            '{:atoms ["C" "O"] :bonds [] '
+            ':constraints [{:not {:intramolecular [0 1]}}]}'
+        ),
+        Deltas([
+            Delta.Bond(BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single()))
+        ]),
+    )
+    tethered = Molecule.parse('{:atoms ["C" "N" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}')
+    isolated_c = Molecule.parse('{:atoms ["C"] :bonds []}')
+    isolated_o = Molecule.parse('{:atoms ["O"] :bonds []}')
+
+    cyclized = Molecule.parse(
+        '{:atoms ["C" "N" "O"] :bonds [[0 1 "1"] [1 2 "1"] [0 2 "1"]]}'
+    )
+    coupled = Molecule.parse('{:atoms ["C" "O"] :bonds [[0 1 "1"]]}')
+
+    assert list(tethered.react(intramolecular)) == [[cyclized]]
+    assert list(tethered.react(intermolecular)) == []
+    assert list(
+        PreparedSubstructureHost(tethered).react_prepared(
+            PreparedReaction(intramolecular)
+        )
+    ) == [[cyclized]]
+
+    assert list(Molecule.react_all([isolated_c, isolated_o], intramolecular)) == []
+    assert list(Molecule.react_all([isolated_c, isolated_o], intermolecular)) == [
+        [coupled]
+    ]
+    assert list(
+        Molecule.react_all_prepared(
+            [isolated_c, isolated_o], PreparedReaction(intermolecular)
+        )
+    ) == [[coupled]]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected_message"),
+    [
+        pytest.param(
+            Reaction(
+                Molecule.parse(
+                    '{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}'
+                ),
+                Deltas(),
+            ),
+            Reaction(Molecule.parse('{:atoms ["C"] :bonds []}'), Deltas()),
+            "Reaction::compose does not support reactions with molecule-level lhs constraints",
+            id="first-lhs-path",
+        ),
+        pytest.param(
+            Reaction(Molecule.parse('{:atoms ["C"] :bonds []}'), Deltas()),
+            Reaction(
+                Molecule.from_entries(
+                    [AtomForm(Element("C")), AtomForm(Element("O"))],
+                    constraints=[
+                        Constraint.Molecule(
+                            MoleculeConstraint.Path(
+                                0, 1, PathExpr.Bond(BondForm(NumForm.Undetermined()))
+                            )
+                        )
+                    ],
+                ),
+                Deltas(),
+            ),
+            "Reaction::compose does not support reactions with molecule-level lhs constraints",
+            id="second-lhs-path",
+        ),
+        pytest.param(
+            Reaction(
+                Molecule.parse('{:atoms ["C" "O"] :bonds []}'),
+                Deltas([
+                    Delta.Constraint(
+                        ConstraintDelta.Add(
+                            Constraint.Molecule(
+                                MoleculeConstraint.Path(
+                                    0, 1, PathExpr.Bond(BondForm.single())
+                                )
+                            )
+                        )
+                    )
+                ]),
+            ),
+            Reaction(Molecule.parse('{:atoms ["C"] :bonds []}'), Deltas()),
+            "Reaction::compose does not support reactions with ConstraintDelta entries",
+            id="first-path-constraint-delta",
+        ),
+    ],
+)
+def test_reaction_compose_path_constraint_error(first, second, expected_message):
+    with pytest.raises(BaseException, match=expected_message) as exc_info:
+        first.compose(second)
+    assert type(exc_info.value).__name__ == "PanicException"
