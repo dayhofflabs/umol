@@ -100,7 +100,7 @@ remain **transparent** (explicit `umol-graph-core` calls + rustdoc) rather than 
 | `umol-graph-ir` | `RingConfig` (`Molecule::rings`) | `simple_cycle_algorithm`, `relevant_cycle_algorithm` | Keep or reassess: primary ring-enumeration entrypoint vs. `GraphView` cycle wrappers (see Open questions). |
 | `umol-graph-ir` | `GraphSymmetryConfig` (`Molecule::graph_symmetry`) | `automorphism_algorithm` | Keep: primary algorithm of graph symmetry. |
 | `umol-graph-ir` | `SubstructureMatchConfig` | `match_algorithm`, `subgraph_isomorphism_algorithm`, `relevant_cycle_algorithm`, `automorphism_algorithm` | Review dropping `relevant_cycle_algorithm` (auxiliary `#R` constraint evaluation); keep primary match/subiso and symmetry-reduction selectors. |
-| `umol-graph-ir` | `MoleculeConstraintsView` (`Molecule::constraints`) | None (fixed `ShortestPathAlgorithm::Bfs`, `PathEnumerationAlgorithm::Dfs` for path evaluation) | Keep config-free, matching all eight entity `*ConstraintsView` types (replaces `Molecule::path` / `PathView` in [219](219-path-constraints-2026-09-01.md) `S0d`). |
+| `umol-graph-ir` | `MoleculeConstraintsView` (`Molecule::constraints`) | None (fixed `ShortestPathAlgorithm::Bfs`, `PathEnumerationAlgorithm::Dfs` for path evaluation) | Keep config-free, matching all eight entity `*ConstraintsView` types (completed in [219](219-path-constraints-2026-09-01.md) Stage 1). |
 | `umol-graph` | `ConstraintValidateConfig` and focused constraint validators (`Ring*`, `Relational*`, `Incidence*`) | `relevant_cycle_algorithm`, `connected_components_algorithm` | Review dropping both auxiliary algorithm selectors (leaving `derived_kind`), coordinated with [257](257-tier2-invariants-relocation-2026-11-28.md). |
 | `umol-graph` | `AromaticityConfig` / `AromaticityResolveConfig` | `ring_config`, `connected_components_algorithm`, `maximum_independent_set_algorithm`, `atom_selection_algorithm` | Review dropping `connected_components_algorithm` and `ring_config` (especially unused `simple_cycle_algorithm`); keep primary Clar MIS / atom-selection selectors where justified. |
 | `umol-graph` | `StereoValidateConfig`, `StereoResolveConfig`, `AddStereoConfig` | `automorphism_algorithm`, `ring_config` | Review dropping auxiliary `ring_config` (only used for `E`-bond minimum ring-size checks); keep `automorphism_algorithm`. |
@@ -119,19 +119,20 @@ remain **transparent** (explicit `umol-graph-core` calls + rustdoc) rather than 
   `docs/development/operations.md`.
 - **Out of scope:** Changing `umol-graph-core` or `GraphView` algorithm signatures (those remain
   explicit with no defaults); changing chemistry models (`*Model`) or recovery policies
-  (`*Policy`); implementing [219](219-path-constraints-2026-09-01.md) Stage 1 (which adopts this
-  policy for new path/component work so it does not enlarge the backlog).
+  (`*Policy`); [219](219-path-constraints-2026-09-01.md) Stage 1 (completed using this policy for
+  new path/component work so it did not enlarge the backlog, with the transparency-vs-configurability
+  rule now recorded in [nomenclature guide](../docs/development/nomenclature.md)).
 
 ## Open questions
 
-1. **`RingConfig` on `Molecule::rings` vs. `GraphView` cycle methods.** Under
-   [219](219-path-constraints-2026-09-01.md) `S0d`, path-predicate evaluation moves off
-   `Molecule::path` / `PathView` onto `MoleculeConstraintsView` (`Molecule::constraints()`),
-   putting all constraint readings under the same config-free `*ConstraintsView` family while
-   topological path operations stay explicit on `GraphView::{distance, shortest_path,
-   visit_simple_paths_between, enumerate_simple_paths_between}`. Confirm whether `Molecule::rings`
-   should keep `RingConfig` as the primary ring-enumeration operation, or whether `RingConfig`
-   itself should be reconsidered alongside `GraphView`'s cycle methods.
+1. **`RingConfig` on `Molecule::rings` vs. `GraphView` cycle methods.** In
+   [219](219-path-constraints-2026-09-01.md) Stage 1, path-predicate evaluation landed on
+   `MoleculeConstraintsView` (`Molecule::constraints()`), putting all constraint readings under the
+   same config-free `*ConstraintsView` family while topological path operations stay explicit on
+   `GraphView::{distance, shortest_path, visit_simple_paths_between,
+   enumerate_simple_paths_between}`. Confirm whether `Molecule::rings` should keep `RingConfig` as
+   the primary ring-enumeration operation, or whether `RingConfig` itself should be reconsidered
+   alongside `GraphView`'s cycle methods.
 2. **Where `Default` belongs on `umol-graph-ir` configs.** Under the current `umol-graph-ir`
    surface, `RingConfig` and `GraphSymmetryConfig` implement `Default` while
    `SubstructureMatchConfig` does not (and `ConstraintValidateConfig` in `umol-graph` also lacks

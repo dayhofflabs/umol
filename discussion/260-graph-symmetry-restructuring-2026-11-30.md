@@ -8,6 +8,7 @@ Relates: [109](109-permutation-infrastructure-2026-06-09.md),
 [246](246-stereo-derived-readings-2026-11-12.md),
 [254](254-edge-colored-automorphisms-2026-11-26.md),
 [259](259-algorithm-config-policy-2026-11-29.md),
+[261](261-path-constraints-stage2-2026-11-30.md),
 [data types guide](../docs/development/data-types.md),
 [nomenclature guide](../docs/development/nomenclature.md),
 [operations guide](../docs/development/operations.md),
@@ -20,9 +21,9 @@ Audit and restructure the naming, description-level boundaries, constraint-parti
 (`GraphSymmetry`, `GraphSymmetryView`, `GraphSymmetryConfig`, `AtomAutomorphismGroup`,
 `AutomorphismGenerators`, and coloring helpers on `Molecule` and `ReactionSpan`).
 
-This document records verified facts from the current codebase after Doc 219 `S1a` and enumerates
-the unresolved design questions. No implementation plan is included until semantics and names are
-settled.
+This document records verified facts from the codebase after [219](219-path-constraints-2026-09-01.md)
+Stage 1 (`Completed`) and enumerates the unresolved design questions. No implementation plan is
+included until semantics and names are settled.
 
 ## Motivation and verified facts
 

@@ -344,19 +344,31 @@ both symmetry flags false.
 
 Molecule::substructure_matches, has_substructure_match, first_substructure_match,
 count_substructure_matches, visit_substructure_matches, and visit_substructure_embeddings share the
-same matching semantics and algorithm/symmetry behavior. All of them panic if the pattern molecule
-carries molecule-scope constraints, which substructure matching does not evaluate. Incidence
-matching uses the non-subdivided constitution IncidenceGraph over atoms, localized bonds, and
-overlays without bond-to-bond incidences.
+same matching semantics and algorithm/symmetry behavior. Pattern molecule-level `Path` constraints
+(under `And`, `Or`, and `Not`) are evaluated post-hoc against the host via
+`Constraints::evaluate` and `MoleculeConstraintsView::derived_complete` under strong Kleene (`K₃`)
+three-valued logic: a candidate passes iff the evaluated constraint tree yields `BooleanValue::True`
+(so undetermined host bonds or unresolved expression repeat counts evaluate to `Unknown` and
+satisfy neither `Path` nor `Not(Path)`). Path evaluation fixes its auxiliary `umol-graph-core`
+algorithms without hoisting them onto `SubstructureMatchConfig`: `ConnectedComponentsAlgorithm::Bfs`
+for lazy host component partitioning, `ShortestPathAlgorithm::Bfs` for unweighted distance checks,
+and `PathEnumerationAlgorithm::Dfs` for general simple-path search; ring predicates on step bonds
+reuse `relevant_cycle_algorithm` and the cached `RingSet`. Patterns carrying non-admitted
+molecule-scope leaves (`Connected`, `ChargeSum`, `BondOrderSum`, `UnpairedElectronCoupling`,
+`Relational`, or lifted entity leaves) or out-of-range `Path` endpoints panic. Incidence matching
+uses the non-subdivided constitution IncidenceGraph over atoms, localized bonds, and overlays
+without bond-to-bond incidences.
 
 ### Symmetry reduction
 
 Enabling reduce_pattern_symmetry or reduce_host_symmetry restricts enumeration to one canonical
 embedding per orbit under proper stereo-, overlay-, and constraint-preserving automorphisms:
 
-- For Molecule substructure matching, both pattern and host symmetries are proper atom-level (or
-  incidence-level) subgroups preserving stored attributes, overlays, stereo orientation, and entity
-  constraints.
+- For Molecule substructure matching, pattern symmetry computes proper automorphisms at
+  `DescriptionLevel::Full` (preserving stored attributes, overlays, stereo orientation, entity
+  constraints, and molecule-level constraints), while host symmetry operates at
+  `DescriptionLevel::Structure` (preserving attributes, overlays, stereo orientation, and entity
+  constraints).
 - For Reaction application, reduce_pattern_symmetry computes proper automorphisms of the full
   ReactionSpan (preserving deltas, stereo changes, and constraint spans) projected onto lhs, never
   bare lhs automorphisms; if span conversion fails, pattern symmetry conservatively falls back to
@@ -369,10 +381,11 @@ embedding per orbit under proper stereo-, overlay-, and constraint-preserving au
 PreparedSubstructurePattern, PreparedSubstructureHost, and PreparedReaction are immutable,
 Arc-snapshotted carriers (`Send + Sync`, `O(1)` clone for PreparedSubstructureHost and
 PreparedReaction) that precompute query plans, predicate classes, screening masks, target bitsets,
-transparent lazy caches (incidence graph, relevant rings, and per-algorithm host symmetry), and
-validated/normalized reaction deltas. Mutating source inputs after preparation has no effect, and
-prepared matching or application produces the exact same match order, products, correspondences,
-and error channels as the corresponding one-shot operations.
+transparent lazy caches (incidence graph, relevant rings, localized-bond connected components via
+`ConnectedComponentsAlgorithm::Bfs`, and per-algorithm host symmetry), and validated/normalized
+reaction deltas. Mutating source inputs after preparation has no effect, and prepared matching or
+application produces the exact same match order, products, correspondences, and error channels as
+the corresponding one-shot operations.
 
 PreparedReaction::new validates reaction-wide preconditions before preparing lhs, so
 ApplyPreconditionError is reported at construction and subsequent apply*, apply_to_host*, and
@@ -383,3 +396,25 @@ Practical guideline: prepare whichever side(s) are reused across calls (Prepared
 or PreparedReaction for reused patterns/rules, PreparedSubstructureHost for reused hosts);
 enabling symmetry reduction is usually worthwhile when deduplicating reaction applications or
 matching symmetric patterns and hosts.
+
+### Molecule constraints, `apply_at`, and `compose`
+
+`Molecule::constraints` returns stateless `MoleculeConstraintsView`, exposing stored read accessors
+plus `derived`, `derived_complete`, and `satisfies` (`derived_complete == BooleanValue::True`). For
+`MoleculeConstraint::Path`, the view fixes `ShortestPathAlgorithm::Bfs` and
+`PathEnumerationAlgorithm::Dfs`, requires `with_rings` when a step bond carries `#R`, and uses
+`with_components` as an optional O(1) accelerator (falling back to single-pair BFS when omitted).
+
+Across operations, `MoleculeConstraint::Path` is active in substructure matching, `Full`
+canonicalization and pattern symmetry, `ConstraintInvariantsValidator` /
+`MoleculeConstraintInvariantsValidator` (delegating directly to `MoleculeConstraintsView`),
+`ConnectivityConformanceValidator`, `HydrogenFolder` (protecting referenced endpoints), and
+`StereoEnumerator`, and is passively preserved via reference compaction in `Resolver`, projection,
+bond-editing transforms, and host constraints during `Reaction::apply`.
+
+- `Reaction::apply_at` trusts its caller-supplied `MoleculeCorrespondence` and does not re-evaluate
+  `lhs` molecule-level constraints (such as `Path` predicates); `Reaction::apply*` and
+  `PreparedReaction::apply*` enforce admitted `lhs` constraints during matching.
+- `Reaction::compose` panics when either input reaction carries molecule-level `lhs` constraints or
+  `ConstraintDelta` entries rather than silently emitting unsound composites without backward-shifting
+  constraints across edits.

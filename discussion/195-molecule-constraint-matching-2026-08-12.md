@@ -11,6 +11,7 @@ Relates: [128](128-substructure-derived-predicates-2026-06-23.md),
 [223](223-pattern-semantics-spike-2026-09-05.md),
 [257](257-tier2-invariants-relocation-2026-11-28.md),
 [258](258-graph-logic-constraint-basis-2026-11-29.md),
+[261](261-path-constraints-stage2-2026-11-30.md),
 [operations guide](../docs/development/operations.md)
 
 ## Purpose

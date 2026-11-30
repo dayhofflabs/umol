@@ -13,8 +13,8 @@ A shared name is useful only when the semantics and available operations are gen
 
 Use complete words in public identifiers and associated-type names; do not introduce clipped
 abbreviations. In particular, a conversion trait's associated type is `Context`, not `Ctx`.
-Established repository terms recorded by this guide, including `Ir`, `Dsl`, `Id`, and `Config`, do
-not license new abbreviations by analogy.
+Established repository terms recorded by this guide, including `Ir`, `Dsl`, `Id`, `Config`, and
+`Expr`, do not license new abbreviations by analogy.
 
 ## How to use this guide
 
@@ -103,7 +103,9 @@ approximate.
 | `*Validator` | validates a tier-2 invariant or tier-3 conformance property | 12 | graph after the integrity-check migration |
 | `*Resolver` | fills undetermined state under a chemistry model | 5 | graph |
 | `*Scratch` | opaque reusable buffer carrier for repeated-call hot loops | 2 | graph-core |
-| `*Form` / `*Dsl` | lattice-shaped graph-IR value / boundary surface | 69 / 38 | graph-ir, py |
+| `*Expr` | recursive expression algebra (`ArithExpr`, `PredExpr`, `PathExpr`) | 3 | graph-ir, py |
+| `*Value` | computational partial value distinct from IR `*Form` and `Solution` | 1 | graph-ir |
+| `*Form` / `*Dsl` | lattice-shaped graph-IR value / boundary surface | 69 / 39 | graph-ir, py |
 
 `*Failure` has no member yet, but is named in settled vocabulary and expected to gain one.
 Transformer names follow the *Transformer naming* rule below.
@@ -491,6 +493,20 @@ algorithm selection and iteration limits. `*Config` is the suffix for composite 
 `umol-graph`, `umol-io`, and `umol-py`. `umol-graph-core` defines no configs; its operations take
 algorithm selectors directly.
 
+**Algorithmic transparency vs. configurability.** Transparency is universal and enforced at the
+`umol-graph-core` boundary: every graph algorithm lives under its own `*Algorithm` enum with no
+defaults, higher layers invoke those primitives explicitly rather than hand-rolling private
+traversals, and any operation that fixes an auxiliary algorithm internally states the choice in its
+rustdoc. Configurability on a higher-layer `*Config` (and in `umol-py`) is opt-in under an explicit
+admission policy (parallel to `*Scratch`):
+
+- Expose a `*Algorithm` field on a `*Config` only when the algorithm solves the operation's primary
+  problem, or when benchmarks or real operational use cases establish a meaningful caller tradeoff
+  on that operation.
+- Keep auxiliary subroutines (such as cached component partitioning or bounded path search inside
+  constraint evaluation) transparent through explicit `umol-graph-core` calls and rustdoc rather than
+  hoisting them onto every composite `*Config`.
+
 **Not:** model, policy.
 **In code:** `*Config`, e.g. `ResolveConfig`, `ValidateConfig`, `SubstructureSearchConfig`,
 `ConstraintValidateConfig`, `SmilesIoConfig`.
@@ -542,18 +558,21 @@ operation over it. Not an inherent field, which does contribute to identity.
 
 ### Constraints view
 
-A **constraints view** is the constraint reading of one entity, reached by accessor chaining
-(`molecule.atom(id).constraints()`): the stored container's read API with its meanings intact —
-the typed getters, `iter`, and `is_empty` read the asserted side — plus the keyed accessors
-`asserted`, `derived`, `evidenced`, their `_complete` counterparts, and the comparisons `satisfies` and
-`is_compatible`. Scope lives in the receiver, not in name prefixes: `atom(i).valence()` is the
-derived quantity, `atom(i).constraints().valence()` the asserted payload. These entity constraint
-views are read-only.
+A **constraints view** is the constraint reading of one entity or of the molecule, reached by
+accessor chaining (`molecule.atom(id).constraints()`, `molecule.constraints()`): the stored
+container's read API with its meanings intact — the typed getters, `iter`, `len`, `is_empty`,
+`has_ring_constraints`, and (at molecule scope) `visit_leaves` and `any_leaf` read the asserted
+side — plus the reading methods `asserted`, `derived`, `evidenced`, their `_complete` counterparts,
+and the comparisons `satisfies` and `is_compatible`. Scope lives in the receiver, not in name
+prefixes: `atom(i).valence()` is the derived quantity, `atom(i).constraints().valence()` the
+asserted payload; `Molecule::raw_constraints` exposes the underlying `&Constraints` store when raw
+storage access is required. These constraint views are read-only and attach optional context
+(`with_rings`, `with_components`, `with_symmetry`) via `Copy` builder methods.
 
 **Not:** the container (`Constraints` or `*ConstraintsForm`), which holds the stored values; like every view
 it is a receiver, never an argument.
-**In code:** `AtomConstraintsView`, `BondConstraintsView`, and the views for every entity kind, from
-`AtomView::constraints` and its peers.
+**In code:** `MoleculeConstraintsView`, `AtomConstraintsView`, `BondConstraintsView`, and the views
+for every entity kind, from `Molecule::constraints`, `AtomView::constraints`, and their peers.
 
 ### Contradiction
 
@@ -809,7 +828,7 @@ a cyclopentadienyl ring can hold equal contributions.
 ### Embedding kind
 
 **Embedding kind** selects how strictly a correspondence must preserve non-edges, and is a required
-argument to every common-subgraph and substructure operation.
+argument to common-subgraph operations.
 
 - **Induced** — a pair of mapped nodes is adjacent in one graph exactly when it is adjacent in the
   other. An edge present on one side and absent on the other is inadmissible.
@@ -818,10 +837,12 @@ argument to every common-subgraph and substructure operation.
 
 The distinction is what Raymond and Willett call maximum common *induced* subgraph against maximum
 common *edge* subgraph, and it decides whether the "exactly one source edge exists" case is
-admissible in the modular product.
+admissible in the modular product. Substructure matching does not take an `EmbeddingKind`: matching
+is always an open-world monomorphism, and non-adjacency is expressed per atom pair via negated
+[path constraints](#path-constraint) (`Not(Path(u, v, Bond(*)))`).
 
-**Not:** an algorithm. `EmbeddingKind` says which answer is wanted; `*Algorithm` says how to compute
-it.
+**Not:** an algorithm, or a substructure-matching parameter. `EmbeddingKind` says which common-subgraph
+answer is wanted; `*Algorithm` says how to compute it.
 **In code:** `EmbeddingKind::Induced`, `EmbeddingKind::Monomorphism`; also `McisAlgorithm` and
 `McesAlgorithm`.
 
@@ -919,7 +940,9 @@ The non-lattice aggregate roots are `Molecule`, `Reaction`, and `ReactionSpan`. 
 because they are complete graph-model objects, not lattice values. Role-bearing types such as
 `MoleculeDsl`, `MoleculeDefaults`, `AtomUpdate`, and `AtomDelta` retain their role suffixes.
 
-**Not:** an abstract syntax tree, a DSL boundary type, or a suffix for every graph-IR value.
+**Not:** an abstract syntax tree, a DSL boundary type, a computational [`*Value`](#value) (such as
+`BooleanValue`, which uses truth order rather than `Lattice` information order), a [`Solution`](#solution)
+operation verdict, or a suffix for every graph-IR value.
 **In code:** `AtomForm`, `AtomConstraintsForm`, `NumForm`; `Molecule`, `Reaction`, `ReactionSpan`.
 
 ### Full
@@ -1418,6 +1441,21 @@ or bond an overlay refers to. The lower layer is the mechanism for the upper one
 **Not:** member, constituent, or argument.
 **In code:** `ParticipantPosition`, `RelationParticipant`.
 
+### Path constraint
+
+A **path constraint** is a molecule-scope predicate relating two atoms (`start`, `end`) by the
+existence of a simple path (no repeated vertices) over localized bonds whose bond-label sequence
+satisfies a recursive `PathExpr` (steps of `Bond(BondForm)` under `Repeat { expr, count: NumForm }`).
+Interior atoms of a witness path are unbound and blind to the embedding; `start == end` is valid
+and admits only the trivial zero-edge path. Absence (non-adjacency, different connected components,
+or minimum shortest-path separation) is expressed by wrapping the leaf in tree-level `Constraint::Not`
+rather than inside `PathExpr`. In the DSL, `{:intramolecular [a b]}` (two distinct atom refs) is
+parse sugar for `Path(a, b, Repeat(Bond(*), 1..))`.
+
+**Not:** a bond entry (which is a mapped, editable topology entity), a walk (which may revisit
+vertices), or an `EmbeddingKind::Induced` matching flag.
+**In code:** `MoleculeConstraint::Path`, `PathExpr`, `PathExprDsl`, `:path`, `:intramolecular`.
+
 ### Patch algebra
 
 A **delta** is the morphism between two entity states, and the pair of operations over it is a patch
@@ -1813,8 +1851,10 @@ does not (it cannot rewrite a representation on partial information). State the 
 operation; it is the outcome most easily overlooked. `into_observation` and `into_decisive` encode
 the two, but with 4 and 1 call sites they are conveniences rather than established vocabulary.
 
-**Not:** `Result`. `Solution` carries the semantic verdict; `Result` carries operational success.
-Both appear in one signature and mean different things.
+**Not:** `Result`, an IR [`*Form`](#form), or a computational [`*Value`](#value). `Solution` carries
+the semantic verdict with domain payloads (never `Solution<(), ()>` as a substitute for
+`BooleanValue`); `Result` carries operational success. Both appear in one signature and mean
+different things.
 **In code:** `Solution`, `umol_utils::solution`.
 
 ### Split
@@ -2063,6 +2103,19 @@ selecting an authoritative representation. Validators live in `umol-graph`, use 
 **Not:** an integrity check, resolution, or transformation. Integrity is ordered before validation
 but is enforced by graph-IR construction rather than by a validator.
 **In code:** `Validator`, `validate`.
+
+### Value
+
+A **`*Value`** is a computational partial value carrier used by derived readings and constraint
+evaluation, sitting between stored IR [`*Form`](#form) types (which carry `Lattice` information
+order) and [`Solution`](#solution) verdicts (which carry validator/resolver domain payloads).
+`BooleanValue` (`False < Unknown < True`) implements strong Kleene (`K₃`) three-valued logic (`not`,
+`and`, `or`, `all`, `any`), keeping truth-value computation separate from `BooleanForm`'s
+information lattice and from `Solution<(), ()>`.
+
+**Not:** `*Form` (stored IR lattice representation) or `Solution` (operation verdict with domain
+payloads).
+**In code:** `BooleanValue`.
 
 ### Wildcard entity
 

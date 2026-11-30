@@ -1,6 +1,6 @@
 # 219 — Path constraints in substructure matching
 
-Status: In Progress
+Status: Completed
 Date: 2026-09-01
 Relates: [060](060-molecule-builder-dsl-2026-03-21.md),
 [079](079-pattern-language-design-2026-04-10.md),
@@ -16,8 +16,10 @@ Relates: [060](060-molecule-builder-dsl-2026-03-21.md),
 [258](258-graph-logic-constraint-basis-2026-11-29.md),
 [259](259-algorithm-config-policy-2026-11-29.md),
 [260](260-graph-symmetry-restructuring-2026-11-30.md),
+[261](261-path-constraints-stage2-2026-11-30.md),
 [DSL specification](../umol-graph-ir/spec/umol-dsl-spec.md),
-[nomenclature guide](../docs/development/nomenclature.md)
+[nomenclature guide](../docs/development/nomenclature.md),
+[operations guide](../docs/development/operations.md)
 
 ## Purpose
 
@@ -28,8 +30,11 @@ graph-theoretic model, the placement under the homoiconicity requirement, the le
 shape that grows into regular path queries without a second leaf, and the two-stage evaluation that
 makes the leaf usable in matching before the graph-core search learns about it.
 
-Stage 1 names, semantics, DSL syntax, and contract are settled below; Stage 2 graph-core pair
-checks, candidate domain restriction, and later `PathExpr` constructors remain deferred.
+Stage 1 is complete across `umol-graph-core`, `umol-graph-ir`, `umol-graph`, `umol-py`, the
+normative DSL specification, and the living development guides; Stage 2 graph-core pair checks,
+candidate domain restriction, component-factored lowering, later `PathExpr` constructors, and
+`Reaction::compose` constraint backward-shifting are tracked in
+[261](261-path-constraints-stage2-2026-11-30.md).
 
 ## Problem
 
@@ -479,13 +484,13 @@ in ArcMatch may ignore the pairs soundly. The callback is the evaluator with the
 Graph-IR compiles the admitted tree into per-pair predicates, conjunctions and negations of leaves
 on one pair, and anything that does not factor into pairs, such as a disjunction across two pairs,
 keeps using stage-one post-verification. Nothing at the IR, DSL, or Python level changes between
-the stages, and the post-verification path remains as the permanent fallback. Stage 2 will be moved
-to a linked `Proposed` document when Stage 1 closes.
+the stages, and the post-verification path remains as the permanent fallback. Stage 2 is tracked in
+[261](261-path-constraints-stage2-2026-11-30.md).
 
 **Later, domain restriction (deferred).** A positive pair predicate restricts the second endpoint's
 candidates once the first is mapped: the first image's component for reachability, a ball of
-bounded radius for a bounded count. This is separable from both stages and will move with Stage 2
-at closeout.
+bounded radius for a bounded count. This is separable from both stages and is tracked in
+[261](261-path-constraints-stage2-2026-11-30.md).
 
 ### Reactions and cross-operation contract
 
@@ -525,9 +530,9 @@ steps:
 3. **[257](257-tier2-invariants-relocation-2026-11-28.md):** Relocate Tier-2 `*InvariantsValidator`
    wrappers (`ConstraintInvariantsValidator`, `MoleculeConstraintInvariantsValidator`, etc.) into
    `umol-graph-ir`.
-4. **Deferred Stage 2 follow-up doc (extracted at Doc 219 closeout):** `umol-graph-core` pair
-   checks, candidate domain restriction, future `PathExpr` constructors (`Atom`, `Concat`, `Alt`),
-   and Habel–Pennemann `Shift` for `Reaction::compose` on constrained rules.
+4. **[261](261-path-constraints-stage2-2026-11-30.md):** `umol-graph-core` pair checks, candidate
+   domain restriction, component-factored lowering, future `PathExpr` constructors (`Atom`,
+   `Concat`, `Alt`), and Habel–Pennemann `Shift` for `Reaction::compose` on constrained rules.
 
 The pair leaf completes a vocabulary the bond side already has. The inverse of a bond formation with
 a different-component precondition is a bond removal whose bond carries the not-in-ring predicate,
@@ -950,11 +955,12 @@ milestone; `S1`–`S3` stay green after every subitem.
 
 ### S3 — Specification, living guides, and closeout
 
-- **S3a — Spec, living guides, Doc 197, deferred Stage 2 extraction, and closeout**
+- **S3a — Spec, living guides, Doc 197, deferred Stage 2 extraction, and closeout** — **Completed**
   (`umol-graph-ir/spec/umol-dsl-spec.md`, `docs/development/{nomenclature.md, operations.md}`,
   `discussion/197-deferred-dsl-features-2026-08-16.md`,
-  `discussion/219-path-constraints-2026-09-01.md`, new `Proposed` doc for deferred Stage 2,
-  `discussion/000-status.md`) — **additive (green)** `[dep: S2b]`
+  `discussion/219-path-constraints-2026-09-01.md`,
+  `discussion/261-path-constraints-stage2-2026-11-30.md`,
+  `discussion/{195-molecule-constraint-matching-2026-08-12.md, 259-algorithm-config-policy-2026-11-29.md, 260-graph-symmetry-restructuring-2026-11-30.md, 000-status.md}`) — **additive (green)** `[dep: S2b]`
   - Update `umol-dsl-spec.md` (§6.1, §6.2, §7.12), `docs/development/nomenclature.md`
     (embedding-kind scope, path constraint, `Expr`, the `*Form` / `*Value` / `Solution`
     three-layer boundary, and the transparency-vs-configurability rule / `*Config`
@@ -962,19 +968,19 @@ milestone; `S1`–`S3` stay green after every subitem.
     (cross-op `Molecule.constraints()` contract, fixed auxiliary algorithms, and
     `Reaction::compose` / `Reaction::apply_at` boundaries), and
     `discussion/197-deferred-dsl-features-2026-08-16.md`.
-  - Extract deferred Stage 2 (`umol-graph-core` pair check, domain restriction, future `PathExpr`
-    constructors, and `Reaction::compose` constraint backward-shift) into a new linked `Proposed`
-    document with reciprocal `Relates` links, synchronize
-    [259](259-algorithm-config-policy-2026-11-29.md) (existing `*Config` audit) and
+  - Extract deferred Stage 2 (`umol-graph-core` pair check, domain restriction, component-factored
+    lowering, future `PathExpr` constructors, and `Reaction::compose` constraint backward-shift)
+    into [261](261-path-constraints-stage2-2026-11-30.md) with reciprocal `Relates` links,
+    synchronize [259](259-algorithm-config-policy-2026-11-29.md) (existing `*Config` audit) and
     [260](260-graph-symmetry-restructuring-2026-11-30.md) (graph symmetry restructuring), close
     Doc 219 as `Completed`, and update `discussion/000-status.md`.
 
 **Critical path:** `S0a → S0b → S0c → S0d → S0e/S0f → S1a → S2a → S2b → S3a`.
-**Deferrable (excluded from Stage 1):** Stage 2 `umol-graph-core` pair checks, candidate domain
-restriction, component-factored lowering, additional `PathExpr` constructors (`Atom`, `Concat`,
-`Alt`), and `Reaction::compose` constraint backward-shift.
+**Deferrable (moved to [261](261-path-constraints-stage2-2026-11-30.md)):** Stage 2 `umol-graph-core`
+pair checks, candidate domain restriction, component-factored lowering, additional `PathExpr`
+constructors (`Atom`, `Concat`, `Alt`), and `Reaction::compose` constraint backward-shift.
 
-## Open questions (deferred to Stage 2)
+## Open questions (moved to [261](261-path-constraints-stage2-2026-11-30.md))
 
 - The stage-two carrier for constrained pairs in `umol-graph-core`: a slice of pairs or a second
-  graph over the query nodes.
+  graph over the query nodes (carried forward into [261](261-path-constraints-stage2-2026-11-30.md)).

@@ -424,7 +424,7 @@ glyph     ::= '=' | '\'' | '/' | '%'               (* % is a topicity glyph only
 | stereo atom | coordination **`class`** (geometry) and **`coset`** configuration index (the **`:attrs`** payload, **§7.11**). The bearing **`:site`** atom and ordered **`:ligands`** frame (**§4**) are the relation's participants, not payload fields. |
 | stereo bond | coordination **`class`** (geometry) and **`coset`** configuration (the **`:attrs`** payload, **§7.11**). The bearing **`:site`** bond and ordered **`:ligands`** frame (**§4**) are the relation's participants. |
 
-**Derived predicates.** Matching evaluates the per-atom **`#D`**, **`#X`**, **`#V`**, **`#x`**, **`#y`**, **`#H`**, and **`#R`** predicates and localized-bond **`#R`** against the host graph. These predicates filter matches and do not affect concreteness. Matching semantics for constraints stored on overlay entities are outside this specification.
+**Derived predicates.** Matching evaluates the per-atom **`#D`**, **`#X`**, **`#V`**, **`#x`**, **`#y`**, **`#H`**, and **`#R`** predicates, localized-bond **`#R`**, and molecule-scope **`:path`** predicates (**§7.12**, including **`:intramolecular`** sugar) against the host graph. A **`:path`** predicate evaluates simple paths (no repeated vertices) over the host's localized bonds between the mapped endpoints; each step's **`bond-spec`** uses the same localized-bond matching semantics (including **`#R`** when present) and unbound interior atoms may coincide with other mapped pattern atoms. These predicates filter matches and do not affect concreteness. Matching semantics for constraints stored on overlay entities and for non-path molecule-scope leaves remain outside this specification.
 
 ### 6.2 Pattern–target match
 
@@ -445,7 +445,7 @@ glyph     ::= '=' | '\'' | '/' | '%'               (* % is a topicity glyph only
 
 **Noncovalent-kind matching.** A wildcard (**`*`**) matches any kind; a literal matches by equality over the five-literal domain **`{Hbd, Xbd, Ybd, Ion, Vdw}`**.
 
-**Molecule-level match.** A molecule-map pattern matches a target iff every atom and localized bond matches field-wise, every stored overlay has a corresponding host overlay with matching participants and inherent fields, and every supported atom or localized-bond derived predicate holds. Stereo overlays additionally match by class, ligand frame, and coset. A pattern carrying a non-empty molecule-scope **`:constraints`** list is outside the matching contract defined here and is rejected.
+**Molecule-level match.** A molecule-map pattern matches a target iff every atom and localized bond matches field-wise, every stored overlay has a corresponding host overlay with matching participants and inherent fields, every supported atom or localized-bond derived predicate holds, and every admitted molecule-scope **`:constraints`** entry evaluates to true. Stereo overlays additionally match by class, ligand frame, and coset. Matching admits molecule-scope **`:path`** leaves (including **`:intramolecular`** sugar) combined under **`:and`**, **`:or`**, and **`:not`**, evaluated under strong Kleene three-valued logic (**`False < Unknown < True`**) against the target's closed constraint readings: a **`:path`** leaf evaluates to true iff a simple path of definitely matching localized target bonds satisfies its **`path-expr`**, to false iff no compatible simple path exists, and to unknown otherwise (for example, when an undetermined target bond or an unresolved expression repeat count prevents a definite verdict; neither a leaf nor its negation matches on unknown, preserving solution-set inclusion). Empty **`:and []`** and **`:or []`** are vacuous (true). Patterns carrying non-admitted molecule-scope leaves (**`:connected`**, **`:charge-sum`**, **`:bond-order-sum`**, relational leaves, or lifted entity leaves) remain outside the matching contract defined here and are rejected.
 
 ---
 
@@ -798,11 +798,11 @@ Each predicate places its **parameter** (the permutation for **`#p`**, the ligan
 
 ### 7.12 Constraint grammar
 
-Molecule-wide constraints live under the **`:constraints`** key on a **molecule-map** (**§4**). Each entry is a **single-key map** whose key names the constraint kind. Constraints fall into four categories:
+Molecule-wide constraints live under the **`:constraints`** key on a **molecule-map** (**§4**). Except for the bare keyword **`:connected`**, each entry is a **single-key map** whose key names the constraint kind. Constraints fall into four categories:
 
 - **Entity** — a value-only predicate over one entity. Same payload as the inline string form on that entity; lift/inline (below) move them between scopes.
 - **Relational** — a predicate that ties one DAMN entity (dative bond, aromatic system, multicenter bond, noncovalent bond) or stereo element (stereo atom, stereo bond) to atoms, bonds, or atom-predicates. Cannot appear inline.
-- **Molecule-scope** — predicates over the molecule as a whole or an arbitrary atom/bond subset.
+- **Molecule-scope** — predicates over the molecule as a whole, an atom/bond subset, or an atom pair.
 - **Combinator** — **`:and`** / **`:or`** / **`:not`** over any constraint-entry.
 
 ```
@@ -861,7 +861,13 @@ relational-constraint ::=
 molecule-constraint ::=
     { :charge-sum                 { [:atoms [atom-ref+]]? :sum num-form } }
   | { :bond-order-sum             { [:bonds [bond-ref+]]? :sum num-form } }
-  | { :connected                  { [:atoms [atom-ref+]]? } }
+  | :connected
+  | { :intramolecular             [atom-ref atom-ref] }
+  | { :path                       { :start atom-ref :end atom-ref :expr path-expr } }
+
+path-expr ::=
+    { :bond   bond-spec }
+  | { :repeat { :expr path-expr :count num-form } }
 
 combinator-constraint ::=
     { :and [constraint-entry+] }
@@ -950,7 +956,9 @@ stereo-bond-ref      ::= int | keyword | { :site bond-ref :ligands [ligand-ref+]
 
 **Stereo entity constraints carry the kind.** The **`:stereo-atom`** / **`:stereo-bond`** entity-constraint forms (**`#p`** / **`#o`** / **`#g`**) are a positional **2-vector** **`[stereo-kind stereo-predicate-map]`** — the element's stereo subtype first, then a single-key predicate map. The kind is redundant with a referenced element but required at molecule scope, where the constraint is detached and Th and Ct have the same degree. The kind is first so a reader knows the predicate degree before reading its value. These constraints are distinct from atom/bond **`:tetrahedral-stereo`** (**`#T`**) / **`:cis-trans-stereo`** (**`#C`**) kind constraints and from stereo relational leaves.
 
-**Molecule-scope subset selectors.** `:charge-sum` and `:connected` accept an **optional** `:atoms` vector; `:bond-order-sum` accepts an **optional** `:bonds` vector. When omitted, the predicate ranges over every atom or bond in the resulting molecule, including entities added by earlier deltas. When present, the predicate ranges over the listed entities only. An empty vector `[]` is distinct from omission: it selects no entities.
+**Molecule-scope subset selectors and connectivity.** `:charge-sum` accepts an **optional** `:atoms` vector and `:bond-order-sum` accepts an **optional** `:bonds` vector. When omitted, the predicate ranges over every atom or bond in the resulting molecule, including entities added by earlier deltas. When present, the predicate ranges over the listed entities only. An empty vector `[]` is distinct from omission: it selects no entities. **`:connected`** is whole-molecule only (at most one localized-bond connected component) and carries no subset map.
+
+**Path constraints and `:intramolecular` sugar.** **`{:path {:start a :end b :expr e}}`** asserts the existence of a simple path (no repeated vertices) over localized bonds between **`a`** and **`b`** whose bond sequence satisfies **`e`**. Identical endpoints (**`a == b`**) are permitted and admit only the trivial zero-edge path (so **`{:bond ...}`** and positive-count repeats evaluate to false, while repeats admitting count **`0`** evaluate to true). Each **`{:bond bond-spec}`** step is always lowered and raised under all-undetermined bond defaults (independent of molecule-level defaults) so concrete defaults never inject charge or spin onto a path step. **`{:intramolecular [a b]}`** requires two distinct **`atom-ref`**s and is input sugar for **`{:path {:start a :end b :expr {:repeat {:expr {:bond "*"} :count "(1..)"}}}}`**; canonical serialization emits **`:connected`** and **`{:path ...}`**.
 
 **Sugar (inline string equivalents).** Narrow leaves whose entity has a string subgrammar admit two interchangeable serializations:
 
@@ -1395,7 +1403,7 @@ A reaction that grows the graph and asserts a constraint — add a hydroxyl O to
 {:lhs {:atoms [[:C "C#h3"]]}
  :deltas [{:atom {:add [:O "O#h1"]}}
           {:bond {:add [:C :O :single]}}
-          {:constraint {:add {:connected {}}}}]}
+          {:constraint {:add :connected}}]}
 ```
 
 The added **`:O`** atom is visible to the later **`:bond :add`** (no forward references, **§8**); the **`:connected`** molecule constraint (**§7.12**) ranges over the post-edit graph.
