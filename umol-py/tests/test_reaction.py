@@ -2262,29 +2262,45 @@ def test_reaction_workflow():
         '{:lhs {:atoms ["Xe#c0"]} :deltas [{:atom {:modify [0 "#c+"]}}]}'
     )
     second_snapshot = Reaction(second.lhs, second.deltas)
+    with pytest.raises(
+        BaseException,
+        match="Reaction::compose does not support reactions with molecule-level lhs constraints",
+    ) as exc_info:
+        reversed_reaction.compose(second)
+    assert type(exc_info.value).__name__ == "PanicException"
+    assert reversed_reaction == expected_reverse
+    assert second == second_snapshot
+
+    composable = Reaction.parse(
+        "{:deltas [{:stereo-atom {:remove 0}}] "
+        ':lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
+        ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
+        "[0 4 :single]] "
+        ":stereo-atoms [{:ligands [1 2 3 4] :site 0 :attrs :ccw}]}}"
+    )
+    composable_snapshot = Reaction(composable.lhs, composable.deltas)
     expected_composite = Reaction.parse(
         "{:deltas ["
         '{:atom {:modify [5 "#c+"]}} '
-        "{:stereo-atom {:remove 0}} "
-        "{:constraint {:remove :connected}}] "
+        "{:stereo-atom {:remove 0}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I" "Xe#c0"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
-        "[0 4 :single]] :constraints [:connected] "
+        "[0 4 :single]] "
         ":stereo-atoms [{:ligands [1 2 3 4] :site 0 :attrs :ccw}]}}"
     )
 
-    composites = reversed_reaction.compose(second)
+    composites = composable.compose(second)
 
     assert composites == [expected_composite]
-    assert reversed_reaction == expected_reverse
+    assert composable == composable_snapshot
     assert second == second_snapshot
-    assert composites[0].lhs is not reversed_reaction.lhs
+    assert composites[0].lhs is not composable.lhs
     assert composites[0].lhs is not second.lhs
-    assert composites[0].deltas is not reversed_reaction.deltas
+    assert composites[0].deltas is not composable.deltas
     assert composites[0].deltas is not second.deltas
 
-    reversed_reaction.lhs.atoms[0].charge = 4
-    reversed_reaction.deltas.append(
+    composable.lhs.atoms[0].charge = 4
+    composable.deltas.append(
         Delta.Atom(AtomDelta.Add(id=5, attributes=AtomForm(Element("Kr"))))
     )
 

@@ -19,6 +19,7 @@ use umol_graph_core::{
 use umol_perm::{DynPermutation, Permutation};
 
 use super::atom::AtomForm;
+use super::constraint::{Constraint, MoleculeConstraint};
 use super::correspondence::{
     induced_aromatic_systems, induced_bonds, induced_dative_bonds, induced_multicenter_bonds,
     induced_noncovalent_bonds, map_atom, map_ligands, MoleculeCorrespondence,
@@ -70,15 +71,22 @@ impl Molecule {
     /// visitor returns [`ControlFlow::Break`]. Pattern entity predicates are
     /// evaluated per key against the host's constraint reading under the closure
     /// (`constraints().satisfies`); ring keys use the fixed Relevant projection
-    /// through size 22. Traversal is deterministic for a fixed representation,
+    /// through size 22. Admitted molecule-scope [`MoleculeConstraint::Path`](super::constraint::MoleculeConstraint::Path)
+    /// predicates (under `And`, `Or`, and `Not`) are post-verified through
+    /// [`MoleculeConstraintsView`](super::view::MoleculeConstraintsView)
+    /// using [`umol_graph_core::ConnectedComponentsAlgorithm::Bfs`] for cached component checks,
+    /// [`umol_graph_core::ShortestPathAlgorithm::Bfs`] for unconstrained distance checks, and
+    /// [`umol_graph_core::PathEnumerationAlgorithm::Dfs`] for general simple-path search.
+    /// Traversal is deterministic for a fixed representation,
     /// but its order is not a canonical ordering contract. A matched aromatic or
     /// multicenter overlay whose literal electron-count length disagrees with its
     /// atom list rejects that candidate, on either the pattern or host side.
     ///
     /// # Panics
     ///
-    /// Panics if `self` carries molecule constraints, which substructure matching
-    /// does not evaluate.
+    /// Panics if `self` carries a non-admitted molecule-scope constraint (such as `Connected`,
+    /// `ChargeSum`, `BondOrderSum`, `UnpairedElectronCoupling`, `Relational`, or a lifted entity
+    /// leaf) or an out-of-range `Path` endpoint.
     ///
     /// # Semantic properties
     ///
@@ -115,8 +123,8 @@ impl Molecule {
     ///
     /// # Panics
     ///
-    /// Panics if `self` carries molecule constraints, which substructure matching
-    /// does not evaluate.
+    /// Panics under the same molecule-constraint admission rules as
+    /// [`Self::visit_substructure_matches`].
     pub fn visit_substructure_embeddings<B, F>(
         &self,
         host: &Molecule,
@@ -138,8 +146,8 @@ impl Molecule {
     ///
     /// # Panics
     ///
-    /// Panics if `self` carries molecule constraints, which substructure matching
-    /// does not evaluate.
+    /// Panics under the same molecule-constraint admission rules as
+    /// [`Self::visit_substructure_matches`].
     pub fn substructure_matches(
         &self,
         host: &Molecule,
@@ -157,8 +165,8 @@ impl Molecule {
     ///
     /// # Panics
     ///
-    /// Panics if `self` carries molecule constraints, which substructure matching
-    /// does not evaluate.
+    /// Panics under the same molecule-constraint admission rules as
+    /// [`Self::visit_substructure_matches`].
     pub fn has_substructure_match(&self, host: &Molecule, config: SubstructureMatchConfig) -> bool {
         self.assert_matchable_pattern();
         if !passes_quick_molecule_prescreen(self, host) {
@@ -172,8 +180,8 @@ impl Molecule {
     ///
     /// # Panics
     ///
-    /// Panics if `self` carries molecule constraints, which substructure matching
-    /// does not evaluate.
+    /// Panics under the same molecule-constraint admission rules as
+    /// [`Self::visit_substructure_matches`].
     pub fn first_substructure_match(
         &self,
         host: &Molecule,
@@ -191,8 +199,8 @@ impl Molecule {
     ///
     /// # Panics
     ///
-    /// Panics if `self` carries molecule constraints, which substructure matching
-    /// does not evaluate.
+    /// Panics under the same molecule-constraint admission rules as
+    /// [`Self::visit_substructure_matches`].
     pub fn count_substructure_matches(
         &self,
         host: &Molecule,
@@ -205,11 +213,79 @@ impl Molecule {
         PreparedSubstructurePattern::new(self, config).count_matches(host)
     }
 
-    fn assert_matchable_pattern(&self) {
-        assert!(
-            self.constraints().is_empty(),
-            "substructure matching does not evaluate molecule constraints"
-        );
+    pub(super) fn assert_matchable_pattern(&self) {
+        let atom_count = self.atoms().count();
+        let _: ControlFlow<()> = self.constraints().visit_leaves(|leaf| {
+            match leaf {
+                Constraint::Molecule(MoleculeConstraint::Path { start, end, .. }) => {
+                    assert!(
+                        start.index() < atom_count,
+                        "pattern MoleculeConstraint::Path references unavailable atom {start}",
+                    );
+                    assert!(
+                        end.index() < atom_count,
+                        "pattern MoleculeConstraint::Path references unavailable atom {end}",
+                    );
+                }
+                Constraint::Molecule(MoleculeConstraint::Connected) => {
+                    panic!(
+                        "substructure matching does not evaluate Connected molecule constraint"
+                    );
+                }
+                Constraint::Molecule(MoleculeConstraint::ChargeSum { .. }) => {
+                    panic!(
+                        "substructure matching does not evaluate ChargeSum molecule constraint"
+                    );
+                }
+                Constraint::Molecule(MoleculeConstraint::BondOrderSum { .. }) => {
+                    panic!(
+                        "substructure matching does not evaluate BondOrderSum molecule constraint"
+                    );
+                }
+                Constraint::Molecule(MoleculeConstraint::UnpairedElectronCoupling { .. }) => {
+                    panic!(
+                        "substructure matching does not evaluate UnpairedElectronCoupling molecule constraint"
+                    );
+                }
+                Constraint::Relational(_) => {
+                    panic!("substructure matching does not evaluate Relational constraint");
+                }
+                Constraint::Atom(..) => {
+                    panic!("substructure matching does not evaluate lifted Atom constraint");
+                }
+                Constraint::Bond(..) => {
+                    panic!("substructure matching does not evaluate lifted Bond constraint");
+                }
+                Constraint::DativeBond(..) => {
+                    panic!("substructure matching does not evaluate lifted DativeBond constraint");
+                }
+                Constraint::AromaticSystem(..) => {
+                    panic!(
+                        "substructure matching does not evaluate lifted AromaticSystem constraint"
+                    );
+                }
+                Constraint::MulticenterBond(..) => {
+                    panic!(
+                        "substructure matching does not evaluate lifted MulticenterBond constraint"
+                    );
+                }
+                Constraint::NoncovalentBond(..) => {
+                    panic!(
+                        "substructure matching does not evaluate lifted NoncovalentBond constraint"
+                    );
+                }
+                Constraint::StereoAtom(..) => {
+                    panic!("substructure matching does not evaluate lifted StereoAtom constraint");
+                }
+                Constraint::StereoBond(..) => {
+                    panic!("substructure matching does not evaluate lifted StereoBond constraint");
+                }
+                Constraint::And(_) | Constraint::Or(_) | Constraint::Not(_) => {
+                    unreachable!("leaf visitor skips combinators")
+                }
+            }
+            ControlFlow::Continue(())
+        });
     }
 
     /// Post-verify a topology occurrence's overlays against the atom correspondence, returning the
@@ -594,7 +670,9 @@ mod tests {
     #[case::two_molecule_constraints(
         mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected {:charge-sum {:sum 0}}]}"#)
     )]
-    #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
+    #[should_panic(
+        expected = "substructure matching does not evaluate Connected molecule constraint"
+    )]
     fn test_molecule_visit_substructure_matches_error(
         #[case] pattern: Molecule,
         #[values(GraphAndOverlays, Incidence)] strategy: SubstructureMatchAlgorithm,
@@ -1085,7 +1163,9 @@ mod tests {
     #[case::one_molecule_constraint(
         mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#)
     )]
-    #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
+    #[should_panic(
+        expected = "substructure matching does not evaluate Connected molecule constraint"
+    )]
     fn test_molecule_substructure_matches_error(#[case] pattern: Molecule) {
         let host = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
         let config = SubstructureMatchConfig {
@@ -1249,7 +1329,9 @@ mod tests {
         mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#),
         3
     )]
-    #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
+    #[should_panic(
+        expected = "substructure matching does not evaluate Connected molecule constraint"
+    )]
     fn test_molecule_substructure_match_modes_error(
         #[case] host: Molecule,
         #[case] pattern: Molecule,

@@ -13,14 +13,16 @@ use std::sync::{Arc, OnceLock};
 
 use umol_chem::element::MAX_ATOMIC_NUMBER;
 use umol_graph_core::{
-    AutomorphismAlgorithm, Correspondence, EdgeId, NodeId, PreparedSubgraphQuery,
-    PreparedSubgraphTarget, RelevantCycleEnumerationAlgorithm, SubgraphIsomorphismPredicate,
-    SubgraphIsomorphismScratch, TargetSymmetry,
+    AutomorphismAlgorithm, ConnectedComponentsAlgorithm, Correspondence, EdgeId, NodeId,
+    PreparedSubgraphQuery, PreparedSubgraphTarget, RelevantCycleEnumerationAlgorithm,
+    SubgraphIsomorphismPredicate, SubgraphIsomorphismScratch, TargetSymmetry,
 };
 
 use super::super::atom::{AtomForm, ElementForm};
 use super::super::bond::BondForm;
-use super::super::constraint::{AtomConstraintForm, BondConstraintForm};
+use super::super::boolean::BooleanValue;
+use super::super::components::ConnectedComponents;
+use super::super::constraint::{Constraint, MoleculeConstraint};
 use super::super::correspondence::MoleculeCorrespondence;
 use super::super::electrons::ElectronCountsForm;
 use super::super::entity::{DescriptionLevel, Entity, EntityKind};
@@ -347,6 +349,7 @@ impl HostSymmetryCache {
 struct HostCaches {
     incidence: OnceLock<PreparedIncidenceHost>,
     rings_vismara: OnceLock<RingSet>,
+    components: OnceLock<ConnectedComponents>,
     symmetry_trail_ir: HostSymmetryCache,
     symmetry_nauty: HostSymmetryCache,
 }
@@ -355,8 +358,15 @@ struct HostCaches {
 ///
 /// Holds an `Arc`-shared snapshot of the host [`Molecule`] alongside its core target bitsets,
 /// element/bond/overlay summary masks, and transparent thread-safe lazy caches for its
-/// constitution incidence graph, relevant rings (through size 22), and proper stereo-preserving
-/// host symmetry per [`AutomorphismAlgorithm`].
+/// constitution incidence graph, relevant rings (through size 22), localized-bond connected
+/// components ([`ConnectedComponentsAlgorithm::Bfs`]), and proper stereo-preserving host symmetry
+/// per [`AutomorphismAlgorithm`].
+///
+/// Pattern path constraints evaluate against this host via
+/// [`MoleculeConstraintsView`](super::super::view::MoleculeConstraintsView),
+/// using [`ConnectedComponentsAlgorithm::Bfs`] for cached component lookups,
+/// [`umol_graph_core::ShortestPathAlgorithm::Bfs`] for unconstrained distance checks, and
+/// [`umol_graph_core::PathEnumerationAlgorithm::Dfs`] for general simple-path search.
 ///
 /// # Semantic properties
 ///
@@ -586,6 +596,14 @@ impl PreparedSubstructureHost {
                 })
             }
         }
+    }
+
+    fn components(&self) -> &ConnectedComponents {
+        self.caches.components.get_or_init(|| {
+            self.molecule
+                .graph()
+                .connected_components(ConnectedComponentsAlgorithm::Bfs)
+        })
     }
 
     fn symmetry_cache(&self, algorithm: AutomorphismAlgorithm) -> &HostSymmetryCache {
@@ -831,6 +849,11 @@ impl PreparedSubstructureHost {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_cached_components(&self) -> bool {
+        self.caches.components.get().is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_cached_symmetry(&self, algorithm: AutomorphismAlgorithm) -> bool {
         self.symmetry_cache(algorithm).is_populated()
     }
@@ -899,6 +922,8 @@ pub struct PreparedSubstructurePattern {
     pattern: Molecule,
     config: SubstructureMatchConfig,
     needs_rings: bool,
+    needs_components: bool,
+    has_molecule_constraints: bool,
     required_elements: u128,
     required_bond_orders: u8,
     present_overlays: u8,
@@ -916,10 +941,13 @@ pub struct PreparedSubstructurePattern {
 impl PreparedSubstructurePattern {
     /// Prepare `pattern` for substructure matching under `config`.
     ///
+    /// Admits [`MoleculeConstraint::Path`] leaves under `And`, `Or`, and `Not`.
+    ///
     /// # Panics
     ///
-    /// Panics if `pattern` carries molecule constraints, which substructure matching
-    /// does not evaluate.
+    /// Panics if `pattern` carries a non-admitted molecule-scope constraint (such as `Connected`,
+    /// `ChargeSum`, `BondOrderSum`, `UnpairedElectronCoupling`, `Relational`, or a lifted entity
+    /// leaf) or an out-of-range `Path` endpoint.
     pub fn new(pattern: &Molecule, config: SubstructureMatchConfig) -> Self {
         Self::with_pattern_symmetry(pattern, config, |pattern, incidence| {
             let target = match incidence {
@@ -943,19 +971,22 @@ impl PreparedSubstructurePattern {
     ///
     /// # Panics
     ///
-    /// Panics if `pattern` carries molecule constraints, which substructure matching
-    /// does not evaluate.
+    /// Panics under the same molecule-constraint admission rules as [`Self::new`].
     pub(crate) fn with_pattern_symmetry(
         pattern: &Molecule,
         config: SubstructureMatchConfig,
         pattern_symmetry: impl FnOnce(&Molecule, Option<&IncidenceGraph>) -> AutomorphismGenerators,
     ) -> Self {
-        assert!(
-            pattern.constraints().is_empty(),
-            "substructure matching does not evaluate molecule constraints"
-        );
+        pattern.assert_matchable_pattern();
         let pattern = pattern.clone();
         let needs_rings = pattern_needs_rings(&pattern);
+        let needs_components = pattern.constraints().any_leaf(|leaf| {
+            matches!(
+                leaf,
+                Constraint::Molecule(MoleculeConstraint::Path { expr, .. }) if expr.has_repeat()
+            )
+        });
+        let has_molecule_constraints = !pattern.raw_constraints().is_empty();
         let (present_overlays, overlay_counts) = overlay_summary(&pattern);
 
         // Deduplicate atom predicates into exact equivalence classes.
@@ -1078,6 +1109,8 @@ impl PreparedSubstructurePattern {
             pattern,
             config,
             needs_rings,
+            needs_components,
+            has_molecule_constraints,
             required_elements,
             required_bond_orders,
             present_overlays,
@@ -1184,15 +1217,30 @@ impl PreparedSubstructurePattern {
         }
         let pattern_atom_count = self.pattern.atoms().count();
         let host_atom_count = host.molecule.atoms().count();
+        let rings = (self.has_molecule_constraints && self.needs_rings)
+            .then(|| host.rings(self.config.relevant_cycle_algorithm));
+        let components =
+            (self.has_molecule_constraints && self.needs_components).then(|| host.components());
         with_substructure_scratch(|scratch| {
             let SubstructureScratch { subiso, atoms } = scratch;
             self.run_visit_raw(host, subiso, |embedding| {
                 fill_atom_embedding(atoms, embedding, pattern_atom_count);
                 let atom_corr = Correspondence::from_images(atoms, host_atom_count);
-                match self.pattern.verify_overlays(&host.molecule, atom_corr) {
-                    Some(correspondence) => visitor(correspondence),
-                    None => ControlFlow::Continue(()),
+                let Some(correspondence) = self.pattern.verify_overlays(&host.molecule, atom_corr)
+                else {
+                    return ControlFlow::Continue(());
+                };
+                if self.has_molecule_constraints
+                    && !self.satisfies_molecule_constraints(
+                        &host.molecule,
+                        rings,
+                        components,
+                        atoms,
+                    )
+                {
+                    return ControlFlow::Continue(());
                 }
+                visitor(correspondence)
             })
         })
     }
@@ -1215,6 +1263,10 @@ impl PreparedSubstructurePattern {
         let pattern_atom_count = self.pattern.atoms().count();
         let host_atom_count = host.molecule.atoms().count();
         let has_overlays = self.present_overlays != 0;
+        let rings = (self.has_molecule_constraints && self.needs_rings)
+            .then(|| host.rings(self.config.relevant_cycle_algorithm));
+        let components =
+            (self.has_molecule_constraints && self.needs_components).then(|| host.components());
         with_substructure_scratch(|scratch| {
             let SubstructureScratch { subiso, atoms } = scratch;
             self.run_visit_raw(host, subiso, |embedding| {
@@ -1228,6 +1280,16 @@ impl PreparedSubstructurePattern {
                     {
                         return ControlFlow::Continue(());
                     }
+                }
+                if self.has_molecule_constraints
+                    && !self.satisfies_molecule_constraints(
+                        &host.molecule,
+                        rings,
+                        components,
+                        atoms,
+                    )
+                {
+                    return ControlFlow::Continue(());
                 }
                 visitor(atoms)
             })
@@ -1249,7 +1311,7 @@ impl PreparedSubstructurePattern {
         if !self.passes_host_prescreen(host) {
             return false;
         }
-        if self.present_overlays != 0 {
+        if self.present_overlays != 0 || self.has_molecule_constraints {
             return self
                 .visit_embeddings_in_host(host, |_| ControlFlow::Break(()))
                 .is_break();
@@ -1275,7 +1337,7 @@ impl PreparedSubstructurePattern {
         if !self.passes_host_prescreen(host) {
             return 0;
         }
-        if self.present_overlays != 0 {
+        if self.present_overlays != 0 || self.has_molecule_constraints {
             let mut count = 0u64;
             let _: ControlFlow<()> = self.visit_embeddings_in_host(host, |_| {
                 count += 1;
@@ -1284,6 +1346,34 @@ impl PreparedSubstructurePattern {
             return count;
         }
         with_substructure_scratch(|scratch| self.run_count_raw(host, &mut scratch.subiso))
+    }
+
+    fn satisfies_molecule_constraints(
+        &self,
+        host: &Molecule,
+        rings: Option<&RingSet>,
+        components: Option<&ConnectedComponents>,
+        atoms: &[AtomId],
+    ) -> bool {
+        self.pattern.raw_constraints().evaluate(|leaf| match leaf {
+            Constraint::Molecule(MoleculeConstraint::Path { start, end, expr }) => {
+                let mut view = host.constraints();
+                if let Some(rings) = rings {
+                    view = view.with_rings(rings);
+                }
+                if let Some(components) = components {
+                    view = view.with_components(components);
+                }
+                view.derived_complete(&MoleculeConstraint::Path {
+                    start: atoms[start.index()],
+                    end: atoms[end.index()],
+                    expr: expr.clone(),
+                })
+            }
+            other => {
+                unreachable!("unsupported constraint should be rejected by admission: {other:?}")
+            }
+        }) == BooleanValue::True
     }
 
     fn passes_molecule_prescreen(&self, host: &Molecule) -> bool {
@@ -1492,20 +1582,12 @@ fn pattern_needs_rings(pattern: &Molecule) -> bool {
     pattern
         .atoms()
         .iter()
-        .flat_map(|atom| atom.attributes().constraints.iter())
-        .any(|constraint| {
-            matches!(
-                constraint,
-                AtomConstraintForm::RingDegree(_)
-                    | AtomConstraintForm::RingValence(_)
-                    | AtomConstraintForm::RingMembership(_)
-            )
-        })
+        .any(|atom| atom.constraints().has_ring_constraints())
         || pattern
             .bonds()
             .iter()
-            .flat_map(|bond| bond.attributes().constraints.iter())
-            .any(|constraint| matches!(constraint, BondConstraintForm::RingMembership(_)))
+            .any(|bond| bond.constraints().has_ring_constraints())
+        || pattern.constraints().has_ring_constraints()
 }
 
 fn classify_atom_form(form: &AtomForm) -> AtomClassFastKind {
@@ -2289,6 +2371,7 @@ impl SubgraphIsomorphismPredicate for IncidenceSubstructurePredicate<'_> {
 mod tests {
     use std::collections::{BTreeSet, VecDeque};
     use std::ops::ControlFlow;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
 
     use pretty_assertions::assert_eq;
     use rstest::rstest;
@@ -2305,8 +2388,14 @@ mod tests {
     use crate::ir::substructure::SubstructureMatchAlgorithm::{GraphAndOverlays, Incidence};
     use crate::ir::substructure::{SubstructureMatchAlgorithm, SubstructureMatchConfig};
     use crate::ir::{
-        AromaticSystemForm, AtomForm, AtomId, BondForm, ElectronCountsForm, ElementForm, Molecule,
-        MoleculeCorrespondence, MoleculeEntries, NumForm,
+        ArithExpr, AromaticSystemConstraintForm, AromaticSystemForm, AromaticSystemId,
+        AtomConstraintForm, AtomForm, AtomId, BondConstraintForm, BondForm, BondId, BooleanForm,
+        Constraint, DativeBondConstraintForm, DativeBondId, ElectronCountsForm, ElementForm,
+        Molecule, MoleculeConstraint, MoleculeCorrespondence, MoleculeEntries,
+        MulticenterBondConstraintForm, MulticenterBondId, NoncovalentBondConstraintForm,
+        NoncovalentBondId, NumForm, PathExpr, PredExpr, RelOp, RelationalConstraint, RingScope,
+        StereoAtomConstraintForm, StereoAtomId, StereoBondConstraintForm, StereoBondId, StereoKind,
+        Stereogenicity, StereogenicityForm, UnpairedElectronsForm,
     };
     use crate::mol_dsl;
 
@@ -2390,6 +2479,7 @@ mod tests {
         // Lazy caches start empty until explicitly needed.
         assert!(!prepared.has_cached_incidence());
         assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+        assert!(!prepared.has_cached_components());
         assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
         assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::Nauty));
 
@@ -2408,6 +2498,44 @@ mod tests {
         assert_eq!(pat.count_matches_in_host(&prepared), 1);
         assert!(!prepared.has_cached_incidence());
         assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+        assert!(!prepared.has_cached_components());
+        assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
+
+        // Single-bond path constraint does not populate the component cache.
+        let bond_path_pat = PreparedSubstructurePattern::new(
+            &mol_dsl!(
+                r#"{:atoms ["C" "O"] :bonds [] :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#
+            ),
+            SubstructureMatchConfig {
+                match_algorithm: GraphAndOverlays,
+                subgraph_isomorphism_algorithm: BitsetRi,
+                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+                reduce_pattern_symmetry: false,
+                reduce_host_symmetry: false,
+            },
+        );
+        assert_eq!(bond_path_pat.count_matches_in_host(&prepared), 1);
+        assert!(!prepared.has_cached_components());
+        assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+
+        // Repeat path constraint populates only the component cache (and shares it with clones).
+        let repeat_path_pat = PreparedSubstructurePattern::new(
+            &mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
+            SubstructureMatchConfig {
+                match_algorithm: GraphAndOverlays,
+                subgraph_isomorphism_algorithm: BitsetRi,
+                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+                reduce_pattern_symmetry: false,
+                reduce_host_symmetry: false,
+            },
+        );
+        assert_eq!(repeat_path_pat.count_matches_in_host(&prepared), 2);
+        assert!(prepared.has_cached_components());
+        assert!(cloned.has_cached_components());
+        assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+        assert!(!prepared.has_cached_incidence());
         assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
 
         // Ring constraint populates only the ring cache (and shares it with clones).
@@ -2490,17 +2618,117 @@ mod tests {
     }
 
     #[rstest]
-    #[case::one_constraint(
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"#)
+    #[case::connected(
+        Constraint::Molecule(MoleculeConstraint::Connected),
+        "substructure matching does not evaluate Connected molecule constraint"
     )]
-    #[case::two_constraints(
-        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [:connected {:charge-sum {:sum 0}}]}"#)
+    #[case::charge_sum(
+        Constraint::Molecule(MoleculeConstraint::ChargeSum {
+            atoms: None,
+            sum: NumForm::Lit(0),
+        }),
+        "substructure matching does not evaluate ChargeSum molecule constraint",
     )]
-    #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
+    #[case::bond_order_sum(
+        Constraint::Molecule(MoleculeConstraint::BondOrderSum {
+            bonds: None,
+            sum: NumForm::Lit(2),
+        }),
+        "substructure matching does not evaluate BondOrderSum molecule constraint",
+    )]
+    #[case::unpaired_electron_coupling(
+        Constraint::Molecule(MoleculeConstraint::UnpairedElectronCoupling {
+            atoms: None,
+            unpaired_electrons: UnpairedElectronsForm::from((0_u8, 1_u8)),
+        }),
+        "substructure matching does not evaluate UnpairedElectronCoupling molecule constraint",
+    )]
+    #[case::relational(
+        Constraint::Relational(RelationalConstraint::DativeBondDonor {
+            bond: DativeBondId(0),
+            atom: AtomId(0),
+        }),
+        "substructure matching does not evaluate Relational constraint",
+    )]
+    #[case::lifted_atom(
+        Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4)),
+        "substructure matching does not evaluate lifted Atom constraint"
+    )]
+    #[case::lifted_bond(
+        Constraint::Bond(BondId(0), BondConstraintForm::Aromatic(BooleanForm::Lit(true))),
+        "substructure matching does not evaluate lifted Bond constraint"
+    )]
+    #[case::lifted_dative_bond(
+        Constraint::DativeBond(
+            DativeBondId(0),
+            DativeBondConstraintForm::Aromatic(BooleanForm::Lit(true)),
+        ),
+        "substructure matching does not evaluate lifted DativeBond constraint"
+    )]
+    #[case::lifted_aromatic_system(
+        Constraint::AromaticSystem(
+            AromaticSystemId(0),
+            AromaticSystemConstraintForm::electron_count(6),
+        ),
+        "substructure matching does not evaluate lifted AromaticSystem constraint"
+    )]
+    #[case::lifted_multicenter_bond(
+        Constraint::MulticenterBond(
+            MulticenterBondId(0),
+            MulticenterBondConstraintForm::electron_count(2),
+        ),
+        "substructure matching does not evaluate lifted MulticenterBond constraint"
+    )]
+    #[case::lifted_noncovalent_bond(
+        Constraint::NoncovalentBond(
+            NoncovalentBondId(0),
+            NoncovalentBondConstraintForm::intramolecular(BooleanForm::Lit(true)),
+        ),
+        "substructure matching does not evaluate lifted NoncovalentBond constraint"
+    )]
+    #[case::lifted_stereo_atom(
+        Constraint::StereoAtom(
+            StereoAtomId(0),
+            StereoKind::Tetrahedral,
+            StereoAtomConstraintForm::Stereogenicity(StereogenicityForm::Lit(
+                Stereogenicity::Stereogenic,
+            )),
+        ),
+        "substructure matching does not evaluate lifted StereoAtom constraint"
+    )]
+    #[case::lifted_stereo_bond(
+        Constraint::StereoBond(
+            StereoBondId(0),
+            StereoKind::CisTrans,
+            StereoBondConstraintForm::Stereogenicity(StereogenicityForm::Lit(
+                Stereogenicity::Stereogenic,
+            )),
+        ),
+        "substructure matching does not evaluate lifted StereoBond constraint"
+    )]
+    #[case::invalid_path_start(
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(2),
+            end: AtomId(0),
+            expr: PathExpr::bond(BondForm::default()),
+        }),
+        "pattern MoleculeConstraint::Path references unavailable atom 2",
+    )]
+    #[case::invalid_path_end(
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(2),
+            expr: PathExpr::bond(BondForm::default()),
+        }),
+        "pattern MoleculeConstraint::Path references unavailable atom 2",
+    )]
     fn test_prepared_substructure_pattern_new_error(
-        #[case] pattern: Molecule,
+        #[case] constraint: Constraint,
+        #[case] expected_message: &str,
         #[values(GraphAndOverlays, Incidence)] strategy: SubstructureMatchAlgorithm,
     ) {
+        let mut pattern = mol_dsl!(r#"{:atoms ["C" "C"] :bonds []}"#);
+        pattern.push_constraint(constraint);
         let config = SubstructureMatchConfig {
             match_algorithm: strategy,
             subgraph_isomorphism_algorithm: BitsetRi,
@@ -2509,7 +2737,19 @@ mod tests {
             reduce_pattern_symmetry: false,
             reduce_host_symmetry: false,
         };
-        let _ = PreparedSubstructurePattern::new(&pattern, config);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _ = PreparedSubstructurePattern::new(&pattern, config);
+        }));
+        let payload = result.expect_err("expected PreparedSubstructurePattern::new to panic");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .expect("panic payload should be a string");
+        assert!(
+            message.contains(expected_message),
+            "expected panic message containing {expected_message:?}, got {message:?}",
+        );
     }
 
     #[rstest]
@@ -2707,6 +2947,328 @@ mod tests {
     }
 
     #[rstest]
+    #[case::intermolecular_disjoint(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [2 3 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:not {:intramolecular [0 1]}}]}"#),
+        vec![
+            vec![AtomId(0), AtomId(2)],
+            vec![AtomId(0), AtomId(3)],
+            vec![AtomId(1), AtomId(2)],
+            vec![AtomId(1), AtomId(3)],
+            vec![AtomId(2), AtomId(0)],
+            vec![AtomId(2), AtomId(1)],
+            vec![AtomId(3), AtomId(0)],
+            vec![AtomId(3), AtomId(1)],
+        ]
+    )]
+    #[case::intramolecular_sugar(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [2 3 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
+        vec![
+            vec![AtomId(0), AtomId(1)],
+            vec![AtomId(1), AtomId(0)],
+            vec![AtomId(2), AtomId(3)],
+            vec![AtomId(3), AtomId(2)],
+        ]
+    )]
+    #[case::non_adjacent(
+        mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:not {:path {:start 0 :end 1 :expr {:bond "*"}}}}]}"#),
+        vec![vec![AtomId(0), AtomId(2)], vec![AtomId(2), AtomId(0)]]
+    )]
+    #[case::exact_tether_length(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:path {:start 0 :end 1 :expr {:repeat {:expr {:bond "*"} :count 3}}}}]}"#),
+        vec![vec![AtomId(0), AtomId(3)], vec![AtomId(3), AtomId(0)]]
+    )]
+    #[case::ranged_tether_length(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C); 2],
+            constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::repeat(
+                    PathExpr::bond(BondForm::default()),
+                    NumForm::lit_set([2, 4]),
+                ),
+            })
+            .into(),
+            ..Default::default()
+        }),
+        vec![
+            vec![AtomId(0), AtomId(2)],
+            vec![AtomId(0), AtomId(4)],
+            vec![AtomId(1), AtomId(3)],
+            vec![AtomId(2), AtomId(0)],
+            vec![AtomId(2), AtomId(4)],
+            vec![AtomId(3), AtomId(1)],
+            vec![AtomId(4), AtomId(0)],
+            vec![AtomId(4), AtomId(2)],
+        ]
+    )]
+    #[case::nested_repeat(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C); 2],
+            constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::repeat(
+                    PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(2)),
+                    NumForm::Lit(2),
+                ),
+            })
+            .into(),
+            ..Default::default()
+        }),
+        vec![vec![AtomId(0), AtomId(4)], vec![AtomId(4), AtomId(0)]]
+    )]
+    #[case::bond_order_filtered(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:path {:start 0 :end 1 :expr {:bond "2"}}}]}"#),
+        vec![vec![AtomId(1), AtomId(2)], vec![AtomId(2), AtomId(1)]]
+    )]
+    #[case::bond_ring_filtered(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [2 3 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C); 2],
+            constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::repeat(
+                    PathExpr::bond(BondForm::from_order(1).with_constraint(
+                        BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+                    )),
+                    NumForm::RangeFrom(1),
+                ),
+            })
+            .into(),
+            ..Default::default()
+        }),
+        vec![
+            vec![AtomId(0), AtomId(1)],
+            vec![AtomId(0), AtomId(2)],
+            vec![AtomId(1), AtomId(0)],
+            vec![AtomId(1), AtomId(2)],
+            vec![AtomId(2), AtomId(0)],
+            vec![AtomId(2), AtomId(1)],
+        ]
+    )]
+    #[case::same_endpoint_bond_false(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C"] :bonds [] :constraints [{:path {:start 0 :end 0 :expr {:bond "*"}}}]}"#),
+        vec![]
+    )]
+    #[case::same_endpoint_repeat_zero_true(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C"] :bonds [] :constraints [{:path {:start 0 :end 0 :expr {:repeat {:expr {:bond "*"} :count 0}}}}]}"#),
+        vec![vec![AtomId(0)], vec![AtomId(1)]]
+    )]
+    #[case::vacuous_and_empty(
+        mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C)],
+            constraints: Constraint::And(vec![]).into(),
+            ..Default::default()
+        }),
+        vec![vec![AtomId(0)]]
+    )]
+    #[case::vacuous_or_empty(
+        mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C)],
+            constraints: Constraint::Or(vec![]).into(),
+            ..Default::default()
+        }),
+        vec![vec![AtomId(0)]]
+    )]
+    #[case::negated_vacuous_and_empty(
+        mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C)],
+            constraints: Constraint::Not(Box::new(Constraint::And(vec![]))).into(),
+            ..Default::default()
+        }),
+        vec![]
+    )]
+    #[case::negated_vacuous_or_empty(
+        mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C)],
+            constraints: Constraint::Not(Box::new(Constraint::Or(vec![]))).into(),
+            ..Default::default()
+        }),
+        vec![]
+    )]
+    #[case::disjunction_across_pairs(
+        mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [] :constraints [{:or [{:path {:start 0 :end 1 :expr {:bond "*"}}} {:path {:start 1 :end 2 :expr {:bond "*"}}}]}]}"#),
+        vec![
+            vec![AtomId(0), AtomId(1), AtomId(2)],
+            vec![AtomId(1), AtomId(0), AtomId(2)],
+            vec![AtomId(2), AtomId(0), AtomId(1)],
+            vec![AtomId(2), AtomId(1), AtomId(0)],
+        ]
+    )]
+    #[case::overlay_and_path_combined(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [2 3 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "*"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}] :constraints [{:path {:start 2 :end 3 :expr {:bond "*"}}}]}"#),
+        vec![vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3)]]
+    )]
+    #[case::partial_host_positive_path_rejected(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "*"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:path {:start 0 :end 1 :expr {:bond "2"}}}]}"#),
+        vec![]
+    )]
+    #[case::partial_host_negated_path_rejected(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "*"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:not {:path {:start 0 :end 1 :expr {:bond "2"}}}}]}"#),
+        vec![]
+    )]
+    #[case::concrete_host_negated_bond_order(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:not {:path {:start 0 :end 1 :expr {:bond "2"}}}}]}"#),
+        vec![vec![AtomId(0), AtomId(1)], vec![AtomId(1), AtomId(0)]]
+    )]
+    #[case::double_negated_path_concrete_host(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "2"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:not {:not {:path {:start 0 :end 1 :expr {:bond "2"}}}}}]} "#),
+        vec![vec![AtomId(0), AtomId(1)], vec![AtomId(1), AtomId(0)]]
+    )]
+    #[case::double_negated_path_partial_host_rejected(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "*"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:not {:not {:path {:start 0 :end 1 :expr {:bond "2"}}}}}]} "#),
+        vec![]
+    )]
+    #[case::constant_arith_count_folds(
+        mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C); 2],
+            constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::repeat(
+                    PathExpr::bond(BondForm::default()),
+                    NumForm::arith_expr(ArithExpr::Lit(2)),
+                ),
+            })
+            .into(),
+            ..Default::default()
+        }),
+        vec![vec![AtomId(0), AtomId(2)], vec![AtomId(2), AtomId(0)]]
+    )]
+    #[case::expr_var_repeat_count_unknown_rejected(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C); 2],
+            constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::var("k")),
+            })
+            .into(),
+            ..Default::default()
+        }),
+        vec![]
+    )]
+    #[case::expr_pred_repeat_count_under_not_unknown_rejected(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C); 2],
+            constraints: Constraint::Not(Box::new(Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::repeat(
+                    PathExpr::bond(BondForm::default()),
+                    NumForm::pred_expr(PredExpr::Rel(
+                        ArithExpr::Var("k".into()),
+                        RelOp::Ge,
+                        ArithExpr::Lit(1),
+                    )),
+                ),
+            })))
+            .into(),
+            ..Default::default()
+        }),
+        vec![]
+    )]
+    fn test_prepared_substructure_pattern_matches_path(
+        #[case] host: Molecule,
+        #[case] pattern: Molecule,
+        #[case] expected: Vec<Vec<AtomId>>,
+    ) {
+        let prepared_host = PreparedSubstructureHost::new(&host);
+        for strategy in STRATEGIES {
+            for subiso in SUBISO_ALGS {
+                let config = SubstructureMatchConfig {
+                    match_algorithm: strategy,
+                    subgraph_isomorphism_algorithm: subiso,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: false,
+                };
+                let prepared = PreparedSubstructurePattern::new(&pattern, config);
+
+                let direct = pattern.substructure_matches(&host, config);
+                let via_mol = prepared.matches(&host);
+                let via_host = prepared.matches_in_host(&prepared_host);
+
+                assert_eq!(
+                    embedding_vectors(&direct),
+                    expected,
+                    "{strategy:?}/{subiso:?}"
+                );
+                assert_eq!(
+                    embedding_vectors(&via_mol),
+                    expected,
+                    "{strategy:?}/{subiso:?}"
+                );
+                assert_eq!(
+                    embedding_vectors(&via_host),
+                    expected,
+                    "{strategy:?}/{subiso:?}"
+                );
+                assert_eq!(prepared.has_match(&host), !expected.is_empty());
+                assert_eq!(
+                    prepared.has_match_in_host(&prepared_host),
+                    !expected.is_empty()
+                );
+                assert_eq!(prepared.count_matches(&host), expected.len() as u64);
+                assert_eq!(
+                    prepared.count_matches_in_host(&prepared_host),
+                    expected.len() as u64
+                );
+
+                let first_mol = prepared.first_match(&host);
+                let first_host = prepared.first_match_in_host(&prepared_host);
+                assert_eq!(first_mol.is_some(), !expected.is_empty());
+                assert_eq!(first_host, first_mol);
+
+                let mut visited = Vec::new();
+                let flow: ControlFlow<()> =
+                    prepared.visit_embeddings_in_host(&prepared_host, |emb| {
+                        visited.push(emb.to_vec());
+                        ControlFlow::Continue(())
+                    });
+                assert_eq!(flow, ControlFlow::Continue(()));
+                visited.sort();
+                assert_eq!(visited, expected);
+
+                if !expected.is_empty() {
+                    let early =
+                        prepared.visit_embeddings(&host, |emb| ControlFlow::Break(emb.to_vec()));
+                    let ControlFlow::Break(first_emb) = early else {
+                        panic!("expected Break on first embedding");
+                    };
+                    assert!(expected.contains(&first_emb));
+                }
+            }
+        }
+    }
+
+    #[rstest]
     #[case::cyclohexane_c3_chain(
         mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]}"#),
         mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
@@ -2755,6 +3317,26 @@ mod tests {
             ..Default::default()
         }),
         (0, 0, 0, 0)
+    )]
+    #[case::symmetric_intramolecular_path(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [2 3 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
+        (4, 2, 1, 1)
+    )]
+    #[case::asymmetric_path_on_symmetric_host(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"]] :constraints [{:path {:start 1 :end 2 :expr {:bond "2"}}}]}"#),
+        (2, 2, 1, 1)
+    )]
+    #[case::asymmetric_path_on_asymmetric_host(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"] [3 4 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"]] :constraints [{:path {:start 1 :end 2 :expr {:bond "2"}}}]}"#),
+        (2, 2, 2, 2)
+    )]
+    #[case::partial_symmetry_path(
+        mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"]]}"#),
+        mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [] :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#),
+        (2, 1, 1, 1)
     )]
     fn test_prepared_substructure_pattern_matches_symmetry(
         #[case] host: Molecule,

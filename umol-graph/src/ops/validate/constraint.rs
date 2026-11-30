@@ -316,7 +316,7 @@ impl<'a> ConstraintEvaluation<'a> {
         constraint: &AtomConstraintForm,
     ) -> Result<Solution<(), ConstraintInvariantsContradiction>, ConstraintInvariantsError> {
         self.require(Entity::Atom(id))?;
-        if is_atom_ring_constraint(constraint) {
+        if constraint.key().is_ring() {
             if constraint.is_undetermined() {
                 return Ok(Solution::Determined(()));
             }
@@ -598,15 +598,6 @@ impl<'a> ConstraintEvaluation<'a> {
             Err(ConstraintInvariantsError::InvalidReference { entity })
         }
     }
-}
-
-fn is_atom_ring_constraint(constraint: &AtomConstraintForm) -> bool {
-    matches!(
-        constraint,
-        AtomConstraintForm::RingDegree(_)
-            | AtomConstraintForm::RingValence(_)
-            | AtomConstraintForm::RingMembership(_)
-    )
 }
 
 fn evaluate_value(

@@ -1,11 +1,13 @@
-//! Internal simple-path evaluation engine backing `MoleculeConstraintsView::derived`
-//! and `MoleculeConstraintsView::derived_complete` for `MoleculeConstraint::Path`.
+//! Internal simple-path evaluation engine backing `MoleculeConstraintsView::derived`,
+//! `MoleculeConstraintsView::derived_complete`, and `MoleculeConstraintsView::satisfies` for
+//! `MoleculeConstraint::Path`.
 
 use std::ops::ControlFlow;
 
 use smallvec::SmallVec;
 use umol_graph_core::{NodeId, PathEnumerationAlgorithm, ShortestPathAlgorithm};
 
+use super::MoleculeConstraintsView;
 use crate::ir::bond::BondForm;
 use crate::ir::boolean::BooleanValue;
 use crate::ir::components::ConnectedComponents;
@@ -16,47 +18,59 @@ use crate::ir::num::NumForm;
 use crate::ir::ring::RingSet;
 use crate::ir::traits::{Lattice, Normalize};
 
-pub(super) fn evaluate_path(
-    molecule: &Molecule,
-    start: AtomId,
-    end: AtomId,
-    expr: &PathExpr,
-    rings: Option<&RingSet>,
-    components: Option<&ConnectedComponents>,
-    complete: bool,
-) -> BooleanValue {
-    let (step, lengths) = compile_expr(expr, molecule.atoms().count());
-    if matches!(lengths, PathLengthSet::Symbolic) {
-        return BooleanValue::Unknown;
-    }
-    if path_exists(
-        molecule,
-        start,
-        end,
-        step,
-        &lengths,
-        rings,
-        components,
-        BondStepMode::Definite,
-        complete,
-    ) {
-        BooleanValue::True
-    } else if step.is_undetermined() {
-        BooleanValue::False
-    } else if path_exists(
-        molecule,
-        start,
-        end,
-        step,
-        &lengths,
-        rings,
-        components,
-        BondStepMode::Compatible,
-        complete,
-    ) {
-        BooleanValue::Unknown
-    } else {
-        BooleanValue::False
+impl<'a> MoleculeConstraintsView<'a> {
+    pub(super) fn derived_path(
+        &self,
+        start: AtomId,
+        end: AtomId,
+        expr: &PathExpr,
+        complete: bool,
+    ) -> BooleanValue {
+        assert!(
+            self.molecule.atoms().contains(start),
+            "start atom id must refer to an atom in this molecule",
+        );
+        assert!(
+            self.molecule.atoms().contains(end),
+            "end atom id must refer to an atom in this molecule",
+        );
+        assert!(
+            !expr.has_ring_constraints() || self.rings.is_some(),
+            "ring context required to evaluate ring predicate in PathExpr; attach with MoleculeConstraintsView::with_rings",
+        );
+        let (step, lengths) = compile_expr(expr, self.molecule.atoms().count());
+        if matches!(lengths, PathLengthSet::Symbolic) {
+            return BooleanValue::Unknown;
+        }
+        if path_exists(
+            self.molecule,
+            start,
+            end,
+            step,
+            &lengths,
+            self.rings,
+            self.components,
+            BondStepMode::Definite,
+            complete,
+        ) {
+            BooleanValue::True
+        } else if step.is_undetermined() {
+            BooleanValue::False
+        } else if path_exists(
+            self.molecule,
+            start,
+            end,
+            step,
+            &lengths,
+            self.rings,
+            self.components,
+            BondStepMode::Compatible,
+            complete,
+        ) {
+            BooleanValue::Unknown
+        } else {
+            BooleanValue::False
+        }
     }
 }
 
@@ -393,7 +407,7 @@ fn apply_repeat_layer(current: &[bool], count: &NumForm, atom_count: usize) -> O
         Ok(form) => form,
         Err(_) => return Some(vec![false; atom_count]),
     };
-    if matches!(normalized, NumForm::ArithExpr(_) | NumForm::PredExpr(_)) {
+    if normalized.is_expr() {
         return None;
     }
 
@@ -1015,5 +1029,191 @@ mod tests {
                 .derived_complete(&constraint),
             BooleanValue::True,
         );
+    }
+
+    #[rstest]
+    #[case::adjacent_any(
+        mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#),
+        AtomId(0),
+        AtomId(1),
+        PathExpr::bond(BondForm::default()),
+        false,
+        true,
+    )]
+    #[case::non_adjacent_any(
+        mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#),
+        AtomId(0),
+        AtomId(2),
+        PathExpr::bond(BondForm::default()),
+        false,
+        false,
+    )]
+    #[case::matching_order(
+        mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#),
+        AtomId(1),
+        AtomId(2),
+        PathExpr::bond(BondForm::from_order(2)),
+        false,
+        true,
+    )]
+    #[case::wrong_order(
+        mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#),
+        AtomId(1),
+        AtomId(2),
+        PathExpr::bond(BondForm::from_order(1)),
+        false,
+        false,
+    )]
+    #[case::partial_bond_unknown_is_false(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "*"]]}"#),
+        AtomId(0),
+        AtomId(1),
+        PathExpr::bond(BondForm::from_order(2)),
+        false,
+        false,
+    )]
+    #[case::aromatic_overlay_present(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]] :aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "*#e6"}]}"#),
+        AtomId(0),
+        AtomId(3),
+        PathExpr::repeat(
+            PathExpr::bond(
+                BondForm::from_order(1)
+                    .with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true))),
+            ),
+            NumForm::Lit(3),
+        ),
+        false,
+        true,
+    )]
+    #[case::aromatic_overlay_absent_closed(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        AtomId(0),
+        AtomId(1),
+        PathExpr::bond(
+            BondForm::from_order(1)
+                .with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true))),
+        ),
+        false,
+        false,
+    )]
+    #[case::ring_path_in_cycle(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [2 3 "1"]]}"#),
+        AtomId(0),
+        AtomId(2),
+        PathExpr::repeat(
+            PathExpr::bond(BondForm::from_order(1).with_constraint(
+                BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+            )),
+            NumForm::RangeFrom(1),
+        ),
+        true,
+        true,
+    )]
+    #[case::ring_path_exocyclic_blocked(
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [2 3 "1"]]}"#),
+        AtomId(0),
+        AtomId(3),
+        PathExpr::repeat(
+            PathExpr::bond(BondForm::from_order(1).with_constraint(
+                BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+            )),
+            NumForm::RangeFrom(1),
+        ),
+        true,
+        false,
+    )]
+    #[case::same_endpoint_repeat_zero(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        AtomId(0),
+        AtomId(0),
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(0)),
+        false,
+        true,
+    )]
+    #[case::same_endpoint_bond_false(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        AtomId(0),
+        AtomId(0),
+        PathExpr::bond(BondForm::default()),
+        false,
+        false,
+    )]
+    #[case::symbolic_count_false(
+        mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+        AtomId(0),
+        AtomId(1),
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::var("k")),
+        false,
+        false,
+    )]
+    fn test_molecule_constraints_view_satisfies_path(
+        #[case] molecule: Molecule,
+        #[case] start: AtomId,
+        #[case] end: AtomId,
+        #[case] expr: PathExpr,
+        #[case] attach_rings: bool,
+        #[case] expected: bool,
+    ) {
+        let constraint = MoleculeConstraint::Path { start, end, expr };
+        let rings = attach_rings.then(|| {
+            molecule
+                .rings(RingModel::default(), RingConfig::default())
+                .into_ring_set()
+        });
+        let components = molecule
+            .graph()
+            .connected_components(ConnectedComponentsAlgorithm::Bfs);
+        for with_comp in [false, true] {
+            let mut view = molecule.constraints();
+            if let Some(ring_set) = rings.as_ref() {
+                view = view.with_rings(ring_set);
+            }
+            if with_comp {
+                view = view.with_components(&components);
+            }
+            let satisfied = view.satisfies(&constraint);
+            assert_eq!(satisfied, expected);
+            assert_eq!(
+                satisfied,
+                view.derived_complete(&constraint) == BooleanValue::True,
+            );
+        }
+    }
+
+    #[rstest]
+    #[case::disconnected(AtomId(0), AtomId(2))]
+    #[case::same_endpoint(AtomId(0), AtomId(0))]
+    #[should_panic(expected = "ring context required")]
+    fn test_molecule_constraints_view_satisfies_path_missing_rings_error(
+        #[case] start: AtomId,
+        #[case] end: AtomId,
+    ) {
+        let molecule = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"]]}"#);
+        let constraint = MoleculeConstraint::Path {
+            start,
+            end,
+            expr: PathExpr::bond(BondForm::from_order(1).with_constraint(
+                BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+            )),
+        };
+        let _ = molecule.constraints().satisfies(&constraint);
+    }
+
+    #[rstest]
+    #[case::invalid_start(AtomId(2), AtomId(0))]
+    #[case::invalid_end(AtomId(0), AtomId(2))]
+    #[should_panic(expected = "atom id must refer to an atom in this molecule")]
+    fn test_molecule_constraints_view_satisfies_path_invalid_atom_error(
+        #[case] start: AtomId,
+        #[case] end: AtomId,
+    ) {
+        let molecule = mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#);
+        let constraint = MoleculeConstraint::Path {
+            start,
+            end,
+            expr: PathExpr::bond(BondForm::default()),
+        };
+        let _ = molecule.constraints().satisfies(&constraint);
     }
 }

@@ -148,6 +148,11 @@ impl DativeBondConstraintKey {
             Self::Aromatic | Self::RingMembership(_) => ReframeKind::Independent,
         }
     }
+
+    /// Whether this key denotes a ring constraint (`#R`, `#R(s)`).
+    pub fn is_ring(self) -> bool {
+        matches!(self, Self::RingMembership(_))
+    }
 }
 
 /// Dative bond constraints container, ordered, unique by key, sorted flat vector storage.
@@ -211,6 +216,11 @@ impl DativeBondConstraintsForm {
 
     pub fn ring_size_count(&self, s: u8) -> &NumForm {
         self.ring_membership(RingScope::Size(s))
+    }
+
+    /// Whether this container stores any ring constraint (`#R`, `#R(s)`).
+    pub fn has_ring_constraints(&self) -> bool {
+        self.0.iter().any(|c| c.key().is_ring())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -575,6 +585,45 @@ mod tests {
         #[case] expected: ReframeKind,
     ) {
         assert_eq!(key.reframe_kind(), expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::aromatic(DativeBondConstraintKey::Aromatic, false)]
+    #[case::ring_membership_all(DativeBondConstraintKey::RingMembership(RingScope::All), true)]
+    #[case::ring_membership_size(DativeBondConstraintKey::RingMembership(RingScope::Size(5)), true)]
+    fn test_dative_bond_constraint_key_is_ring(
+        #[case] key: DativeBondConstraintKey,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(key.is_ring(), expected);
+    }
+
+    #[rstest]
+    #[case::empty(DativeBondConstraintsForm::new(), false)]
+    #[case::aromatic(
+        DativeBondConstraintsForm::from(vec![DativeBondConstraintForm::aromatic(true)]),
+        false
+    )]
+    #[case::ring_membership(
+        DativeBondConstraintsForm::from(vec![DativeBondConstraintForm::ring_membership(
+            RingScope::All,
+            1
+        )]),
+        true
+    )]
+    #[case::mixed(
+        DativeBondConstraintsForm::from(vec![
+            DativeBondConstraintForm::aromatic(true),
+            DativeBondConstraintForm::ring_membership(RingScope::Size(5), 1),
+        ]),
+        true
+    )]
+    fn test_dative_bond_constraints_form_has_ring_constraints(
+        #[case] constraints: DativeBondConstraintsForm,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraints.has_ring_constraints(), expected);
     }
 
     #[rstest]

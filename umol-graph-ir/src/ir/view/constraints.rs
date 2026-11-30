@@ -25,6 +25,7 @@
 //! yields bottom; unrelated fields do not participate in the reading.
 //! Successful participant reframing preserves the atom and bond stereo readings.
 
+use std::ops::ControlFlow;
 use std::slice::Iter;
 
 use super::super::boolean::{BooleanForm, BooleanValue};
@@ -150,6 +151,24 @@ impl<'a> MoleculeConstraintsView<'a> {
         self.derived_with_closure(constraint, true)
     }
 
+    /// Whether this molecule's closed structure definitely satisfies `constraint`.
+    ///
+    /// Currently supports [`MoleculeConstraint::Path`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `constraint` is not yet supported, if `start` or `end` is not
+    /// an atom in this molecule, or if `expr.has_ring_constraints()` is `true` and
+    /// [`Self::with_rings`] was not called.
+    ///
+    /// # Semantic properties
+    ///
+    /// For every supported `constraint` with valid context,
+    /// `self.satisfies(constraint) == (self.derived_complete(constraint) == BooleanValue::True)`.
+    pub fn satisfies(&self, constraint: &MoleculeConstraint) -> bool {
+        self.derived_complete(constraint) == BooleanValue::True
+    }
+
     fn derived_with_closure(
         &self,
         constraint: &MoleculeConstraint,
@@ -157,27 +176,7 @@ impl<'a> MoleculeConstraintsView<'a> {
     ) -> BooleanValue {
         match constraint {
             MoleculeConstraint::Path { start, end, expr } => {
-                assert!(
-                    self.molecule.atoms().contains(*start),
-                    "start atom id must refer to an atom in this molecule",
-                );
-                assert!(
-                    self.molecule.atoms().contains(*end),
-                    "end atom id must refer to an atom in this molecule",
-                );
-                assert!(
-                    !expr.has_ring_constraints() || self.rings.is_some(),
-                    "ring context required to evaluate ring predicate in PathExpr; attach with MoleculeConstraintsView::with_rings",
-                );
-                path::evaluate_path(
-                    self.molecule,
-                    *start,
-                    *end,
-                    expr,
-                    self.rings,
-                    self.components,
-                    complete,
-                )
+                self.derived_path(*start, *end, expr, complete)
             }
             other => {
                 unimplemented!("MoleculeConstraintsView::derived does not yet support {other:?}")
@@ -201,6 +200,24 @@ impl<'a> MoleculeConstraintsView<'a> {
 
     pub fn iter(&self) -> Iter<'a, Constraint> {
         self.molecule.raw_constraints().iter()
+    }
+
+    /// Whether any stored molecule-scope constraint carries a ring constraint (`#x`, `#y`, `#R`).
+    pub fn has_ring_constraints(&self) -> bool {
+        self.molecule.raw_constraints().has_ring_constraints()
+    }
+
+    /// Visit every non-combinator leaf across all stored molecule-scope constraints in order.
+    pub fn visit_leaves<B>(
+        &self,
+        visitor: impl FnMut(&Constraint) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        self.molecule.raw_constraints().visit_leaves(visitor)
+    }
+
+    /// Whether any non-combinator leaf across all stored molecule-scope constraints satisfies `predicate`.
+    pub fn any_leaf(&self, predicate: impl FnMut(&Constraint) -> bool) -> bool {
+        self.molecule.raw_constraints().any_leaf(predicate)
     }
 }
 
@@ -425,6 +442,11 @@ impl<'a> AtomConstraintsView<'a> {
         atom_asserted_constraints(self.molecule, self.atom).ring_size_count(s)
     }
 
+    /// Whether this atom stores any ring constraint (`#x`, `#y`, `#R`, `#R(s)`).
+    pub fn has_ring_constraints(&self) -> bool {
+        atom_asserted_constraints(self.molecule, self.atom).has_ring_constraints()
+    }
+
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &'a AtomConstraintForm> {
         atom_asserted_constraints(self.molecule, self.atom).iter()
     }
@@ -576,6 +598,11 @@ impl<'a> BondConstraintsView<'a> {
 
     pub fn ring_size_count(&self, s: u8) -> &'a NumForm {
         bond_asserted_constraints(self.molecule, self.bond).ring_size_count(s)
+    }
+
+    /// Whether this bond stores any ring constraint (`#R`, `#R(s)`).
+    pub fn has_ring_constraints(&self) -> bool {
+        bond_asserted_constraints(self.molecule, self.bond).has_ring_constraints()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &'a BondConstraintForm> {
@@ -809,6 +836,11 @@ impl<'a> DativeBondConstraintsView<'a> {
     pub fn ring_size_count(&self, s: u8) -> &'a NumForm {
         dative_bond_asserted_constraints(self.molecule, self.id).ring_size_count(s)
     }
+
+    /// Whether this dative bond stores any ring constraint (`#R`, `#R(s)`).
+    pub fn has_ring_constraints(&self) -> bool {
+        dative_bond_asserted_constraints(self.molecule, self.id).has_ring_constraints()
+    }
 }
 
 impl<'a> AromaticSystemConstraintsView<'a> {
@@ -877,6 +909,8 @@ impl<'a> StereoBondConstraintsView<'a> {
 mod tests {
     mod stereo_atom;
     mod stereo_bond;
+
+    use std::ops::ControlFlow;
 
     use pretty_assertions::assert_eq;
     use rstest::*;
@@ -959,6 +993,74 @@ mod tests {
     ) {
         let molecule = mol_dsl!(r#"{:atoms ["C"] :bonds []}"#);
         let _ = molecule.constraints().derived(&constraint);
+    }
+
+    #[rstest]
+    #[case::connected(MoleculeConstraint::Connected)]
+    #[case::charge_sum(MoleculeConstraint::ChargeSum {
+        atoms: None,
+        sum: NumForm::Lit(0),
+    })]
+    #[should_panic(expected = "does not yet support")]
+    fn test_molecule_constraints_view_satisfies_unsupported_error(
+        #[case] constraint: MoleculeConstraint,
+    ) {
+        let molecule = mol_dsl!(r#"{:atoms ["C"] :bonds []}"#);
+        let _ = molecule.constraints().satisfies(&constraint);
+    }
+
+    #[rstest]
+    fn test_constraints_views_has_ring_constraints_and_leaves() {
+        let ring_mol = mol_dsl!(
+            r#"{:atoms ["C#R1" "C"]
+                :bonds [[0 1 "1#R1"]]
+                :dative-bonds [{:donors [0] :acceptor 1 :attrs "1#R1"}]
+                :constraints [{:not {:path {:start 0 :end 1 :expr {:bond "1#R1"}}}}]}"#
+        );
+        assert!(ring_mol
+            .atom(AtomId(0))
+            .constraints()
+            .has_ring_constraints());
+        assert!(!ring_mol
+            .atom(AtomId(1))
+            .constraints()
+            .has_ring_constraints());
+        assert!(ring_mol
+            .bond(BondId(0))
+            .constraints()
+            .has_ring_constraints());
+        assert!(ring_mol
+            .dative_bond(DativeBondId(0))
+            .constraints()
+            .has_ring_constraints());
+        assert!(ring_mol.constraints().has_ring_constraints());
+
+        let mut leaves = Vec::new();
+        let _: ControlFlow<()> = ring_mol.constraints().visit_leaves(|leaf| {
+            leaves.push(leaf.clone());
+            ControlFlow::Continue(())
+        });
+        assert_eq!(leaves.len(), 1);
+        assert!(ring_mol.constraints().any_leaf(|leaf| matches!(
+            leaf,
+            Constraint::Molecule(MoleculeConstraint::Path { .. })
+        )));
+
+        let plain_mol = mol_dsl!(
+            r#"{:atoms ["C" "N"]
+                :bonds [[0 1 "1"]]
+                :dative-bonds [{:donors [0] :acceptor 1 :attrs "1"}]
+                :constraints [:connected]}"#
+        );
+        assert!(!plain_mol
+            .bond(BondId(0))
+            .constraints()
+            .has_ring_constraints());
+        assert!(!plain_mol
+            .dative_bond(DativeBondId(0))
+            .constraints()
+            .has_ring_constraints());
+        assert!(!plain_mol.constraints().has_ring_constraints());
     }
 
     #[rustfmt::skip]

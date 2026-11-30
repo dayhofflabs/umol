@@ -157,6 +157,11 @@ impl BondConstraintKey {
             }
         }
     }
+
+    /// Whether this key denotes a ring constraint (`#R`, `#R(s)`).
+    pub fn is_ring(self) -> bool {
+        matches!(self, Self::RingMembership(_))
+    }
 }
 
 /// Atom constraints container, ordered, unique by key, sorted flat vector storage.
@@ -227,6 +232,11 @@ impl BondConstraintsForm {
 
     pub fn ring_size_count(&self, s: u8) -> &NumForm {
         self.ring_membership(RingScope::Size(s))
+    }
+
+    /// Whether this container stores any ring constraint (`#R`, `#R(s)`).
+    pub fn has_ring_constraints(&self) -> bool {
+        self.0.iter().any(|c| c.key().is_ring())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -622,6 +632,37 @@ mod tests {
         #[case] expected: ReframeKind,
     ) {
         assert_eq!(key.reframe_kind(), expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::aromatic(BondConstraintKey::Aromatic, false)]
+    #[case::cis_trans_stereo(BondConstraintKey::CisTransStereo, false)]
+    #[case::ring_membership_all(BondConstraintKey::RingMembership(RingScope::All), true)]
+    #[case::ring_membership_size(BondConstraintKey::RingMembership(RingScope::Size(6)), true)]
+    fn test_bond_constraint_key_is_ring(#[case] key: BondConstraintKey, #[case] expected: bool) {
+        assert_eq!(key.is_ring(), expected);
+    }
+
+    #[rstest]
+    #[case::empty(BondConstraintsForm::new(), false)]
+    #[case::aromatic(BondConstraintsForm::from(vec![BondConstraintForm::aromatic(true)]), false)]
+    #[case::ring_membership(
+        BondConstraintsForm::from(vec![BondConstraintForm::ring_membership(RingScope::All, 1)]),
+        true
+    )]
+    #[case::mixed(
+        BondConstraintsForm::from(vec![
+            BondConstraintForm::aromatic(true),
+            BondConstraintForm::ring_membership(RingScope::Size(6), 1),
+        ]),
+        true
+    )]
+    fn test_bond_constraints_form_has_ring_constraints(
+        #[case] constraints: BondConstraintsForm,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraints.has_ring_constraints(), expected);
     }
 
     #[rstest]

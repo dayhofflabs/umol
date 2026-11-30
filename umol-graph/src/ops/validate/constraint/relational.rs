@@ -32,7 +32,7 @@ impl RelationalConstraintInvariantsValidator {
         relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm,
     ) -> Result<Solution<(), RelationalConstraintInvariantsContradiction>, ConstraintInvariantsError>
     {
-        let rings = uses_ring_predicate(constraint).then(|| {
+        let rings = constraint.has_ring_constraints().then(|| {
             molecule.rings(
                 RingModel::default(),
                 RingConfig {
@@ -320,7 +320,7 @@ fn evaluate_atom(
     predicate: &AtomConstraintForm,
     rings: Option<&RingViews<'_>>,
 ) -> Option<bool> {
-    if is_ring_predicate(predicate) {
+    if predicate.key().is_ring() {
         let rings = rings?;
         let ring_atom = rings.atom(atom_id);
         let (asserted, derived) = match predicate {
@@ -402,37 +402,6 @@ fn all_satisfied(outcomes: impl IntoIterator<Item = Option<bool>>) -> Option<boo
     } else {
         Some(true)
     }
-}
-
-fn uses_ring_predicate(constraint: &RelationalConstraint) -> bool {
-    match constraint {
-        RelationalConstraint::DativeBondAllDonors { predicate, .. }
-        | RelationalConstraint::DativeBondAnyDonor { predicate, .. }
-        | RelationalConstraint::DativeBondAcceptorSatisfies { predicate, .. }
-        | RelationalConstraint::AromaticSystemAllAtoms { predicate, .. }
-        | RelationalConstraint::AromaticSystemAnyAtom { predicate, .. }
-        | RelationalConstraint::MulticenterBondAllAtoms { predicate, .. }
-        | RelationalConstraint::MulticenterBondAnyAtom { predicate, .. }
-        | RelationalConstraint::StereoAtomAllLigands { predicate, .. }
-        | RelationalConstraint::StereoAtomAnyLigand { predicate, .. }
-        | RelationalConstraint::StereoBondAllLigands { predicate, .. }
-        | RelationalConstraint::StereoBondAnyLigand { predicate, .. } => {
-            is_ring_predicate(predicate)
-        }
-        RelationalConstraint::NoncovalentBondEndsSatisfy { predicates, .. } => predicates
-            .iter()
-            .any(|predicate| is_ring_predicate(predicate)),
-        _ => false,
-    }
-}
-
-fn is_ring_predicate(predicate: &AtomConstraintForm) -> bool {
-    matches!(
-        predicate,
-        AtomConstraintForm::RingDegree(_)
-            | AtomConstraintForm::RingValence(_)
-            | AtomConstraintForm::RingMembership(_)
-    )
 }
 
 fn require_entity(molecule: &Molecule, entity: Entity) -> Result<(), ConstraintInvariantsError> {

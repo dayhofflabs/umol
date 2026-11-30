@@ -24,11 +24,30 @@ impl Reaction {
     /// Sequential composites of `self` (A) then `other` (B): one per admissible overlap of A's
     /// product with B's reactant, including the empty overlap.
     /// `compose(A,B).apply(H)` equals `B.apply(A.apply(H))`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either reaction carries molecule-level `lhs` constraints or `ConstraintDelta`
+    /// entries, which sequential composition does not yet shift across rule boundaries.
     pub fn compose(
         &self,
         other: &Reaction,
         algorithm: CommonSubgraphEnumerationAlgorithm,
     ) -> Vec<Reaction> {
+        let has_constraint_deltas = |reaction: &Reaction| {
+            reaction
+                .deltas()
+                .iter()
+                .any(|delta| matches!(delta, Delta::Constraint(_)))
+        };
+        assert!(
+            self.lhs().raw_constraints().is_empty() && other.lhs().raw_constraints().is_empty(),
+            "Reaction::compose does not support reactions with molecule-level lhs constraints",
+        );
+        assert!(
+            !has_constraint_deltas(self) && !has_constraint_deltas(other),
+            "Reaction::compose does not support reactions with ConstraintDelta entries",
+        );
         compose_all(self, other, algorithm).unwrap_or_default()
     }
 }
@@ -253,6 +272,8 @@ fn compose_all(
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
     use rstest::*;
     use umol_chem::element::Element;
     use umol_graph_core::{
@@ -263,8 +284,10 @@ mod tests {
     use super::super::aromatic::AromaticSystemForm;
     use super::super::atom::AtomForm;
     use super::super::bond::BondForm;
-    use super::super::constraint::Constraints;
-    use super::super::delta::{AromaticSystemDelta, BondDelta, NoncovalentBondDelta};
+    use super::super::constraint::{Constraint, Constraints, MoleculeConstraint, PathExpr};
+    use super::super::delta::{
+        AromaticSystemDelta, BondDelta, ConstraintDelta, NoncovalentBondDelta,
+    };
     use super::super::edit::{BondFieldChange, NoncovalentBondFieldChange};
     use super::super::id::{AromaticSystemId, NoncovalentBondId};
     use super::super::ligand::{StereoLigand, StereoLigandKind};
@@ -1524,5 +1547,129 @@ mod tests {
             .collect();
         assert_eq!(composed, vec![]);
         assert_eq!(sequential, vec![]);
+    }
+
+    #[rstest]
+    #[case::self_lhs_path(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::O),
+                ],
+                constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::bond(BondForm::default()),
+                })
+                .into(),
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        "Reaction::compose does not support reactions with molecule-level lhs constraints",
+    )]
+    #[case::other_lhs_path(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::O),
+                ],
+                constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
+                })
+                .into(),
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        "Reaction::compose does not support reactions with molecule-level lhs constraints",
+    )]
+    #[case::self_constraint_delta(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+                MoleculeConstraint::Connected,
+            )))]),
+        ),
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        "Reaction::compose does not support reactions with ConstraintDelta entries",
+    )]
+    #[case::other_constraint_delta(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::O),
+                ],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+                MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::bond(BondForm::default()),
+                },
+            )))]),
+        ),
+        "Reaction::compose does not support reactions with ConstraintDelta entries",
+    )]
+    fn test_reaction_compose_error(
+        #[case] first: Reaction,
+        #[case] second: Reaction,
+        #[case] expected_message: &str,
+    ) {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _ = first.compose(
+                &second,
+                CommonSubgraphEnumerationAlgorithm::ModularProductBacktracking,
+            );
+        }));
+        let payload = result.expect_err("expected Reaction::compose to panic");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .expect("panic payload should be a string");
+        assert!(
+            message.contains(expected_message),
+            "expected panic message containing {expected_message:?}, got {message:?}",
+        );
     }
 }

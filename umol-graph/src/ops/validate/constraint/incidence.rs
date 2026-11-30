@@ -283,12 +283,7 @@ pub fn validate_atom_constraint(
     constraint: &AtomConstraintForm,
     reading: DerivedKind,
 ) -> Solution<(), IncidenceConstraintInvariantsContradiction> {
-    if matches!(
-        constraint,
-        AtomConstraintForm::RingDegree(_)
-            | AtomConstraintForm::RingValence(_)
-            | AtomConstraintForm::RingMembership(_)
-    ) {
+    if constraint.key().is_ring() {
         return Solution::Determined(());
     }
     if constraint.is_undetermined() {
@@ -372,7 +367,7 @@ pub fn validate_bond_constraint(
     constraint: &BondConstraintForm,
     reading: DerivedKind,
 ) -> Option<Solution<(), IncidenceConstraintInvariantsContradiction>> {
-    if matches!(constraint, BondConstraintForm::RingMembership(_)) {
+    if constraint.key().is_ring() {
         return None;
     }
     if constraint.is_undetermined() {
@@ -399,7 +394,7 @@ pub fn validate_dative_bond_constraint(
     constraint: &DativeBondConstraintForm,
     reading: DerivedKind,
 ) -> Option<Solution<(), IncidenceConstraintInvariantsContradiction>> {
-    if matches!(constraint, DativeBondConstraintForm::RingMembership(_)) {
+    if constraint.key().is_ring() {
         return None;
     }
     if constraint.is_undetermined() {

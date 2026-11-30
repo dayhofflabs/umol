@@ -207,41 +207,47 @@ Specific defects and inconsistencies recorded by this audit:
 
 Rather than patching operations piecemeal or duplicating constraint evaluation inside
 `substructure/` and `umol-graph`, molecule-level constraint support is built on one shared
-lower-level core in `umol-graph-ir` (not a user-facing `Molecule` view) and documented in one
+evaluation surface in `umol-graph-ir` and documented in one
 explicit cross-operation matrix in [operations guide](../docs/development/operations.md):
 
-1. **Shared evaluation core (`umol-graph-ir/src/ir/constraint/evaluation.rs` + `BooleanValue` in
-   `ir/boolean.rs`, seeded in Doc 219 Stage 1):** one lower-level `ConstraintEvaluator` carrying
-   caller-supplied/lazy auxiliaries (`RingSet`, components, later `GraphSymmetry`) and supporting
-   both 3-valued `BooleanValue` evaluation (for validators, `StereoEnumerator`, and future
-   `umol-graph` ops) and 2-valued closure matching (with pattern-to-host ID binding for
-   `substructure/`). Doc 219 Stage 1 populates `And`/`Or`/`Not` and `MoleculeConstraint::Path`;
-   this document populates the remaining leaves (`Atom`..`StereoBond`, `Relational`, `ChargeSum`,
+1. **Shared evaluation surface (`MoleculeConstraintsView` in `ir/view/constraints.rs` +
+   `BooleanValue` in `ir/boolean.rs`, seeded in Doc 219 Stage 1):** carries caller-supplied
+   auxiliaries (`RingSet`, `ConnectedComponents`, later `GraphSymmetry`) and exposes 3-valued
+   `derived` / `derived_complete` (for validators, `StereoEnumerator`, and future `umol-graph` ops)
+   plus `satisfies` (`derived_complete == BooleanValue::True`). Strong Kleene tree evaluation over
+   `And`/`Or`/`Not` lives on `Constraint::evaluate` / `Constraints::evaluate`. Doc 219 Stage 1
+   populates `MoleculeConstraint::Path`; this document populates the remaining leaves (`Atom`..`StereoBond`, `Relational`, `ChargeSum`,
    `BondOrderSum`, `UnpairedElectronCoupling`, `Connected`), removes the temporary matching panic
    once exhaustive, and un-ignores the six `Connected` reaction tests. Doc 193 subpatterns plug
    into the same core later.
+   *Note:* All `MoleculeConstraintsView` method signatures seeded in Doc 219 (`derived`,
+   `derived_complete`, `satisfies` currently taking `&MoleculeConstraint`) may move or widen (e.g.
+   to `&Constraint` / `&Constraints` or a dedicated evaluator) once this document settles unified
+   multi-leaf evaluation and cross-operation contracts.
 2. **Thin consumers across `umol-graph-ir` and `umol-graph`:**
    - `umol-graph-ir/src/ir/substructure/` owns only matcher admission, `HostCaches`, embedding ID
      binding, and post-verification wiring;
    - `ConstraintInvariantsValidator`, `RelationalConstraintInvariantsValidator`,
      `MoleculeConstraintInvariantsValidator`, `StereoEnumerator` (retiring
-     `StereoAssignmentEvaluation`), and `SpinInvariantsValidator` wrap `ConstraintEvaluator` +
+     `StereoAssignmentEvaluation`), and `SpinInvariantsValidator` wrap `MoleculeConstraintsView` +
      `BooleanValue` instead of reimplementing Kleene logic or leaf semantics.
 3. **Cross-operation migration sequence:**
    - **Step 1 — [219](219-path-constraints-2026-09-01.md) Stage 1:** build `BooleanValue`
-     (`ir/boolean.rs`) and `ConstraintEvaluator` (`ir/constraint/evaluation.rs`, populated with
-     `Path` only), wire `substructure/` and `MoleculeConstraintInvariantsValidator` directly onto
-     it, update `Molecule::proper_incidence_generators` generically via `framed_eq_under`, add the
-     temporary `Reaction::compose` guard, and document the Stage 1 boundary and
-     `*Form`/`*Value`/`Solution` split in `docs/development/{nomenclature.md, operations.md}`.
+     (`ir/boolean.rs`), `ConnectedComponents` (`ir/components.rs`), and `MoleculeConstraintsView`
+     (`ir/view/constraints.rs` + `ir/view/constraints/path.rs`, populated with `Path` only), wire
+     `substructure/` and `MoleculeConstraintInvariantsValidator` directly onto it, refactor proper
+     generators onto `AutomorphismGenerators` / `Molecule::proper_generators` with `Full`-level
+     `framed_eq_under` filtering, add the temporary `Reaction::compose` guard, and document the
+     Stage 1 boundary and `*Form`/`*Value`/`Solution` split in
+     `docs/development/{nomenclature.md, operations.md}`.
    - **Step 2 — This document (Doc 195):** settle the matching and cross-operation questions above,
-     populate all remaining leaf arms in `ConstraintEvaluator`, migrate
-     `ConstraintInvariantsValidator` / `RelationalConstraintInvariantsValidator` / `StereoEnumerator`
-     / `SpinInvariantsValidator` onto `ConstraintEvaluator` + `BooleanValue`, retire the temporary
-     matching panic, un-ignore the six `Connected` tests, and align resolvers/transformers with the
-     settled cross-operation contract.
+     finalize the `MoleculeConstraintsView` (or evaluator) signatures and populate all remaining
+     leaf arms, migrate `ConstraintInvariantsValidator` / `RelationalConstraintInvariantsValidator`
+     / `StereoEnumerator` / `SpinInvariantsValidator` onto it + `BooleanValue`, retire the
+     temporary matching panic, un-ignore the six `Connected` tests, and align resolvers/transformers
+     with the settled cross-operation contract.
    - **Step 3 — [257](257-tier2-invariants-relocation-2026-11-28.md):** relocate the thin Tier-2
-     `*InvariantsValidator` wrappers into `umol-graph-ir` alongside `ConstraintEvaluator`.
+     `*InvariantsValidator` wrappers into `umol-graph-ir` alongside `MoleculeConstraintsView`.
    - **Step 4 — Deferred Stage 2 / composition follow-up (extracted at Doc 219 closeout):**
      `umol-graph-core` pair checks, candidate domain restriction, future `PathExpr` constructors,
      and Habel–Pennemann backward-shifting (`Shift`) to lift the `Reaction::compose` guard.

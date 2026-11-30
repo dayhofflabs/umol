@@ -1407,7 +1407,10 @@ impl Reaction {
     /// sites; incompatible stereo ligand frames are reported separately.
     /// Returns `Ok(None)` when this match is inapplicable because of match-time host dangling
     /// incidence, a `#h`/`#n` modification incompatible with a retained host stereo frame's
-    /// virtual ligands, or a structural conflict in the product.
+    /// virtual ligands, or a structural conflict in the product. Does not re-evaluate `self.lhs`
+    /// molecule-level constraints (such as `Path` predicates) against `host`; callers supplying
+    /// their own correspondence bypass pattern matching, whereas [`Self::apply`] and
+    /// [`PreparedReaction::apply`] enforce admitted `lhs` constraints during matching.
     ///
     /// # Errors
     ///
@@ -10695,7 +10698,9 @@ mod tests {
     }
 
     #[rstest]
-    #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
+    #[should_panic(
+        expected = "substructure matching does not evaluate ChargeSum molecule constraint"
+    )]
     fn test_reaction_apply_to_host_panics_on_lhs_molecule_constraints() {
         let host = PreparedSubstructureHost::new(&mol_dsl!(r#"{:atoms ["C"]}"#));
         let reaction = Reaction::new(
@@ -10855,7 +10860,9 @@ mod tests {
     }
 
     #[rstest]
-    #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
+    #[should_panic(
+        expected = "substructure matching does not evaluate ChargeSum molecule constraint"
+    )]
     fn test_prepared_reaction_new_molecule_constraints_error(
         #[values(
             SubstructureMatchAlgorithm::GraphAndOverlays,
@@ -11467,6 +11474,129 @@ mod tests {
         assert_eq!(
             Reaction::try_new(lhs, deltas),
             Err(ReactionIntegrityError::InvalidReference { entity }),
+        );
+    }
+
+    #[rstest]
+    #[case::intramolecular_cyclization(
+        Reaction::new(
+            mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
+            Deltas::from_iter([Delta::Bond(BondDelta::Add {
+                id: BondId(0),
+                atoms: [AtomId(0), AtomId(1)],
+                attributes: BondForm::from_order(1),
+            })]),
+        ),
+        mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]] :constraints [{:charge-sum {:sum 0}}]}"#),
+        vec![
+            mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [0 2 "1"]] :constraints [{:charge-sum {:sum 0}}]}"#),
+        ],
+    )]
+    #[case::intermolecular_coupling(
+        Reaction::new(
+            mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:not {:intramolecular [0 1]}}]}"#),
+            Deltas::from_iter([Delta::Bond(BondDelta::Add {
+                id: BondId(0),
+                atoms: [AtomId(0), AtomId(1)],
+                attributes: BondForm::from_order(1),
+            })]),
+        ),
+        mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+        vec![
+            mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [0 4 "1"]]}"#),
+            mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}"#),
+            mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"]]}"#),
+        ],
+    )]
+    #[case::asymmetric_path_preserves_distinct_sites(
+        Reaction::new(
+            mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"]] :constraints [{:path {:start 1 :end 2 :expr {:bond "2"}}}]}"#),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::Charge {
+                    old: NumForm::Undetermined,
+                    new: NumForm::Lit(1),
+                },
+            })]),
+        ),
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"] [3 4 "1"]]}"#),
+        vec![
+            mol_dsl!(r#"{:atoms ["C#c+" "C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"] [3 4 "1"]]}"#),
+            mol_dsl!(r#"{:atoms ["C" "C#c+" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"] [3 4 "1"]]}"#),
+        ],
+    )]
+    fn test_reaction_apply_path_constraint(
+        #[case] reaction: Reaction,
+        #[case] host: Molecule,
+        #[case] mut expected: Vec<Molecule>,
+    ) {
+        expected.sort_by_key(|m| format!("{m:?}"));
+        let prepared_host = PreparedSubstructureHost::new(&host);
+        for strategy in [
+            SubstructureMatchAlgorithm::GraphAndOverlays,
+            SubstructureMatchAlgorithm::Incidence,
+        ] {
+            for (reduce_pattern_symmetry, reduce_host_symmetry) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let config = SubstructureMatchConfig {
+                    match_algorithm: strategy,
+                    reduce_pattern_symmetry,
+                    reduce_host_symmetry,
+                    ..MATCH_CONFIG
+                };
+                let prepared = PreparedReaction::new(&reaction, config).unwrap();
+                let mut direct: Vec<Molecule> = reaction
+                    .apply(&host, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let mut via_prepared: Vec<Molecule> = prepared
+                    .apply_to_host(&prepared_host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                direct.sort_by_key(|m| format!("{m:?}"));
+                via_prepared.sort_by_key(|m| format!("{m:?}"));
+                assert_eq!(
+                    direct, expected,
+                    "{strategy:?} ({reduce_pattern_symmetry},{reduce_host_symmetry})",
+                );
+                assert_eq!(
+                    via_prepared, expected,
+                    "{strategy:?} ({reduce_pattern_symmetry},{reduce_host_symmetry})",
+                );
+            }
+        }
+    }
+
+    #[rstest]
+    fn test_reaction_apply_at_path_constraint() {
+        let reaction = Reaction::new(
+            mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
+            Deltas::from_iter([Delta::Bond(BondDelta::Add {
+                id: BondId(0),
+                atoms: [AtomId(0), AtomId(1)],
+                attributes: BondForm::from_order(1),
+            })]),
+        );
+        let host = mol_dsl!(r#"{:atoms ["C" "O"] :bonds []}"#);
+
+        let matched: Vec<Molecule> = reaction
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(matched, vec![]);
+
+        let correspondence = MoleculeCorrespondence::induce(
+            reaction.lhs(),
+            &host,
+            Correspondence::from_images(&[AtomId(0), AtomId(1)], host.atoms().count()),
+        )
+        .expect("atom correspondence describes the disconnected host");
+        assert_eq!(
+            reaction.apply_at(&host, &correspondence).unwrap(),
+            Some(mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#)),
         );
     }
 }

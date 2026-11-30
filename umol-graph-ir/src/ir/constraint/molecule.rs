@@ -3,12 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
+use std::ops::ControlFlow;
 use std::slice::Iter;
 use std::vec::IntoIter;
 
 use umol_perm::{DynPermutation, Permutation};
 
 use super::super::bond::BondForm;
+use super::super::boolean::BooleanValue;
 use super::super::compact::MoleculeCompaction;
 use super::super::correspondence::MoleculeCorrespondence;
 use super::super::edit::{CascadedConstraints, ModifiedConstraint, RemovedConstraint};
@@ -25,7 +27,7 @@ use super::super::stereo::StereoKind;
 use super::super::traits::{FrameTransport, Lattice, Normalize, ReframeKind};
 use super::aromatic::AromaticSystemConstraintForm;
 use super::atom::AtomConstraintForm;
-use super::bond::{BondConstraintForm, BondConstraintKey};
+use super::bond::BondConstraintForm;
 use super::dative::DativeBondConstraintForm;
 use super::multicenter::MulticenterBondConstraintForm;
 use super::noncovalent::NoncovalentBondConstraintForm;
@@ -258,6 +260,91 @@ impl Constraint {
             Self::And(xs) | Self::Or(xs) => xs.is_empty(),
             Self::Not(_) => false,
         }
+    }
+
+    /// Whether any leaf in this constraint tree carries a ring constraint (`#x`, `#y`, `#R`).
+    pub fn has_ring_constraints(&self) -> bool {
+        self.any_leaf(|leaf| match leaf {
+            Self::Atom(_, c) => c.key().is_ring(),
+            Self::Bond(_, c) => c.key().is_ring(),
+            Self::DativeBond(_, c) => c.key().is_ring(),
+            Self::Relational(r) => r.has_ring_constraints(),
+            Self::Molecule(m) => m.has_ring_constraints(),
+            Self::AromaticSystem(..)
+            | Self::MulticenterBond(..)
+            | Self::NoncovalentBond(..)
+            | Self::StereoAtom(..)
+            | Self::StereoBond(..) => false,
+            Self::And(_) | Self::Or(_) | Self::Not(_) => {
+                unreachable!("leaf visitor skips combinators")
+            }
+        })
+    }
+
+    /// Visit every non-combinator leaf (`Atom`..`StereoBond`, `Relational`, `Molecule`)
+    /// in left-to-right pre-order until traversal completes or `visitor` returns
+    /// [`ControlFlow::Break`].
+    pub fn visit_leaves<B>(
+        &self,
+        mut visitor: impl FnMut(&Constraint) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        fn visit<B>(
+            constraint: &Constraint,
+            visitor: &mut impl FnMut(&Constraint) -> ControlFlow<B>,
+        ) -> ControlFlow<B> {
+            match constraint {
+                Constraint::And(children) | Constraint::Or(children) => {
+                    for child in children {
+                        visit(child, visitor)?;
+                    }
+                    ControlFlow::Continue(())
+                }
+                Constraint::Not(inner) => visit(inner, visitor),
+                leaf => visitor(leaf),
+            }
+        }
+        visit(self, &mut visitor)
+    }
+
+    /// Whether any non-combinator leaf satisfies `predicate`.
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&Constraint) -> bool) -> bool {
+        self.visit_leaves(|leaf| {
+            if predicate(leaf) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
+    /// Evaluate the propositional combinators (`And`, `Or`, `Not`) under strong
+    /// Kleene (`K₃`) logic using `leaf` to evaluate each non-combinator leaf.
+    ///
+    /// Empty `And([])` and `Or([])` both evaluate to [`BooleanValue::True`]
+    /// (matching [`Self::is_vacuous`] and [`Normalize`]); `And` short-circuits
+    /// on `False` and `Or` on `True`.
+    pub fn evaluate(&self, mut leaf: impl FnMut(&Constraint) -> BooleanValue) -> BooleanValue {
+        fn evaluate_rec(
+            constraint: &Constraint,
+            leaf: &mut impl FnMut(&Constraint) -> BooleanValue,
+        ) -> BooleanValue {
+            match constraint {
+                Constraint::And(children) => {
+                    BooleanValue::all(children.iter().map(|child| evaluate_rec(child, leaf)))
+                }
+                Constraint::Or(children) => {
+                    if children.is_empty() {
+                        BooleanValue::True
+                    } else {
+                        BooleanValue::any(children.iter().map(|child| evaluate_rec(child, leaf)))
+                    }
+                }
+                Constraint::Not(inner) => !evaluate_rec(inner, leaf),
+                other => leaf(other),
+            }
+        }
+        evaluate_rec(self, &mut leaf)
     }
 
     pub fn compact(self, compaction: &MoleculeCompaction) -> Option<Self> {
@@ -672,6 +759,45 @@ impl Constraints {
         self.0.iter()
     }
 
+    /// Whether any stored constraint carries a ring constraint (`#x`, `#y`, `#R`).
+    pub fn has_ring_constraints(&self) -> bool {
+        self.0.iter().any(Constraint::has_ring_constraints)
+    }
+
+    /// Visit every non-combinator leaf across all stored constraints in order
+    /// until traversal completes or `visitor` returns [`ControlFlow::Break`].
+    pub fn visit_leaves<B>(
+        &self,
+        mut visitor: impl FnMut(&Constraint) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        for constraint in &self.0 {
+            constraint.visit_leaves(&mut visitor)?;
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Whether any non-combinator leaf across all stored constraints satisfies `predicate`.
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&Constraint) -> bool) -> bool {
+        self.visit_leaves(|leaf| {
+            if predicate(leaf) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
+    /// Evaluate all stored constraints as a strong Kleene (`K₃`) conjunction
+    /// using `leaf` to evaluate each non-combinator leaf (`True` when empty).
+    pub fn evaluate(&self, mut leaf: impl FnMut(&Constraint) -> BooleanValue) -> BooleanValue {
+        BooleanValue::all(
+            self.0
+                .iter()
+                .map(|constraint| constraint.evaluate(&mut leaf)),
+        )
+    }
+
     pub fn push(&mut self, c: Constraint) {
         self.0.push(c);
     }
@@ -859,12 +985,22 @@ impl PathExpr {
     /// Whether this expression contains any ring constraint (`#R`).
     pub fn has_ring_constraints(&self) -> bool {
         match self {
-            Self::Bond(bond) => bond
-                .constraints
-                .iter()
-                .any(|c| matches!(c.key(), BondConstraintKey::RingMembership(_))),
+            Self::Bond(bond) => bond.constraints.has_ring_constraints(),
             Self::Repeat { expr, .. } => expr.has_ring_constraints(),
         }
+    }
+
+    /// Whether this expression contains any `Repeat` layer.
+    pub fn has_repeat(&self) -> bool {
+        match self {
+            Self::Bond(_) => false,
+            Self::Repeat { .. } => true,
+        }
+    }
+
+    /// Whether this expression is a single localized-bond step (`PathExpr::Bond`).
+    pub fn is_single_bond(&self) -> bool {
+        matches!(self, Self::Bond(_))
     }
 }
 
@@ -933,6 +1069,17 @@ impl MoleculeConstraint {
                 unpaired_electrons, ..
             } => unpaired_electrons.is_undetermined(),
             Self::Connected | Self::Path { .. } => false,
+        }
+    }
+
+    /// Whether this constraint carries any ring constraint (`#R`).
+    pub fn has_ring_constraints(&self) -> bool {
+        match self {
+            Self::Path { expr, .. } => expr.has_ring_constraints(),
+            Self::ChargeSum { .. }
+            | Self::UnpairedElectronCoupling { .. }
+            | Self::BondOrderSum { .. }
+            | Self::Connected => false,
         }
     }
 
@@ -1481,6 +1628,180 @@ mod tests {
         )]);
 
         assert_eq!(input.reframe_by(&overlays_frame_action), Some(expected));
+    }
+
+    #[rstest]
+    #[case::atom_non_ring(Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4)), false)]
+    #[case::atom_ring(Constraint::Atom(AtomId(0), AtomConstraintForm::ring_degree(2)), true)]
+    #[case::bond_non_ring(Constraint::Bond(BondId(0), BondConstraintForm::aromatic(true)), false)]
+    #[case::bond_ring(
+        Constraint::Bond(BondId(0), BondConstraintForm::ring_membership(RingScope::All, 1)),
+        true
+    )]
+    #[case::dative_ring(
+        Constraint::DativeBond(
+            DativeBondId(0),
+            DativeBondConstraintForm::ring_membership(RingScope::Size(6), 1),
+        ),
+        true
+    )]
+    #[case::relational_ring(
+        Constraint::Relational(RelationalConstraint::AromaticSystemAnyAtom {
+            system: AromaticSystemId(0),
+            predicate: Box::new(AtomConstraintForm::ring_valence(2)),
+        }),
+        true
+    )]
+    #[case::molecule_connected(Constraint::Molecule(MoleculeConstraint::Connected), false)]
+    #[case::molecule_path_ring(
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::repeat(
+                PathExpr::bond(BondForm::default().with_constraint(
+                    BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+                )),
+                NumForm::RangeFrom(1),
+            ),
+        }),
+        true
+    )]
+    #[case::nested_not_and_ring(
+        Constraint::Not(Box::new(Constraint::And(vec![
+            Constraint::Molecule(MoleculeConstraint::Connected),
+            Constraint::Atom(AtomId(0), AtomConstraintForm::ring_membership(RingScope::All, 1)),
+        ]))),
+        true
+    )]
+    #[case::empty_and(Constraint::And(vec![]), false)]
+    fn test_constraint_has_ring_constraints(
+        #[case] constraint: Constraint,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraint.has_ring_constraints(), expected);
+    }
+
+    #[rstest]
+    fn test_constraint_visit_leaves() {
+        let a = Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4));
+        let b = Constraint::Bond(BondId(0), BondConstraintForm::aromatic(true));
+        let c = Constraint::Molecule(MoleculeConstraint::Connected);
+        let tree = Constraint::And(vec![
+            a.clone(),
+            Constraint::Not(Box::new(Constraint::Or(vec![b.clone(), c.clone()]))),
+            Constraint::And(vec![]),
+        ]);
+
+        let mut visited = Vec::new();
+        let flow: ControlFlow<()> = tree.visit_leaves(|leaf| {
+            visited.push(leaf.clone());
+            ControlFlow::Continue(())
+        });
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(visited, vec![a.clone(), b.clone(), c]);
+
+        let mut before_break = Vec::new();
+        let stopped = tree.visit_leaves(|leaf| {
+            before_break.push(leaf.clone());
+            if leaf == &b {
+                ControlFlow::Break(leaf.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(stopped, ControlFlow::Break(b.clone()));
+        assert_eq!(before_break, vec![a, b]);
+    }
+
+    #[rstest]
+    #[case::matching_nested(
+        Constraint::Not(Box::new(Constraint::Or(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4)),
+            Constraint::Molecule(MoleculeConstraint::Connected),
+        ]))),
+        true
+    )]
+    #[case::absent(
+        Constraint::And(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4)),
+            Constraint::Bond(BondId(0), BondConstraintForm::aromatic(true)),
+        ]),
+        false
+    )]
+    #[case::empty_combinator(Constraint::Or(vec![]), false)]
+    fn test_constraint_any_leaf(#[case] constraint: Constraint, #[case] expected: bool) {
+        assert_eq!(
+            constraint.any_leaf(|leaf| matches!(
+                leaf,
+                Constraint::Molecule(MoleculeConstraint::Connected)
+            )),
+            expected,
+        );
+    }
+
+    #[rstest]
+    #[case::empty_and_vacuous(Constraint::And(vec![]), BooleanValue::True)]
+    #[case::empty_or_vacuous(Constraint::Or(vec![]), BooleanValue::True)]
+    #[case::not_empty_and(Constraint::Not(Box::new(Constraint::And(vec![]))), BooleanValue::False)]
+    #[case::not_empty_or(Constraint::Not(Box::new(Constraint::Or(vec![]))), BooleanValue::False)]
+    #[case::and_true_unknown(
+        Constraint::And(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+        ]),
+        BooleanValue::Unknown
+    )]
+    #[case::and_unknown_false(
+        Constraint::And(vec![
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+            Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)),
+        ]),
+        BooleanValue::False
+    )]
+    #[case::or_unknown_true(
+        Constraint::Or(vec![
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+        ]),
+        BooleanValue::True
+    )]
+    #[case::or_unknown_false(
+        Constraint::Or(vec![
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+            Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)),
+        ]),
+        BooleanValue::Unknown
+    )]
+    #[case::not_unknown(
+        Constraint::Not(Box::new(Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)))),
+        BooleanValue::Unknown
+    )]
+    #[case::not_false(
+        Constraint::Not(Box::new(Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)))),
+        BooleanValue::True
+    )]
+    #[case::and_short_circuits_on_false(
+        Constraint::And(vec![
+            Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)),
+            Constraint::Atom(AtomId(99), AtomConstraintForm::valence(0)),
+        ]),
+        BooleanValue::False
+    )]
+    #[case::or_short_circuits_on_true(
+        Constraint::Or(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+            Constraint::Atom(AtomId(99), AtomConstraintForm::valence(0)),
+        ]),
+        BooleanValue::True
+    )]
+    fn test_constraint_evaluate(#[case] constraint: Constraint, #[case] expected: BooleanValue) {
+        let actual = constraint.evaluate(|leaf| match leaf {
+            Constraint::Atom(AtomId(0), _) => BooleanValue::True,
+            Constraint::Atom(AtomId(1), _) => BooleanValue::Unknown,
+            Constraint::Atom(AtomId(2), _) => BooleanValue::False,
+            other => panic!("leaf should not have been evaluated: {other:?}"),
+        });
+        assert_eq!(actual, expected);
     }
 
     #[rustfmt::skip]
@@ -2257,6 +2578,82 @@ mod tests {
         assert_eq!(input.normalize(), expected);
     }
 
+    #[rstest]
+    #[case::empty(Constraints::new(), false)]
+    #[case::non_ring(
+        Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected)),
+        false
+    )]
+    #[case::ring_present(
+        Constraints::from(vec![
+            Constraint::Molecule(MoleculeConstraint::Connected),
+            Constraint::Bond(BondId(0), BondConstraintForm::ring_membership(RingScope::All, 1)),
+        ]),
+        true
+    )]
+    fn test_constraints_has_ring_constraints(
+        #[case] constraints: Constraints,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraints.has_ring_constraints(), expected);
+    }
+
+    #[rstest]
+    fn test_constraints_visit_leaves_and_any_leaf() {
+        let a = Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4));
+        let b = Constraint::Molecule(MoleculeConstraint::Connected);
+        let constraints = Constraints::from(vec![
+            Constraint::Not(Box::new(a.clone())),
+            Constraint::Or(vec![b.clone()]),
+        ]);
+
+        let mut leaves = Vec::new();
+        let _: ControlFlow<()> = constraints.visit_leaves(|leaf| {
+            leaves.push(leaf.clone());
+            ControlFlow::Continue(())
+        });
+        assert_eq!(leaves, vec![a.clone(), b.clone()]);
+        assert_eq!(
+            constraints.visit_leaves(|leaf| ControlFlow::Break(leaf.clone())),
+            ControlFlow::Break(a),
+        );
+        assert!(constraints.any_leaf(|leaf| leaf == &b));
+        assert!(!constraints.any_leaf(|leaf| matches!(leaf, Constraint::Bond(..))));
+    }
+
+    #[rstest]
+    #[case::empty(Constraints::new(), BooleanValue::True)]
+    #[case::all_true(
+        Constraints::from(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+            Constraint::Not(Box::new(Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)))),
+        ]),
+        BooleanValue::True
+    )]
+    #[case::unknown_retained(
+        Constraints::from(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+        ]),
+        BooleanValue::Unknown
+    )]
+    #[case::short_circuits_on_false(
+        Constraints::from(vec![
+            Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)),
+            Constraint::Atom(AtomId(99), AtomConstraintForm::valence(0)),
+        ]),
+        BooleanValue::False
+    )]
+    fn test_constraints_evaluate(#[case] constraints: Constraints, #[case] expected: BooleanValue) {
+        let actual = constraints.evaluate(|leaf| match leaf {
+            Constraint::Atom(AtomId(0), _) => BooleanValue::True,
+            Constraint::Atom(AtomId(1), _) => BooleanValue::Unknown,
+            Constraint::Atom(AtomId(2), _) => BooleanValue::False,
+            other => panic!("leaf should not have been evaluated: {other:?}"),
+        });
+        assert_eq!(actual, expected);
+    }
+
     #[rustfmt::skip]
     #[rstest]
     #[case::bond_any(PathExpr::bond(BondForm::default()), false)]
@@ -2288,6 +2685,29 @@ mod tests {
     )]
     fn test_path_expr_has_ring_constraints(#[case] expr: PathExpr, #[case] expected: bool) {
         assert_eq!(expr.has_ring_constraints(), expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::bond_any(PathExpr::bond(BondForm::default()), false, true)]
+    #[case::bond_order(PathExpr::bond(BondForm::from_order(2)), false, true)]
+    #[case::repeat_lit_one(PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(1)), true, false)]
+    #[case::repeat_range_from(PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)), true, false)]
+    #[case::nested_repeat(
+        PathExpr::repeat(
+            PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(2)),
+            NumForm::RangeFrom(1),
+        ),
+        true,
+        false,
+    )]
+    fn test_path_expr_has_repeat_and_is_single_bond(
+        #[case] expr: PathExpr,
+        #[case] expected_has_repeat: bool,
+        #[case] expected_is_single_bond: bool,
+    ) {
+        assert_eq!(expr.has_repeat(), expected_has_repeat);
+        assert_eq!(expr.is_single_bond(), expected_is_single_bond);
     }
 
     #[rustfmt::skip]
@@ -2382,6 +2802,45 @@ mod tests {
         #[case] expected: bool,
     ) {
         assert_eq!(c.is_vacuous(), expected);
+    }
+
+    #[rstest]
+    #[case::connected(MoleculeConstraint::Connected, false)]
+    #[case::charge_sum(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }, false)]
+    #[case::bond_order_sum(
+        MoleculeConstraint::BondOrderSum { bonds: None, sum: NumForm::Lit(2) },
+        false
+    )]
+    #[case::unpaired_electron_coupling(
+        MoleculeConstraint::UnpairedElectronCoupling {
+            atoms: None,
+            unpaired_electrons: UnpairedElectronsForm::from((0_u8, 1_u8)),
+        },
+        false
+    )]
+    #[case::path_non_ring(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::from_order(1)),
+        },
+        false
+    )]
+    #[case::path_ring(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::default().with_constraint(
+                BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+            )),
+        },
+        true
+    )]
+    fn test_molecule_constraint_has_ring_constraints(
+        #[case] constraint: MoleculeConstraint,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraint.has_ring_constraints(), expected);
     }
 
     #[rustfmt::skip]

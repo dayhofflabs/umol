@@ -377,13 +377,17 @@ configs):
 
 - `derived(&MoleculeConstraint) -> BooleanValue` — 3-valued open reading (`evidenced`);
 - `derived_complete(&MoleculeConstraint) -> BooleanValue` — 3-valued closed reading
-  (`evidenced_complete`).
+  (`evidenced_complete`);
+- `satisfies(&MoleculeConstraint) -> bool` — `self.derived_complete(c) == BooleanValue::True`.
 
-Both share one internal `path_exists` engine in `ir/view/constraints/path.rs` parameterized by the
-step-bond predicate (`definite` vs. `compatible` under open `evidenced` vs. closed
-`evidenced_complete`); `PreparedSubstructurePattern` in `umol-graph-ir` calls the internal path
-engine directly (avoiding cloning `PathExpr` or running a second `Compatible` pass in the matching
-loop). Evaluation dispatches by the exact admissible simple-path length set `S ⊆ 0..N`:
+All three share one private `MoleculeConstraintsView::derived_path` implementation in
+`ir/view/constraints/path.rs` parameterized by the step-bond predicate (`definite` vs. `compatible`
+under open `evidenced` vs. closed `evidenced_complete`). `PreparedSubstructurePattern` evaluates
+admitted pattern constraints via `Constraints::evaluate` (strong Kleene `K₃`) delegating each
+`Path` leaf to `MoleculeConstraintsView::derived_complete`, preserving soundness on partial hosts
+(so an undetermined host bond or expression `Repeat.count` yields `Unknown`, satisfying neither
+`Path` nor `Not(Path)`). Evaluation dispatches by the exact admissible simple-path length set
+`S ⊆ 0..N`:
 
 - `start == end`: `true` iff `0 ∈ S`;
 - `S ∩ 1..N` empty: `false`;
@@ -398,28 +402,33 @@ loop). Evaluation dispatches by the exact admissible simple-path length set `S �
 
 **Stage one, `MoleculeConstraintsView` + matcher post-verification (active scope).**
 
-- **Structural query** (`PathExpr::has_ring_constraints`): single source of truth shared by
-  matching and validation (whether any step bond carries a ring constraint); `ConnectedComponents`
-  eligibility is checked inline (`matches!(expr, PathExpr::Repeat { .. })`).
-- **Matcher admission and tree walk (`pub(crate)` in `umol-graph-ir/src/ir/substructure/`):**
-  admits `MoleculeConstraint::Path` leaves (whose `Repeat.count` normalizes to a non-symbolic
-  `NumForm` or `Contradiction`) under `And`, `Or`, and `Not` (`And([]) == true` and `Or([]) == true`,
-  matching `Constraint::normalize` and `ConstraintInvariantsValidator`). Any other leaf (`ChargeSum`,
-  `BondOrderSum`, `UnpairedElectronCoupling`, `Connected`, `Relational`, entity leaves, or
-  unresolved symbolic `ArithExpr`/`PredExpr` in `Repeat.count`) retains the current infallible
-  matching signatures and panics naming the rejected construct; once Doc 195 settles all remaining
-  leaves, the temporary panic is removed with no signature churn.
-- **Matcher integration (`umol-graph-ir/src/ir/substructure/prepared.rs`):** extends existing
-  `pattern_needs_rings` to inspect pattern constraints via `PathExpr::has_ring_constraints`, checks
-  admission once at prepare time, lazily caches host `ConnectedComponents` on `HostCaches`
-  (`OnceLock<ConnectedComponents>`, computed explicitly via `ConnectedComponentsAlgorithm::Bfs`),
-  and evaluates admitted pattern constraint trees post-hoc via the internal path engine in
-  `ir/view/constraints/path.rs` (sharing host `RingSet` and `ConnectedComponents`, with 1-pass
-  closed definite checking) after overlay verification in `visit_matches_in_host` and
-  `visit_embeddings_in_host`.
-  `has_match_in_host` and `count_matches_in_host` bypass their raw fast paths whenever
-  `present_overlays != 0 || has_molecule_constraints`. Both `GraphAndOverlays` and `Incidence`
-  share this path without further strategy work.
+- **Structural queries on IR types:** `NumForm::is_expr` (non-canonicalizing expression-variant
+  check), `PathExpr::{has_repeat, is_single_bond}`, `{Atom,Bond,DativeBond}ConstraintKey::is_ring`,
+  and `has_ring_constraints` across `{Atom,Bond,DativeBond}ConstraintsForm`, `PathExpr`,
+  `RelationalConstraint`, `MoleculeConstraint`, `Constraint`, `Constraints`, and the corresponding
+  `*ConstraintsView` types — single source of truth shared across matching and validation.
+- **Constraint tree operations (`ir/constraint/molecule.rs`):** `Constraint` and `Constraints`
+  expose `visit_leaves`, `any_leaf`, and strong-Kleene `evaluate` (`And([]) == Or([]) == True`,
+  matching `Constraint::is_vacuous`, `Constraint::normalize`, and `ConstraintInvariantsValidator`);
+  `MoleculeConstraintsView` mirrors `visit_leaves` and `any_leaf`.
+- **Matcher admission (`Molecule::assert_matchable_pattern` in `ir/substructure.rs`):** walks
+  leaves via `self.constraints().visit_leaves(...)`, admitting `MoleculeConstraint::Path` leaves
+  under `And`, `Or`, and `Not` (unresolved expression `Repeat.count` evaluates to
+  `BooleanValue::Unknown`, rejecting both `Path` and `Not(Path)` consistently with `AtomForm`/
+  `BondForm`). Any other leaf (`ChargeSum`, `BondOrderSum`, `UnpairedElectronCoupling`,
+  `Connected`, `Relational`, or lifted entity leaves) retains the current infallible matching
+  signatures and panics naming the rejected construct; once Doc 195 settles all remaining leaves,
+  the temporary panic is removed with no signature churn.
+- **Matcher integration (`umol-graph-ir/src/ir/substructure/prepared.rs`):** checks ring needs via
+  `has_ring_constraints()`, component-cache eligibility via `PathExpr::has_repeat()` inside
+  `any_leaf`, admission via `pattern.assert_matchable_pattern()`, lazily caches host
+  `ConnectedComponents` on `HostCaches` (`OnceLock<ConnectedComponents>`, computed explicitly via
+  `ConnectedComponentsAlgorithm::Bfs`), and evaluates admitted pattern constraint trees post-hoc via
+  `Constraints::evaluate` + `MoleculeConstraintsView::derived_complete` (sharing host `RingSet`
+  and `ConnectedComponents`) after overlay verification in `visit_matches_in_host` and
+  `visit_embeddings_in_host`. `has_match_in_host` and `count_matches_in_host` bypass their raw fast
+  paths whenever `present_overlays != 0 || has_molecule_constraints`. Both `GraphAndOverlays` and
+  `Incidence` share this path without further strategy work.
 
 **Pattern symmetry (`reduce_pattern_symmetry: true`).** Internal generator extraction is refactored
 around a typed `AutomorphismGenerators` carrier (`ir/symmetry.rs`) and `DescriptionLevel`-driven
@@ -571,7 +580,8 @@ Public constructors:
   Graph::{distance, shortest_path, visit_simple_paths_between, enumerate_simple_paths_between} and
   GraphView counterparts.
   Molecule::constraints() -> MoleculeConstraintsView<'_> (with_rings, with_components, stored
-  Constraints read API is_empty / len / as_slice / iter, and derived / derived_complete);
+  Constraints read API is_empty / len / as_slice / iter, derived / derived_complete, and
+  satisfies);
   Molecule::raw_constraints() -> &Constraints.
 
 Conversions and preserved information:
@@ -609,8 +619,9 @@ Failure, absence, and panic behavior:
   component_of / same_component / members_of).
   Unsatisfiable BondForm/NumForm returns Err(Contradiction) from Normalize.
   Substructure matching keeps infallible signatures and temporarily panics naming any non-admitted
-  constraint or unresolved symbolic Repeat.count; Reaction::compose panics on reactions carrying
-  molecule-level lhs constraints or ConstraintDelta entries.
+  constraint (expression Repeat.count yields Unknown under strong Kleene evaluation without
+  panicking); Reaction::compose panics on reactions carrying molecule-level lhs constraints or
+  ConstraintDelta entries.
 
 Algebraic, preservation, or roundtrip properties:
   BooleanValue satisfies strong Kleene K3 laws (De Morgan, commutativity, associativity, absorption,
@@ -622,10 +633,11 @@ Algebraic, preservation, or roundtrip properties:
   Tree and streaming FromEdn agree on all PathExprDsl / MoleculeConstraintDsl::Path inputs and
   roundtrip through ToEdn (including under MoleculeDefaults::concrete()).
   Normalize is idempotent; Path(a, b, e).normalized_eq(&Path(b, a, e)) holds for Stage 1.
-  Constrained matches are a subset of unconstrained matches; Not(Path) is the exact complement;
-  Bond(any) matches iff adjacent; Repeat(Bond(any), 1..) is symmetric and monotone under bond
-  addition; bounded Repeat is monotone under bond addition; all strategies, algorithms, and
-  symmetry-reduction modes agree on canonical match sets.
+  Constrained matches are a subset of unconstrained matches; Not(Path) is the exact complement on
+  concrete hosts (and for Bond(*) paths on any host) and rejects undetermined host bonds under
+  strong Kleene K3 semantics; Bond(any) matches iff adjacent; Repeat(Bond(any), 1..) is symmetric
+  and monotone under bond addition; bounded Repeat is monotone under bond addition; all strategies,
+  algorithms, and symmetry-reduction modes agree on canonical match sets.
 
 Rust/Python boundary:
   umol.PathExpr (frozen pyclass enum: Bond(_0), Repeat(expr, count)) with __eq__, __repr__,
@@ -888,31 +900,42 @@ milestone; `S1`–`S3` stay green after every subitem.
 
 ### S2 — Matcher integration, `compose` guard, and property suites
 
-- **S2a — Matcher wiring onto `MoleculeConstraintsView` / `ConnectedComponents` and `compose` guard**
-  (`umol-graph-ir/src/ir/substructure/prepared.rs`, `umol-graph-ir/src/ir/substructure.rs`,
-  `umol-graph-ir/src/ir/reaction.rs`, `umol-graph-ir/src/ir/compose.rs`) — **additive (green)**
+- **S2a — Bottom-up IR predicates, constraint tree ops, matcher wiring, and `compose` guard** — **Completed**
+  (`umol-graph-ir/src/ir/{num.rs, constraint/{atom.rs, bond.rs, dative.rs, relational.rs,
+  molecule.rs}, view/constraints.rs, view/constraints/path.rs, substructure.rs,
+  substructure/prepared.rs, reaction.rs, compose.rs}`,
+  `umol-graph/src/ops/{stereo.rs, validate/constraint.rs, validate/constraint/{incidence.rs,
+  molecule.rs, relational.rs, ring.rs}}`, `umol-py/tests/test_reaction.py`) — **additive (green)**
   `[dep: S0d, S1a]`
-  - Leave `SubstructureMatchConfig` (and Python mirrors) unchanged. Wire `pub(crate)` matcher
-    admission (`check_match_admissible`), extend existing `pattern_needs_rings` in
-    `substructure/prepared.rs` to inspect pattern `Path` constraints, add lazy
-    `OnceLock<ConnectedComponents>` on `HostCaches` (computed explicitly via
-    `ConnectedComponentsAlgorithm::Bfs`), and post-verify via the internal path engine in
-    `ir/view/constraints/path.rs` (pre-compiling each pattern `PathExpr` at prepare time) in
-    `PreparedSubstructurePattern::{visit_matches_in_host, visit_embeddings_in_host,
-    has_match_in_host, count_matches_in_host}` and `Molecule::assert_matchable_pattern`. State the fixed auxiliary algorithms
+  - Layer 1: add `NumForm::is_expr` (non-canonicalizing), `PathExpr::{has_repeat, is_single_bond}`,
+    `{Atom,Bond,DativeBond}ConstraintKey::is_ring`, and `has_ring_constraints` across
+    `{Atom,Bond,DativeBond}ConstraintsForm`, `PathExpr`, `RelationalConstraint`,
+    `MoleculeConstraint`, `Constraint`, and `Constraints`.
+  - Layer 2: add `visit_leaves`, `any_leaf`, and strong-Kleene `evaluate` on `Constraint` and
+    `Constraints`.
+  - Layer 3: mirror `has_ring_constraints` on `{Atom,Bond,DativeBond,Molecule}ConstraintsView`,
+    mirror `visit_leaves`/`any_leaf` and add `satisfies` (`self.derived_complete(c) ==
+    BooleanValue::True`) on `MoleculeConstraintsView`, and move `Path` derivation onto
+    `impl MoleculeConstraintsView` in `ir/view/constraints/path.rs` (`derived_path`, retiring
+    free `evaluate_path`).
+  - Layer 4: leave `SubstructureMatchConfig` (and Python mirrors) unchanged (`Full`-level pattern
+    symmetry via `Molecule::proper_generators` / `AutomorphismGenerators` is already wired from
+    `S1a`). Widen existing `Molecule::assert_matchable_pattern` to `pub(super)` using
+    `visit_leaves`, add lazy `OnceLock<ConnectedComponents>` on `HostCaches`
+    (`ConnectedComponentsAlgorithm::Bfs`), wire `PreparedSubstructurePattern` via
+    `has_ring_constraints`, `PathExpr::has_repeat`, and `Constraints::evaluate` +
+    `MoleculeConstraintsView::derived_complete`, and migrate duplicate checks in `umol-graph` onto
+    the Layer 1 predicates. State the fixed auxiliary algorithms
     (`ConnectedComponentsAlgorithm::Bfs`, `ShortestPathAlgorithm::Bfs`,
     `PathEnumerationAlgorithm::Dfs`) in `visit_substructure_matches` / `PreparedSubstructureHost`
     rustdoc.
   - Add the explicit fail-loudly guard in `Reaction::compose` when `a` or `b` carries
     molecule-level `lhs` constraints or `ConstraintDelta` entries (with rustdoc noting the
     boundary), and document `Reaction::apply_at`'s topology-only contract.
-  - Unit tests across `GraphAndOverlays` / `Incidence`, all four `SubgraphIsomorphismAlgorithm`s,
-    both `AutomorphismAlgorithm`s, all `reduce_*_symmetry` flags, `PreparedSubstructurePattern` /
-    `PreparedSubstructureHost`, `Reaction::apply*` / `PreparedReaction`, and `Reaction::compose`
-    guard (intermolecular disjointness, intramolecular reachability, non-adjacency,
-    exact/ranged/nested tether lengths, bond- and ring-filtered paths, `start == end`, vacuous
-    `And([])`/`Or([])`, `Or` across pairs, and panic messages on deferred constructs and
-    constrained `compose`).
+  - Unit tests across all new Layer 1–3 methods, `GraphAndOverlays` / `Incidence`, all four
+    `SubgraphIsomorphismAlgorithm`s, both `AutomorphismAlgorithm`s, all `reduce_*_symmetry` flags,
+    `PreparedSubstructurePattern` / `PreparedSubstructureHost`, `Reaction::apply*` /
+    `PreparedReaction`, and `Reaction::compose` guard.
 - **S2b — Property suites and Python matching tests**
   (`umol-graph-ir/tests/property/{strategies.rs, substructure.rs}`, `umol-py/tests/`) —
   **additive (green)** `[dep: S0e, S0f, S2a]`
@@ -941,9 +964,9 @@ milestone; `S1`–`S3` stay green after every subitem.
   - Extract deferred Stage 2 (`umol-graph-core` pair check, domain restriction, future `PathExpr`
     constructors, and `Reaction::compose` constraint backward-shift) into a new linked `Proposed`
     document with reciprocal `Relates` links, synchronize
-    [259](259-algorithm-config-policy-2026-11-29.md) for the follow-up audit of existing
-    `umol-graph-ir` / `umol-graph` / `umol-py` `*Config` surfaces, close Doc 219 as `Completed`,
-    and update `discussion/000-status.md`.
+    [259](259-algorithm-config-policy-2026-11-29.md) (existing `*Config` audit) and
+    [260](260-graph-symmetry-restructuring-2026-11-30.md) (graph symmetry restructuring), close
+    Doc 219 as `Completed`, and update `discussion/000-status.md`.
 
 **Critical path:** `S0a → S0b → S0c → S0d → S0e/S0f → S1a → S2a → S2b → S3a`.
 **Deferrable (excluded from Stage 1):** Stage 2 `umol-graph-core` pair checks, candidate domain
