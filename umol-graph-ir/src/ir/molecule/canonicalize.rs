@@ -226,7 +226,7 @@ fn remapping_from_order(
 }
 
 /// The remapping that sends every entity of `source` to its image in `target` under `images`.
-fn remapping_from_images(
+pub(super) fn remapping_from_images(
     source: &Molecule,
     target: &Molecule,
     incidence_graph: &IncidenceGraph,
@@ -752,11 +752,7 @@ impl Molecule {
             (Err(_), Err(_)) => return self.framed_eq(other),
             _ => return false,
         };
-        let incidence_level = match level {
-            DescriptionLevel::Topology => IncidenceLevel::Topology,
-            DescriptionLevel::Constitution => IncidenceLevel::Constitution,
-            DescriptionLevel::Structure | DescriptionLevel::Full => IncidenceLevel::Full,
-        };
+        let incidence_level = IncidenceLevel::from(level);
         let source_incidence = source.incidence_graph(incidence_level);
         let target_incidence = target.incidence_graph(incidence_level);
         let (source_colors, target_colors) = match (

@@ -4,6 +4,7 @@ Status: Proposed
 Date: 2026-11-29
 Relates: [219](219-path-constraints-2026-09-01.md),
 [257](257-tier2-invariants-relocation-2026-11-28.md),
+[260](260-graph-symmetry-restructuring-2026-11-30.md),
 [nomenclature guide](../docs/development/nomenclature.md),
 [operations guide](../docs/development/operations.md)
 

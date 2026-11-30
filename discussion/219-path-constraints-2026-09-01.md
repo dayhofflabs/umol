@@ -15,6 +15,7 @@ Relates: [060](060-molecule-builder-dsl-2026-03-21.md),
 [257](257-tier2-invariants-relocation-2026-11-28.md),
 [258](258-graph-logic-constraint-basis-2026-11-29.md),
 [259](259-algorithm-config-policy-2026-11-29.md),
+[260](260-graph-symmetry-restructuring-2026-11-30.md),
 [DSL specification](../umol-graph-ir/spec/umol-dsl-spec.md),
 [nomenclature guide](../docs/development/nomenclature.md)
 
@@ -397,8 +398,9 @@ loop). Evaluation dispatches by the exact admissible simple-path length set `S �
 
 **Stage one, `MoleculeConstraintsView` + matcher post-verification (active scope).**
 
-- **Structural queries** (`PathExpr::needs_rings`, `PathExpr::needs_components`): single source of
-  truth shared by matching and validation.
+- **Structural query** (`PathExpr::has_ring_constraints`): single source of truth shared by
+  matching and validation (whether any step bond carries a ring constraint); `ConnectedComponents`
+  eligibility is checked inline (`matches!(expr, PathExpr::Repeat { .. })`).
 - **Matcher admission and tree walk (`pub(crate)` in `umol-graph-ir/src/ir/substructure/`):**
   admits `MoleculeConstraint::Path` leaves (whose `Repeat.count` normalizes to a non-symbolic
   `NumForm` or `Contradiction`) under `And`, `Or`, and `Not` (`And([]) == true` and `Or([]) == true`,
@@ -408,7 +410,7 @@ loop). Evaluation dispatches by the exact admissible simple-path length set `S �
   matching signatures and panics naming the rejected construct; once Doc 195 settles all remaining
   leaves, the temporary panic is removed with no signature churn.
 - **Matcher integration (`umol-graph-ir/src/ir/substructure/prepared.rs`):** extends existing
-  `pattern_needs_rings` to inspect pattern constraints, scans for `needs_components`, checks
+  `pattern_needs_rings` to inspect pattern constraints via `PathExpr::has_ring_constraints`, checks
   admission once at prepare time, lazily caches host `ConnectedComponents` on `HostCaches`
   (`OnceLock<ConnectedComponents>`, computed explicitly via `ConnectedComponentsAlgorithm::Bfs`),
   and evaluates admitted pattern constraint trees post-hoc via the internal path engine in
@@ -419,20 +421,25 @@ loop). Evaluation dispatches by the exact admissible simple-path length set `S �
   `present_overlays != 0 || has_molecule_constraints`. Both `GraphAndOverlays` and `Incidence`
   share this path without further strategy work.
 
-**Pattern symmetry (`reduce_pattern_symmetry: true`).** `Molecule::proper_atom_generators` guards
-its `!has_overlays` fast path when `include_constraints && !self.constraints.is_empty()`, and
-`Molecule::proper_incidence_generators` filters to the `framed_eq_under`-preserving subgroup via
-Schreier–Sims base extension and `extract_subgroup_generators` (reusing
-`collect_constraint_entities`, mapping `StereoAtom`/`StereoBond` references to site/ligand atoms
-under `IncidenceLevel::Constitution`, and falling back to `{1}` on invalid references or `reframe()`
-failure). Because it operates via `framed_eq_under`, it automatically handles every `Constraint`
-variant without `Path`-specific special cases. Public `Molecule::graph_symmetry` remains at level
-`Structure` per `docs/development/data-types.md` and `docs/development/nomenclature.md`.
+**Pattern symmetry (`reduce_pattern_symmetry: true`).** Internal generator extraction is refactored
+around a typed `AutomorphismGenerators` carrier (`ir/symmetry.rs`) and `DescriptionLevel`-driven
+`Molecule::proper_generators(level, target, algorithm)` (retiring `proper_atom_generators`,
+`proper_incidence_generators(&GraphSymmetry)`, and raw `project_generators`, and removing throwaway
+`GraphSymmetry` allocations from `PreparedSubstructureHost`, `PreparedSubstructurePattern`, and
+`Reaction::proper_lhs_generators`). Entity constraints always participate at every level;
+`DescriptionLevel::Structure` and `Full` run on `IncidenceLevel::Full`, and `Full` additionally
+filters to the `framed_eq_under`-preserving subgroup via Schreier–Sims base extension
+(`collect_constraint_entities` + `extract_subgroup_generators`, falling back conservatively to the
+trivial subgroup on invalid entity references or `reframe()` contradiction). Because it operates via
+`framed_eq_under`, it automatically handles every `Constraint` variant without `Path`-specific
+special cases. Public `Molecule::graph_symmetry` remains unchanged at level `Structure` per
+`docs/development/data-types.md` and `docs/development/nomenclature.md`.
 
 **Tier-2 validation (`umol-graph`).** `MoleculeConstraintInvariantsValidator` checks `start`/`end`
-`InvalidReference`, obtains `RingSet` (only if `expr.needs_rings()`) and `ConnectedComponents`
-(from `ConstraintEvaluation` or `molecule.graph().connected_components(config.connected_components_algorithm)`
-when `expr.needs_components()`), and delegates directly to `MoleculeConstraintsView::derived`
+`InvalidReference`, obtains `RingSet` (only if `expr.has_ring_constraints()`) and
+`ConnectedComponents` (from `ConstraintEvaluation` or
+`molecule.graph().connected_components(config.connected_components_algorithm)` when
+`matches!(expr, PathExpr::Repeat { .. })`), and delegates directly to `MoleculeConstraintsView::derived`
 (`DerivedKind::Derived`) or `derived_complete` (`DerivedKind::DerivedComplete`):
 - `BooleanValue::True` → `Solution::Determined(())` (a path exists using definitely-matching bonds);
 - `BooleanValue::False` → `Solution::Contradictory(...)` (no path exists even using compatible bonds);
@@ -498,9 +505,9 @@ recorded in [195](195-molecule-constraint-matching-2026-08-12.md). Migration pro
 steps:
 1. **Doc 219 Stage 1 (this work):** Build `BooleanValue` (`ir/boolean.rs`), `ConnectedComponents`
    (`ir/components.rs`), `MoleculeConstraintsView` (`ir/view/constraints.rs` +
-   `ir/view/constraints/path.rs`), `Full`-level `Molecule::proper_incidence_generators`, and the
-   `Reaction::compose` guard; populate with `MoleculeConstraint::Path` across `umol-graph-ir`,
-   `umol-graph`, and `umol-py`.
+   `ir/view/constraints/path.rs`), `AutomorphismGenerators` and `DescriptionLevel`-aligned
+   `Molecule::proper_generators`, and the `Reaction::compose` guard; populate with
+   `MoleculeConstraint::Path` across `umol-graph-ir`, `umol-graph`, and `umol-py`.
 2. **[195](195-molecule-constraint-matching-2026-08-12.md):** Settle the recorded cross-operation
    contract (lifted entity leaves, `atoms: None`/`bonds: None` scoping, `Or([])`,
    `UnpairedElectronCoupling`, `HydrogenFolder`/`Resolver` interaction), design unified multi-leaf
@@ -585,7 +592,7 @@ Explicit transformations:
 First public consumer requiring each contextual property:
   Molecule::try_from_entries / Reaction::try_new / ReactionSpan::try_from_entries (InvalidReference);
   MoleculeConstraintsView::{derived, derived_complete}
-  (valid start/end atom IDs in molecule, and RingSet when needs_rings());
+  (valid start/end atom IDs in molecule, and RingSet when has_ring_constraints());
   Molecule::substructure_matches* / PreparedSubstructurePattern::new / Reaction::apply* /
   PreparedReaction::new (admission walk and host topology/ring evaluation);
   MoleculeConstraintInvariantsValidator::validate (InvalidReference and 3-valued evaluation via
@@ -643,8 +650,9 @@ Rust/Python boundary:
   `GraphView::enumerate_connected_components`), `MoleculeConstraintsView`
   (`ir/view/constraints.rs` + `ir/view/constraints/path.rs`, upgrading `Molecule::constraints()` to
   a constraint-reading view with `Molecule::raw_constraints()` as raw escape hatch), matcher wiring
-  in `substructure/`, constraint-preserving `Molecule::proper_incidence_generators`, the
-  `Reaction::compose` guard, and one arm in each exhaustive `MoleculeConstraint` match (integrity,
+  in `substructure/`, `AutomorphismGenerators` and `DescriptionLevel`-aligned
+  `Molecule::proper_generators` / `ReactionSpan::proper_generators`, the `Reaction::compose` guard,
+  and one arm in each exhaustive `MoleculeConstraint` match (integrity,
   compaction, remapping, normalization, `constraint_atoms`, edit collection/mapping,
   tree/streaming/edit DSL).
 - **Graph (`umol-graph`).** `hydrogens.rs` marks `[start, end]` as referenced;
@@ -839,25 +847,44 @@ milestone; `S1`–`S3` stay green after every subitem.
   - Rust and pytest tests covering construction, `__eq__`, `__repr__`, `reverse`, `normalize`,
     `normalized_eq`, `test_import.py`, and structural pattern matching.
 
-### S1 — Constraint-preserving molecule pattern symmetry
+### S1 — `AutomorphismGenerators` tower and constraint-preserving proper generators
 
-- **S1a — `Molecule` constraint-preserving symmetry generators**
-  (`umol-graph-ir/src/ir/molecule/symmetry.rs`) — **additive (green)** `[dep: S0a]`
-  - Guard `proper_atom_generators`'s `!has_overlays` fast path when
-    `include_constraints && !self.constraints.is_empty()` so overlay-free molecules with `Path`
-    constraints do not bypass constraint filtering.
-  - When `symmetry.config.include_constraints && !self.constraints.is_empty()`, filter
-    `proper_incidence_generators` (and thus `proper_atom_generators`) to the
-    `framed_eq_under`-preserving subgroup via Schreier–Sims base extension and
-    `extract_subgroup_generators`: reuse `collect_constraint_entities` (`ir/edit.rs`), map
-    `StereoAtom` / `StereoBond` references to their site/ligand atoms because
-    `Molecule::graph_symmetry` builds `IncidenceLevel::Constitution` (no stereo incidence nodes),
-    and fall back to `{1}` on invalid entity ids or `reframe()` failure. Leave public
-    `Molecule::graph_symmetry` at level `Structure`.
-  - Unit tests covering overlay-free and overlay-bearing molecules with symmetric vs. asymmetric
-    `Path` constraints, endpoint-swap `(start end)` preservation, `TrailIr`/`Nauty` agreement,
-    stereo-referencing and contradictory constraint fallback, and unchanged public
-    `graph_symmetry`.
+- **S1a — `AutomorphismGenerators` carrier and `DescriptionLevel`-aligned proper generators** — **Completed**
+  (`umol-graph-ir/src/ir/{incidence.rs, symmetry.rs, symmetry/tests.rs,
+  molecule/symmetry.rs, molecule/symmetry/tests.rs, molecule/canonicalize.rs,
+  reaction_span/symmetry.rs, reaction_span/symmetry/tests.rs, reaction.rs,
+  substructure/prepared.rs}`) — **internal rewire + additive `Full`-level constraint preservation
+  (green)** `[dep: S0a]`
+  - Derive `PartialOrd, Ord` on `IncidenceLevel` and implement `From<DescriptionLevel> for
+    IncidenceLevel` in `ir/incidence.rs`.
+  - Introduce `pub(crate) struct AutomorphismGenerators` in `ir/symmetry.rs` carrying
+    `(level, domain, node_count, generators)` with `trivial`, `from_raw`, `is_trivial`,
+    `project_prefix`, `project_incidence`, `to_query_symmetry`, and `to_target_symmetry`; retire
+    raw free function `project_generators`.
+  - Deduplicate `stereo_compatible` in `Molecule::graph_symmetry` with `initial_colors` via
+    shared private helpers, unify Full-incidence single-record stereo verification across
+    `remapping_preserves_stereo` and `proper_generators` (deleting `stereo_record_matches_proper`),
+    and expose `molecule::canonicalize::remapping_from_images` as `pub(super)`.
+  - Retire `Molecule::proper_incidence_generators(&GraphSymmetry)` and
+    `Molecule::proper_atom_generators`; replace with
+    `Molecule::proper_generators(level, target, algorithm) -> AutomorphismGenerators` (always
+    including entity constraints, with a direct `raw_graph()` fast path when higher domains are
+    empty, `IncidenceLevel::Full` stereo and molecule-constraint subgroup extraction via
+    `collect_constraint_entities` + `framed_eq_under` + `extract_subgroup_generators`, and
+    conservative fallback to `trivial` on invalid entity references or `reframe()` contradiction).
+    Leave public `GraphSymmetry` unchanged at level `Structure`.
+  - Migrate `ReactionSpan::proper_incidence_generators` → `ReactionSpan::proper_generators`
+    returning `Option<(IncidenceGraph, AutomorphismGenerators)>`, migrate
+    `Reaction::proper_lhs_generators` to `AutomorphismGenerators` (removing its throwaway
+    `GraphSymmetry` and manual projection loop), and migrate `HostSymmetryCache`
+    (`DescriptionLevel::Structure`) and `PreparedSubstructurePattern::{new, with_pattern_symmetry}`
+    (`DescriptionLevel::Full`) to `Molecule::proper_generators` + `AutomorphismGenerators`
+    (removing throwaway `GraphSymmetry` allocations).
+  - Unit tests covering `AutomorphismGenerators` projection/lowering, `Molecule::proper_generators`
+    across all four `DescriptionLevel`s (overlay-free and overlay-bearing `Path` constraints,
+    endpoint-swap `(start end)`, `TrailIr`/`Nauty` agreement, stereo-referencing and
+    invalid/contradictory constraint fallback), unchanged public `GraphSymmetry`, and migrated
+    `ReactionSpan` / `PreparedSubstructurePattern` tests.
 
 ### S2 — Matcher integration, `compose` guard, and property suites
 

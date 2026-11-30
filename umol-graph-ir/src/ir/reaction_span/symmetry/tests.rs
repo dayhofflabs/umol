@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use rstest::{fixture, rstest};
 use umol_chem::element::Element;
-use umol_graph_core::{AutomorphismAlgorithm, QuerySymmetryConstraints};
+use umol_graph_core::AutomorphismAlgorithm;
 
 use super::*;
 use crate::ir::incidence::IncidenceLevel;
@@ -1852,12 +1852,12 @@ fn span_subgroup_elements(node_count: usize, generators: &[Vec<NodeId>]) -> BTre
     }),
     None
 )]
-fn test_reaction_span_proper_incidence_generators(
+fn test_reaction_span_proper_generators(
     #[case] span: ReactionSpan,
     #[case] expected_order: Option<usize>,
 ) {
-    let trail = span.proper_incidence_generators(AutomorphismAlgorithm::TrailIr);
-    let nauty = span.proper_incidence_generators(AutomorphismAlgorithm::Nauty);
+    let trail = span.proper_generators(AutomorphismAlgorithm::TrailIr);
+    let nauty = span.proper_generators(AutomorphismAlgorithm::Nauty);
     match expected_order {
         None => {
             assert!(trail.is_none());
@@ -1866,18 +1866,21 @@ fn test_reaction_span_proper_incidence_generators(
         Some(expected_order) => {
             let (trail_inc, trail_gens) = trail.expect("valid span produces proper generators");
             let (nauty_inc, nauty_gens) = nauty.expect("valid span produces proper generators");
-            let trail_group = span_subgroup_elements(trail_inc.node_count(), &trail_gens);
-            let nauty_group = span_subgroup_elements(nauty_inc.node_count(), &nauty_gens);
+            assert_eq!(trail_gens.level(), DescriptionLevel::Full);
+            assert_eq!(trail_gens.domain(), IncidenceLevel::Full);
+            assert_eq!(trail_gens.node_count(), trail_inc.node_count());
+            let trail_group = span_subgroup_elements(trail_inc.node_count(), trail_gens.as_raw());
+            let nauty_group = span_subgroup_elements(nauty_inc.node_count(), nauty_gens.as_raw());
             assert_eq!(trail_group, nauty_group);
             assert_eq!(trail_group.len(), expected_order);
 
-            let q_trail =
-                QuerySymmetryConstraints::try_from_generators(trail_inc.raw_graph(), &trail_gens)
-                    .unwrap();
-            let q_nauty =
-                QuerySymmetryConstraints::try_from_generators(nauty_inc.raw_graph(), &nauty_gens)
-                    .unwrap();
-            assert_eq!(q_trail.constraints(), q_nauty.constraints());
+            let q_trail = trail_gens
+                .to_query_symmetry(trail_inc.raw_graph())
+                .map(|s| s.constraints().to_vec());
+            let q_nauty = nauty_gens
+                .to_query_symmetry(nauty_inc.raw_graph())
+                .map(|s| s.constraints().to_vec());
+            assert_eq!(q_trail, q_nauty);
         }
     }
 }

@@ -14,8 +14,8 @@ use std::sync::{Arc, OnceLock};
 use umol_chem::element::MAX_ATOMIC_NUMBER;
 use umol_graph_core::{
     AutomorphismAlgorithm, Correspondence, EdgeId, NodeId, PreparedSubgraphQuery,
-    PreparedSubgraphTarget, QuerySymmetryConstraints, RelevantCycleEnumerationAlgorithm,
-    SubgraphIsomorphismPredicate, SubgraphIsomorphismScratch, TargetSymmetry,
+    PreparedSubgraphTarget, RelevantCycleEnumerationAlgorithm, SubgraphIsomorphismPredicate,
+    SubgraphIsomorphismScratch, TargetSymmetry,
 };
 
 use super::super::atom::{AtomForm, ElementForm};
@@ -23,14 +23,15 @@ use super::super::bond::BondForm;
 use super::super::constraint::{AtomConstraintForm, BondConstraintForm};
 use super::super::correspondence::MoleculeCorrespondence;
 use super::super::electrons::ElectronCountsForm;
-use super::super::entity::{Entity, EntityKind};
+use super::super::entity::{DescriptionLevel, Entity, EntityKind};
 use super::super::id::{AtomId, BondId};
 use super::super::incidence::{
     Incidence, IncidenceEdge, IncidenceEdgeId, IncidenceGraph, IncidenceLevel, IncidenceNodeId,
 };
-use super::super::molecule::{GraphSymmetryConfig, Molecule};
+use super::super::molecule::Molecule;
 use super::super::num::NumForm;
 use super::super::ring::{RingConfig, RingModel, RingSet, RingSetKind};
+use super::super::symmetry::AutomorphismGenerators;
 use super::super::traits::Lattice;
 use super::{atom_fields_match, SubstructureMatchAlgorithm, SubstructureMatchConfig};
 
@@ -309,9 +310,13 @@ impl HostSymmetryCache {
         algorithm: AutomorphismAlgorithm,
     ) -> &TargetSymmetry {
         self.atom_symmetry.get_or_init(|| {
-            let generators = molecule.proper_atom_generators(algorithm, true);
-            TargetSymmetry::try_from_generators(molecule.raw_graph(), &generators)
-                .expect("proper molecule symmetry generators are valid graph automorphisms")
+            molecule
+                .proper_generators(
+                    DescriptionLevel::Structure,
+                    IncidenceLevel::Topology,
+                    algorithm,
+                )
+                .to_target_symmetry(molecule.raw_graph())
         })
     }
 
@@ -322,16 +327,13 @@ impl HostSymmetryCache {
         incidence: &PreparedIncidenceHost,
     ) -> &TargetSymmetry {
         self.incidence_symmetry.get_or_init(|| {
-            let symmetry = molecule
-                .graph_symmetry(&GraphSymmetryConfig {
-                    automorphism_algorithm: algorithm,
-                    include_constraints: true,
-                    ..GraphSymmetryConfig::default()
-                })
-                .into_graph_symmetry();
-            let generators = molecule.proper_incidence_generators(&symmetry);
-            TargetSymmetry::try_from_generators(incidence.incidence.raw_graph(), &generators)
-                .expect("proper incidence symmetry generators are valid graph automorphisms")
+            molecule
+                .proper_generators(
+                    DescriptionLevel::Structure,
+                    IncidenceLevel::Constitution,
+                    algorithm,
+                )
+                .to_target_symmetry(incidence.incidence.raw_graph())
         })
     }
 
@@ -882,8 +884,8 @@ enum PreparedPatternEngine {
 /// Validates molecule-scope constraints once at construction time, snapshots the pattern
 /// [`Molecule`], deduplicates atom and bond predicate classes, precomputes element/bond/overlay
 /// screening masks, compiles the selected strategy's [`PreparedSubgraphQuery`], and computes
-/// proper stereo-, overlay-, and constraint-preserving [`QuerySymmetryConstraints`] when
-/// `config.reduce_pattern_symmetry` is enabled.
+/// proper stereo-, overlay-, and constraint-preserving [`umol_graph_core::QuerySymmetryConstraints`]
+/// when `config.reduce_pattern_symmetry` is enabled.
 ///
 /// # Semantic properties
 ///
@@ -919,27 +921,25 @@ impl PreparedSubstructurePattern {
     /// Panics if `pattern` carries molecule constraints, which substructure matching
     /// does not evaluate.
     pub fn new(pattern: &Molecule, config: SubstructureMatchConfig) -> Self {
-        Self::with_pattern_symmetry(pattern, config, |pattern, incidence| match incidence {
-            None => pattern.proper_atom_generators(config.automorphism_algorithm, true),
-            Some(_) => {
-                let graph_symmetry = pattern
-                    .graph_symmetry(&GraphSymmetryConfig {
-                        automorphism_algorithm: config.automorphism_algorithm,
-                        include_constraints: true,
-                        ..GraphSymmetryConfig::default()
-                    })
-                    .into_graph_symmetry();
-                pattern.proper_incidence_generators(&graph_symmetry)
-            }
+        Self::with_pattern_symmetry(pattern, config, |pattern, incidence| {
+            let target = match incidence {
+                None => IncidenceLevel::Topology,
+                Some(_) => IncidenceLevel::Constitution,
+            };
+            pattern.proper_generators(
+                DescriptionLevel::Full,
+                target,
+                config.automorphism_algorithm,
+            )
         })
     }
 
     /// Prepare `pattern` for substructure matching under `config`, supplying custom proper
     /// pattern-symmetry generators when `config.reduce_pattern_symmetry` is enabled.
     ///
-    /// `pattern_symmetry_generators` is invoked only when `config.reduce_pattern_symmetry` is
-    /// `true`, receiving `None` for `GraphAndOverlays` (generators over `pattern.raw_graph()`) or
-    /// `Some(&incidence)` for `Incidence` (generators over `incidence.raw_graph()`).
+    /// `pattern_symmetry` is invoked only when `config.reduce_pattern_symmetry` is `true`,
+    /// receiving `None` for `GraphAndOverlays` (`IncidenceLevel::Topology`) or `Some(&incidence)`
+    /// for `Incidence` (`IncidenceLevel::Constitution`).
     ///
     /// # Panics
     ///
@@ -948,7 +948,7 @@ impl PreparedSubstructurePattern {
     pub(crate) fn with_pattern_symmetry(
         pattern: &Molecule,
         config: SubstructureMatchConfig,
-        pattern_symmetry_generators: impl FnOnce(&Molecule, Option<&IncidenceGraph>) -> Vec<Vec<NodeId>>,
+        pattern_symmetry: impl FnOnce(&Molecule, Option<&IncidenceGraph>) -> AutomorphismGenerators,
     ) -> Self {
         assert!(
             pattern.constraints().is_empty(),
@@ -1040,13 +1040,9 @@ impl PreparedSubstructurePattern {
                     config.subgraph_isomorphism_algorithm,
                 );
                 if config.reduce_pattern_symmetry {
-                    let generators = pattern_symmetry_generators(&pattern, None);
-                    if !generators.is_empty() {
-                        let symmetry = QuerySymmetryConstraints::try_from_generators(
-                            pattern.raw_graph(),
-                            &generators,
-                        )
-                        .expect("proper pattern symmetry generators are valid graph automorphisms");
+                    if let Some(symmetry) =
+                        pattern_symmetry(&pattern, None).to_query_symmetry(pattern.raw_graph())
+                    {
                         query = query.with_symmetry(symmetry);
                     }
                 }
@@ -1060,15 +1056,9 @@ impl PreparedSubstructurePattern {
                     config.subgraph_isomorphism_algorithm,
                 );
                 if config.reduce_pattern_symmetry {
-                    let generators = pattern_symmetry_generators(&pattern, Some(&incidence));
-                    if !generators.is_empty() {
-                        let symmetry = QuerySymmetryConstraints::try_from_generators(
-                            incidence.raw_graph(),
-                            &generators,
-                        )
-                        .expect(
-                            "proper pattern incidence symmetry generators are valid graph automorphisms",
-                        );
+                    if let Some(symmetry) = pattern_symmetry(&pattern, Some(&incidence))
+                        .to_query_symmetry(incidence.raw_graph())
+                    {
                         query = query.with_symmetry(symmetry);
                     }
                 }
@@ -2309,7 +2299,9 @@ mod tests {
         SubgraphIsomorphismAlgorithm,
     };
 
-    use super::{PreparedSubstructureHost, PreparedSubstructurePattern};
+    use super::{
+        DescriptionLevel, IncidenceLevel, PreparedSubstructureHost, PreparedSubstructurePattern,
+    };
     use crate::ir::substructure::SubstructureMatchAlgorithm::{GraphAndOverlays, Incidence};
     use crate::ir::substructure::{SubstructureMatchAlgorithm, SubstructureMatchConfig};
     use crate::ir::{
@@ -2770,10 +2762,18 @@ mod tests {
         #[case] expected_counts: (u64, u64, u64, u64),
     ) {
         let prepared_host = PreparedSubstructureHost::new(&host);
-        let q_gens = pattern.proper_atom_generators(AutomorphismAlgorithm::TrailIr, true);
-        let h_gens = host.proper_atom_generators(AutomorphismAlgorithm::TrailIr, true);
-        let q_group = group_closure(pattern.atoms().count(), &q_gens);
-        let h_group = group_closure(host.atoms().count(), &h_gens);
+        let q_gens = pattern.proper_generators(
+            DescriptionLevel::Full,
+            IncidenceLevel::Topology,
+            AutomorphismAlgorithm::TrailIr,
+        );
+        let h_gens = host.proper_generators(
+            DescriptionLevel::Structure,
+            IncidenceLevel::Topology,
+            AutomorphismAlgorithm::TrailIr,
+        );
+        let q_group = group_closure(pattern.atoms().count(), q_gens.as_raw());
+        let h_group = group_closure(host.atoms().count(), h_gens.as_raw());
         let trivial_q = vec![(0..pattern.atoms().count()).collect::<Vec<_>>()];
         let trivial_h = vec![(0..host.atoms().count()).collect::<Vec<_>>()];
 

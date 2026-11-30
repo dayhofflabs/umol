@@ -1,10 +1,12 @@
 //! Molecule graph-symmetry data, queries, colors and remapping checks.
 
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use umol_graph_core::{AutomorphismAlgorithm, AutomorphismGroup, NodeId};
 use umol_perm::{Orientation, Permutation};
 
+use super::super::edit::collect_constraint_entities;
 use super::super::electrons::ElectronCountsForm;
 use super::super::entity::{DescriptionLevel, Entity};
 use super::super::error::Contradiction;
@@ -18,12 +20,13 @@ use super::super::stereo::{
     coset_apply_permutation, StereoConfigurationForm, StereoCoset, StereoKind, StereogenicSiteKind,
 };
 use super::super::symmetry::{
-    extract_subgroup_generators, project_generators, rank_colors, remapping_exists,
-    remapping_preserves_incidences, visit_remapping_candidates, AutomorphismAdapter, InitialColors,
+    extract_subgroup_generators, rank_colors, remapping_exists, remapping_preserves_incidences,
+    visit_remapping_candidates, AutomorphismAdapter, AutomorphismGenerators, InitialColors,
     OrderedPartition,
 };
-use super::super::traits::{AsColor, AsLit, FrameTransport, Normalize};
+use super::super::traits::{AsColor, AsLit, FrameTransport, Normalize, Reframe};
 use super::super::view::GraphSymmetryView;
+use super::canonicalize::remapping_from_images;
 use super::Molecule;
 
 /// Auxiliary search data computed for a molecule's graph-symmetry readings.
@@ -78,42 +81,14 @@ impl Molecule {
     /// colors, giving singleton atom orbits. This fallback does not diagnose the attributes.
     pub fn graph_symmetry(&self, config: &GraphSymmetryConfig) -> GraphSymmetryView<'_> {
         let incidence = self.incidence_graph(IncidenceLevel::Constitution);
-        let stereo_compatible = self.stereo_atoms().iter().all(|stereo| {
-            let attributes = stereo.attributes();
-            if attributes.configuration.kind().is_some_and(|kind| {
-                check_stereo_atom_kind(Entity::StereoAtom(stereo.id()), kind).is_err()
-            }) {
-                return false;
-            }
-            let action = Permutation::identity(stereo.ligand_count());
-            if config.include_constraints {
-                attributes.clone().reframe_by(&action).is_some()
-            } else {
-                attributes
-                    .configuration
-                    .clone()
-                    .reframe_by(&action)
-                    .is_some()
-            }
-        }) && self.stereo_bonds().iter().all(|stereo| {
-            let attributes = stereo.attributes();
-            if attributes.configuration.kind().is_some_and(|kind| {
-                check_stereo_bond_kind(Entity::StereoBond(stereo.id()), kind).is_err()
-            }) {
-                return false;
-            }
-            let action = Permutation::identity(stereo.ligand_count());
-            if config.include_constraints {
-                attributes.clone().reframe_by(&action).is_some()
-            } else {
-                StereoKind::CisTrans.class_key().space().allows(action)
-                    && attributes
-                        .configuration
-                        .clone()
-                        .reframe_by(&action)
-                        .is_some()
-            }
-        });
+        let stereo_compatible = self
+            .stereo_atoms()
+            .ids()
+            .all(|id| stereo_atom_compatible(self, id, config.include_constraints))
+            && self
+                .stereo_bonds()
+                .ids()
+                .all(|id| stereo_bond_compatible(self, id, config.include_constraints));
         let colors = initial_colors(
             self,
             &incidence,
@@ -259,52 +234,186 @@ impl Molecule {
             .collect()
     }
 
-    /// Generating set for the proper (`Orientation::Proper`) automorphism subgroup over
-    /// `symmetry.incidence` (`IncidenceLevel::Constitution`).
+    /// Generating set for the proper (`Orientation::Proper`) automorphism subgroup preserving the
+    /// invariants of `level`, projected onto the `target` incidence-graph domain.
+    ///
+    /// Entity constraints always participate at every level; [`DescriptionLevel::Full`]
+    /// additionally preserves molecule-level constraints via framed equality. Falls back
+    /// conservatively to the trivial subgroup when initial coloring rejects malformed attributes,
+    /// a stereo record is unnormalizable, a constraint references a missing entity, or molecule
+    /// reframing fails.
     ///
     /// The generated subgroup is invariant across [`AutomorphismAlgorithm`] variants and never
     /// includes improper (mirror) symmetries.
-    pub(crate) fn proper_incidence_generators(&self, symmetry: &GraphSymmetry) -> Vec<Vec<NodeId>> {
-        let Some(automorphisms) = &symmetry.automorphisms else {
-            return Vec::new();
+    pub(crate) fn proper_generators(
+        &self,
+        level: DescriptionLevel,
+        target: IncidenceLevel,
+        algorithm: AutomorphismAlgorithm,
+    ) -> AutomorphismGenerators {
+        debug_assert!(target <= IncidenceLevel::from(level));
+
+        let atom_count = self.atoms().count();
+        let constitution_count = atom_count
+            + self.dative_bonds().count()
+            + self.aromatic_systems().count()
+            + self.multicenter_bonds().count()
+            + self.noncovalent_bonds().count();
+        let full_count =
+            constitution_count + self.stereo_atoms().count() + self.stereo_bonds().count();
+        let target_node_count = match target {
+            IncidenceLevel::Topology => atom_count,
+            IncidenceLevel::Constitution => constitution_count,
+            IncidenceLevel::Full => full_count,
         };
-        let generators = automorphisms.generators();
+        if target_node_count <= 1 {
+            return AutomorphismGenerators::trivial(level, target, target_node_count);
+        }
+
+        let has_constitutional_overlays = constitution_count > atom_count;
+        let has_stereo = full_count > constitution_count;
+        let checks_constitution =
+            level >= DescriptionLevel::Constitution && has_constitutional_overlays;
+        let checks_stereo = level >= DescriptionLevel::Structure && has_stereo;
+        let checks_constraints = level == DescriptionLevel::Full && self.has_constraints();
+
+        if !checks_constitution && !checks_stereo && !checks_constraints {
+            debug_assert_eq!(target_node_count, atom_count);
+            let group = self.raw_graph().automorphisms(
+                |node| self.atom(AtomId::from(node)).attributes().as_color(),
+                |edge| self.bond(BondId::from(edge)).attributes().as_color(),
+                algorithm,
+            );
+            return if group.orbit_count() == atom_count {
+                AutomorphismGenerators::trivial(level, target, target_node_count)
+            } else {
+                AutomorphismGenerators::from_raw(
+                    level,
+                    target,
+                    target_node_count,
+                    group.generators().to_vec(),
+                )
+            };
+        }
+
+        let compute_domain =
+            if checks_stereo || checks_constraints || target == IncidenceLevel::Full {
+                IncidenceLevel::Full
+            } else {
+                IncidenceLevel::Constitution
+            };
+        let incidence = self.incidence_graph(compute_domain);
+        let node_count = incidence.node_count();
+        let color_level = match compute_domain {
+            IncidenceLevel::Topology => DescriptionLevel::Topology,
+            IncidenceLevel::Constitution => DescriptionLevel::Constitution,
+            IncidenceLevel::Full => {
+                if level == DescriptionLevel::Full {
+                    DescriptionLevel::Full
+                } else {
+                    DescriptionLevel::Structure
+                }
+            }
+        };
+        let Ok(colors) = initial_colors(self, &incidence, color_level, true) else {
+            return AutomorphismGenerators::trivial(level, target, target_node_count);
+        };
+        let adapter = AutomorphismAdapter::new(&incidence, &colors);
+        let group = adapter.graph().automorphisms(
+            |node| adapter.node_color(node),
+            |edge| adapter.edge_color(edge),
+            algorithm,
+        );
+        let generators = group.generators();
         if generators.is_empty() {
-            return Vec::new();
-        }
-        if self.stereo_atoms().count() == 0 && self.stereo_bonds().count() == 0 {
-            return generators.to_vec();
+            return AutomorphismGenerators::trivial(level, target, target_node_count);
         }
 
-        let node_count = symmetry.incidence.node_count();
-        let identity: Vec<NodeId> = (0..node_count as u32).map(NodeId).collect();
-        let include_constraints = symmetry.config.include_constraints;
-        if !remapping_matches_stereo(
-            self,
-            &symmetry.incidence,
-            &identity,
-            include_constraints,
-            Orientation::Proper,
-            None,
-        ) {
-            return Vec::new();
-        }
-
-        if generators.iter().all(|generator| {
-            remapping_matches_stereo(
-                self,
-                &symmetry.incidence,
-                generator,
-                include_constraints,
-                Orientation::Proper,
-                None,
+        if !checks_stereo && !checks_constraints {
+            return AutomorphismGenerators::from_raw(
+                level,
+                compute_domain,
+                node_count,
+                generators.to_vec(),
             )
-        }) {
-            return generators.to_vec();
+            .project_prefix(target, target_node_count);
         }
 
-        // Deterministic base covering every stereo site and ligand atom in the constitution
-        // incidence graph, grouped by stereo record so partial checks prune early.
+        if checks_stereo {
+            let stereo_normalizable = self
+                .stereo_atoms()
+                .iter()
+                .all(|stereo| stereo.attributes().clone().normalize().is_ok())
+                && self
+                    .stereo_bonds()
+                    .iter()
+                    .all(|stereo| stereo.attributes().clone().normalize().is_ok());
+            if !stereo_normalizable {
+                return AutomorphismGenerators::trivial(level, target, target_node_count);
+            }
+        }
+        if checks_constraints && self.clone().reframe().is_err() {
+            return AutomorphismGenerators::trivial(level, target, target_node_count);
+        }
+
+        let mut referenced_constraint_nodes = Vec::new();
+        if checks_constraints {
+            let mut referenced = BTreeSet::new();
+            for constraint in self.raw_constraints().iter() {
+                collect_constraint_entities(constraint, &mut referenced);
+            }
+            for entity in referenced {
+                match entity {
+                    Entity::Bond(bond) => {
+                        let Some(bond_view) = self.bonds().get(bond) else {
+                            return AutomorphismGenerators::trivial(
+                                level,
+                                target,
+                                target_node_count,
+                            );
+                        };
+                        for atom in bond_view.atom_ids() {
+                            let Some(node) = incidence.node_of(Entity::Atom(atom)) else {
+                                return AutomorphismGenerators::trivial(
+                                    level,
+                                    target,
+                                    target_node_count,
+                                );
+                            };
+                            referenced_constraint_nodes.push(node);
+                        }
+                    }
+                    other => {
+                        let Some(node) = incidence.node_of(other) else {
+                            return AutomorphismGenerators::trivial(
+                                level,
+                                target,
+                                target_node_count,
+                            );
+                        };
+                        referenced_constraint_nodes.push(node);
+                    }
+                }
+            }
+        }
+
+        let preserves_constraints = |node_images: &[NodeId]| -> bool {
+            let remapping = remapping_from_images(self, self, &incidence, node_images);
+            self.framed_eq_under(self, &remapping)
+        };
+        if generators.iter().all(|generator| {
+            (!checks_stereo || remapping_preserves_stereo(self, self, &incidence, generator))
+                && (!checks_constraints || preserves_constraints(generator))
+        }) {
+            return AutomorphismGenerators::from_raw(
+                level,
+                compute_domain,
+                node_count,
+                generators.to_vec(),
+            )
+            .project_prefix(target, target_node_count);
+        }
+
         let mut base = Vec::new();
         let mut base_pos = vec![usize::MAX; node_count];
         let mut add_base = |node: IncidenceNodeId| -> usize {
@@ -318,129 +427,97 @@ impl Molecule {
 
         let mut tagged_records =
             Vec::with_capacity(self.stereo_atoms().count() + self.stereo_bonds().count());
-        for stereo in self.stereo_atoms().iter() {
-            let mut max_pos = add_base(
-                symmetry
-                    .incidence
-                    .node_of(Entity::Atom(stereo.site_id()))
-                    .expect("stereo atom site is in incidence graph"),
-            );
-            for ligand in stereo.ligand_ids() {
+        if checks_stereo {
+            for stereo in self.stereo_atoms().iter() {
+                let mut max_pos = add_base(
+                    incidence
+                        .node_of(Entity::StereoAtom(stereo.id()))
+                        .expect("stereo atom is in full incidence graph"),
+                );
                 max_pos = max_pos.max(add_base(
-                    symmetry
-                        .incidence
-                        .node_of(Entity::Atom(ligand.atom_id))
-                        .expect("stereo atom ligand is in incidence graph"),
+                    incidence
+                        .node_of(Entity::Atom(stereo.site_id()))
+                        .expect("stereo atom site is in incidence graph"),
                 ));
+                for ligand in stereo.ligand_ids() {
+                    max_pos = max_pos.max(add_base(
+                        incidence
+                            .node_of(Entity::Atom(ligand.atom_id))
+                            .expect("stereo atom ligand is in incidence graph"),
+                    ));
+                }
+                tagged_records.push((max_pos, StereoRecordId::Atom(stereo.id())));
             }
-            tagged_records.push((max_pos, StereoRecordId::Atom(stereo.id())));
+            for stereo in self.stereo_bonds().iter() {
+                let mut max_pos = add_base(
+                    incidence
+                        .node_of(Entity::StereoBond(stereo.id()))
+                        .expect("stereo bond is in full incidence graph"),
+                );
+                let [first, second] = self.bond(stereo.site_id()).atom_ids();
+                max_pos = max_pos.max(add_base(
+                    incidence
+                        .node_of(Entity::Atom(first))
+                        .expect("stereo bond endpoint is in incidence graph"),
+                ));
+                max_pos = max_pos.max(add_base(
+                    incidence
+                        .node_of(Entity::Atom(second))
+                        .expect("stereo bond endpoint is in incidence graph"),
+                ));
+                for ligand in stereo.ligand_ids() {
+                    max_pos = max_pos.max(add_base(
+                        incidence
+                            .node_of(Entity::Atom(ligand.atom_id))
+                            .expect("stereo bond ligand is in incidence graph"),
+                    ));
+                }
+                tagged_records.push((max_pos, StereoRecordId::Bond(stereo.id())));
+            }
         }
-        for stereo in self.stereo_bonds().iter() {
-            let [first, second] = self.bond(stereo.site_id()).atom_ids();
-            let mut max_pos = add_base(
-                symmetry
-                    .incidence
-                    .node_of(Entity::Atom(first))
-                    .expect("stereo bond endpoint is in incidence graph"),
-            );
-            max_pos = max_pos.max(add_base(
-                symmetry
-                    .incidence
-                    .node_of(Entity::Atom(second))
-                    .expect("stereo bond endpoint is in incidence graph"),
-            ));
-            for ligand in stereo.ligand_ids() {
-                max_pos = max_pos.max(add_base(
-                    symmetry
-                        .incidence
-                        .node_of(Entity::Atom(ligand.atom_id))
-                        .expect("stereo bond ligand is in incidence graph"),
-                ));
-            }
-            tagged_records.push((max_pos, StereoRecordId::Bond(stereo.id())));
+
+        for node in referenced_constraint_nodes {
+            add_base(node);
+        }
+
+        if base.is_empty() {
+            return AutomorphismGenerators::trivial(level, target, target_node_count);
         }
 
         let mut records_at_depth = vec![Vec::new(); base.len()];
         for (depth, record) in tagged_records {
             records_at_depth[depth].push(record);
         }
+        let final_depth = base.len() - 1;
+        let mut node_buf = if checks_constraints {
+            vec![NodeId(0); node_count]
+        } else {
+            Vec::new()
+        };
 
         let proper = extract_subgroup_generators(node_count, generators, &base, |depth, images| {
-            records_at_depth[depth].iter().all(|&record| {
-                stereo_record_matches_proper(
-                    self,
-                    &symmetry.incidence,
-                    images,
-                    record,
-                    include_constraints,
-                )
-            })
+            let stereo_ok = records_at_depth[depth].iter().all(|&record| {
+                stereo_record_preserved(self, self, &incidence, |idx| images[idx], record)
+            });
+            if !stereo_ok {
+                return false;
+            }
+            if checks_constraints && depth == final_depth {
+                for (slot, &img) in node_buf.iter_mut().zip(images) {
+                    *slot = NodeId(img);
+                }
+                preserves_constraints(&node_buf)
+            } else {
+                true
+            }
         });
 
         debug_assert!(proper.iter().all(|generator| {
-            remapping_matches_stereo(
-                self,
-                &symmetry.incidence,
-                generator,
-                include_constraints,
-                Orientation::Proper,
-                None,
-            )
+            (!checks_stereo || remapping_preserves_stereo(self, self, &incidence, generator))
+                && (!checks_constraints || preserves_constraints(generator))
         }));
-        proper
-    }
-
-    /// Generating set for the proper (`Orientation::Proper`) automorphism subgroup projected to
-    /// atom space (`0..atom_count`).
-    ///
-    /// Uses `raw_graph().automorphisms(...)` directly when the molecule carries no overlays or
-    /// stereo records; otherwise derives the exact subgroup from [`Self::graph_symmetry`] and
-    /// [`Self::proper_incidence_generators`].
-    pub(crate) fn proper_atom_generators(
-        &self,
-        algorithm: AutomorphismAlgorithm,
-        include_constraints: bool,
-    ) -> Vec<Vec<NodeId>> {
-        let atom_count = self.atoms().count();
-        let has_overlays = self.dative_bonds().count() > 0
-            || self.aromatic_systems().count() > 0
-            || self.multicenter_bonds().count() > 0
-            || self.noncovalent_bonds().count() > 0
-            || self.stereo_atoms().count() > 0
-            || self.stereo_bonds().count() > 0;
-        if !has_overlays {
-            if atom_count <= 1 {
-                return Vec::new();
-            }
-            let group = if include_constraints {
-                self.raw_graph().automorphisms(
-                    |node| self.atom(AtomId::from(node)).attributes().as_color(),
-                    |edge| self.bond(BondId::from(edge)).attributes().as_color(),
-                    algorithm,
-                )
-            } else {
-                self.raw_graph().automorphisms(
-                    |node| self.atom(AtomId::from(node)).attributes().as_field_color(),
-                    |edge| self.bond(BondId::from(edge)).attributes().as_field_color(),
-                    algorithm,
-                )
-            };
-            return if group.orbit_count() == atom_count {
-                Vec::new()
-            } else {
-                group.generators().to_vec()
-            };
-        }
-
-        let symmetry = self
-            .graph_symmetry(&GraphSymmetryConfig {
-                automorphism_algorithm: algorithm,
-                include_constraints,
-                ..GraphSymmetryConfig::default()
-            })
-            .into_graph_symmetry();
-        let incidence_generators = self.proper_incidence_generators(&symmetry);
-        project_generators(&incidence_generators, atom_count)
+        AutomorphismGenerators::from_raw(level, compute_domain, node_count, proper)
+            .project_prefix(target, target_node_count)
     }
 
     /// Classify all kinded stereo records together, independently of their stored cosets.
@@ -1092,99 +1169,132 @@ enum StereoRecordId {
     Bond(StereoBondId),
 }
 
-fn stereo_record_matches_proper(
+fn stereo_atom_compatible(
     molecule: &Molecule,
-    incidence: &IncidenceGraph,
-    images: &[u32],
-    record: StereoRecordId,
+    id: StereoAtomId,
     include_constraints: bool,
 ) -> bool {
-    let mapped_ligands = |ligands: &[StereoLigand], target_ligands: &[StereoLigand]| {
+    let stereo = molecule.stereo_atom(id);
+    let attributes = stereo.attributes();
+    if attributes
+        .configuration
+        .kind()
+        .is_some_and(|kind| check_stereo_atom_kind(Entity::StereoAtom(id), kind).is_err())
+    {
+        return false;
+    }
+    let action = Permutation::identity(stereo.ligand_count());
+    if include_constraints {
+        attributes.clone().reframe_by(&action).is_some()
+    } else {
+        attributes
+            .configuration
+            .clone()
+            .reframe_by(&action)
+            .is_some()
+    }
+}
+
+fn stereo_bond_compatible(
+    molecule: &Molecule,
+    id: StereoBondId,
+    include_constraints: bool,
+) -> bool {
+    let stereo = molecule.stereo_bond(id);
+    let attributes = stereo.attributes();
+    if attributes
+        .configuration
+        .kind()
+        .is_some_and(|kind| check_stereo_bond_kind(Entity::StereoBond(id), kind).is_err())
+    {
+        return false;
+    }
+    let action = Permutation::identity(stereo.ligand_count());
+    if include_constraints {
+        attributes.clone().reframe_by(&action).is_some()
+    } else {
+        StereoKind::CisTrans.class_key().space().allows(action)
+            && attributes
+                .configuration
+                .clone()
+                .reframe_by(&action)
+                .is_some()
+    }
+}
+
+fn stereo_record_preserved(
+    source: &Molecule,
+    target: &Molecule,
+    incidence_graph: &IncidenceGraph,
+    image_of: impl Fn(usize) -> u32,
+    record: StereoRecordId,
+) -> bool {
+    let entity_image = |entity: Entity| {
+        let node = incidence_graph
+            .node_of(entity)
+            .expect("stereo remapping entity is in incidence graph");
+        incidence_graph.entity(IncidenceNodeId(image_of(node.index())))
+    };
+    let frame_action = |ligands: &[StereoLigand], image_ligands: &[StereoLigand]| {
         let mapped = ligands
             .iter()
             .map(|ligand| {
-                let image = IncidenceNodeId(images[ligand.atom_id.index()]);
-                let Entity::Atom(atom) = incidence.entity(image) else {
+                let Entity::Atom(atom_id) = entity_image(Entity::Atom(ligand.atom_id)) else {
                     return None;
                 };
-                Some(StereoLigand::new(atom, ligand.kind))
+                Some(StereoLigand::new(atom_id, ligand.kind))
             })
             .collect::<Option<Vec<_>>>()?;
-        Permutation::between(&mapped, target_ligands)
+        Permutation::between(&mapped, image_ligands)
     };
+    fn form_preserved<Form>(source: &Form, target: &Form, action: Permutation) -> bool
+    where
+        Form: Clone + FrameTransport<Action = Permutation> + Normalize,
+    {
+        source
+            .clone()
+            .reframe_by(&action)
+            .is_some_and(|mapped| mapped.normalized_eq(target))
+    }
 
-    let (source_config, target_config, frame, constraints_ok) = match record {
+    match record {
         StereoRecordId::Atom(id) => {
-            let source = molecule.stereo_atom(id);
-            let site_image = IncidenceNodeId(images[source.site_id().index()]);
-            let Entity::Atom(target_site) = incidence.entity(site_image) else {
+            let stereo = source.stereo_atom(id);
+            let Entity::StereoAtom(image_id) = entity_image(Entity::StereoAtom(id)) else {
                 return false;
             };
-            let Some(target) = molecule.atom(target_site).stereo_atom() else {
-                return false;
-            };
-            let Some(frame) = mapped_ligands(source.ligand_ids(), target.ligand_ids()) else {
-                return false;
-            };
-            let constraints_ok = !include_constraints
-                || source
-                    .attributes()
-                    .constraints
-                    .clone()
-                    .reframe_by(&frame)
-                    .is_some_and(|mapped| mapped == target.attributes().constraints);
-            (
-                &source.attributes().configuration,
-                &target.attributes().configuration,
-                frame,
-                constraints_ok,
-            )
-        }
-        StereoRecordId::Bond(id) => {
-            let source = molecule.stereo_bond(id);
-            let [first, second] = molecule.bond(source.site_id()).atom_ids();
-            let first_image = NodeId(images[first.index()]);
-            let second_image = NodeId(images[second.index()]);
-            let Some(target_site) = molecule
-                .raw_graph()
-                .find_edge(first_image, second_image)
-                .map(BondId::from)
-            else {
-                return false;
-            };
-            let Some(target) = molecule.bond(target_site).stereo_bond() else {
-                return false;
-            };
-            let Some(frame) = mapped_ligands(source.ligand_ids(), target.ligand_ids()) else {
-                return false;
-            };
-            let constraints_ok = !include_constraints
-                || source
-                    .attributes()
-                    .constraints
-                    .clone()
-                    .reframe_by(&frame)
-                    .is_some_and(|mapped| mapped == target.attributes().constraints);
-            (
-                &source.attributes().configuration,
-                &target.attributes().configuration,
-                frame,
-                constraints_ok,
-            )
-        }
-    };
-
-    let transported = match source_config {
-        StereoConfigurationForm::Undetermined => Some(StereoConfigurationForm::Undetermined),
-        StereoConfigurationForm::Kinded(kind, coset) => {
-            if kind.degree() != frame.degree() {
+            let image = target.stereo_atom(image_id);
+            if entity_image(Entity::Atom(stereo.site_id())) != Entity::Atom(image.site_id()) {
                 return false;
             }
-            coset_apply_permutation(coset, frame, *kind)
-                .map(|coset| StereoConfigurationForm::kinded(*kind, coset))
+            let Some(action) = frame_action(stereo.ligand_ids(), image.ligand_ids()) else {
+                return false;
+            };
+            form_preserved(stereo.attributes(), image.attributes(), action)
         }
-    };
-    transported.as_ref() == Some(target_config) && constraints_ok
+        StereoRecordId::Bond(id) => {
+            let stereo = source.stereo_bond(id);
+            let Entity::StereoBond(image_id) = entity_image(Entity::StereoBond(id)) else {
+                return false;
+            };
+            let image = target.stereo_bond(image_id);
+            let [s0, s1] = source.bond(stereo.site_id()).atom_ids();
+            let (Entity::Atom(m0), Entity::Atom(m1)) = (
+                entity_image(Entity::Atom(s0)),
+                entity_image(Entity::Atom(s1)),
+            ) else {
+                return false;
+            };
+            let [t0, t1] = target.bond(image.site_id()).atom_ids();
+            if !((m0 == t0 && m1 == t1) || (m0 == t1 && m1 == t0)) {
+                return false;
+            }
+            let Some(action) = frame_action(stereo.ligand_ids(), image.ligand_ids()) else {
+                return false;
+            };
+            form_preserved(stereo.attributes(), image.attributes(), action)
+        }
+    }
 }
 
 fn remapping_frame_action(
@@ -1431,75 +1541,24 @@ pub(crate) fn remapping_preserves_stereo(
     incidence_graph: &IncidenceGraph,
     images: &[NodeId],
 ) -> bool {
-    let entity_image = |entity| {
-        let node = incidence_graph
-            .node_of(entity)
-            .expect("stereo remapping entity is in incidence graph");
-        incidence_graph.entity(IncidenceNodeId::from(images[node.index()]))
-    };
-    let frame_action = |ligands: &[StereoLigand], image_ligands: &[StereoLigand]| {
-        let mapped = ligands
-            .iter()
-            .map(|ligand| {
-                let Entity::Atom(atom_id) = entity_image(Entity::Atom(ligand.atom_id)) else {
-                    return None;
-                };
-                Some(StereoLigand::new(atom_id, ligand.kind))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Permutation::between(&mapped, image_ligands)
-    };
-    fn form_preserved<Form>(source: &Form, target: &Form, action: Permutation) -> bool
-    where
-        Form: Clone + FrameTransport<Action = Permutation> + Normalize,
-    {
-        source
-            .clone()
-            .reframe_by(&action)
-            .is_some_and(|mapped| mapped.normalized_eq(target))
-    }
-
-    for stereo in source.stereo_atoms().iter() {
-        let Entity::StereoAtom(image_id) = entity_image(Entity::StereoAtom(stereo.id())) else {
-            return false;
-        };
-        let image = target.stereo_atom(image_id);
-        if entity_image(Entity::Atom(stereo.site_id())) != Entity::Atom(image.site_id()) {
-            return false;
-        }
-        let Some(action) = frame_action(stereo.ligand_ids(), image.ligand_ids()) else {
-            return false;
-        };
-        if !form_preserved(stereo.attributes(), image.attributes(), action) {
-            return false;
-        }
-    }
-
-    for stereo in source.stereo_bonds().iter() {
-        let Entity::StereoBond(image_id) = entity_image(Entity::StereoBond(stereo.id())) else {
-            return false;
-        };
-        let image = target.stereo_bond(image_id);
-        let [s0, s1] = source.bond(stereo.site_id()).atom_ids();
-        let (Entity::Atom(m0), Entity::Atom(m1)) = (
-            entity_image(Entity::Atom(s0)),
-            entity_image(Entity::Atom(s1)),
-        ) else {
-            return false;
-        };
-        let [t0, t1] = target.bond(image.site_id()).atom_ids();
-        if !((m0 == t0 && m1 == t1) || (m0 == t1 && m1 == t0)) {
-            return false;
-        }
-        let Some(action) = frame_action(stereo.ligand_ids(), image.ligand_ids()) else {
-            return false;
-        };
-        if !form_preserved(stereo.attributes(), image.attributes(), action) {
-            return false;
-        }
-    }
-
-    true
+    let image_of = |index: usize| images[index].0;
+    source.stereo_atoms().ids().all(|id| {
+        stereo_record_preserved(
+            source,
+            target,
+            incidence_graph,
+            image_of,
+            StereoRecordId::Atom(id),
+        )
+    }) && source.stereo_bonds().ids().all(|id| {
+        stereo_record_preserved(
+            source,
+            target,
+            incidence_graph,
+            image_of,
+            StereoRecordId::Bond(id),
+        )
+    })
 }
 
 pub(crate) fn retain_stereo_preserving_generators(
@@ -1705,25 +1764,13 @@ pub(crate) fn initial_colors(
 
     if level >= DescriptionLevel::Structure {
         let stereo_atoms = molecule.stereo_atoms().iter().map(|stereo| {
-            let attributes = stereo.attributes();
-            if let Some(kind) = attributes.configuration.kind() {
-                check_stereo_atom_kind(Entity::StereoAtom(stereo.id()), kind)
-                    .map_err(|_| Contradiction)?;
+            if !stereo_atom_compatible(molecule, stereo.id(), include_constraints) {
+                return Err(Contradiction);
             }
-            let action = Permutation::identity(stereo.ligand_count());
-            if include_constraints {
-                attributes
-                    .clone()
-                    .reframe_by(&action)
-                    .ok_or(Contradiction)?;
-            } else {
-                attributes
-                    .configuration
-                    .clone()
-                    .reframe_by(&action)
-                    .ok_or(Contradiction)?;
-            }
-            Ok((attributes, position(Entity::StereoAtom(stereo.id()))))
+            Ok((
+                stereo.attributes(),
+                position(Entity::StereoAtom(stereo.id())),
+            ))
         });
         next = if include_constraints {
             let mut colors = Vec::with_capacity(molecule.stereo_atoms().count());
@@ -1742,28 +1789,13 @@ pub(crate) fn initial_colors(
         };
 
         let stereo_bonds = molecule.stereo_bonds().iter().map(|stereo| {
-            let attributes = stereo.attributes();
-            if let Some(kind) = attributes.configuration.kind() {
-                check_stereo_bond_kind(Entity::StereoBond(stereo.id()), kind)
-                    .map_err(|_| Contradiction)?;
+            if !stereo_bond_compatible(molecule, stereo.id(), include_constraints) {
+                return Err(Contradiction);
             }
-            let action = Permutation::identity(stereo.ligand_count());
-            if include_constraints {
-                attributes
-                    .clone()
-                    .reframe_by(&action)
-                    .ok_or(Contradiction)?;
-            } else {
-                if !StereoKind::CisTrans.class_key().space().allows(action) {
-                    return Err(Contradiction);
-                }
-                attributes
-                    .configuration
-                    .clone()
-                    .reframe_by(&action)
-                    .ok_or(Contradiction)?;
-            }
-            Ok((attributes, position(Entity::StereoBond(stereo.id()))))
+            Ok((
+                stereo.attributes(),
+                position(Entity::StereoBond(stereo.id())),
+            ))
         });
         next = if include_constraints {
             let mut colors = Vec::with_capacity(molecule.stereo_bonds().count());

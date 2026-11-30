@@ -3,6 +3,8 @@
 Status: **Decision / staged roadmap.** Genesis: surfaced while designing the stereo ligand-symmetry
 constraints (doc 104 §C). Builds on the permutation/group infrastructure roadmap in
 [109-permutation-infrastructure-2026-06-09.md](109-permutation-infrastructure-2026-06-09.md).
+Relates: [109](109-permutation-infrastructure-2026-06-09.md),
+[260](260-graph-symmetry-restructuring-2026-11-30.md)
 
 ## Decision summary
 

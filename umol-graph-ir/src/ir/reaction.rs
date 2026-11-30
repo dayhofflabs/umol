@@ -18,7 +18,7 @@ pub use dpo::DpoContradiction;
 use dpo::{check_dangling_dependencies, check_reaction_dpo};
 pub(super) use dpo::{check_virtual_ligand_dependencies, RemovedEntities};
 pub use integrity::ReactionIntegrityError;
-use umol_graph_core::{AutomorphismAlgorithm, Correspondence, NodeId};
+use umol_graph_core::{AutomorphismAlgorithm, Correspondence};
 use umol_perm::{DynPermutation, Permutation};
 
 use super::aromatic::{
@@ -43,7 +43,7 @@ use super::edit::{
     NoncovalentBondFieldChange, NoncovalentBondHandle, StereoAtomFieldChange, StereoAtomHandle,
     StereoAtomRemoval, StereoBondFieldChange, StereoBondHandle, StereoBondRemoval,
 };
-use super::entity::Entity;
+use super::entity::{DescriptionLevel, Entity};
 use super::error::{ApplyError, ApplyPreconditionError, Contradiction, MoleculeApplyError};
 use super::frame::{
     AromaticSystemsFrameAction, DativeBondsFrameAction, MulticenterBondsFrameAction,
@@ -54,11 +54,11 @@ use super::id::{
     AromaticSystemId, AtomId, BondId, DativeBondId, MulticenterBondId, NoncovalentBondId,
     StereoAtomId, StereoBondId,
 };
-use super::incidence::{IncidenceGraph, IncidenceNodeId};
+use super::incidence::{IncidenceGraph, IncidenceLevel};
 use super::ligand::StereoLigand;
 #[cfg(test)]
 use super::molecule::MoleculeEntries;
-use super::molecule::{GraphSymmetryConfig, Molecule, MoleculeIntegrityError};
+use super::molecule::{Molecule, MoleculeIntegrityError};
 use super::multicenter::{
     multicenter_bond_representative_action, MulticenterBondForm, MulticenterBondUpdate,
 };
@@ -74,7 +74,7 @@ use super::stereo::{
 use super::substructure::{
     PreparedSubstructureHost, PreparedSubstructurePattern, SubstructureMatchConfig,
 };
-use super::symmetry::project_generators;
+use super::symmetry::AutomorphismGenerators;
 use super::traits::{FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
 
 /// A reaction as one full molecule state (`lhs`) plus one resolved delta (`deltas`).
@@ -2696,70 +2696,48 @@ impl Reaction {
     /// either `lhs.raw_graph()` (`lhs_incidence.is_none()`) or `lhs_incidence.raw_graph()`
     /// (`lhs_incidence.is_some()`).
     ///
-    /// Falls back conservatively to `{1}` (empty generator list) if span conversion or span
-    /// symmetry coloring fails.
+    /// Falls back conservatively to `{1}` if span conversion or span symmetry coloring fails.
     fn proper_lhs_generators(
         &self,
         lhs_incidence: Option<&IncidenceGraph>,
         algorithm: AutomorphismAlgorithm,
-    ) -> Vec<Vec<NodeId>> {
+    ) -> AutomorphismGenerators {
+        let (target_domain, target_node_count) = match lhs_incidence {
+            None => (IncidenceLevel::Topology, self.lhs.atoms().count()),
+            Some(incidence) => (IncidenceLevel::Constitution, incidence.node_count()),
+        };
         if self.deltas.is_empty() {
-            return match lhs_incidence {
-                None => self.lhs.proper_atom_generators(algorithm, true),
-                Some(_) => {
-                    let symmetry = self
-                        .lhs
-                        .graph_symmetry(&GraphSymmetryConfig {
-                            automorphism_algorithm: algorithm,
-                            include_constraints: true,
-                            ..GraphSymmetryConfig::default()
-                        })
-                        .into_graph_symmetry();
-                    self.lhs.proper_incidence_generators(&symmetry)
-                }
-            };
+            return self
+                .lhs
+                .proper_generators(DescriptionLevel::Full, target_domain, algorithm);
         }
 
         let Ok(span) = self.to_reaction_span() else {
-            return Vec::new();
+            return AutomorphismGenerators::trivial(
+                DescriptionLevel::Full,
+                target_domain,
+                target_node_count,
+            );
         };
-        let Some((span_incidence, span_generators)) = span.proper_incidence_generators(algorithm)
-        else {
-            return Vec::new();
+        let Some((span_incidence, span_generators)) = span.proper_generators(algorithm) else {
+            return AutomorphismGenerators::trivial(
+                DescriptionLevel::Full,
+                target_domain,
+                target_node_count,
+            );
         };
-        if span_generators.is_empty() {
-            return Vec::new();
+        if span_generators.is_trivial() {
+            return AutomorphismGenerators::trivial(
+                DescriptionLevel::Full,
+                target_domain,
+                target_node_count,
+            );
         }
 
         match lhs_incidence {
-            None => project_generators(&span_generators, self.lhs.atoms().count()),
+            None => span_generators.project_prefix(target_domain, target_node_count),
             Some(lhs_incidence) => {
-                let lhs_node_count = lhs_incidence.node_count();
-                let mut projected = Vec::with_capacity(span_generators.len());
-                for generator in &span_generators {
-                    let mut perm = vec![NodeId(0); lhs_node_count];
-                    let mut moved = false;
-                    for lhs_node in lhs_incidence.node_ids() {
-                        let entity = lhs_incidence.entity(lhs_node);
-                        let span_node = span_incidence
-                            .node_of(entity)
-                            .expect("lhs entity belongs to reaction span incidence graph");
-                        let image_entity = span_incidence
-                            .entity(IncidenceNodeId::from(generator[span_node.index()]));
-                        let image_lhs_node = lhs_incidence
-                            .node_of(image_entity)
-                            .expect("span automorphism maps lhs entity to lhs entity");
-                        let target = NodeId::from(image_lhs_node);
-                        if target.index() != lhs_node.index() {
-                            moved = true;
-                        }
-                        perm[lhs_node.index()] = target;
-                    }
-                    if moved {
-                        projected.push(perm);
-                    }
-                }
-                projected
+                span_generators.project_incidence(&span_incidence, lhs_incidence, target_domain)
             }
         }
     }
