@@ -78,9 +78,11 @@ impl IncidenceConstraintInvariantsValidator {
                 .any(|constraint| !constraint.is_undetermined())
             {
                 let components = bond_components.get_or_insert_with(|| {
-                    bond_components_by_atom(molecule, connected_components_algorithm)
+                    molecule
+                        .graph()
+                        .connected_components(connected_components_algorithm)
                 });
-                components[a.index()] == components[b.index()]
+                components.same_component(a, b) == Some(true)
             } else {
                 false
             };
@@ -260,9 +262,11 @@ impl IncidenceConstraintInvariantsValidator {
             .iter()
             .any(|constraint| !constraint.is_undetermined())
         {
-            let components = bond_components_by_atom(molecule, connected_components_algorithm);
+            let components = molecule
+                .graph()
+                .connected_components(connected_components_algorithm);
             let [a, b] = bond.atom_ids();
-            components[a.index()] == components[b.index()]
+            components.same_component(a, b) == Some(true)
         } else {
             false
         };
@@ -590,25 +594,6 @@ fn conjunction<C>(outcomes: impl IntoIterator<Item = Solution<(), C>>) -> Soluti
         }
     }
     finish(any_underdetermined)
-}
-
-pub fn bond_components_by_atom(
-    molecule: &Molecule,
-    algorithm: ConnectedComponentsAlgorithm,
-) -> Vec<usize> {
-    let atom_count = molecule.atoms().count();
-    let mut component_by_atom = vec![0; atom_count];
-    for (component, atoms) in molecule
-        .graph()
-        .enumerate_connected_components(algorithm)
-        .into_iter()
-        .enumerate()
-    {
-        for atom in atoms {
-            component_by_atom[atom.index()] = component;
-        }
-    }
-    component_by_atom
 }
 
 #[cfg(test)]

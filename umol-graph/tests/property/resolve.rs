@@ -415,7 +415,7 @@ proptest! {
             results.push((true, true, true, output));
         }
         for (aromatic, stereo, completes_atoms, output) in results {
-            prop_assert_eq!(output.constraints(), input.constraints());
+            prop_assert_eq!(output.raw_constraints(), input.raw_constraints());
             let aromatic_members: BTreeSet<_> = output.aromatic_systems().iter()
                 .flat_map(|aromatic_system| aromatic_system.atom_ids()).collect();
             let stereo_atoms: BTreeSet<_> = output.stereo_atoms().iter()

@@ -4,7 +4,7 @@ use umol_chem::element::Element;
 use umol_graph_ir::ir::{
     AtomConstraintForm, AtomForm, AtomId, BondConstraintForm, BondForm, BondId, BooleanForm,
     Constraint, ElementForm, Entity, LigandPermutation, LigandSymmetryForm, Molecule,
-    MoleculeConstraint, MoleculeEntries, NumForm, OrientedLigandPermutation,
+    MoleculeConstraint, MoleculeEntries, NumForm, OrientedLigandPermutation, PathExpr,
     StereoAtomConstraintForm, StereoAtomId, StereoBondConstraintForm, StereoBondId,
     StereoConfigurationForm, StereoCoset, StereoKind, StereoTerm,
 };
@@ -302,6 +302,16 @@ fn test_hydrogen_folder_transform_numeric_assertion(mut methyl: Molecule, #[case
 #[case::bond_subset(Constraint::Molecule(MoleculeConstraint::BondOrderSum {
     bonds: Some(vec![BondId(0)]), sum: 1.into(),
 }))]
+#[case::path_start(Constraint::Molecule(MoleculeConstraint::Path {
+    start: AtomId(0),
+    end: AtomId(1),
+    expr: PathExpr::bond(BondForm::default()),
+}))]
+#[case::path_end(Constraint::Molecule(MoleculeConstraint::Path {
+    start: AtomId(1),
+    end: AtomId(0),
+    expr: PathExpr::bond(BondForm::default()),
+}))]
 fn test_hydrogen_folder_transform_constraint_identity(
     methyl: Molecule,
     #[case] constraint: Constraint,
@@ -319,6 +329,12 @@ fn test_hydrogen_folder_transform_constraints(methyl: Molecule) {
             bonds: None,
             sum: 1.into(),
         }),
+        Constraint::Molecule(MoleculeConstraint::Connected),
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(1),
+            end: AtomId(1),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(0)),
+        }),
         Constraint::And(vec![Constraint::Atom(
             AtomId(1),
             AtomConstraintForm::Degree(1.into()),
@@ -333,6 +349,12 @@ fn test_hydrogen_folder_transform_constraints(methyl: Molecule) {
             Constraint::Molecule(MoleculeConstraint::BondOrderSum {
                 bonds: None,
                 sum: 1.into(),
+            }),
+            Constraint::Molecule(MoleculeConstraint::Connected),
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(0),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(0)),
             }),
             Constraint::And(vec![Constraint::Atom(
                 AtomId(0),

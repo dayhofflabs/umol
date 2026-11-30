@@ -797,13 +797,15 @@ milestone; `S1`–`S3` stay green after every subitem.
   - Migrate `umol-graph-ir` call sites passing `molecule.constraints()` directly as `&Constraints`
     to `molecule.raw_constraints()` (or `.as_slice()`), and update tests for
     `MoleculeConstraintsView`.
-- **S0e — `umol-graph` consumers**
+- **S0e — `umol-graph` consumers** — **Completed**
   (`umol-graph/src/ops/transform/hydrogens.rs`,
   `umol-graph/src/ops/transform/hydrogens/tests/hydrogen_folder.rs`,
   `umol-graph/src/ops/validate.rs`, `umol-graph/src/ops/validate/spin.rs`,
   `umol-graph/src/ops/validate/constraint.rs`,
   `umol-graph/src/ops/validate/constraint/incidence.rs`,
-  `umol-graph/src/ops/validate/constraint/molecule.rs`) — **restores `umol-graph` green**
+  `umol-graph/src/ops/validate/constraint/molecule.rs`,
+  `umol-graph/src/ops/resolve/{bonds.rs, multicenter.rs}`,
+  `umol-graph/tests/property/resolve.rs`) — **restores `umol-graph` green**
   `[dep: S0d]`
   - Leave `ConstraintValidateConfig` and `ValidateConfig` unchanged (no new algorithm fields).
   - Protect `[start, end]` for `Path` (and update unit `Connected`) in
