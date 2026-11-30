@@ -53,8 +53,12 @@ models. Do not treat a format boundary type as the one true molecular model.
   lifecycle, ownership, and copying. Preserve Rust operations; do not create domain operations in
   bindings. Prior code, tests, or acceptance do not justify a deviation. Apply
   `docs/development/python-api.md`; unreviewed differences remain unresolved.
-- Public names and visibility are design decisions. Do not hide unfinished design in `pub(crate)`
-  helpers, indiscriminately re-export, or proliferate public seams.
+- Names and visibility are design decisions across all scopes (`pub`, `pub(crate)`, `pub(super)`,
+  and private helpers). Do not hide unfinished design in internal glue, reintroduce retired names
+  or shapes under narrower visibility, indiscriminately re-export, or proliferate seams.
+- Practice terminology parsimony: do not coin new role/type suffixes or domain vocabulary outside
+  `docs/development/nomenclature.md` without flagging them first, even on internal types and
+  helpers — future agents treat existing names as precedent.
 - Before changing an invariant-bearing public API, enumerate its intended public symbols and match
   each constructor, conversion, visibility, and failure boundary to a settled decision. Reconcile
   every changed symbol before completing a staged subitem; passing tests do not override the contract.
@@ -78,11 +82,14 @@ Discussion documents are non-normative and must not be cited from source comment
 - Inspect files and code before claims or edits. Say what is unknown; never invent paths, symbols,
   signatures, or behavior. Own mistakes instead of deflecting to pre-existing or out-of-scope work.
 - Keep scope exact: no speculative features, adjacent refactors during a fix, or unnecessary files.
-- Never perform mutating git operations unless the user explicitly authorizes them; read-only git is
-  allowed.
+- Never perform mutating git operations; read-only git is allowed.
 - Prefer direct code for one-off work. Before load-bearing design changes, discuss simplicity,
   generality, and correctness. Expose structural problems rather than hiding them in stubs, shims,
   bridges, or helpers; ask when the principled design is unclear.
+- When an edit hits an existing seam or naming pattern that conflicts with settled design, do not
+  mirror it or add a new helper to match it. Wire directly to the settled abstraction with zero new
+  bridge helpers, or stop before editing and flag the seam in a few lines (contain locally vs. fix
+  inline).
 - Do not design for backward compatibility; make breaking changes when technically necessary. Do not
   infer real scale from guesses or treat current tests/benchmarks as representative during design.
   Prefer a maintained library to manual reimplementation.
@@ -92,10 +99,14 @@ Discussion documents are non-normative and must not be cited from source comment
   not `module/mod.rs`.
 - In prose, use bare type/trait/constant names and parent-qualified free functions.
 - Apply `ir-literal-extraction` before graph-IR literal extraction in `umol-graph` or higher crates.
-- Before declaring work complete, review the full diff against the agreed scope and local conventions.
-  Check for unrequested renames, unnecessary abstractions, and changes to what tests exercise. Passing
-  checks does not replace this review. When challenged, inspect the relevant producers and consumers
-  before defending or editing the code.
+- Before editing a subitem that adds or changes public types/methods or cross-module helpers, show
+  the bare signatures first and wait for confirmation (skip for mechanical caller migrations).
+- Before declaring any code edit or staged subitem complete, inspect the full diff and report a
+  compact **Symbol Diff** listing every added or renamed non-test item (`struct`, `enum`, `trait`,
+  `type`, `fn`, `mod`, Python `class`/`def`) across all visibilities with a one-line reason and any
+  newly coined suffix/term checked against `docs/development/nomenclature.md`. Passing checks do
+  not replace this review. When challenged, inspect producers and consumers before defending or
+  editing.
 - A request for outstanding SIN (semantics, interfaces, nomenclature) requires an independent
   completeness audit of the named scope. Inventory public and internal structures, stored state,
   defaults, failure and lifecycle behavior, Rust/Python surfaces, and requirements from later subitems.
@@ -110,6 +121,7 @@ Discussion documents are non-normative and must not be cited from source comment
 ## Authority and synchronization
 
 - `AGENTS.md` is the sole repository instruction file; `CLAUDE.md` only points here.
+- `.agents/hooks.json` configures read-only repository agent lifecycle hooks (never mutates git).
 - `.agents/skills` and `.claude/skills` expose the same names. A shared skill has one canonical
   body and a redirect in the other catalog; keep redirect frontmatter aligned.
 - Current code and tests define implemented behavior.

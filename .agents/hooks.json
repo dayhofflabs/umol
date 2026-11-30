@@ -1,0 +1,11 @@
+{
+  "symbol-and-diff-audit": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/stop_symbol_audit.py",
+        "timeout": 15
+      }
+    ]
+  }
+}
