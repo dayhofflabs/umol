@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use thiserror::Error;
 use umol_graph_ir::ir::{
-    AtomId, BondId, BooleanValue, Entity, Lattice, Molecule, MoleculeConstraint, NumForm,
+    AtomId, BondId, BooleanValue, Entity, Lattice, Molecule, MoleculeConstraint, NumForm, PathExpr,
     RingConfig, RingModel,
 };
 use umol_utils::solution::Solution;
@@ -73,7 +73,7 @@ impl MoleculeConstraintInvariantsValidator {
                         entity: Entity::Atom(*end),
                     });
                 }
-                let rings = expr.needs_rings().then(|| {
+                let rings = expr.has_ring_constraints().then(|| {
                     molecule
                         .rings(
                             RingModel::default(),
@@ -84,7 +84,7 @@ impl MoleculeConstraintInvariantsValidator {
                         )
                         .into_ring_set()
                 });
-                let components = expr.needs_components().then(|| {
+                let components = matches!(expr, PathExpr::Repeat { .. }).then(|| {
                     molecule
                         .graph()
                         .connected_components(config.connected_components_algorithm)
@@ -187,7 +187,7 @@ mod tests {
     use rstest::{fixture, rstest};
     use umol_graph_core::{ConnectedComponentsAlgorithm, RelevantCycleEnumerationAlgorithm};
     use umol_graph_ir::ir::{
-        BondConstraintForm, BondForm, BooleanForm, PathExpr, RingScope, UnpairedElectronsForm,
+        BondConstraintForm, BondForm, BooleanForm, RingScope, UnpairedElectronsForm,
     };
     use umol_graph_ir::mol_dsl;
 

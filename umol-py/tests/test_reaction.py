@@ -481,7 +481,7 @@ def test_reactiondefaults_value(value, expected, expected_repr):
             id="stereo-modify",
         ),
         pytest.param(
-            '{:lhs {:atoms ["C"]} :deltas [{:constraint {:add {:connected {}}}}]}',
+            '{:lhs {:atoms ["C"]} :deltas [{:constraint {:add :connected}}]}',
             id="molecule-constraint",
         ),
     ],
@@ -2174,14 +2174,14 @@ def test_reaction_workflow():
         '{:lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
         ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]] '
         ':stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}] '
-        ":constraints [{:connected {}}]} :deltas []}"
+        ":constraints [:connected]} :deltas []}"
     ).lhs
     lhs_snapshot = Reaction(lhs).lhs
     rhs_snapshot = Reaction(rhs).lhs
     expected_forward = Reaction.parse(
         "{:deltas ["
         "{:stereo-atom {:add {:ligands [1 2 3 4] :site 0 :attrs :ccw}}} "
-        "{:constraint {:add {:connected {}}}}] "
+        "{:constraint {:add :connected}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
         "[0 4 :single]]}}"
@@ -2216,7 +2216,7 @@ def test_reaction_workflow():
 
     assert rendered == (
         "{:deltas [{:stereo-atom {:add {:attrs :ccw :ligands [1 2 3 4] "
-        ":site 0}}} {:constraint {:add {:connected {}}}}] "
+        ":site 0}}} {:constraint {:add :connected}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
         "[0 4 :single]]}}"
@@ -2240,10 +2240,10 @@ def test_reaction_workflow():
     expected_reverse = Reaction.parse(
         "{:deltas ["
         "{:stereo-atom {:remove 0}} "
-        "{:constraint {:remove {:connected {}}}}] "
+        "{:constraint {:remove :connected}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
-        "[0 4 :single]] :constraints [{:connected {}}] "
+        "[0 4 :single]] :constraints [:connected] "
         ":stereo-atoms [{:ligands [1 2 3 4] :site 0 :attrs :ccw}]}}"
     )
     reversed_reaction = parsed.reverse()
@@ -2266,10 +2266,10 @@ def test_reaction_workflow():
         "{:deltas ["
         '{:atom {:modify [5 "#c+"]}} '
         "{:stereo-atom {:remove 0}} "
-        "{:constraint {:remove {:connected {}}}}] "
+        "{:constraint {:remove :connected}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I" "Xe#c0"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
-        "[0 4 :single]] :constraints [{:connected {}}] "
+        "[0 4 :single]] :constraints [:connected] "
         ":stereo-atoms [{:ligands [1 2 3 4] :site 0 :attrs :ccw}]}}"
     )
 

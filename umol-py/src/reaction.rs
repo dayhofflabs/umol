@@ -1488,10 +1488,10 @@ mod tests {
         })],
     )]
     #[case::molecule_constraint(
-        r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add {:connected {}}}}]}"##,
+        r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add :connected}}]}"##,
         1,
         vec![GraphIrDelta::Constraint(GraphIrConstraintDelta::Add(
-            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None }),
+            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected),
         ))],
     )]
     fn test_reaction_parse(
@@ -1951,10 +1951,10 @@ mod tests {
     )]
     #[case::molecule_constraint(
         r#"{:atoms ["C"] :bonds []}"#,
-        r#"{:atoms ["C"] :bonds [] :constraints [{:connected {}}]}"#,
+        r#"{:atoms ["C"] :bonds [] :constraints [:connected]}"#,
         vec![(0, 0)],
         vec![GraphIrDelta::Constraint(GraphIrConstraintDelta::Add(
-            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None }),
+            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected),
         ))],
     )]
     fn test_reaction_from_sides_entities(
@@ -3294,7 +3294,7 @@ mod tests {
         r##"{:lhs {:atoms ["C" "F" "Cl" "Br" "I"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th1"}]} :deltas [{:stereo-atom {:modify [0 "Th0"]}}]}"##
     )]
     #[case::molecule_constraint(
-        r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add {:connected {}}}}]}"##
+        r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add :connected}}]}"##
     )]
     fn test_reaction_str_roundtrip(#[case] text: &str) {
         Python::attach(|py| {

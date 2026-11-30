@@ -37,6 +37,7 @@ from umol import (
     NoncovalentBondKind,
     NoncovalentBondKindForm,
     NumForm,
+    PathExpr,
     RelOp,
     RelationalConstraint,
     StereoAtomConstraintForm,
@@ -69,7 +70,7 @@ def test_constraint_pattern_match():
     constraint = Constraint.And(
         [
             Constraint.Relational(RelationalConstraint.DativeBondDonor(3, 5)),
-            Constraint.Not(Constraint.Molecule(MoleculeConstraint.Connected(None))),
+            Constraint.Not(Constraint.Molecule(MoleculeConstraint.Connected())),
         ]
     )
 
@@ -77,12 +78,34 @@ def test_constraint_pattern_match():
         case Constraint.And(
             [
                 Constraint.Relational(RelationalConstraint.DativeBondDonor(bond, atom)),
-                Constraint.Not(Constraint.Molecule(MoleculeConstraint.Connected(atoms))),
+                Constraint.Not(Constraint.Molecule(MoleculeConstraint.Connected())),
             ]
         ):
-            assert (bond, atom, atoms) == (3, 5, None)
+            assert (bond, atom) == (3, 5)
         case _:
             raise AssertionError("constraint tree did not match its structural variants")
+
+
+def test_path_expr_pattern_match():
+    constraint = Constraint.Molecule(
+        MoleculeConstraint.Path(
+            0,
+            2,
+            PathExpr.Repeat(PathExpr.Bond(BondForm.single()), NumForm.RangeFrom(1)),
+        )
+    )
+
+    match constraint:
+        case Constraint.Molecule(
+            MoleculeConstraint.Path(
+                start,
+                end,
+                PathExpr.Repeat(PathExpr.Bond(bond), count),
+            )
+        ):
+            assert (start, end, bond, count) == (0, 2, BondForm.single(), NumForm.RangeFrom(1))
+        case _:
+            raise AssertionError("path constraint did not match its structural variants")
 
 
 @pytest.mark.parametrize("borrowed", [False, True], ids=["owned", "borrowed"])

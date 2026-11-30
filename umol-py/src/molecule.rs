@@ -1600,9 +1600,7 @@ mod tests {
                 )
                 .unwrap(),
             )];
-            let constraint = GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected {
-                atoms: Some(vec![GraphIrAtomId(0), GraphIrAtomId(2)]),
-            });
+            let constraint = GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected);
             let constraints = vec![Constraint::from_rust(py, &constraint).unwrap()];
             let molecule = Molecule::from_entries(
                 py,

@@ -4199,7 +4199,7 @@ mod tests {
         NoncovalentBondForm as GraphIrNoncovalentBondForm,
         NoncovalentBondKind as GraphIrNoncovalentBondKind,
         NoncovalentBondKindForm as GraphIrNoncovalentBondKindForm, NumForm as GraphIrNumForm,
-        StereoAtomFieldChange as GraphIrStereoAtomFieldChange,
+        PathExpr as GraphIrPathExpr, StereoAtomFieldChange as GraphIrStereoAtomFieldChange,
         StereoAtomForm as GraphIrStereoAtomForm,
         StereoBondFieldChange as GraphIrStereoBondFieldChange,
         StereoBondForm as GraphIrStereoBondForm,
@@ -4300,7 +4300,7 @@ mod tests {
 
     #[rstest]
     #[case::identity(GraphIrConstraintEdit::from(GraphIrConstraint::Molecule(
-        GraphIrMoleculeConstraint::Connected { atoms: None },
+        GraphIrMoleculeConstraint::Connected,
     )))]
     fn test_constraint_edit_roundtrip(#[case] expected: GraphIrConstraintEdit) {
         let constraint = ConstraintEdit::from_rust(&expected);
@@ -4512,13 +4512,15 @@ mod tests {
         },
         GraphIrEdit::AddMoleculeConstraint {
             constraint: Box::new(GraphIrConstraintEdit::from(GraphIrConstraint::Molecule(
-                GraphIrMoleculeConstraint::Connected { atoms: None },
+                GraphIrMoleculeConstraint::Connected,
             ))),
         },
         GraphIrEdit::RemoveMoleculeConstraint {
             constraint: Box::new(GraphIrConstraintEdit::from(GraphIrConstraint::Molecule(
-                GraphIrMoleculeConstraint::Connected {
-                    atoms: Some(vec![GraphIrAtomId(0)]),
+                GraphIrMoleculeConstraint::Path {
+                    start: GraphIrAtomId(0),
+                    end: GraphIrAtomId(0),
+                    expr: GraphIrPathExpr::bond(GraphIrBondForm::default()),
                 },
             ))),
         },

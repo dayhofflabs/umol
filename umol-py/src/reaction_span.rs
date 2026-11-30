@@ -309,10 +309,10 @@ mod tests {
         MulticenterBondForm as GraphIrMulticenterBondForm,
         NoncovalentBondForm as GraphIrNoncovalentBondForm,
         NoncovalentBondKind as GraphIrNoncovalentBondKind, NumForm as GraphIrNumForm,
-        Reaction as GraphIrReaction, StereoAtomForm as GraphIrStereoAtomForm,
-        StereoBondForm as GraphIrStereoBondForm, StereoCoset as GraphIrStereoCoset,
-        StereoKind as GraphIrStereoKind, StereoLigand as GraphIrStereoLigand,
-        StereoLigandKind as GraphIrStereoLigandKind,
+        PathExpr as GraphIrPathExpr, Reaction as GraphIrReaction,
+        StereoAtomForm as GraphIrStereoAtomForm, StereoBondForm as GraphIrStereoBondForm,
+        StereoCoset as GraphIrStereoCoset, StereoKind as GraphIrStereoKind,
+        StereoLigand as GraphIrStereoLigand, StereoLigandKind as GraphIrStereoLigandKind,
     };
 
     use super::*;
@@ -563,23 +563,29 @@ mod tests {
                 GraphIrStereoLigand::new(GraphIrAtomId(1), GraphIrStereoLigandKind::LonePair),
             ];
             let unchanged_constraint =
-                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None });
+                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected);
             let modified_constraint_lhs =
-                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected {
-                    atoms: Some(vec![GraphIrAtomId(0)]),
+                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Path {
+                    start: GraphIrAtomId(0),
+                    end: GraphIrAtomId(0),
+                    expr: GraphIrPathExpr::bond(GraphIrBondForm::default()),
                 });
             let modified_constraint_rhs =
-                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected {
-                    atoms: Some(vec![GraphIrAtomId(1)]),
+                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Path {
+                    start: GraphIrAtomId(1),
+                    end: GraphIrAtomId(1),
+                    expr: GraphIrPathExpr::bond(GraphIrBondForm::default()),
                 });
-            let removed_constraint =
-                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected {
-                    atoms: Some(vec![GraphIrAtomId(2)]),
-                });
-            let added_constraint =
-                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected {
-                    atoms: Some(vec![GraphIrAtomId(3)]),
-                });
+            let removed_constraint = GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Path {
+                start: GraphIrAtomId(2),
+                end: GraphIrAtomId(2),
+                expr: GraphIrPathExpr::bond(GraphIrBondForm::default()),
+            });
+            let added_constraint = GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Path {
+                start: GraphIrAtomId(3),
+                end: GraphIrAtomId(3),
+                expr: GraphIrPathExpr::bond(GraphIrBondForm::default()),
+            });
 
             let span = ReactionSpan::from_entries(
                 py,

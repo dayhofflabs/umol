@@ -9,7 +9,7 @@ use umol_graph_ir::ir::{
     Constraint as GraphIrConstraint, Constraints as GraphIrConstraints,
     DativeBondId as GraphIrDativeBondId, MoleculeConstraint as GraphIrMoleculeConstraint,
     MulticenterBondId as GraphIrMulticenterBondId, NoncovalentBondId as GraphIrNoncovalentBondId,
-    Normalize, RelationalConstraint as GraphIrRelationalConstraint,
+    Normalize, PathExpr as GraphIrPathExpr, RelationalConstraint as GraphIrRelationalConstraint,
     StereoAtomId as GraphIrStereoAtomId, StereoBondId as GraphIrStereoBondId,
 };
 
@@ -20,7 +20,9 @@ use super::dative::DativeBondConstraintForm;
 use super::multicenter::MulticenterBondConstraintForm;
 use super::noncovalent::NoncovalentBondConstraintForm;
 use super::stereo::{StereoAtomConstraintForm, StereoBondConstraintForm};
-use crate::convert::{into_py_variant, named_variant_repr, TupleItems};
+use crate::bond::BondForm;
+use crate::convert::{into_py_variant, named_variant_repr, variant_repr, TupleItems};
+use crate::entity::Readonly;
 use crate::error::{contradiction_error, InvalidatedViewError};
 use crate::lattice::impl_py_normalize;
 use crate::molecule::Molecule;
@@ -159,6 +161,17 @@ pub enum RelationalConstraint {
     },
 }
 
+/// Recursive simple-path predicate over localized bonds.
+#[pyclass(frozen)]
+pub enum PathExpr {
+    Bond(Readonly<BondForm>),
+    #[pyo3(constructor = (expr, count))]
+    Repeat {
+        expr: Py<PathExpr>,
+        count: Py<NumForm>,
+    },
+}
+
 /// A molecule-scope predicate over values or connectivity.
 #[pyclass(frozen)]
 pub enum MoleculeConstraint {
@@ -177,8 +190,13 @@ pub enum MoleculeConstraint {
         bonds: Option<TupleItems<Vec<u32>>>,
         sum: Py<NumForm>,
     },
-    #[pyo3(constructor = (atoms))]
-    Connected { atoms: Option<TupleItems<Vec<u32>>> },
+    Connected(),
+    #[pyo3(constructor = (start, end, expr))]
+    Path {
+        start: u32,
+        end: u32,
+        expr: Py<PathExpr>,
+    },
 }
 
 /// A constraint value or read-only access to a stored constraint.
@@ -1241,6 +1259,63 @@ impl ConstraintsView {
 }
 
 #[pymethods]
+impl PathExpr {
+    fn __eq__(&self, other: &Self, py: Python<'_>) -> bool {
+        self.to_rust(py) == other.to_rust(py)
+    }
+
+    fn __repr__(slf: Py<Self>, py: Python<'_>) -> PyResult<String> {
+        match &*slf.bind(py).borrow() {
+            Self::Bond(_) => variant_repr(slf.bind(py).as_any(), "PathExpr", "Bond", 1),
+            Self::Repeat { .. } => named_variant_repr(
+                slf.bind(py).as_any(),
+                "PathExpr",
+                "Repeat",
+                &["expr", "count"],
+            ),
+        }
+    }
+
+    /// Return this path expression with its traversal direction reversed.
+    fn reverse(&self, py: Python<'_>) -> PyResult<Self> {
+        Self::from_rust(py, &self.to_rust(py).reverse())
+    }
+}
+
+impl_py_normalize!(
+    PathExpr,
+    GraphIrPathExpr,
+    |value: &PathExpr, py: Python<'_>| -> PyResult<GraphIrPathExpr> { Ok(value.to_rust(py)) },
+    |py: Python<'_>, value: GraphIrPathExpr| -> PyResult<PathExpr> {
+        PathExpr::from_rust(py, &value)
+    }
+);
+
+impl PathExpr {
+    pub(crate) fn from_rust(py: Python<'_>, expr: &GraphIrPathExpr) -> PyResult<Self> {
+        Ok(match expr {
+            GraphIrPathExpr::Bond(bond) => {
+                Self::Bond(Readonly::<BondForm>::from_rust(py, bond.clone())?)
+            }
+            GraphIrPathExpr::Repeat { expr, count } => Self::Repeat {
+                expr: into_py_variant(py, Self::from_rust(py, expr)?)?,
+                count: into_py_variant(py, NumForm::from_rust(py, count)?)?,
+            },
+        })
+    }
+
+    pub(crate) fn to_rust(&self, py: Python<'_>) -> GraphIrPathExpr {
+        match self {
+            Self::Bond(bond) => GraphIrPathExpr::Bond(bond.to_rust(py)),
+            Self::Repeat { expr, count } => GraphIrPathExpr::Repeat {
+                expr: Box::new(expr.bind(py).borrow().to_rust(py)),
+                count: count.bind(py).borrow().to_rust(py),
+            },
+        }
+    }
+}
+
+#[pymethods]
 impl MoleculeConstraint {
     fn __eq__(&self, other: &Self, py: Python<'_>) -> bool {
         self.to_rust(py) == other.to_rust(py)
@@ -1253,7 +1328,8 @@ impl MoleculeConstraint {
                 ("UnpairedElectronCoupling", &["atoms", "unpaired_electrons"])
             }
             Self::BondOrderSum { .. } => ("BondOrderSum", &["bonds", "sum"]),
-            Self::Connected { .. } => ("Connected", &["atoms"]),
+            Self::Connected() => return Ok("MoleculeConstraint.Connected()".to_owned()),
+            Self::Path { .. } => ("Path", &["start", "end", "expr"]),
         };
         named_variant_repr(slf.bind(py).as_any(), "MoleculeConstraint", variant, fields)
     }
@@ -1300,10 +1376,11 @@ impl MoleculeConstraint {
                     .map(|bonds| bonds.iter().map(|bond| bond.0).collect()),
                 sum: into_py_variant(py, NumForm::from_rust(py, sum)?)?,
             },
-            GraphIrMoleculeConstraint::Connected { atoms } => Self::Connected {
-                atoms: atoms
-                    .as_ref()
-                    .map(|atoms| atoms.iter().map(|atom| atom.0).collect()),
+            GraphIrMoleculeConstraint::Connected => Self::Connected(),
+            GraphIrMoleculeConstraint::Path { start, end, expr } => Self::Path {
+                start: start.0,
+                end: end.0,
+                expr: into_py_variant(py, PathExpr::from_rust(py, expr)?)?,
             },
         })
     }
@@ -1331,10 +1408,11 @@ impl MoleculeConstraint {
                     .map(|bonds| bonds.iter().copied().map(GraphIrBondId).collect()),
                 sum: sum.bind(py).borrow().to_rust(py),
             },
-            Self::Connected { atoms } => GraphIrMoleculeConstraint::Connected {
-                atoms: atoms
-                    .as_ref()
-                    .map(|atoms| atoms.iter().copied().map(GraphIrAtomId).collect()),
+            Self::Connected() => GraphIrMoleculeConstraint::Connected,
+            Self::Path { start, end, expr } => GraphIrMoleculeConstraint::Path {
+                start: GraphIrAtomId(*start),
+                end: GraphIrAtomId(*end),
+                expr: expr.bind(py).borrow().to_rust(py),
             },
         }
     }
@@ -1833,7 +1911,7 @@ mod tests {
     use umol_graph_ir::ir::{
         AromaticSystemConstraintForm as GraphIrAromaticSystemConstraintForm,
         AtomConstraintForm as GraphIrAtomConstraintForm, AtomForm as GraphIrAtomForm,
-        BondConstraintForm as GraphIrBondConstraintForm,
+        BondConstraintForm as GraphIrBondConstraintForm, BondForm as GraphIrBondForm,
         DativeBondConstraintForm as GraphIrDativeBondConstraintForm, Molecule as GraphIrMolecule,
         MoleculeEntries as GraphIrMoleculeEntries,
         MulticenterBondConstraintForm as GraphIrMulticenterBondConstraintForm,
@@ -1983,6 +2061,27 @@ mod tests {
     }
 
     #[rstest]
+    #[case::bond(GraphIrPathExpr::bond(GraphIrBondForm::from_order(1)))]
+    #[case::repeat(GraphIrPathExpr::repeat(
+        GraphIrPathExpr::bond(GraphIrBondForm::default()),
+        GraphIrNumForm::RangeFrom(1),
+    ))]
+    #[case::nested_repeat(GraphIrPathExpr::repeat(
+        GraphIrPathExpr::repeat(
+            GraphIrPathExpr::bond(GraphIrBondForm::from_order(2)),
+            GraphIrNumForm::Lit(2),
+        ),
+        GraphIrNumForm::Lit(3),
+    ))]
+    fn test_path_expr_roundtrip(#[case] expr: GraphIrPathExpr) {
+        Python::attach(|py| {
+            let value = PathExpr::from_rust(py, &expr).unwrap();
+            assert_eq!(value.to_rust(py), expr);
+            assert_eq!(value.reverse(py).unwrap().to_rust(py), expr.reverse());
+        });
+    }
+
+    #[rstest]
     #[case::charge_sum_whole(GraphIrMoleculeConstraint::ChargeSum {
         atoms: None,
         sum: GraphIrNumForm::Lit(1),
@@ -1999,8 +2098,14 @@ mod tests {
         bonds: Some(vec![GraphIrBondId(5), GraphIrBondId(6)]),
         sum: GraphIrNumForm::Lit(3),
     })]
-    #[case::connected(GraphIrMoleculeConstraint::Connected {
-        atoms: None,
+    #[case::connected(GraphIrMoleculeConstraint::Connected)]
+    #[case::path(GraphIrMoleculeConstraint::Path {
+        start: GraphIrAtomId(0),
+        end: GraphIrAtomId(2),
+        expr: GraphIrPathExpr::repeat(
+            GraphIrPathExpr::bond(GraphIrBondForm::from_order(1)),
+            GraphIrNumForm::RangeFrom(1),
+        ),
     })]
     fn test_molecule_constraint_roundtrip(#[case] constraint: GraphIrMoleculeConstraint) {
         Python::attach(|py| {
@@ -2052,8 +2157,10 @@ mod tests {
         },
     ))]
     #[case::molecule(GraphIrConstraint::Molecule(
-        GraphIrMoleculeConstraint::Connected {
-            atoms: Some(vec![GraphIrAtomId(14), GraphIrAtomId(15)]),
+        GraphIrMoleculeConstraint::Path {
+            start: GraphIrAtomId(14),
+            end: GraphIrAtomId(15),
+            expr: GraphIrPathExpr::bond(GraphIrBondForm::from_order(1)),
         },
     ))]
     #[case::and(GraphIrConstraint::And(Vec::new()))]
@@ -2079,9 +2186,7 @@ mod tests {
                     atom: GraphIrAtomId(19),
                 }),
                 GraphIrConstraint::Not(Box::new(GraphIrConstraint::Molecule(
-                    GraphIrMoleculeConstraint::Connected {
-                        atoms: Some(vec![GraphIrAtomId(20), GraphIrAtomId(21)]),
-                    },
+                    GraphIrMoleculeConstraint::Connected,
                 ))),
             ]),
         ]);
@@ -2101,7 +2206,7 @@ mod tests {
                     .unwrap()
                     .extract::<String>()
                     .unwrap(),
-                "Constraint.And([Constraint.Atom(17, AtomConstraintForm.Valence(NumForm.Lit(4))), Constraint.Or([Constraint.Relational(RelationalConstraint.DativeBondDonor(bond=18, atom=19)), Constraint.Not(Constraint.Molecule(MoleculeConstraint.Connected(atoms=(20, 21))))])])"
+                "Constraint.And([Constraint.Atom(17, AtomConstraintForm.Valence(NumForm.Lit(4))), Constraint.Or([Constraint.Relational(RelationalConstraint.DativeBondDonor(bond=18, atom=19)), Constraint.Not(Constraint.Molecule(MoleculeConstraint.Connected()))])])"
             );
 
             let children = value.bind(py).as_any().getattr("_0").unwrap();
@@ -2177,8 +2282,7 @@ match node:
     #[rstest]
     fn test_constraint_iter() {
         let first = GraphIrConstraint::Atom(GraphIrAtomId(1), GraphIrAtomConstraintForm::degree(2));
-        let second =
-            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None });
+        let second = GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected);
         let mut constraints = GraphIrConstraints::from(vec![first.clone(), second.clone()]);
 
         Python::attach(|py| {
@@ -2222,7 +2326,7 @@ match node:
     #[case::empty(Vec::new())]
     #[case::populated(vec![
         GraphIrConstraint::Atom(GraphIrAtomId(1), GraphIrAtomConstraintForm::degree(2)),
-        GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None }),
+        GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected),
     ])]
     fn test_constraints_new(#[case] entries: Vec<GraphIrConstraint>) {
         Python::attach(|py| {
@@ -2275,8 +2379,7 @@ match node:
 
     #[rstest]
     fn test_constraints_append() {
-        let constraint =
-            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None });
+        let constraint = GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected);
         Python::attach(|py| {
             let mut constraints =
                 Constraints::from_rust(GraphIrConstraints::from(vec![constraint.clone()]));
@@ -2308,8 +2411,7 @@ match node:
         let initial = GraphIrConstraint::And(Vec::new());
         let from_container = GraphIrConstraint::Or(Vec::new());
         let from_view = GraphIrConstraint::Not(Box::new(GraphIrConstraint::And(Vec::new())));
-        let from_entries =
-            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None });
+        let from_entries = GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected);
 
         Python::attach(|py| {
             let target = Py::new(
@@ -2396,13 +2498,13 @@ match node:
         GraphIrConstraint::Atom(GraphIrAtomId(1), GraphIrAtomConstraintForm::degree(2),)
     )]
     #[case::negative(-1, GraphIrConstraint::Molecule(
-        GraphIrMoleculeConstraint::Connected { atoms: None },
+        GraphIrMoleculeConstraint::Connected,
     ))]
     fn test_constraints_getitem(#[case] index: isize, #[case] expected: GraphIrConstraint) {
         Python::attach(|py| {
             let constraints = Constraints::from_rust(GraphIrConstraints::from(vec![
                 GraphIrConstraint::Atom(GraphIrAtomId(1), GraphIrAtomConstraintForm::degree(2)),
-                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None }),
+                GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected),
             ]));
             let actual = constraints.__getitem__(py, index).unwrap();
 
@@ -2527,7 +2629,7 @@ match node:
         GraphIrConstraint::Atom(GraphIrAtomId(1), GraphIrAtomConstraintForm::degree(2),)
     )]
     #[case::negative(-1, GraphIrConstraint::Molecule(
-        GraphIrMoleculeConstraint::Connected { atoms: None },
+        GraphIrMoleculeConstraint::Connected,
     ))]
     fn test_constraints_view_getitem(#[case] index: isize, #[case] expected: GraphIrConstraint) {
         let mut molecule = GraphIrMolecule::from_entries(GraphIrMoleculeEntries {
@@ -2540,7 +2642,7 @@ match node:
             GraphIrAtomConstraintForm::degree(2),
         ));
         editor.constraints_mut().push(GraphIrConstraint::Molecule(
-            GraphIrMoleculeConstraint::Connected { atoms: None },
+            GraphIrMoleculeConstraint::Connected,
         ));
         molecule = editor.finish().unwrap();
 

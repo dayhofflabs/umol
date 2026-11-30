@@ -23,7 +23,7 @@ impl RingConstraintInvariantsValidator {
         relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm,
     ) -> Result<Solution<(), RingConstraintInvariantsContradiction>, ConstraintInvariantsError>
     {
-        if !uses_ring_constraints(molecule) {
+        if !has_ring_constraints(molecule) {
             return Ok(Solution::Determined(()));
         }
         let rings = molecule.rings(
@@ -291,7 +291,7 @@ fn conjunction(
     }
 }
 
-fn uses_ring_constraints(molecule: &Molecule) -> bool {
+fn has_ring_constraints(molecule: &Molecule) -> bool {
     molecule
         .atoms()
         .iter()

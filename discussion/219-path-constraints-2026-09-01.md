@@ -823,7 +823,7 @@ milestone; `S1`–`S3` stay green after every subitem.
     `ConstraintEvaluation`'s cached `RingSet` and `ConnectedComponents` across constraints.
   - Unit tests for hydrogen folding preservation and `MoleculeConstraintInvariantsValidator` /
     `ConstraintInvariantsValidator` outcomes.
-- **S0f — Python bindings**
+- **S0f — Python bindings** — **Completed**
   (`umol-py/src/{constraint/molecule.rs, molecule.rs, reaction.rs, reaction_span.rs, edit.rs,
   lib.rs}`, `umol-py/python/umol/__init__.py`, `umol-py/tests/`) — **restores full workspace green**
   `[dep: S0a, S0b, S0d]`

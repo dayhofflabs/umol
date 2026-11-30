@@ -856,21 +856,15 @@ impl PathExpr {
         }
     }
 
-    /// Whether evaluating this expression requires a [`crate::ir::RingSet`].
-    pub fn needs_rings(&self) -> bool {
+    /// Whether this expression contains any ring constraint (`#R`).
+    pub fn has_ring_constraints(&self) -> bool {
         match self {
             Self::Bond(bond) => bond
                 .constraints
                 .iter()
                 .any(|c| matches!(c.key(), BondConstraintKey::RingMembership(_))),
-            Self::Repeat { expr, .. } => expr.needs_rings(),
+            Self::Repeat { expr, .. } => expr.has_ring_constraints(),
         }
-    }
-
-    /// Whether evaluating this expression can use a precomputed
-    /// [`crate::ir::ConnectedComponents`] partition.
-    pub fn needs_components(&self) -> bool {
-        matches!(self, Self::Repeat { .. })
     }
 }
 
@@ -2265,26 +2259,22 @@ mod tests {
 
     #[rustfmt::skip]
     #[rstest]
-    #[case::bond_any(PathExpr::bond(BondForm::default()), false, false)]
+    #[case::bond_any(PathExpr::bond(BondForm::default()), false)]
     #[case::bond_aromatic(
         PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true)))),
-        false,
         false,
     )]
     #[case::bond_ring_all(
         PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)))),
         true,
-        false,
     )]
     #[case::bond_ring_size(
         PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::ring_membership(RingScope::Size(6), 1))),
         true,
-        false,
     )]
     #[case::repeat_any(
         PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
         false,
-        true,
     )]
     #[case::nested_repeat_ring(
         PathExpr::repeat(
@@ -2295,15 +2285,9 @@ mod tests {
             NumForm::RangeFrom(1),
         ),
         true,
-        true,
     )]
-    fn test_path_expr_auxiliaries(
-        #[case] expr: PathExpr,
-        #[case] expected_rings: bool,
-        #[case] expected_components: bool,
-    ) {
-        assert_eq!(expr.needs_rings(), expected_rings);
-        assert_eq!(expr.needs_components(), expected_components);
+    fn test_path_expr_has_ring_constraints(#[case] expr: PathExpr, #[case] expected: bool) {
+        assert_eq!(expr.has_ring_constraints(), expected);
     }
 
     #[rustfmt::skip]

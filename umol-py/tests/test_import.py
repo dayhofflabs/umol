@@ -150,6 +150,7 @@ PUBLIC_EXPORTS = frozenset(
     Orientation
     OrientedLigandPermutation
     ParseError
+    PathExpr
     PatternFingerprintConfig
     Permutation
     PreparedReaction

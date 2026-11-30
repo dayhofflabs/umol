@@ -29,8 +29,8 @@ use umol_graph_ir::ir::{
     AromaticSystemConstraintForm, AromaticSystemId, AtomConstraintForm, AtomId, BondConstraintForm,
     BondId, BooleanValue, ConnectedComponents, Constraint, DativeBondConstraintForm, DativeBondId,
     Entity, Lattice, Molecule, MoleculeConstraint, MulticenterBondConstraintForm,
-    MulticenterBondId, NoncovalentBondConstraintForm, NoncovalentBondId, NumForm, RingConfig,
-    RingModel, RingSet, RingViews, StereoAtomConstraintForm, StereoAtomId,
+    MulticenterBondId, NoncovalentBondConstraintForm, NoncovalentBondId, NumForm, PathExpr,
+    RingConfig, RingModel, RingSet, RingViews, StereoAtomConstraintForm, StereoAtomId,
     StereoBondConstraintForm, StereoBondId, StereoKind,
 };
 
@@ -520,10 +520,10 @@ impl<'a> ConstraintEvaluation<'a> {
             MoleculeConstraint::Path { start, end, expr } => {
                 self.require(Entity::Atom(*start))?;
                 self.require(Entity::Atom(*end))?;
-                if expr.needs_rings() {
+                if expr.has_ring_constraints() {
                     let _ = self.ring_set();
                 }
-                if expr.needs_components() {
+                if matches!(expr, PathExpr::Repeat { .. }) {
                     let _ = self.components();
                 }
                 let mut view = self.molecule.constraints();

@@ -231,6 +231,21 @@ A module exporting a result-object noun is named that noun (`coloring`, `embeddi
 A data module may take a concise adjective when that is the most direct description of its
 content (`oriented`, `dynamic`). Related modules are named recognizably alike.
 
+## Predicate prefixes
+
+Boolean queries use three distinct prefixes:
+
+- **`is_*`** — state or classification of the receiver itself (`is_ground`, `is_wildcard`,
+  `is_connected`, `is_vacuous`, `is_empty`).
+- **`has_*`** — intrinsic structural presence inside the receiver, independent of any operation
+  (`has_wildcards`, `has_constraints`, `has_ring_constraints`, `has_incident`, `has_match`).
+  Prefer `has_*` over `uses_*`.
+- **`needs_*`** — an operation's runtime prerequisite (auxiliary structure or work required to
+  execute a pass), reserved for operation-layer state and internal helpers
+  (`PreparedSubstructurePattern::needs_rings`, `pattern_needs_rings`), not IR data types. When a
+  prerequisite coincides with an intrinsic structural property of a form or expression, expose
+  the `has_*` predicate on the IR type instead.
+
 ## Retired and discouraged
 
 Indexed by the word not to use. Add a row whenever an entry's `Not:` line forbids a specific
@@ -257,6 +272,7 @@ spelling.
 | operation-noun composites for run artifacts (`KekulizationConfig`) | verb stem (`KekulizeConfig`) | the operation noun names a completed act, not a run's parameters |
 | `CanonicalizeLevel`, `CanonicalizationLevel` | private `DescriptionLevel` | the internal hierarchy describes represented prefixes; public canonicalization is complete-only |
 | `ground` for a molecule's or entity's chemistry-level determinedness | `concrete` | ground is the lattice term (constraint coordinates included) and risks the ground-state reading |
+| `uses_*` for boolean structural presence | `has_*` | `has_*` is the repository prefix for structural presence (`has_wildcards`, `has_ring_constraints`) |
 
 ## Open issues
 

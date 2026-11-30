@@ -75,7 +75,7 @@ mod path;
 ///
 /// Construct via [`Molecule::constraints`]. Attach ring context with
 /// [`Self::with_rings`] when reading path constraints containing `#R`
-/// ([`PathExpr::needs_rings`](crate::ir::constraint::PathExpr::needs_rings)).
+/// ([`PathExpr::has_ring_constraints`](crate::ir::constraint::PathExpr::has_ring_constraints)).
 /// Attach precomputed [`ConnectedComponents`] with [`Self::with_components`] to
 /// accelerate reachability and disconnected short-circuiting to `O(1)`;
 /// omitting components falls back to single-pair traversal.
@@ -130,7 +130,7 @@ impl<'a> MoleculeConstraintsView<'a> {
     /// # Panics
     ///
     /// Panics if `constraint` is not yet supported, if `start` or `end` is not
-    /// an atom in this molecule, or if `expr.needs_rings()` is `true` and
+    /// an atom in this molecule, or if `expr.has_ring_constraints()` is `true` and
     /// [`Self::with_rings`] was not called.
     pub fn derived(&self, constraint: &MoleculeConstraint) -> BooleanValue {
         self.derived_with_closure(constraint, false)
@@ -144,7 +144,7 @@ impl<'a> MoleculeConstraintsView<'a> {
     /// # Panics
     ///
     /// Panics if `constraint` is not yet supported, if `start` or `end` is not
-    /// an atom in this molecule, or if `expr.needs_rings()` is `true` and
+    /// an atom in this molecule, or if `expr.has_ring_constraints()` is `true` and
     /// [`Self::with_rings`] was not called.
     pub fn derived_complete(&self, constraint: &MoleculeConstraint) -> BooleanValue {
         self.derived_with_closure(constraint, true)
@@ -166,7 +166,7 @@ impl<'a> MoleculeConstraintsView<'a> {
                     "end atom id must refer to an atom in this molecule",
                 );
                 assert!(
-                    !expr.needs_rings() || self.rings.is_some(),
+                    !expr.has_ring_constraints() || self.rings.is_some(),
                     "ring context required to evaluate ring predicate in PathExpr; attach with MoleculeConstraintsView::with_rings",
                 );
                 path::evaluate_path(

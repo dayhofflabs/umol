@@ -38,6 +38,7 @@ from umol import (
     Molecule,
     MoleculeCompaction,
     MoleculeConstraint,
+    PathExpr,
     MoleculeCorrespondence,
     MoleculeDefaults,
     MoleculeMetadata,
@@ -329,7 +330,7 @@ def test_molecule_from_entries():
             )
         ],
         constraints=[
-            Constraint.Molecule(MoleculeConstraint.Connected([0, 1, 2, 3, 4]))
+            Constraint.Molecule(MoleculeConstraint.Connected())
         ],
     )
 
@@ -342,7 +343,7 @@ def test_molecule_from_entries():
     assert len(molecule.stereo_atoms) == 1
     assert len(molecule.stereo_bonds) == 1
     assert list(molecule.constraints) == [
-        Constraint.Molecule(MoleculeConstraint.Connected([0, 1, 2, 3, 4]))
+        Constraint.Molecule(MoleculeConstraint.Connected())
     ]
 
 
@@ -405,7 +406,11 @@ def test_molecule_from_entries_constraint_reference_error():
     ):
         Molecule.from_entries(
             [AtomForm(Element("C"))],
-            constraints=[Constraint.Molecule(MoleculeConstraint.Connected([1]))],
+            constraints=[
+                Constraint.Molecule(
+                    MoleculeConstraint.Path(0, 1, PathExpr.Bond(BondForm.single()))
+                )
+            ],
         )
 
 
