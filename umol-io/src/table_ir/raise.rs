@@ -268,20 +268,23 @@ impl TryIntoIr<AtomForm> for &TableAtom {
                 AromaticValenceForm::Aromatic(NumForm::Undetermined),
             ));
         }
-        // IO ground defaults for fields the table left unset.
-        if matches!(atom.isotope_mass, IsotopeMassForm::Undetermined) {
-            atom.isotope_mass = IsotopeMassForm::Natural;
-        }
-        if matches!(atom.charge, NumForm::Undetermined) {
-            atom.charge = NumForm::Lit(0);
-        }
-        // Closed shell is implied only where the notation owns the hydrogen
-        // count (implicit-valence atoms); an explicit hydrogen count leaves
-        // the shell open for resolution ([H], [CH3] resolve as radicals).
-        if matches!(atom.unpaired_electrons.count, NumForm::Undetermined)
-            && self.implicit_hydrogens.is_none()
-        {
-            atom.unpaired_electrons.count = NumForm::Lit(0);
+        // IO ground defaults for atoms with an element when the table left fields unset.
+        // Unknown atoms (element == None) keep omitted fields undetermined.
+        if self.element.is_some() {
+            if matches!(atom.isotope_mass, IsotopeMassForm::Undetermined) {
+                atom.isotope_mass = IsotopeMassForm::Natural;
+            }
+            if matches!(atom.charge, NumForm::Undetermined) {
+                atom.charge = NumForm::Lit(0);
+            }
+            // Closed shell is implied only where the notation owns the hydrogen
+            // count (implicit-valence atoms); an explicit hydrogen count leaves
+            // the shell open for resolution ([H], [CH3] resolve as radicals).
+            if matches!(atom.unpaired_electrons.count, NumForm::Undetermined)
+                && self.implicit_hydrogens.is_none()
+            {
+                atom.unpaired_electrons.count = NumForm::Lit(0);
+            }
         }
         atom.constraints.retain(|c| !c.is_undetermined());
         Ok(atom)
@@ -1092,12 +1095,12 @@ mod tests {
         None,
         AtomForm {
             element: ElementForm::Undetermined,
-            isotope_mass: IsotopeMassForm::Natural,
-            charge: NumForm::Lit(0),
+            isotope_mass: IsotopeMassForm::Undetermined,
+            charge: NumForm::Undetermined,
             implicit_hydrogens: NumForm::Undetermined,
             lone_pairs: NumForm::Undetermined,
             unpaired_electrons: UnpairedElectronsForm {
-                count: NumForm::Lit(0),
+                count: NumForm::Undetermined,
                 multiplicity: NumForm::Undetermined,
             },
             constraints: AtomConstraintsForm::new(),
@@ -1165,12 +1168,12 @@ mod tests {
             atom.try_into_ir(&()),
             Ok(AtomForm {
                 element: ElementForm::Undetermined,
-                isotope_mass: IsotopeMassForm::Natural,
-                charge: NumForm::Lit(0),
+                isotope_mass: IsotopeMassForm::Undetermined,
+                charge: NumForm::Undetermined,
                 implicit_hydrogens: NumForm::Undetermined,
                 lone_pairs: NumForm::Undetermined,
                 unpaired_electrons: UnpairedElectronsForm {
-                    count: NumForm::Lit(0),
+                    count: NumForm::Undetermined,
                     multiplicity: NumForm::Undetermined,
                 },
                 constraints,
@@ -1425,24 +1428,53 @@ mod tests {
     }
 
     #[rstest]
-    #[case::bare("*", IsotopeMassForm::Natural, NumForm::Undetermined, NumForm::Lit(0))]
+    #[case::bare(
+        "*",
+        IsotopeMassForm::Undetermined,
+        NumForm::Undetermined,
+        NumForm::Undetermined
+    )]
     #[case::bracket(
         "[*]",
-        IsotopeMassForm::Natural,
-        NumForm::Lit(0),
+        IsotopeMassForm::Undetermined,
+        NumForm::Undetermined,
         NumForm::Undetermined
     )]
     #[case::isotope(
         "[1*]",
         IsotopeMassForm::Lit(1),
+        NumForm::Undetermined,
+        NumForm::Undetermined
+    )]
+    #[case::stated_h0(
+        "[*H0]",
+        IsotopeMassForm::Undetermined,
+        NumForm::Undetermined,
+        NumForm::Lit(0)
+    )]
+    #[case::stated_h1(
+        "[*H]",
+        IsotopeMassForm::Undetermined,
+        NumForm::Undetermined,
+        NumForm::Lit(1)
+    )]
+    #[case::stated_zero_charge(
+        "[*+0]",
+        IsotopeMassForm::Undetermined,
         NumForm::Lit(0),
+        NumForm::Undetermined
+    )]
+    #[case::stated_charge(
+        "[*+]",
+        IsotopeMassForm::Undetermined,
+        NumForm::Lit(1),
         NumForm::Undetermined
     )]
     fn test_table_molecule_try_into_ir_smiles_wildcard(
         #[case] input: &str,
         #[case] isotope_mass: IsotopeMassForm,
+        #[case] charge: NumForm,
         #[case] implicit_hydrogens: NumForm,
-        #[case] unpaired_electrons: NumForm,
         #[values(false, true)] is_extended: bool,
     ) {
         let table = if is_extended {
@@ -1457,15 +1489,53 @@ mod tests {
             &AtomForm {
                 element: ElementForm::Undetermined,
                 isotope_mass,
-                charge: NumForm::Lit(0),
+                charge,
                 implicit_hydrogens,
                 lone_pairs: NumForm::Undetermined,
                 unpaired_electrons: UnpairedElectronsForm {
-                    count: unpaired_electrons,
+                    count: NumForm::Undetermined,
                     multiplicity: NumForm::Undetermined,
                 },
                 constraints: AtomConstraintsForm::new(),
             }
+        );
+    }
+
+    #[test]
+    fn test_table_molecule_try_into_ir_smiles_wildcard_tetrahedral_lone_pair() {
+        // Without a stated H0 count, a three-neighbor tetrahedral wildcard does not invent a lone pair.
+        let omitted = Smiles::parse("F[*@](Cl)Br").unwrap().into_table_ir();
+        let molecule: Molecule = omitted.try_into_ir(&()).unwrap();
+        let stereo = molecule.stereo_atoms().at(AtomId(1)).unwrap();
+        let omitted_ligands: Vec<_> = stereo
+            .ligands()
+            .map(|ligand| (ligand.atom_id(), ligand.kind()))
+            .collect();
+        assert_eq!(
+            omitted_ligands,
+            vec![
+                (AtomId(0), StereoLigandKind::Atom),
+                (AtomId(2), StereoLigandKind::Atom),
+                (AtomId(3), StereoLigandKind::Atom),
+            ]
+        );
+
+        // With a stated H0 count, the bracket-H0 lone-pair rule still applies.
+        let stated = Smiles::parse("F[*@H0](Cl)Br").unwrap().into_table_ir();
+        let molecule: Molecule = stated.try_into_ir(&()).unwrap();
+        let stereo = molecule.stereo_atoms().at(AtomId(1)).unwrap();
+        let ligands: Vec<_> = stereo
+            .ligands()
+            .map(|ligand| (ligand.atom_id(), ligand.kind()))
+            .collect();
+        assert_eq!(
+            ligands,
+            vec![
+                (AtomId(0), StereoLigandKind::Atom),
+                (AtomId(1), StereoLigandKind::LonePair),
+                (AtomId(2), StereoLigandKind::Atom),
+                (AtomId(3), StereoLigandKind::Atom),
+            ]
         );
     }
 

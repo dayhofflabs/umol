@@ -1089,8 +1089,8 @@ mod tests {
 
     #[rstest]
     #[case::implicit_counts("C", mol_dsl!(r#"{:atoms ["C#i=#c0#u0"]}"#))]
-    #[case::wildcard("*", mol_dsl!(r#"{:atoms ["*#i=#c0#u0"]}"#))]
-    #[case::wildcard_branch("*C(O)C", mol_dsl!(r#"{:atoms ["*#i=#c0#u0" "C#i=#c0#u0" "O#i=#c0#u0" "C#i=#c0#u0"]
+    #[case::wildcard("*", mol_dsl!(r#"{:atoms ["*"]}"#))]
+    #[case::wildcard_branch("*C(O)C", mol_dsl!(r#"{:atoms ["*" "C#i=#c0#u0" "O#i=#c0#u0" "C#i=#c0#u0"]
         :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"]]}"#))]
     #[case::bracket_fields("[13CH3+]", mol_dsl!(r#"{:atoms ["C#i13#c+#h3"]}"#))]
     #[case::aromatic(
@@ -1765,9 +1765,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::branched("*C(O)C", mol_dsl!(r#"{:atoms ["*#i=#c0#u0" "C#i=#c0#h#n0#u0#s" "O#i=#c0#h#n2#u0#s" "C#i=#c0#h3#n0#u0#s"]
+    #[case::branched("*C(O)C", mol_dsl!(r#"{:atoms ["*" "C#i=#c0#h#n0#u0#s" "O#i=#c0#h#n2#u0#s" "C#i=#c0#h3#n0#u0#s"]
         :bonds [[0 1 "1#c0#u0#s"] [1 2 "1#c0#u0#s"] [1 3 "1#c0#u0#s"]]}"#))]
-    #[case::isotope("[1*]C", mol_dsl!(r#"{:atoms ["*#i1#c0#h0" "C#i=#c0#h3#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}"#))]
+    #[case::isotope("[1*]C", mol_dsl!(r#"{:atoms ["*#i1" "C#i=#c0#h3#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}"#))]
     fn test_ingest_smiles_with_resolution_partial(
         #[case] input: &str,
         #[case] expected: Molecule,
@@ -2146,7 +2146,7 @@ mod tests {
     )]
     #[case::wildcard(
         "*>>C",
-        r#"{:atoms ["*#i=#c0#u0"]}"#,
+        r#"{:atoms ["*"]}"#,
         r#"{:atoms ["C#i=#c0#u0"]}"#,
         &[]
     )]
@@ -2515,7 +2515,7 @@ mod tests {
     #[case::mapped_wildcard(
         "[1*:1][CH3:2]>>[1*:1][CH3:2]", SmilesIoConfig::opensmiles(), ChemistryModel::default(),
         ResolveConfig { isotope: IsotopePolicy::Natural, wildcards: WildcardPolicy::Admit, ..Default::default() },
-        Ok(Reaction::new(mol_dsl!(r#"{:atoms ["*#i1#c0#h0" "C#i=#c0#h3#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}"#), Deltas::default()))
+        Ok(Reaction::new(mol_dsl!(r#"{:atoms ["*#i1" "C#i=#c0#h3#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}"#), Deltas::default()))
     )]
     fn test_ingest_reaction_smiles_with(
         #[case] input: &str,

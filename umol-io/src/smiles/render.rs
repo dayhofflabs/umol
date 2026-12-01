@@ -214,6 +214,7 @@ fn atom_winding(
         neighbors.iter().copied().map(StereoLigand::Atom).collect();
     match (neighbors.len(), atom.implicit_hydrogens) {
         (4, Some(0)) => {}
+        (4, None) if atom.element.is_none() => {}
         (3, Some(1)) => ligands.insert(usize::from(has_parent), StereoLigand::ImplicitHydrogen),
         (3, Some(0)) => ligands.insert(usize::from(has_parent), StereoLigand::LonePair),
         _ => return Err(error()),
@@ -312,9 +313,10 @@ fn append_atom(
             )
         )
     };
+    let wildcard = atom.element.is_none();
     let bracket = atom.implicit_hydrogens.is_some()
         || atom.isotope_mass.is_some()
-        || atom.charge.is_some_and(|charge| charge != 0)
+        || atom.charge.is_some_and(|charge| wildcard || charge != 0)
         || atom.class.is_some()
         || winding.is_some()
         || !organic;
@@ -323,8 +325,9 @@ fn append_atom(
         return Ok(());
     }
     let hydrogens = match atom.implicit_hydrogens {
-        Some(count) => count,
-        None if atom.element == Some(Element::H) => 0,
+        Some(count) => Some(count),
+        None if atom.element == Some(Element::H) => Some(0),
+        None if wildcard => None,
         None => return Err(RenderError::InferredHydrogens { atom: index }),
     };
     output.push('[');
@@ -339,15 +342,17 @@ fn append_atom(
             "@"
         });
     }
-    if hydrogens > 0 {
-        output.push('H');
-        if hydrogens > 1 {
-            write!(output, "{hydrogens}").expect("String write");
+    if let Some(hydrogens) = hydrogens {
+        if hydrogens > 0 || wildcard {
+            output.push('H');
+            if hydrogens != 1 {
+                write!(output, "{hydrogens}").expect("String write");
+            }
         }
     }
-    if let Some(charge) = atom.charge.filter(|&charge| charge != 0) {
-        output.push(if charge > 0 { '+' } else { '-' });
-        if charge.unsigned_abs() > 1 {
+    if let Some(charge) = atom.charge.filter(|&charge| wildcard || charge != 0) {
+        output.push(if charge >= 0 { '+' } else { '-' });
+        if charge == 0 || charge.unsigned_abs() > 1 {
             write!(output, "{}", charge.unsigned_abs()).expect("String write");
         }
     }
