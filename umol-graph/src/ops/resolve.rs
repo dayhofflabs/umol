@@ -1141,13 +1141,13 @@ mod tests {
 
     #[rstest]
     #[case::branched(ingest_smiles_unresolved("*C(O)C").unwrap(),
-        Some(mol_dsl!(r#"{:atoms ["*#i=#c0#u0" "C#i=#c0#h#n0#u0#s" "O#i=#c0#h#n2#u0#s" "C#i=#c0#h3#n0#u0#s"]
+        Some(mol_dsl!(r#"{:atoms ["*" "C#i=#c0#h#n0#u0#s" "O#i=#c0#h#n2#u0#s" "C#i=#c0#h3#n0#u0#s"]
             :bonds [[0 1 "1#c0#u0#s"] [1 2 "1#c0#u0#s"] [1 3 "1#c0#u0#s"]]}"#)), &[AtomId(3)])]
     #[case::isotope(ingest_smiles_unresolved("[1*]C").unwrap(),
-        Some(mol_dsl!(r#"{:atoms ["*#i1#c0#h0" "C#i=#c0#h3#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}"#)), &[AtomId(1)])]
-    #[case::lone(ingest_smiles_unresolved("*").unwrap(), Some(mol_dsl!(r#"{:atoms ["*#i=#c0#u0"]}"#)), &[])]
+        Some(mol_dsl!(r#"{:atoms ["*#i1" "C#i=#c0#h3#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}"#)), &[AtomId(1)])]
+    #[case::lone(ingest_smiles_unresolved("*").unwrap(), Some(mol_dsl!(r#"{:atoms ["*"]}"#)), &[])]
     #[case::two_substituents(ingest_smiles_unresolved("*C*").unwrap(),
-        Some(mol_dsl!(r#"{:atoms ["*#i=#c0#u0" "C#i=#c0#h2#n0#u0#s" "*#i=#c0#u0"]
+        Some(mol_dsl!(r#"{:atoms ["*" "C#i=#c0#h2#n0#u0#s" "*"]
             :bonds [[0 1 "1#c0#u0#s"] [1 2 "1#c0#u0#s"]]}"#)), &[AtomId(1)])]
     #[case::element_set(mol_dsl_concrete!(r#"{:atoms ["{C,N}"]}"#), None, &[])]
     #[case::element_variable(mol_dsl_concrete!(r#"{:atoms ["?element"]}"#), None, &[])]

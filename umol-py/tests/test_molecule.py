@@ -485,7 +485,7 @@ def test_molecule_stereo_mutation_attributes():
             "C", {"resolve": False}, '{:atoms ["C#i=#c0#u0"]}', id="unresolved"
         ),
         pytest.param(
-            "*", {"resolve": False}, '{:atoms ["*#i=#c0#u0"]}', id="wildcard"
+            "*", {"resolve": False}, '{:atoms ["*"]}', id="wildcard"
         ),
         pytest.param(
             "*C(O)C",
@@ -497,7 +497,7 @@ def test_molecule_stereo_mutation_attributes():
                     wildcards=WildcardPolicy.Admit,
                 ),
             },
-            '{:atoms ["*#i=#c0#u0" "C#i=#c0#h#n0#u0#s" '
+            '{:atoms ["*" "C#i=#c0#h#n0#u0#s" '
             '"O#i=#c0#h#n2#u0#s" "C#i=#c0#h3#n0#u0#s"] '
             ':bonds [[0 1 "1#c0#u0#s"] [1 2 "1#c0#u0#s"] [1 3 "1#c0#u0#s"]]}',
             id="admitted-wildcard",

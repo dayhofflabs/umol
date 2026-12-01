@@ -1039,7 +1039,7 @@ def test_molecule_resolve_wildcard(method, copying, with_report, wildcards):
         assert report.tie_breaks == ((1,) if admitted else ())
 
     expected = Molecule.parse(
-        '{:atoms ["*#i1#c0#h0" "C#i=#c0#h3#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}'
+        '{:atoms ["*#i1" "C#i=#c0#h3#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}'
     )
     if admitted:
         assert result == Solution.Determined(molecule=expected if copying else None)

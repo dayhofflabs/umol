@@ -1059,8 +1059,20 @@ fn test_whitespace_trailing_content(#[case] input: &[u8], #[case] expected: Exte
     ExtendedMolecule {
         atoms: vec![ExtendedAtom {
             aromatic: None,
-            implicit_hydrogens: Some(0),
             span: Some(Span::bytes(0, 3)),
+            ..ExtendedAtom::from_atom_symbol(AtomSymbol::WildcardAtom(WildcardAtom::Any))
+        }],
+        source_format: SourceFormat::SMILES,
+        ..ExtendedMolecule::empty()
+    }
+)]
+#[case::stated_h0(
+    b"[*H0]",
+    ExtendedMolecule {
+        atoms: vec![ExtendedAtom {
+            aromatic: None,
+            implicit_hydrogens: Some(0),
+            span: Some(Span::bytes(0, 5)),
             ..ExtendedAtom::from_atom_symbol(AtomSymbol::WildcardAtom(WildcardAtom::Any))
         }],
         source_format: SourceFormat::SMILES,
@@ -1073,7 +1085,6 @@ fn test_whitespace_trailing_content(#[case] input: &[u8], #[case] expected: Exte
         atoms: vec![ExtendedAtom {
             aromatic: None,
             isotope_mass: Some(1),
-            implicit_hydrogens: Some(0),
             span: Some(Span::bytes(0, 4)),
             ..ExtendedAtom::from_atom_symbol(AtomSymbol::WildcardAtom(WildcardAtom::Any))
         }],

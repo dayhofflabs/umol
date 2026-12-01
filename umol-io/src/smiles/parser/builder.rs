@@ -102,7 +102,7 @@ pub(super) trait Target {
     fn bond(start: usize, end: usize, data: BondData) -> Self::Bond;
     fn bond_atoms(bond: &Self::Bond) -> (u32, u32);
     fn bond_order(bond: &Self::Bond) -> BondOrder;
-    fn hydrogens(atom: &Self::Atom) -> u8;
+    fn hydrogens(atom: &Self::Atom) -> Option<u8>;
     fn molecule(
         atoms: Vec<Self::Atom>,
         bonds: Vec<Self::Bond>,
@@ -177,8 +177,8 @@ impl Target for Basic {
         bond.order
     }
 
-    fn hydrogens(atom: &Self::Atom) -> u8 {
-        atom.implicit_hydrogens.unwrap_or(0)
+    fn hydrogens(atom: &Self::Atom) -> Option<u8> {
+        atom.implicit_hydrogens
     }
 
     fn molecule(
@@ -272,8 +272,8 @@ impl Target for Extended {
         bond.order
     }
 
-    fn hydrogens(atom: &Self::Atom) -> u8 {
-        atom.implicit_hydrogens.unwrap_or(0)
+    fn hydrogens(atom: &Self::Atom) -> Option<u8> {
+        atom.implicit_hydrogens
     }
 
     fn molecule(
@@ -790,8 +790,9 @@ impl<'a, T: Target> Builder<'a, T> {
             .stereo
             .into_iter()
             .map(|pending| {
-                let hydrogens = T::hydrogens(&self.atoms[pending.atom as usize]) as usize;
-                let lone_pair = hydrogens == 0 && pending.bonds.len() == 3;
+                let stated_hydrogens = T::hydrogens(&self.atoms[pending.atom as usize]);
+                let hydrogens = stated_hydrogens.unwrap_or(0) as usize;
+                let lone_pair = stated_hydrogens == Some(0) && pending.bonds.len() == 3;
                 let virtual_count = hydrogens + usize::from(lone_pair);
                 let position = usize::from(!pending.is_root);
                 let actual_count = pending.bonds.len();

@@ -988,8 +988,31 @@ fn test_stereo_invalid(#[case] input: &[u8], #[case] expected: ParseError) {
     b"[*]",
     Molecule {
         atoms: vec![Atom {
-            implicit_hydrogens: Some(0),
             span: Some(Span::bytes(0, 3)),
+            ..Atom::wildcard()
+        }],
+        source_format: SourceFormat::SMILES,
+        ..Molecule::empty()
+    }
+)]
+#[case::stated_h0(
+    b"[*H0]",
+    Molecule {
+        atoms: vec![Atom {
+            implicit_hydrogens: Some(0),
+            span: Some(Span::bytes(0, 5)),
+            ..Atom::wildcard()
+        }],
+        source_format: SourceFormat::SMILES,
+        ..Molecule::empty()
+    }
+)]
+#[case::stated_zero_charge(
+    b"[*+0]",
+    Molecule {
+        atoms: vec![Atom {
+            charge: Some(0),
+            span: Some(Span::bytes(0, 5)),
             ..Atom::wildcard()
         }],
         source_format: SourceFormat::SMILES,
@@ -1000,7 +1023,6 @@ fn test_stereo_invalid(#[case] input: &[u8], #[case] expected: ParseError) {
     b"[*:1]",
     Molecule {
         atoms: vec![Atom {
-            implicit_hydrogens: Some(0),
             class: Some(1),
             span: Some(Span::bytes(0, 5)),
             ..Atom::wildcard()

@@ -26,7 +26,8 @@ use self::utils::{
 use super::config::{SmilesIoConfig, SmilesSyntaxFlags};
 use super::error::ParseError;
 use crate::table_ir::{
-    AtomNeighbors, ExtendedMolecule, ExtendedReaction, Molecule, Reaction, SourceFormat, Span,
+    AtomNeighbors, AtomSymbol, ExtendedMolecule, ExtendedReaction, Molecule, Reaction,
+    SourceFormat, Span,
 };
 
 const MAX_INITIAL_TABLE_CAPACITY: usize = 64;
@@ -277,11 +278,16 @@ fn parse_smiles_inner<'a>(
             let (element, aromatic, iso_opt, charge_opt, class_opt, h_opt, chir_opt) =
                 parse_bracket(inner, offset + i, flags)?;
             let (s, e) = (Some(i as u32), Some((j + 1) as u32));
+            let implicit_hydrogens = if element.is_some() {
+                Some(h_opt.unwrap_or(0))
+            } else {
+                h_opt
+            };
             let atom = AtomData {
                 element,
                 isotope: iso_opt,
                 charge: charge_opt,
-                implicit_hydrogens: Some(h_opt.unwrap_or(0)),
+                implicit_hydrogens,
                 class: class_opt,
                 aromatic,
                 chirality: chir_opt,
@@ -632,11 +638,16 @@ fn parse_extended_smiles_inner<'a>(
             let (symbol, aromatic, iso_opt, charge_opt, class_opt, h_opt, chir_opt) =
                 parse_extended_bracket(inner, offset + i, flags)?;
             let (s, e) = (Some(i as u32), Some((j + 1) as u32));
+            let implicit_hydrogens = if matches!(symbol, AtomSymbol::WildcardAtom(_)) {
+                h_opt
+            } else {
+                Some(h_opt.unwrap_or(0))
+            };
             let atom = ExtendedAtomData {
                 symbol,
                 isotope: iso_opt,
                 charge: charge_opt,
-                implicit_hydrogens: Some(h_opt.unwrap_or(0)),
+                implicit_hydrogens,
                 class: class_opt,
                 aromatic,
                 chirality: chir_opt,

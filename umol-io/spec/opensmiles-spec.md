@@ -1,10 +1,6 @@
 ## OpenSMILES — UMOL Formalization
 
-Version 1.1 (2026-02-12)
-
-### Note
-
-Review the BALSA specification [ChemRxiv](https://doi.org/10.26434/chemrxiv-2022-01ltp)
+Version 1.2 (2026-12-01)
 
 ### Preface
 
@@ -222,17 +218,19 @@ Parentheses introduce a branch attached at the current node. Inside a branch, do
 
 ### Numeric and Bracket Fields
 
-In a bracket atom, the isotope field is a non-negative decimal integer; zero is permitted and SHALL NOT alter the element identity. The parser SHALL NOT validate chemical plausibility of isotopes. If the isotope field is absent, the atom SHALL have naturally occurring isotopic composition. Natural composition does not select a single mass number.
+In a bracket atom, the isotope field is a non-negative decimal integer; zero is permitted and SHALL NOT alter the element identity. The parser SHALL NOT validate chemical plausibility of isotopes. For an atom with an element symbol (`element_symbols` or `aromatic_symbols`), if the isotope field is absent, the atom SHALL have naturally occurring isotopic composition. Natural composition does not select a single mass number.
 
 **Deviation from OpenSMILES:** The chiral, hydrogen-count, charge, and class fields MAY appear in any order, at most once each. The OpenSMILES specification mandates a fixed field order; this specification relaxes that constraint.
 
-The charge field is one of '+', '-', '++', '--', or a '+' or '-' followed by one or two decimal digits; '+0' and '-0' SHALL be accepted as zero charge. If the charge field is absent, the charge value SHALL default to 0.
+The charge field is one of '+', '-', '++', '--', or a '+' or '-' followed by one or two decimal digits; '+0' and '-0' SHALL be accepted as zero charge. For an atom with an element symbol, if the charge field is absent, the charge value SHALL default to 0.
 
-In a bracket atom, 'H' without a digit SHALL set the hydrogen count to 1; 'H' followed by a single digit in 0–9 SHALL set it to that value; 'H0' is accepted and yields zero. If the 'H' field is omitted inside brackets, the hydrogen count SHALL default to 0. Bracket atoms SHALL NOT undergo implicit hydrogen calculation; the hydrogen count is exactly as specified (or 0 if omitted).
+In a bracket atom, 'H' without a digit SHALL set the hydrogen count to 1; 'H' followed by a single digit in 0–9 SHALL set it to that value; 'H0' is accepted and yields zero. For an atom with an element symbol, if the 'H' field is omitted inside brackets, the hydrogen count SHALL default to 0. Bracket atoms SHALL NOT undergo implicit hydrogen calculation; for an atom with an element symbol, the hydrogen count is exactly the stated value (or 0 if omitted).
 
 A bracket atom whose element is hydrogen ('H') MUST NOT include an 'H' count field; such forms (e.g., '[HH]', '[HH1]') MUST be rejected.
 
 The class field consists of ':' followed by a non-negative integer; leading zeros are permitted; zero is allowed. **Deviation from OpenSMILES:** The absence of the class field SHALL NOT assign the atom to class 0. A bracket atom without a ':' field has no class assignment. This matches the treatment of organic subset atoms, which also have no class assignment.
+
+For omitted fields on the unknown atom `'*'`, see **Unknown Atom** below.
 
 ### Organic Subset
 
@@ -263,14 +261,16 @@ connected by a bond SHALL remain distinct representations. They MUST NOT be trea
 even when the descriptions denote the same chemistry.
 
 The Organic Subset rules determine implicit H only for unbracketed organic-subset atoms. Inside
-brackets the H count is exactly the stated value, or zero when omitted. A stereo descriptor does
-not change this rule.
+brackets, the H count of an atom with an element symbol is exactly the stated value, or zero when
+omitted. A stereo descriptor does not change this rule.
 
 ### Unknown Atom
 
-The '*' token denotes an unknown atom without element assignment and does not imply aromaticity. It is permitted anywhere a normal atom may appear, including in aromatic rings. No implicit hydrogens SHALL be inferred for '*' outside brackets. Inside a bracket atom, '*' MAY carry fields (isotope, chirality, hydrogen count, charge, class) subject to the same syntax as elements.
+The `'*'` token denotes an unknown atom without element assignment and does not imply aromaticity. It is permitted anywhere a normal atom may appear, including in aromatic rings, and is accepted directly by the OpenSMILES parser.
 
-**Note:** The '*' production is included in the grammar for completeness. The basic SMILES parser (`parse_smiles`) SHALL reject wildcard atoms; they are accepted only by the extended parser (`parse_extended_smiles`). This separation exists because wildcard atoms do not denote a concrete element and cannot be resolved to a valid molecular graph; the extended parser produces a distinct representation that accommodates this.
+Neither bare `'*'` nor bracketed `'[*]'` infers default values for omitted fields: omitted isotope composition, charge, hydrogen count, lone pairs, and unpaired-electron counts SHALL remain undetermined. Inside a bracket atom, `'*'` MAY carry stated fields (isotope, chirality, hydrogen count including `'H0'`, charge including `'+0'`/`'-0'`, class) subject to the same syntax as element symbols; only fields stated in brackets are set.
+
+**Deviation from OpenSMILES:** OpenSMILES §3.1.6 assigns unbracketed `'*'` zero hydrogens, zero charge, and zero mass while leaving omitted fields inside `'[*]'` unspecified. Because `'*'` in UMOL represents an atom without an element assignment rather than a separate zero-mass dummy atom, UMOL leaves omitted isotope, charge, hydrogen-count, and electronic fields undetermined for both bare `'*'` and bracketed `'[*]'` unless stated in brackets.
 
 ### Numeric Limits and Overflow
 
