@@ -912,7 +912,7 @@ def test_reaction_from_reaction_smiles(source, expected, kwargs):
         pytest.param(
             "*>>C",
             {},
-            '{:lhs {:atoms ["*#i=#c0#u0"]} :deltas '
+            '{:lhs {:atoms ["*"]} :deltas '
             '[{:atom {:remove 0}} {:atom {:add "C#i=#c0#u0"}}]}',
             id="unmapped-wildcard",
         ),
@@ -1035,7 +1035,7 @@ def test_reaction_from_reaction_smiles_wildcard():
         ),
     )
     assert reaction == Reaction.parse(
-        '{:lhs {:atoms ["*#i1#c0#h0" "C#i=#c0#h3#n0#u0#s"] '
+        '{:lhs {:atoms ["*#i1" "C#i=#c0#h3#n0#u0#s"] '
         ':bonds [[0 1 "1#c0#u0#s"]]} :deltas []}'
     )
 
