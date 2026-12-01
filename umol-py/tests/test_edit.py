@@ -145,7 +145,7 @@ def test_constraint_edit():
         ),
         Edit.AddMoleculeConstraint(
             constraint=ConstraintEdit(
-                Constraint.Molecule(MoleculeConstraint.Connected(None))
+                Constraint.Molecule(MoleculeConstraint.Connected())
             )
         ),
     ],
@@ -406,7 +406,7 @@ def test_edits():
         Edit.ModifyNoncovalentBondConstraint(id=3, old=None, new=NoncovalentBondConstraintForm.Intramolecular(BooleanForm.Lit(False))),
         Edit.ModifyStereoAtomConstraints(None, StereoAtomConstraintKey.Stereogenicity(), [(New(1), None, StereoAtomConstraintForm.Stereogenicity(StereogenicityForm.LitSet(set())))]),
         Edit.ModifyStereoBondConstraints(None, StereoBondConstraintKey.Stereogenicity(), [(3, None, StereoBondConstraintForm.Stereogenicity(StereogenicityForm.LitSet(set())))]),
-        Edit.AddMoleculeConstraint(constraint=ConstraintEdit(Constraint.Molecule(MoleculeConstraint.Connected(None)))),
+        Edit.AddMoleculeConstraint(constraint=ConstraintEdit(Constraint.Molecule(MoleculeConstraint.Connected()))),
     ],
 ], ids=["empty", "additions", "fields", "constraints"])
 def test_edits_copy(entries):
@@ -613,8 +613,8 @@ def test_edits_consumption_error(receiver, method):
         ("remove_noncovalent_bonds", ([],)),
         ("remove_stereo_atoms", ([],)),
         ("remove_stereo_bonds", ([],)),
-        ("add_molecule_constraint", (ConstraintEdit(Constraint.Molecule(MoleculeConstraint.Connected(None))),)),
-        ("remove_molecule_constraint", (ConstraintEdit(Constraint.Molecule(MoleculeConstraint.Connected(None))),)),
+        ("add_molecule_constraint", (ConstraintEdit(Constraint.Molecule(MoleculeConstraint.Connected())),)),
+        ("remove_molecule_constraint", (ConstraintEdit(Constraint.Molecule(MoleculeConstraint.Connected())),)),
         ("update_atom", (0, AtomForm.parse("C"), AtomUpdate())),
         ("update_bond", (0, BondForm(1), BondUpdate())),
         ("update_dative_bond", (0, DativeBondForm(1), DativeBondUpdate())),
@@ -897,7 +897,7 @@ def test_edits_remove():
 
 def test_edits_molecule_constraint():
     constraint = ConstraintEdit(
-        Constraint.Molecule(MoleculeConstraint.Connected(None))
+        Constraint.Molecule(MoleculeConstraint.Connected())
     )
     edits = Edits()
 
@@ -1113,7 +1113,7 @@ def test_edits_parse_render():
     )
     edits.add_molecule_constraint(
         ConstraintEdit(
-            Constraint.Molecule(MoleculeConstraint.Connected(None))
+            Constraint.Molecule(MoleculeConstraint.Connected())
         )
     )
 

@@ -697,8 +697,7 @@ impl ReactionIntegrityCheck {
     ) -> Result<(), ReactionIntegrityError> {
         match constraint {
             MoleculeConstraint::ChargeSum { atoms, .. }
-            | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. }
-            | MoleculeConstraint::Connected { atoms } => {
+            | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. } => {
                 self.require_atoms(lhs, added, atoms.iter().flatten().copied())
             }
             MoleculeConstraint::BondOrderSum { bonds, .. } => {
@@ -706,6 +705,10 @@ impl ReactionIntegrityCheck {
                     self.require_available(lhs, added, Entity::Bond(bond))?;
                 }
                 Ok(())
+            }
+            MoleculeConstraint::Connected => Ok(()),
+            MoleculeConstraint::Path { start, end, .. } => {
+                self.require_atoms(lhs, added, [*start, *end])
             }
         }
     }

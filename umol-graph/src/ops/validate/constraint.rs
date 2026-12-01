@@ -11,9 +11,9 @@ pub mod relational;
 pub mod ring;
 
 use incidence::{
-    bond_components_by_atom, validate_aromatic_system_constraint, validate_atom_constraint,
-    validate_bond_constraint, validate_dative_bond_constraint,
-    validate_multicenter_bond_constraint, validate_noncovalent_bond_constraint,
+    validate_aromatic_system_constraint, validate_atom_constraint, validate_bond_constraint,
+    validate_dative_bond_constraint, validate_multicenter_bond_constraint,
+    validate_noncovalent_bond_constraint,
 };
 pub use incidence::{
     IncidenceConstraintInvariantsContradiction, IncidenceConstraintInvariantsValidator,
@@ -27,10 +27,11 @@ pub use relational::{
 pub use ring::{RingConstraintInvariantsContradiction, RingConstraintInvariantsValidator};
 use umol_graph_ir::ir::{
     AromaticSystemConstraintForm, AromaticSystemId, AtomConstraintForm, AtomId, BondConstraintForm,
-    BondId, Constraint, DativeBondConstraintForm, DativeBondId, Entity, Lattice, Molecule,
-    MoleculeConstraint, MulticenterBondConstraintForm, MulticenterBondId,
-    NoncovalentBondConstraintForm, NoncovalentBondId, NumForm, RingConfig, RingModel, RingViews,
-    StereoAtomConstraintForm, StereoAtomId, StereoBondConstraintForm, StereoBondId, StereoKind,
+    BondId, BooleanValue, ConnectedComponents, Constraint, DativeBondConstraintForm, DativeBondId,
+    Entity, Lattice, Molecule, MoleculeConstraint, MulticenterBondConstraintForm,
+    MulticenterBondId, NoncovalentBondConstraintForm, NoncovalentBondId, NumForm, PathExpr,
+    RingConfig, RingModel, RingSet, RingViews, StereoAtomConstraintForm, StereoAtomId,
+    StereoBondConstraintForm, StereoBondId, StereoKind,
 };
 
 /// Algorithm selectors used by complete model-independent constraint validation.
@@ -206,8 +207,8 @@ impl ConstraintInvariantsValidator {
 struct ConstraintEvaluation<'a> {
     molecule: &'a Molecule,
     config: ConstraintValidateConfig,
-    rings: Option<RingViews<'a>>,
-    component_by_atom: Option<Vec<usize>>,
+    rings: Option<RingSet>,
+    components: Option<ConnectedComponents>,
 }
 
 impl<'a> ConstraintEvaluation<'a> {
@@ -216,7 +217,7 @@ impl<'a> ConstraintEvaluation<'a> {
             molecule,
             config,
             rings: None,
-            component_by_atom: None,
+            components: None,
         }
     }
 
@@ -315,11 +316,12 @@ impl<'a> ConstraintEvaluation<'a> {
         constraint: &AtomConstraintForm,
     ) -> Result<Solution<(), ConstraintInvariantsContradiction>, ConstraintInvariantsError> {
         self.require(Entity::Atom(id))?;
-        if is_atom_ring_constraint(constraint) {
+        if constraint.key().is_ring() {
             if constraint.is_undetermined() {
                 return Ok(Solution::Determined(()));
             }
-            let ring_atom = self.rings().atom(id);
+            let rings = self.rings();
+            let ring_atom = rings.atom(id);
             let (asserted, derived) = match constraint {
                 AtomConstraintForm::RingDegree(asserted) => {
                     (asserted, Some(ring_atom.ring_degree()))
@@ -446,7 +448,7 @@ impl<'a> ConstraintEvaluation<'a> {
             false
         } else {
             let [a, b] = self.molecule.noncovalent_bond(id).atom_ids();
-            self.components()[a.index()] == self.components()[b.index()]
+            self.components().same_component(a, b) == Some(true)
         };
         Ok(
             validate_noncovalent_bond_constraint(id, constraint, intramolecular)
@@ -504,21 +506,8 @@ impl<'a> ConstraintEvaluation<'a> {
         &mut self,
         constraint: &MoleculeConstraint,
     ) -> Result<Solution<(), ConstraintInvariantsContradiction>, ConstraintInvariantsError> {
-        if let MoleculeConstraint::Connected { atoms } = constraint {
-            let atoms: Vec<_> = match atoms {
-                Some(atoms) => {
-                    for &id in atoms {
-                        self.require(Entity::Atom(id))?;
-                    }
-                    atoms.clone()
-                }
-                None => self.molecule.atoms().ids().collect(),
-            };
-            let determined = atoms.len() < 2
-                || atoms
-                    .iter()
-                    .all(|id| self.components()[id.index()] == self.components()[atoms[0].index()]);
-            return Ok(if determined {
+        match constraint {
+            MoleculeConstraint::Connected => Ok(if self.components().is_connected() {
                 Solution::Determined(())
             } else {
                 Solution::Contradictory(
@@ -527,36 +516,69 @@ impl<'a> ConstraintEvaluation<'a> {
                     }
                     .into(),
                 )
-            });
+            }),
+            MoleculeConstraint::Path { start, end, expr } => {
+                self.require(Entity::Atom(*start))?;
+                self.require(Entity::Atom(*end))?;
+                if expr.has_ring_constraints() {
+                    let _ = self.ring_set();
+                }
+                if matches!(expr, PathExpr::Repeat { .. }) {
+                    let _ = self.components();
+                }
+                let mut view = self.molecule.constraints();
+                if let Some(rings) = self.rings.as_ref() {
+                    view = view.with_rings(rings);
+                }
+                if let Some(components) = self.components.as_ref() {
+                    view = view.with_components(components);
+                }
+                let outcome = match self.config.derived_kind {
+                    DerivedKind::Derived => view.derived(constraint),
+                    DerivedKind::DerivedComplete => view.derived_complete(constraint),
+                };
+                Ok(match outcome {
+                    BooleanValue::True => Solution::Determined(()),
+                    BooleanValue::Unknown => Solution::Underdetermined(()),
+                    BooleanValue::False => Solution::Contradictory(
+                        MoleculeConstraintInvariantsContradiction {
+                            constraint: constraint.clone(),
+                        }
+                        .into(),
+                    ),
+                })
+            }
+            _ => MoleculeConstraintInvariantsValidator
+                .validate(self.molecule, constraint, self.config)
+                .map(|outcome| outcome.map_contradiction(ConstraintInvariantsContradiction::from)),
         }
-        MoleculeConstraintInvariantsValidator
-            .validate(self.molecule, constraint, self.config)
-            .map(|outcome| outcome.map_contradiction(ConstraintInvariantsContradiction::from))
     }
 
-    fn rings(&mut self) -> &RingViews<'a> {
-        if self.rings.is_none() {
-            self.rings = Some(self.molecule.rings(
-                RingModel::default(),
-                RingConfig {
-                    relevant_cycle_algorithm: self.config.relevant_cycle_algorithm,
-                    ..RingConfig::default()
-                },
-            ));
-        }
-        self.rings.as_ref().expect("ring views initialized")
+    fn ring_set(&mut self) -> &RingSet {
+        self.rings.get_or_insert_with(|| {
+            self.molecule
+                .rings(
+                    RingModel::default(),
+                    RingConfig {
+                        relevant_cycle_algorithm: self.config.relevant_cycle_algorithm,
+                        ..RingConfig::default()
+                    },
+                )
+                .into_ring_set()
+        })
     }
 
-    fn components(&mut self) -> &[usize] {
-        if self.component_by_atom.is_none() {
-            self.component_by_atom = Some(bond_components_by_atom(
-                self.molecule,
-                self.config.connected_components_algorithm,
-            ));
-        }
-        self.component_by_atom
-            .as_deref()
-            .expect("components initialized")
+    fn rings(&mut self) -> RingViews<'_> {
+        let molecule = self.molecule;
+        RingViews::from_ring_set(self.ring_set(), molecule)
+    }
+
+    fn components(&mut self) -> &ConnectedComponents {
+        self.components.get_or_insert_with(|| {
+            self.molecule
+                .graph()
+                .connected_components(self.config.connected_components_algorithm)
+        })
     }
 
     fn require(&self, entity: Entity) -> Result<(), ConstraintInvariantsError> {
@@ -576,15 +598,6 @@ impl<'a> ConstraintEvaluation<'a> {
             Err(ConstraintInvariantsError::InvalidReference { entity })
         }
     }
-}
-
-fn is_atom_ring_constraint(constraint: &AtomConstraintForm) -> bool {
-    matches!(
-        constraint,
-        AtomConstraintForm::RingDegree(_)
-            | AtomConstraintForm::RingValence(_)
-            | AtomConstraintForm::RingMembership(_)
-    )
 }
 
 fn evaluate_value(
@@ -652,8 +665,9 @@ mod tests {
     use umol_chem::element::Element;
     use umol_graph_core::{ConnectedComponentsAlgorithm, RelevantCycleEnumerationAlgorithm};
     use umol_graph_ir::ir::{
-        AtomConstraintForm, AtomForm, AtomId, BondConstraintForm, BondId, Constraints,
-        DativeBondId, MoleculeConstraint, MoleculeEntries, RelationalConstraint, RingScope,
+        AtomConstraintForm, AtomForm, AtomId, BondConstraintForm, BondForm, BondId, Constraints,
+        DativeBondId, MoleculeConstraint, MoleculeEntries, PathExpr, RelationalConstraint,
+        RingScope,
     };
     use umol_graph_ir::mol_dsl;
 
@@ -707,14 +721,10 @@ mod tests {
     )]
     #[case::molecule(
         MoleculeConstraintInvariantsContradiction {
-            constraint: MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(1), AtomId(2)]),
-            },
+            constraint: MoleculeConstraint::Connected,
         },
         ConstraintInvariantsContradiction::Molecule(MoleculeConstraintInvariantsContradiction {
-            constraint: MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(1), AtomId(2)]),
-            },
+            constraint: MoleculeConstraint::Connected,
         })
     )]
     fn test_constraint_contradiction_from<T>(
@@ -829,6 +839,81 @@ mod tests {
         let validator = ConstraintInvariantsValidator::new(CONFIG);
 
         assert_eq!(validator.validate(&inline), validator.validate(&top_level));
+    }
+
+    #[rstest]
+    #[case::path_and_connected(
+        r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#,
+        Constraint::And(vec![
+            Constraint::Molecule(MoleculeConstraint::Connected),
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(2),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(2)),
+            }),
+        ]),
+        Solution::Determined(()),
+    )]
+    #[case::not_path_disconnected(
+        r#"{:atoms ["C" "C" "O" "N"] :bonds [[0 1 "1"] [2 3 "1"]]}"#,
+        Constraint::Not(Box::new(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(2),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        }))),
+        Solution::Determined(()),
+    )]
+    #[case::not_path_underdetermined(
+        r#"{:atoms ["C" "C"] :bonds [[0 1 "*"]]}"#,
+        Constraint::Not(Box::new(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::from_order(1)),
+        }))),
+        Solution::Underdetermined(()),
+    )]
+    #[case::or_path_contradiction(
+        r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#,
+        Constraint::Or(vec![
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(2),
+                expr: PathExpr::bond(BondForm::default()),
+            }),
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::bond(BondForm::from_order(2)),
+            }),
+        ]),
+        Solution::Contradictory(ConstraintInvariantsContradiction::Logical {
+            constraint: Constraint::Or(vec![
+                Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(2),
+                    expr: PathExpr::bond(BondForm::default()),
+                }),
+                Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::bond(BondForm::from_order(2)),
+                }),
+            ]),
+        }),
+    )]
+    fn test_constraint_validator_validate_path(
+        #[case] input: &str,
+        #[case] constraint: Constraint,
+        #[case] expected: Solution<(), ConstraintInvariantsContradiction>,
+    ) {
+        let mut editor = mol_dsl!(input).edit();
+        editor.constraints_mut().push(constraint);
+        let molecule = editor.finish().unwrap();
+
+        assert_eq!(
+            ConstraintInvariantsValidator::new(CONFIG).validate(&molecule),
+            Ok(expected),
+        );
     }
 
     fn molecule_with(constraint: Constraint) -> Molecule {

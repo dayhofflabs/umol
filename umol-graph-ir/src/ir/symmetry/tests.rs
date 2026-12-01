@@ -3,8 +3,13 @@
 use std::ops::ControlFlow;
 
 use rstest::rstest;
+use umol_chem::element::Element;
 
 use super::*;
+use crate::ir::{
+    AromaticSystemForm, AtomForm, AtomId, BondForm, ElectronCountsForm, EntitySpan, Molecule,
+    MoleculeEntries, ReactionSpan, ReactionSpanEntries,
+};
 
 fn direct_graph_adapter(source: &Graph) -> AutomorphismAdapter {
     AutomorphismAdapter {
@@ -436,4 +441,163 @@ fn test_rank_colors(
 ) {
     assert_eq!(rank_colors(colors, first, &mut ranks), expected_next);
     assert_eq!(ranks, expected_ranks);
+}
+
+#[rstest]
+#[case::trivial_empty(
+    DescriptionLevel::Topology,
+    IncidenceLevel::Topology,
+    3,
+    Vec::new(),
+    Vec::new(),
+    true
+)]
+#[case::drops_identity(
+    DescriptionLevel::Structure,
+    IncidenceLevel::Full,
+    3,
+    vec![
+        vec![NodeId(0), NodeId(1), NodeId(2)],
+        vec![NodeId(1), NodeId(0), NodeId(2)],
+    ],
+    vec![vec![NodeId(1), NodeId(0), NodeId(2)]],
+    false,
+)]
+fn test_automorphism_generators_from_raw(
+    #[case] level: DescriptionLevel,
+    #[case] domain: IncidenceLevel,
+    #[case] node_count: usize,
+    #[case] raw: Vec<Vec<NodeId>>,
+    #[case] expected_raw: Vec<Vec<NodeId>>,
+    #[case] expected_trivial: bool,
+) {
+    let generators = AutomorphismGenerators::from_raw(level, domain, node_count, raw);
+    assert_eq!(generators.level(), level);
+    assert_eq!(generators.domain(), domain);
+    assert_eq!(generators.node_count(), node_count);
+    assert_eq!(generators.is_trivial(), expected_trivial);
+    assert_eq!(generators.as_raw(), expected_raw.as_slice());
+}
+
+#[rstest]
+#[case::identity_projection_dropped(
+    AutomorphismGenerators::from_raw(
+        DescriptionLevel::Structure,
+        IncidenceLevel::Full,
+        4,
+        vec![vec![NodeId(0), NodeId(1), NodeId(3), NodeId(2)]],
+    ),
+    IncidenceLevel::Topology,
+    2,
+    Vec::new(),
+)]
+#[case::nontrivial_prefix_retained(
+    AutomorphismGenerators::from_raw(
+        DescriptionLevel::Full,
+        IncidenceLevel::Full,
+        4,
+        vec![vec![NodeId(1), NodeId(0), NodeId(2), NodeId(3)]],
+    ),
+    IncidenceLevel::Constitution,
+    3,
+    vec![vec![NodeId(1), NodeId(0), NodeId(2)]],
+)]
+fn test_automorphism_generators_project_prefix(
+    #[case] generators: AutomorphismGenerators,
+    #[case] target_domain: IncidenceLevel,
+    #[case] prefix_len: usize,
+    #[case] expected_raw: Vec<Vec<NodeId>>,
+) {
+    let projected = generators.project_prefix(target_domain, prefix_len);
+    assert_eq!(projected.level(), generators.level());
+    assert_eq!(projected.domain(), target_domain);
+    assert_eq!(projected.node_count(), prefix_len);
+    assert_eq!(projected.as_raw(), expected_raw.as_slice());
+}
+
+#[rstest]
+fn test_automorphism_generators_project_incidence() {
+    let lhs = Molecule::from_entries(MoleculeEntries {
+        atoms: vec![AtomForm::from_element(Element::C); 3],
+        bonds: vec![
+            (AtomId(0), AtomId(1), BondForm::from_order(1)),
+            (AtomId(1), AtomId(2), BondForm::from_order(1)),
+            (AtomId(2), AtomId(0), BondForm::from_order(1)),
+        ],
+        aromatic: vec![(
+            vec![AtomId(0), AtomId(1), AtomId(2)],
+            AromaticSystemForm::new(ElectronCountsForm::Lit(vec![1, 1, 1])),
+        )],
+        ..Default::default()
+    });
+    let span = ReactionSpan::from_entries(ReactionSpanEntries {
+        atoms: vec![
+            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+            EntitySpan::Added(AtomForm::from_element(Element::O)),
+        ],
+        bonds: vec![
+            (
+                AtomId(0),
+                AtomId(1),
+                EntitySpan::Unchanged(BondForm::from_order(1)),
+            ),
+            (
+                AtomId(1),
+                AtomId(2),
+                EntitySpan::Unchanged(BondForm::from_order(1)),
+            ),
+            (
+                AtomId(2),
+                AtomId(0),
+                EntitySpan::Unchanged(BondForm::from_order(1)),
+            ),
+        ],
+        aromatic: vec![(
+            vec![AtomId(0), AtomId(1), AtomId(2)],
+            EntitySpan::Unchanged(AromaticSystemForm::new(ElectronCountsForm::Lit(vec![
+                1, 1, 1,
+            ]))),
+        )],
+        ..Default::default()
+    });
+    let (span_incidence, span_gens) = span
+        .proper_generators(AutomorphismAlgorithm::TrailIr)
+        .expect("valid span yields generators");
+    let lhs_incidence = lhs.incidence_graph(IncidenceLevel::Constitution);
+
+    let projected = span_gens.project_incidence(
+        &span_incidence,
+        &lhs_incidence,
+        IncidenceLevel::Constitution,
+    );
+    assert_eq!(projected.level(), DescriptionLevel::Full);
+    assert_eq!(projected.domain(), IncidenceLevel::Constitution);
+    assert_eq!(projected.node_count(), lhs_incidence.node_count());
+    assert!(!projected.is_trivial());
+    assert!(projected
+        .to_query_symmetry(lhs_incidence.raw_graph())
+        .is_some());
+    assert!(!projected
+        .to_target_symmetry(lhs_incidence.raw_graph())
+        .is_trivial());
+}
+
+#[rstest]
+fn test_automorphism_generators_to_symmetry() {
+    let graph = Graph::new(2, &[[0, 1]]);
+    let trivial =
+        AutomorphismGenerators::trivial(DescriptionLevel::Topology, IncidenceLevel::Topology, 2);
+    assert!(trivial.to_query_symmetry(&graph).is_none());
+    assert!(trivial.to_target_symmetry(&graph).is_trivial());
+
+    let nontrivial = AutomorphismGenerators::from_raw(
+        DescriptionLevel::Topology,
+        IncidenceLevel::Topology,
+        2,
+        vec![vec![NodeId(1), NodeId(0)]],
+    );
+    assert!(nontrivial.to_query_symmetry(&graph).is_some());
+    assert!(!nontrivial.to_target_symmetry(&graph).is_trivial());
 }

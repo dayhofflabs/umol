@@ -9,7 +9,7 @@
 use bitflags::bitflags;
 use umol_graph_core::{EdgeId, Graph, NodeId};
 
-use super::entity::{Entity, EntityKind};
+use super::entity::{DescriptionLevel, Entity, EntityKind};
 use super::id::{
     AromaticSystemId, AtomId, BondId, DativeBondId, MulticenterBondId, NoncovalentBondId,
     StereoAtomId, StereoBondId,
@@ -25,35 +25,30 @@ use super::reaction_span::ReactionSpan;
 pub(crate) struct IncidenceNodeId(pub(crate) u32);
 
 impl IncidenceNodeId {
-    #[inline]
     pub(crate) fn index(self) -> usize {
         self.0 as usize
     }
 }
 
 impl From<usize> for IncidenceNodeId {
-    #[inline]
     fn from(value: usize) -> Self {
         Self(value as u32)
     }
 }
 
 impl From<IncidenceNodeId> for usize {
-    #[inline]
     fn from(id: IncidenceNodeId) -> Self {
         id.0 as usize
     }
 }
 
 impl From<NodeId> for IncidenceNodeId {
-    #[inline]
     fn from(id: NodeId) -> Self {
         Self(id.0)
     }
 }
 
 impl From<IncidenceNodeId> for NodeId {
-    #[inline]
     fn from(id: IncidenceNodeId) -> Self {
         Self(id.0)
     }
@@ -66,35 +61,30 @@ impl From<IncidenceNodeId> for NodeId {
 pub(crate) struct IncidenceEdgeId(pub(crate) u32);
 
 impl IncidenceEdgeId {
-    #[inline]
     pub(crate) fn index(self) -> usize {
         self.0 as usize
     }
 }
 
 impl From<usize> for IncidenceEdgeId {
-    #[inline]
     fn from(value: usize) -> Self {
         Self(value as u32)
     }
 }
 
 impl From<IncidenceEdgeId> for usize {
-    #[inline]
     fn from(id: IncidenceEdgeId) -> Self {
         id.0 as usize
     }
 }
 
 impl From<EdgeId> for IncidenceEdgeId {
-    #[inline]
     fn from(id: EdgeId) -> Self {
         Self(id.0)
     }
 }
 
 impl From<IncidenceEdgeId> for EdgeId {
-    #[inline]
     fn from(id: IncidenceEdgeId) -> Self {
         Self(id.0)
     }
@@ -107,11 +97,21 @@ impl From<IncidenceEdgeId> for EdgeId {
 /// additionally contains dative bonds, aromatic systems, multicenter bonds, and noncovalent
 /// bonds. [`Full`](Self::Full) additionally contains stereo atoms and stereo
 /// bonds. Constraints do not contribute to any structural level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum IncidenceLevel {
     Topology,
     Constitution,
     Full,
+}
+
+impl From<DescriptionLevel> for IncidenceLevel {
+    fn from(level: DescriptionLevel) -> Self {
+        match level {
+            DescriptionLevel::Topology => Self::Topology,
+            DescriptionLevel::Constitution => Self::Constitution,
+            DescriptionLevel::Structure | DescriptionLevel::Full => Self::Full,
+        }
+    }
 }
 
 bitflags! {
@@ -191,37 +191,31 @@ pub(crate) struct IncidenceGraph {
 
 impl IncidenceGraph {
     /// Underlying `umol_graph_core::Graph` (boundary for graph-core algorithms).
-    #[inline]
     pub(crate) fn raw_graph(&self) -> &Graph {
         &self.graph
     }
 
     /// Number of atom nodes (`0..atom_count`).
-    #[inline]
     pub(crate) fn atom_count(&self) -> usize {
         self.offsets[0] as usize
     }
 
     /// Total number of nodes (atoms + included overlays).
-    #[inline]
     pub(crate) fn node_count(&self) -> usize {
         self.offsets[6] as usize
     }
 
     /// Number of localized bond edges (`0..bond_count`).
-    #[inline]
     pub(crate) fn bond_count(&self) -> usize {
         self.bond_count as usize
     }
 
     /// Number of overlay–atom incidence edges (`bond_count..edge_count`).
-    #[inline]
     pub(crate) fn incidence_count(&self) -> usize {
         self.incidences.len()
     }
 
     /// Total number of edges (`bond_count + incidence_count`).
-    #[inline]
     pub(crate) fn edge_count(&self) -> usize {
         self.bond_count as usize + self.incidences.len()
     }
@@ -229,7 +223,6 @@ impl IncidenceGraph {
     /// Contiguous `[start, end)` node index range for `kind`.
     ///
     /// Localized bonds are edges rather than nodes and therefore have an empty range `(0, 0)`.
-    #[inline]
     pub(crate) fn node_range(&self, kind: EntityKind) -> (usize, usize) {
         match kind {
             EntityKind::Atom => (0, self.offsets[0] as usize),
@@ -244,14 +237,12 @@ impl IncidenceGraph {
     }
 
     /// Number of nodes of the given entity kind (`0` for [`EntityKind::Bond`]).
-    #[inline]
     pub(crate) fn node_count_of(&self, kind: EntityKind) -> usize {
         let (start, end) = self.node_range(kind);
         end - start
     }
 
     /// Every node id in ascending order.
-    #[inline]
     pub(crate) fn node_ids(&self) -> impl ExactSizeIterator<Item = IncidenceNodeId> {
         (0..self.offsets[6]).map(IncidenceNodeId)
     }
@@ -261,7 +252,6 @@ impl IncidenceGraph {
     /// # Panics
     ///
     /// Panics when `node` is out of range.
-    #[inline]
     pub(crate) fn entity(&self, node: IncidenceNodeId) -> Entity {
         let n = node.0;
         if n < self.offsets[0] {
@@ -290,7 +280,6 @@ impl IncidenceGraph {
 
     /// The node representing `entity`, or `None` for [`Entity::Bond`], kinds excluded by this
     /// graph's [`IncidenceLevel`], or out-of-range entity ids.
-    #[inline]
     pub(crate) fn node_of(&self, entity: Entity) -> Option<IncidenceNodeId> {
         let (start, end) = self.node_range(entity.kind());
         let id = entity.kind_id();
@@ -302,7 +291,6 @@ impl IncidenceGraph {
     /// # Panics
     ///
     /// Panics when `edge` is out of range.
-    #[inline]
     pub(crate) fn edge(&self, edge: IncidenceEdgeId) -> IncidenceEdge {
         if edge.0 < self.bond_count {
             IncidenceEdge::Bond(BondId(edge.0))
@@ -312,14 +300,12 @@ impl IncidenceGraph {
     }
 
     /// The edge id corresponding to localized bond `bond`, or `None` if out of range.
-    #[inline]
     pub(crate) fn bond_edge(&self, bond: BondId) -> Option<IncidenceEdgeId> {
         (bond.0 < self.bond_count).then_some(IncidenceEdgeId(bond.0))
     }
 
     /// Dense `0..incidence_count()` index of an overlay incidence edge, or `None` for localized
     /// bond edges or out-of-range edge ids.
-    #[inline]
     pub(crate) fn overlay_incidence_index(&self, edge: IncidenceEdgeId) -> Option<usize> {
         if edge.0 < self.bond_count {
             return None;
@@ -329,7 +315,6 @@ impl IncidenceGraph {
     }
 
     /// Endpoints of `edge` in this incidence graph's node space.
-    #[inline]
     pub(crate) fn edge_endpoints(&self, edge: IncidenceEdgeId) -> [IncidenceNodeId; 2] {
         self.graph
             .edge_endpoints(EdgeId::from(edge))
@@ -338,7 +323,6 @@ impl IncidenceGraph {
 
     /// The `(overlay_entity, atom)` pair connected by an overlay incidence edge, or `None` for a
     /// localized bond edge or out-of-range edge id.
-    #[inline]
     pub(crate) fn incidence_endpoints(&self, edge: IncidenceEdgeId) -> Option<(Entity, AtomId)> {
         self.overlay_incidence_index(edge)?;
         let [first, second] = self.edge_endpoints(edge);

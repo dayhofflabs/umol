@@ -363,7 +363,7 @@ impl MoleculeEditor {
     }
 
     pub fn constraints(&self) -> &Constraints {
-        self.molecule.constraints()
+        self.molecule.raw_constraints()
     }
 
     pub fn constraints_mut(&mut self) -> &mut Constraints {
@@ -753,7 +753,7 @@ mod tests {
     use super::*;
     use crate::ir::atom::AtomForm;
     use crate::ir::bond::BondForm;
-    use crate::ir::constraint::{Constraint, MoleculeConstraint};
+    use crate::ir::constraint::{Constraint, MoleculeConstraint, PathExpr};
     use crate::ir::dative::DativeBondForm;
     use crate::ir::edit::{
         AtomHandle, BondHandle, Edit, Edits, RemovedAtom, RemovedBond, RemovedDativeBond,
@@ -2318,8 +2318,10 @@ mod tests {
                 ],
                 StereoBondForm::new(StereoKind::CisTrans, 1u32),
             )],
-            constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(0), AtomId(2)]),
+            constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(2),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
             })),
         };
         let mut expected = Molecule::from_entries(entries.clone());

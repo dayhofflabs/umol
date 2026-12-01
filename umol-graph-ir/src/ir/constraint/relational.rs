@@ -209,6 +209,45 @@ pub enum RelationalConstraint {
 }
 
 impl RelationalConstraint {
+    /// Whether any delegated atom predicate in this relational constraint is a ring constraint.
+    pub fn has_ring_constraints(&self) -> bool {
+        match self {
+            Self::DativeBondAllDonors { predicate, .. }
+            | Self::DativeBondAnyDonor { predicate, .. }
+            | Self::DativeBondAcceptorSatisfies { predicate, .. }
+            | Self::AromaticSystemAllAtoms { predicate, .. }
+            | Self::AromaticSystemAnyAtom { predicate, .. }
+            | Self::MulticenterBondAllAtoms { predicate, .. }
+            | Self::MulticenterBondAnyAtom { predicate, .. }
+            | Self::StereoAtomAllLigands { predicate, .. }
+            | Self::StereoAtomAnyLigand { predicate, .. }
+            | Self::StereoBondAllLigands { predicate, .. }
+            | Self::StereoBondAnyLigand { predicate, .. } => predicate.key().is_ring(),
+            Self::NoncovalentBondEndsSatisfy { predicates, .. } => {
+                predicates.iter().any(|predicate| predicate.key().is_ring())
+            }
+            Self::DativeBondDonors { .. }
+            | Self::DativeBondDonor { .. }
+            | Self::DativeBondContainsAllDonors { .. }
+            | Self::DativeBondAcceptor { .. }
+            | Self::DativeBondParallels { .. }
+            | Self::AromaticSystemAtoms { .. }
+            | Self::AromaticSystemContains { .. }
+            | Self::AromaticSystemContainsAll { .. }
+            | Self::MulticenterBondAtoms { .. }
+            | Self::MulticenterBondContains { .. }
+            | Self::MulticenterBondContainsAll { .. }
+            | Self::NoncovalentBondEnds { .. }
+            | Self::NoncovalentBondContains { .. }
+            | Self::StereoAtomSite { .. }
+            | Self::StereoAtomContains { .. }
+            | Self::StereoAtomLigands { .. }
+            | Self::StereoBondSite { .. }
+            | Self::StereoBondContains { .. }
+            | Self::StereoBondLigands { .. } => false,
+        }
+    }
+
     /// Remap all indices this constraint carries. Returns `None` if any
     /// referenced entity has been removed by the remapping.
     pub fn compact(self, compaction: &MoleculeCompaction) -> Option<Self> {
@@ -833,6 +872,7 @@ mod tests {
     use umol_perm::DynPermutation;
 
     use super::*;
+    use crate::ir::constraint::RingScope;
     use crate::ir::frame::{
         AromaticSystemsFrameAction, DativeBondsFrameAction, MulticenterBondsFrameAction,
         NoncovalentBondsFrameAction, StereoAtomsFrameAction, StereoBondsFrameAction,
@@ -852,6 +892,62 @@ mod tests {
             StereoAtomsFrameAction::from_vec(vec![]).expect("actions are admissible"),
             StereoBondsFrameAction::from_vec(vec![]).expect("actions are admissible"),
         )
+    }
+
+    #[rstest]
+    #[case::role_identity(
+        RelationalConstraint::DativeBondDonor {
+            bond: DativeBondId(0),
+            atom: AtomId(0),
+        },
+        false
+    )]
+    #[case::non_ring_predicate(
+        RelationalConstraint::AromaticSystemAllAtoms {
+            system: AromaticSystemId(0),
+            predicate: Box::new(AtomConstraintForm::valence(4)),
+        },
+        false
+    )]
+    #[case::ring_degree_predicate(
+        RelationalConstraint::DativeBondAcceptorSatisfies {
+            bond: DativeBondId(0),
+            predicate: Box::new(AtomConstraintForm::ring_degree(2)),
+        },
+        true
+    )]
+    #[case::ring_membership_predicate(
+        RelationalConstraint::StereoAtomAnyLigand {
+            stereo_atom: StereoAtomId(0),
+            predicate: Box::new(AtomConstraintForm::ring_membership(RingScope::All, 1)),
+        },
+        true
+    )]
+    #[case::noncovalent_ends_non_ring(
+        RelationalConstraint::NoncovalentBondEndsSatisfy {
+            bond: NoncovalentBondId(0),
+            predicates: [
+                Box::new(AtomConstraintForm::valence(4)),
+                Box::new(AtomConstraintForm::degree(2)),
+            ],
+        },
+        false
+    )]
+    #[case::noncovalent_ends_second_ring(
+        RelationalConstraint::NoncovalentBondEndsSatisfy {
+            bond: NoncovalentBondId(0),
+            predicates: [
+                Box::new(AtomConstraintForm::valence(4)),
+                Box::new(AtomConstraintForm::ring_valence(2)),
+            ],
+        },
+        true
+    )]
+    fn test_relational_constraint_has_ring_constraints(
+        #[case] constraint: RelationalConstraint,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraint.has_ring_constraints(), expected);
     }
 
     #[allow(clippy::too_many_arguments)]

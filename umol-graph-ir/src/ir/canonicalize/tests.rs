@@ -377,10 +377,8 @@ pub(crate) fn canonicalize_context() -> CanonicalizeContext {
     DescriptionLevel::Structure,
 )]
 #[case::constraint(
-    Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
-        MoleculeConstraint::Connected { atoms: None },
-    ))),
-    DescriptionLevel::Full,
+    Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(MoleculeConstraint::Connected))),
+    DescriptionLevel::Full
 )]
 fn test_delta_canonicalize_level(#[case] delta: Delta, #[case] expected: DescriptionLevel) {
     assert_eq!(delta_canonicalize_level(&delta), expected);

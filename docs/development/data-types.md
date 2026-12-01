@@ -419,8 +419,13 @@ The shared execution and outcome contract for model-dependent validators is defi
 
 Validation remains separate even when a property is model-independent. Whether reaction deltas can
 materialize a two-sided span is a precondition of operations that require that representation, not
-a DPO condition. DPO dangling and identification conditions depend on a host and match and belong
-to reaction application. Canonicality is similarly useful but not required for representation.
+a DPO condition. Reaction application enforces DPO in two stages: Stage 1 rejects rule-intrinsic
+DPO contradictions on `lhs` (explicit atom or bond removals leaving retained `lhs` bonds or
+overlays dangling, and surviving-atom `#h`/`#n` changes incompatible with retained `lhs` stereo
+virtual ligands) with `ApplyPreconditionError::ReactionDpo` or `ApplyError::ReactionDpo`, while
+Stage 2 rejects match-time gluing violations against the host (retained host dependents or retained
+host stereo virtual-ligand incompatibilities) with `Ok(None)`. Canonicality is similarly useful but
+not required for representation.
 
 Do not define `*Validator` types in `umol-graph-ir`. A former IR validator is either a tier-1 integrity
 check that stays with its owning IR type and returns `Result`, or a tier-2/tier-3 validator that
@@ -720,10 +725,14 @@ The four supplied-match reaction methods return `Result<Option<T>, ApplyError>`:
 `apply_at` produces a molecule, `tracked_apply_at` produces a molecule and its
 host-to-product correspondence, and `apply_at_to_reaction` /
 `apply_at_to_reaction_span` produce the realized primary objects.
-`Ok(None)` is ordinary non-applicability caused by dangling incidence or a structural
-conflict; it is not an execution error. Iteration skips that outcome directly.
-Actual errors are yielded once and terminate iteration; error variants are not
-classified to recover continuation policy.
+Rule-intrinsic DPO contradictions on `lhs` (explicit atom or bond removals leaving retained `lhs`
+bonds or overlays dangling, or surviving-atom `#h`/`#n` modifications incompatible with retained
+`lhs` stereo virtual ligands) fail with `Err(ApplyError::ReactionDpo(_))`, matching
+`ApplyPreconditionError::ReactionDpo` in match-based application and `PreparedReaction::new`.
+`Ok(None)` is ordinary match-time non-applicability caused by host dangling incidence, retained
+host stereo virtual-ligand incompatibility under a `#h`/`#n` change, or a structural conflict; it
+is not an execution error. Iteration skips that outcome directly. Actual errors are yielded once
+and terminate iteration; error variants are not classified to recover continuation policy.
 
 All four methods preserve the same application and applicability behavior. The supplied
 correspondence maps the rule into the host; the produced witness maps host to product.
@@ -1285,9 +1294,10 @@ by a surviving left-side entity and covers stereo and constraint references.
 Remove the reaction-span validator entry point rather than retaining a validator that can only
 confirm a type invariant. A check over permissive `Reaction` values that predicts whether their
 deltas can materialize a span must be named and documented as reaction consistency or
-materializability rather than DPO validation. The public name remains to be settled. DPO dangling
-and identification conditions remain part of reaction application because they concern the
-supplied host and match, not the reaction or reaction span alone.
+materializability rather than DPO validation. The public name remains to be settled. DPO checks
+remain part of reaction application: rule-intrinsic contradictions on `lhs` fail with
+`ReactionDpo` errors, while host-dependent gluing and virtual-ligand compatibility conditions
+reject inapplicable matches with `Ok(None)`.
 
 This keeps fallibility at the representation boundary. `Reaction::reverse`, reaction
 composition, and reaction fingerprints retain their operation-specific result surfaces; an

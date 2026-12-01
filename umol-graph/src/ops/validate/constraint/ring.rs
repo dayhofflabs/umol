@@ -23,7 +23,7 @@ impl RingConstraintInvariantsValidator {
         relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm,
     ) -> Result<Solution<(), RingConstraintInvariantsContradiction>, ConstraintInvariantsError>
     {
-        if !uses_ring_constraints(molecule) {
+        if !has_ring_constraints(molecule) {
             return Ok(Solution::Determined(()));
         }
         let rings = molecule.rings(
@@ -99,7 +99,11 @@ impl RingConstraintInvariantsValidator {
                 .ok_or(ConstraintInvariantsError::InvalidReference {
                     entity: Entity::Atom(atom_id),
                 })?;
-        if !atom.constraints().iter().any(is_atom_ring_constraint) {
+        if !atom
+            .constraints()
+            .iter()
+            .any(|constraint| constraint.key().is_ring() && !constraint.is_undetermined())
+        {
             return Ok(Solution::Determined(()));
         }
         let rings = molecule.rings(
@@ -131,7 +135,11 @@ impl RingConstraintInvariantsValidator {
                 .ok_or(ConstraintInvariantsError::InvalidReference {
                     entity: Entity::Bond(bond_id),
                 })?;
-        if !bond.constraints().iter().any(is_bond_ring_constraint) {
+        if !bond
+            .constraints()
+            .iter()
+            .any(|constraint| constraint.key().is_ring() && !constraint.is_undetermined())
+        {
             return Ok(Solution::Determined(()));
         }
         let rings = molecule.rings(
@@ -291,42 +299,20 @@ fn conjunction(
     }
 }
 
-fn uses_ring_constraints(molecule: &Molecule) -> bool {
-    molecule
-        .atoms()
-        .iter()
-        .any(|atom| atom.constraints().iter().any(is_atom_ring_constraint))
-        || molecule
-            .bonds()
+fn has_ring_constraints(molecule: &Molecule) -> bool {
+    molecule.atoms().iter().any(|atom| {
+        atom.constraints()
             .iter()
-            .any(|bond| bond.constraints().iter().any(is_bond_ring_constraint))
-        || molecule.dative_bonds().iter().any(|bond| {
-            bond.constraints().iter().any(|constraint| {
-                matches!(
-                    constraint,
-                    DativeBondConstraintForm::RingMembership(membership)
-                        if !membership.is_undetermined()
-                )
-            })
-        })
-}
-
-fn is_atom_ring_constraint(constraint: &AtomConstraintForm) -> bool {
-    matches!(
-        constraint,
-        AtomConstraintForm::RingDegree(value) | AtomConstraintForm::RingValence(value)
-            if !value.is_undetermined()
-    ) || matches!(
-        constraint,
-        AtomConstraintForm::RingMembership(membership) if !membership.is_undetermined()
-    )
-}
-
-fn is_bond_ring_constraint(constraint: &BondConstraintForm) -> bool {
-    matches!(
-        constraint,
-        BondConstraintForm::RingMembership(membership) if !membership.is_undetermined()
-    )
+            .any(|constraint| constraint.key().is_ring() && !constraint.is_undetermined())
+    }) || molecule.bonds().iter().any(|bond| {
+        bond.constraints()
+            .iter()
+            .any(|constraint| constraint.key().is_ring() && !constraint.is_undetermined())
+    }) || molecule.dative_bonds().iter().any(|bond| {
+        bond.constraints()
+            .iter()
+            .any(|constraint| constraint.key().is_ring() && !constraint.is_undetermined())
+    })
 }
 
 #[cfg(test)]

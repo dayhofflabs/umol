@@ -3,6 +3,7 @@
 //! id space and `normalize`d; overlaps with no `B.apply(A.apply(H))` witness (the DPO gluing
 //! conditions) are rejected.
 
+use std::collections::{BTreeMap, HashSet};
 use std::ops::ControlFlow;
 
 use umol_graph_core::{
@@ -11,28 +12,55 @@ use umol_graph_core::{
 };
 
 use super::correspondence::MoleculeCorrespondence;
+use super::delta::{AtomDelta, Delta, Deltas, StereoAtomDelta, StereoBondDelta};
+use super::edit::{AtomFieldChange, StereoAtomFieldChange, StereoBondFieldChange};
 use super::id::{AtomId, BondId, StereoAtomId, StereoBondId};
-use super::reaction::Reaction;
+use super::molecule::Molecule;
+use super::num::NumForm;
+use super::reaction::{check_virtual_ligand_dependencies, Reaction, RemovedEntities};
 use super::traits::{Lattice, Normalize};
 
 impl Reaction {
     /// Sequential composites of `self` (A) then `other` (B): one per admissible overlap of A's
     /// product with B's reactant, including the empty overlap.
     /// `compose(A,B).apply(H)` equals `B.apply(A.apply(H))`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either reaction carries molecule-level `lhs` constraints or `ConstraintDelta`
+    /// entries, which sequential composition does not yet shift across rule boundaries.
     pub fn compose(
         &self,
         other: &Reaction,
         algorithm: CommonSubgraphEnumerationAlgorithm,
     ) -> Vec<Reaction> {
+        let has_constraint_deltas = |reaction: &Reaction| {
+            reaction
+                .deltas()
+                .iter()
+                .any(|delta| matches!(delta, Delta::Constraint(_)))
+        };
+        assert!(
+            self.lhs().raw_constraints().is_empty() && other.lhs().raw_constraints().is_empty(),
+            "Reaction::compose does not support reactions with molecule-level lhs constraints",
+        );
+        assert!(
+            !has_constraint_deltas(self) && !has_constraint_deltas(other),
+            "Reaction::compose does not support reactions with ConstraintDelta entries",
+        );
         compose_all(self, other, algorithm).unwrap_or_default()
     }
 }
 
 /// The sequential composite for one overlap of A's product with `b`'s reactant: glue `a_inverse.lhs`
-/// (`R_A`) and `b.lhs` (`L_B`) over `overlap`, apply `A⁻¹` and `B` at the glue, and read off the
-/// composite `L_c → R_c` from the two application witnesses. `None` when the overlap is
-/// inadmissible (`⊥` meet) or either application dangles.
+/// (`R_A`) and `b.lhs` (`L_B`) over `overlap`, apply `A⁻¹` and `B` at the glue, verify forward
+/// `A` virtual-ligand compatibility on `lhs`, and read off the composite `L_c → R_c` from the two
+/// application witnesses. `None` when the overlap is inadmissible (`⊥` meet) or either application
+/// fails DPO gluing.
 fn compose_overlap(
+    a_lhs: &Molecule,
+    a_deltas: &Deltas,
+    a_correspondence: &MoleculeCorrespondence,
     a_inverse: &Reaction,
     b: &Reaction,
     overlap: &GraphCorrespondence,
@@ -41,6 +69,75 @@ fn compose_overlap(
     let (lhs, left) = a_inverse
         .tracked_apply_at(&glue, &correspondence.left)
         .ok()??;
+    // Virtual-ligand `#h`/`#n` compatibility is directional: `A⁻¹` on `glue` can repair a broken
+    // count (`#h0 -> #h1`) that forward `A` (`#h1 -> #h0`) would reject on `lhs`. Verify that
+    // forward `A` remains compatible with every stereo frame retained across `A` in `lhs`.
+    let lhs_atom = |rule_atom: AtomId| -> Option<AtomId> {
+        let rhs_atom = a_correspondence.atoms().right_of(rule_atom)?;
+        let glue_atom = correspondence.left.atoms().right_of(rhs_atom)?;
+        left.atoms().right_of(glue_atom)
+    };
+    let lhs_bond = |rule_bond: BondId| -> Option<BondId> {
+        let rhs_bond = a_correspondence.bonds().right_of(rule_bond)?;
+        let glue_bond = correspondence.left.bonds().right_of(rhs_bond)?;
+        left.bonds().right_of(glue_bond)
+    };
+    let mut forward_a_counts: BTreeMap<AtomId, (Option<&NumForm>, Option<&NumForm>)> =
+        BTreeMap::new();
+    let mut kind_changed_stereo_atoms: HashSet<AtomId> = HashSet::new();
+    let mut kind_changed_stereo_bonds: HashSet<BondId> = HashSet::new();
+    for delta in a_deltas.iter() {
+        match delta {
+            Delta::Atom(AtomDelta::ModifyField { id, change }) => match change {
+                AtomFieldChange::ImplicitHydrogens { new, .. } => {
+                    if let Some(atom) = lhs_atom(*id) {
+                        forward_a_counts.entry(atom).or_default().0 = Some(new);
+                    }
+                }
+                AtomFieldChange::LonePairs { new, .. } => {
+                    if let Some(atom) = lhs_atom(*id) {
+                        forward_a_counts.entry(atom).or_default().1 = Some(new);
+                    }
+                }
+                _ => {}
+            },
+            Delta::StereoAtom(StereoAtomDelta::ModifyField { id, change }) => {
+                let StereoAtomFieldChange::Configuration { old, new } = change;
+                if old.kind().zip(new.kind()).is_some_and(|(o, n)| o != n) {
+                    if let Some(site) = lhs_atom(a_lhs.stereo_atom(*id).site_id()) {
+                        kind_changed_stereo_atoms.insert(site);
+                    }
+                }
+            }
+            Delta::StereoBond(StereoBondDelta::ModifyField { id, change }) => {
+                let StereoBondFieldChange::Configuration { old, new } = change;
+                if old.kind().zip(new.kind()).is_some_and(|(o, n)| o != n) {
+                    if let Some(site) = lhs_bond(a_lhs.stereo_bond(*id).site_id()) {
+                        kind_changed_stereo_bonds.insert(site);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !forward_a_counts.is_empty() {
+        let mut forward_a_removed = RemovedEntities::default();
+        for view in lhs.stereo_atoms().iter() {
+            if left.stereo_atoms().left_of(view.id()).is_none()
+                && !kind_changed_stereo_atoms.contains(&view.site_id())
+            {
+                forward_a_removed.stereo_atoms.insert(view.id());
+            }
+        }
+        for view in lhs.stereo_bonds().iter() {
+            if left.stereo_bonds().left_of(view.id()).is_none()
+                && !kind_changed_stereo_bonds.contains(&view.site_id())
+            {
+                forward_a_removed.stereo_bonds.insert(view.id());
+            }
+        }
+        check_virtual_ligand_dependencies(&lhs, &forward_a_counts, &forward_a_removed).ok()?;
+    }
     let (rhs, right) = b.tracked_apply_at(&glue, &correspondence.right).ok()??;
     let mut correspondence = left
         .reverse()
@@ -115,7 +212,9 @@ fn compose_all(
     b: &Reaction,
     algorithm: CommonSubgraphEnumerationAlgorithm,
 ) -> Option<Vec<Reaction>> {
+    let a_deltas = a.prepare_deltas().ok()?;
     let span_a = a.to_reaction_span().ok()?;
+    let a_correspondence = span_a.correspondence();
     let r_a = span_a.rhs();
     let l_b = b.lhs();
 
@@ -155,7 +254,14 @@ fn compose_all(
             .expect("common-subgraph node pairs form a valid correspondence");
             let overlap = GraphCorrespondence::induce(r_a.raw_graph(), l_b.raw_graph(), nodes)
                 .expect("a common-subgraph pairing induces a unique graph correspondence");
-            if let Some(composite) = compose_overlap(&a_inverse, b, &overlap) {
+            if let Some(composite) = compose_overlap(
+                a.lhs(),
+                &a_deltas,
+                &a_correspondence,
+                &a_inverse,
+                b,
+                &overlap,
+            ) {
                 results.push(composite);
             }
             ControlFlow::Continue(())
@@ -166,6 +272,8 @@ fn compose_all(
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
     use rstest::*;
     use umol_chem::element::Element;
     use umol_graph_core::{
@@ -176,22 +284,17 @@ mod tests {
     use super::super::aromatic::AromaticSystemForm;
     use super::super::atom::AtomForm;
     use super::super::bond::BondForm;
-    use super::super::constraint::Constraints;
+    use super::super::constraint::{Constraint, Constraints, MoleculeConstraint, PathExpr};
     use super::super::delta::{
-        AromaticSystemDelta, AtomDelta, BondDelta, Delta, Deltas, NoncovalentBondDelta,
-        StereoAtomDelta, StereoBondDelta,
+        AromaticSystemDelta, BondDelta, ConstraintDelta, NoncovalentBondDelta,
     };
-    use super::super::edit::{
-        AtomFieldChange, BondFieldChange, NoncovalentBondFieldChange, StereoAtomFieldChange,
-        StereoBondFieldChange,
-    };
-    use super::super::id::{AromaticSystemId, NoncovalentBondId, StereoAtomId, StereoBondId};
+    use super::super::edit::{BondFieldChange, NoncovalentBondFieldChange};
+    use super::super::id::{AromaticSystemId, NoncovalentBondId};
     use super::super::ligand::{StereoLigand, StereoLigandKind};
-    use super::super::molecule::{Molecule, MoleculeEntries};
+    use super::super::molecule::MoleculeEntries;
     use super::super::noncovalent::{
         NoncovalentBondForm, NoncovalentBondKind, NoncovalentBondKindForm,
     };
-    use super::super::num::NumForm;
     use super::super::stereo::{
         StereoAtomForm, StereoBondForm, StereoConfigurationForm, StereoCoset, StereoKind,
     };
@@ -347,8 +450,17 @@ mod tests {
         );
         let overlap =
             GraphCorrespondence::new(Correspondence::identity(6), Correspondence::identity(15));
+        let first_deltas = first.prepare_deltas().unwrap();
+        let first_span = first.to_reaction_span().unwrap();
         assert_eq!(
-            compose_overlap(&first.reverse().unwrap(), &second, &overlap),
+            compose_overlap(
+                first.lhs(),
+                &first_deltas,
+                &first_span.correspondence(),
+                &first.reverse().unwrap(),
+                &second,
+                &overlap,
+            ),
             Some(expected)
         );
     }
@@ -1036,8 +1148,18 @@ mod tests {
             Correspondence::new(vec![(EdgeId(0), EdgeId(0))], 1, 1)
                 .expect("correspondence producer preserves partial-bijection invariants"),
         );
+        let a_deltas = a.prepare_deltas().unwrap();
+        let span_a = a.to_reaction_span().unwrap();
         let a_inverse = a.reverse().unwrap();
-        let composite = compose_overlap(&a_inverse, &b, &overlap).expect("admissible composite");
+        let composite = compose_overlap(
+            a.lhs(),
+            &a_deltas,
+            &span_a.correspondence(),
+            &a_inverse,
+            &b,
+            &overlap,
+        )
+        .expect("admissible composite");
 
         let alg = SubgraphIsomorphismAlgorithm::BitsetRi;
         let host = a.lhs().clone();
@@ -1185,5 +1307,369 @@ mod tests {
                 CommonSubgraphEnumerationAlgorithm::ModularProductBacktracking
             )
             .contains(&expected));
+    }
+
+    #[rstest]
+    fn test_reaction_compose_stereo_virtual_ligands() {
+        let a = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Undetermined,
+                    new: NumForm::Lit(1),
+                },
+            })]),
+        );
+        let b = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                    AtomForm::from_element(Element::Br),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::StereoAtom(StereoAtomDelta::ModifyField {
+                id: StereoAtomId(0),
+                change: StereoAtomFieldChange::Configuration {
+                    old: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 0_u32),
+                    new: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 1_u32),
+                },
+            })]),
+        );
+        let host = b.lhs().clone();
+        let expected_composite = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                    AtomForm::from_element(Element::Br),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([
+                Delta::Atom(AtomDelta::ModifyField {
+                    id: AtomId(0),
+                    change: AtomFieldChange::ImplicitHydrogens {
+                        old: NumForm::Undetermined,
+                        new: NumForm::Lit(1),
+                    },
+                }),
+                Delta::StereoAtom(StereoAtomDelta::ModifyField {
+                    id: StereoAtomId(0),
+                    change: StereoAtomFieldChange::Configuration {
+                        old: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 0_u32),
+                        new: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 1_u32),
+                    },
+                }),
+            ]),
+        );
+        let expected_product = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::Cl),
+                AtomForm::from_element(Element::Br),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                (AtomId(0), AtomId(3), BondForm::from_order(1)),
+            ],
+            stereo_atoms: vec![(
+                AtomId(0),
+                vec![
+                    StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                ],
+                StereoAtomForm::new(StereoKind::Tetrahedral, 1_u32),
+            )],
+            ..Default::default()
+        });
+
+        let composites = a.compose(
+            &b,
+            CommonSubgraphEnumerationAlgorithm::ModularProductBacktracking,
+        );
+        assert!(composites.contains(&expected_composite));
+
+        let composed: Vec<Molecule> = composites
+            .iter()
+            .flat_map(|c| c.apply(&host, MATCH_CONFIG).unwrap().map(Result::unwrap))
+            .collect();
+        let sequential: Vec<Molecule> = a
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(Result::unwrap)
+            .flat_map(|intermediate| {
+                b.apply(&intermediate, MATCH_CONFIG)
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        assert_eq!(composed, vec![expected_product.clone()]);
+        assert_eq!(sequential, vec![expected_product]);
+    }
+
+    #[rstest]
+    #[case::modify_stereo(false)]
+    #[case::remove_stereo(true)]
+    fn test_reaction_compose_stereo_virtual_ligands_direction(#[case] remove_stereo: bool) {
+        let a = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C).with_implicit_hydrogens(1)],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(0),
+                },
+            })]),
+        );
+        let ligands = vec![
+            StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+        ];
+        let old_stereo = StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32);
+        let b_delta = if remove_stereo {
+            Delta::StereoAtom(StereoAtomDelta::Remove {
+                id: StereoAtomId(0),
+                site: AtomId(0),
+                ligands: ligands.clone(),
+                attributes: old_stereo.clone(),
+            })
+        } else {
+            Delta::StereoAtom(StereoAtomDelta::ModifyField {
+                id: StereoAtomId(0),
+                change: StereoAtomFieldChange::Configuration {
+                    old: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 0_u32),
+                    new: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 1_u32),
+                },
+            })
+        };
+        let b = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                    AtomForm::from_element(Element::Br),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(AtomId(0), ligands.clone(), old_stereo.clone())],
+                ..Default::default()
+            }),
+            Deltas::from_iter([b_delta]),
+        );
+        let host = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::Cl),
+                AtomForm::from_element(Element::Br),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                (AtomId(0), AtomId(3), BondForm::from_order(1)),
+            ],
+            stereo_atoms: vec![(AtomId(0), ligands, old_stereo)],
+            ..Default::default()
+        });
+
+        let composites = a.compose(
+            &b,
+            CommonSubgraphEnumerationAlgorithm::ModularProductBacktracking,
+        );
+        assert!(composites.iter().all(|c| c.lhs().atoms().count() == 5));
+        let composed: Vec<Molecule> = composites
+            .iter()
+            .flat_map(|c| c.apply(&host, MATCH_CONFIG).unwrap().map(Result::unwrap))
+            .collect();
+        let sequential: Vec<Molecule> = a
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(Result::unwrap)
+            .flat_map(|intermediate| {
+                b.apply(&intermediate, MATCH_CONFIG)
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(composed, vec![]);
+        assert_eq!(sequential, vec![]);
+    }
+
+    #[rstest]
+    #[case::self_lhs_path(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::O),
+                ],
+                constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::bond(BondForm::default()),
+                })
+                .into(),
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        "Reaction::compose does not support reactions with molecule-level lhs constraints",
+    )]
+    #[case::other_lhs_path(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::O),
+                ],
+                constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
+                })
+                .into(),
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        "Reaction::compose does not support reactions with molecule-level lhs constraints",
+    )]
+    #[case::self_constraint_delta(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+                MoleculeConstraint::Connected,
+            )))]),
+        ),
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        "Reaction::compose does not support reactions with ConstraintDelta entries",
+    )]
+    #[case::other_constraint_delta(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C)],
+                ..Default::default()
+            }),
+            Deltas::new(),
+        ),
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::O),
+                ],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+                MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::bond(BondForm::default()),
+                },
+            )))]),
+        ),
+        "Reaction::compose does not support reactions with ConstraintDelta entries",
+    )]
+    fn test_reaction_compose_error(
+        #[case] first: Reaction,
+        #[case] second: Reaction,
+        #[case] expected_message: &str,
+    ) {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _ = first.compose(
+                &second,
+                CommonSubgraphEnumerationAlgorithm::ModularProductBacktracking,
+            );
+        }));
+        let payload = result.expect_err("expected Reaction::compose to panic");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .expect("panic payload should be a string");
+        assert!(
+            message.contains(expected_message),
+            "expected panic message containing {expected_message:?}, got {message:?}",
+        );
     }
 }

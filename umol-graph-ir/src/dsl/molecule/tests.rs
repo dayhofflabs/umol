@@ -11,8 +11,8 @@ use crate::dsl::config::NumDefault;
 use crate::ir::atom::AtomForm;
 use crate::ir::boolean::BooleanForm;
 use crate::ir::constraint::{
-    BondConstraintForm, Constraint, MoleculeConstraint, StereoAtomConstraintForm,
-    StereoBondConstraintForm, StereogenicityForm,
+    BondConstraintForm, Constraint, Constraints, MoleculeConstraint, PathExpr,
+    StereoAtomConstraintForm, StereoBondConstraintForm, StereogenicityForm,
 };
 use crate::ir::electrons::ElectronCountsForm;
 use crate::ir::molecule::MoleculeIntegrityError;
@@ -267,10 +267,12 @@ fn test_molecule_dsl_edn_roundtrip_with_keywords_and_aliases() {
 #[case::stereo_bond_section(r##"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]] :stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 [:h 2]] :attrs "Ct1"}]}"##)]
 #[case::stereo_bond_keyword_ref(r##"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] {:id :db :atoms [1 2] :attrs "2"} [2 3 "1"]] :stereo-bonds [{:site :db :ligands [0 [:h 1] 3 [:h 2]] :attrs :e}]}"##)]
 #[case::atom_aliases(r##"{:atoms [:x :x] :bonds [] :atom-aliases [:x "C"]}"##)]
-#[case::constraints_connected(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"##)]
+#[case::constraints_connected(r##"{:atoms ["C" "C"] :bonds [] :constraints [:connected]}"##)]
+#[case::constraints_intramolecular(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:intramolecular [0 1]}]}"##)]
+#[case::constraints_path(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:path {:start 0 :end 1 :expr {:repeat {:expr {:bond :single} :count "(1..)"}}}}]}"##)]
 #[case::constraints_bond_order_sum(r##"{:atoms ["C" "C" "C"] :bonds [{:id :b1 :atoms [0 1] :attrs "1"} {:id :b2 :atoms [1 2] :attrs "1"}] :constraints [{:bond-order-sum {:bonds [:b1 :b2] :sum 2}}]}"##)]
 #[case::constraints_atom_leaf_in_not(r##"{:atoms [[:c1 "C"]] :bonds [] :constraints [{:not {:atom [:c1 {:valence 3}]}}]}"##)]
-#[case::constraints_nested_combinators(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:and [{:or [{:atom [0 {:valence 3}]} {:atom [0 {:valence 4}]}]} {:not {:connected {:atoms [0 1]}}}]}]}"##)]
+#[case::constraints_nested_combinators(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:and [{:or [{:atom [0 {:valence 3}]} {:atom [0 {:valence 4}]}]} {:not {:intramolecular [0 1]}}]}]}"##)]
 #[case::constraints_atom_degree(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:atom [0 {:degree 3}]}]}"##)]
 #[case::constraints_atom_total_degree(r##"{:atoms ["C"] :bonds [] :constraints [{:atom [0 {:total-degree 4}]}]}"##)]
 #[case::constraints_atom_total_hydrogens(r##"{:atoms ["C"] :bonds [] :constraints [{:atom [0 {:total-hydrogens 2}]}]}"##)]
@@ -570,9 +572,8 @@ fn test_molecule_dsl_edn_parse_electrons_undetermined(#[case] source: &str) {
 }
 
 #[rstest]
-fn test_molecule_dsl_edn_roundtrip_connected_constraint() {
-    let source =
-        r##"{:atoms ["C" "C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1 2]}}]}"##;
+fn test_molecule_dsl_edn_roundtrip_path_constraint() {
+    let source = r##"{:atoms ["C" "C" "C"] :bonds [] :constraints [{:path {:start 0 :end 2 :expr {:repeat {:expr {:bond "*"} :count "(1..)"}}}}]}"##;
     let edn = read_string(source).unwrap();
     let dsl = MoleculeDsl::from_edn(&edn).unwrap();
     assert_eq!(dsl.to_edn(), edn);
@@ -616,11 +617,75 @@ fn test_molecule_dsl_to_edn_vacuous_constraints(
 }
 
 #[rstest]
-fn test_molecule_dsl_edn_roundtrip_connected_all_atoms() {
-    let source = r#"{:atoms ["C" "C" "C"] :bonds [] :constraints [{:connected {}}]}"#;
+fn test_molecule_dsl_edn_roundtrip_connected() {
+    let source = r#"{:atoms ["C" "C" "C"] :bonds [] :constraints [:connected]}"#;
     let edn = read_string(source).unwrap();
     let dsl = MoleculeDsl::from_edn(&edn).unwrap();
     assert_eq!(dsl.to_edn(), edn);
+}
+
+#[rstest]
+fn test_molecule_dsl_intramolecular() {
+    let source =
+        r#"{:atoms [[:a "C"] [:b "O"]] :bonds [] :constraints [{:intramolecular [:a :b]}]}"#;
+    let via_tree = MoleculeDsl::from_edn(&read_string(source).unwrap()).unwrap();
+    let via_stream = MoleculeDsl::from_edn_str(source).unwrap();
+    assert_eq!(via_stream, via_tree);
+
+    let expected_constraint = Constraint::Molecule(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(1),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+    });
+    assert_eq!(
+        via_tree.molecule().raw_constraints(),
+        &Constraints::from(expected_constraint),
+    );
+    assert_eq!(
+        via_tree.to_edn(),
+        read_string(
+            r#"{:atoms [[:a "C"] [:b "O"]] :bonds [] :constraints [{:path {:start :a :end :b :expr {:repeat {:expr {:bond "*"} :count "(1..)"}}}}]}"#,
+        )
+        .unwrap(),
+    );
+}
+
+#[rstest]
+fn test_molecule_dsl_path_concrete_defaults() {
+    let source = r#"{:atoms ["C" "C"] :bonds [[0 1 :single]] :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#;
+    let dsl = MoleculeDsl::from_edn_str(source).unwrap();
+    assert_eq!(
+        dsl,
+        MoleculeDsl::from_edn(&read_string(source).unwrap()).unwrap()
+    );
+
+    let concrete = MoleculeDefaults::concrete();
+    let molecule = dsl.into_ir(&concrete);
+    assert_eq!(
+        molecule.bond(BondId(0)).attributes().charge,
+        NumForm::Lit(0)
+    );
+    assert_eq!(
+        molecule.bond(BondId(0)).attributes().unpaired_electrons,
+        UnpairedElectronsForm::closed_shell(),
+    );
+    assert_eq!(
+        molecule.raw_constraints(),
+        &Constraints::from(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::default()),
+        })),
+    );
+
+    let lowered = MoleculeDsl::from_ir(&molecule, &concrete);
+    assert_eq!(
+        lowered.to_edn(),
+        read_string(
+            r#"{:atoms ["C" "C"] :bonds [[0 1 :single]] :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#,
+        )
+        .unwrap(),
+    );
 }
 
 #[rstest]
@@ -1139,7 +1204,8 @@ fn test_molecule_dsl_from_edn_cross_entity_keyword_collision_error(#[case] sourc
 #[case::aromatic_atom_out_of_range(r##"{:atoms ["C" "C"] :bonds [] :aromatic-systems [{:atoms [0 5] :attrs "*"}]}"##)]
 #[case::noncovalent_endpoint_out_of_range(r##"{:atoms ["N" "H"] :bonds [] :noncovalent-bonds [{:atoms [0 99] :attrs "Hbd"}]}"##)]
 #[case::dative_unknown_donor_keyword(r##"{:atoms ["C" "N"] :bonds [] :dative-bonds [{:donors [:nope] :acceptor 1 :attrs :single}]}"##)]
-#[case::constraint_unknown_ref(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [:nope 0]}}]}"##)]
+#[case::constraint_unknown_ref_intramolecular(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:intramolecular [:nope 0]}]}"##)]
+#[case::constraint_unknown_ref_path(r##"{:atoms ["C" "C"] :bonds [] :constraints [{:path {:start :nope :end 0 :expr {:bond "*"}}}]}"##)]
 fn test_molecule_dsl_from_edn_error(#[case] source: &str) {
     let edn = read_string(source).unwrap();
     let err = MoleculeDsl::from_edn(&edn).unwrap_err();

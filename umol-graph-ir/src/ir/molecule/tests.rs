@@ -28,7 +28,7 @@ use super::super::constraint::{
     BondConstraintsForm, Constraint, Constraints, DativeBondConstraintForm,
     DativeBondConstraintsForm, LigandPermutation, LigandSymmetryForm, MoleculeConstraint,
     MulticenterBondConstraintForm, NoncovalentBondConstraintForm, OrientedLigandPermutation,
-    RelationalConstraint, RingScope, StereoAtomConstraintForm, StereoBondConstraintForm,
+    PathExpr, RelationalConstraint, RingScope, StereoAtomConstraintForm, StereoBondConstraintForm,
     StereoLigandPair, StereogenicityForm, TopicityForm, TopicityRelationForm,
 };
 use super::super::correspondence::MoleculeCorrespondence;
@@ -407,11 +407,11 @@ fn equiv_molecule_entries() -> MoleculeEntries {
             ],
             StereoBondForm::new(StereoKind::CisTrans, 1u32),
         )],
-        constraints: constraints_with_molecule(Constraint::Molecule(
-            MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(0), AtomId(2)]),
-            },
-        )),
+        constraints: constraints_with_molecule(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(2),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        })),
     }
 }
 
@@ -1642,8 +1642,25 @@ fn test_molecule_try_from_entries_constraint_error(
     Entity::Bond(BondId(3)),
 )]
 #[case::atom_subset(
-    Constraint::Molecule(MoleculeConstraint::Connected {
+    Constraint::Molecule(MoleculeConstraint::ChargeSum {
         atoms: Some(vec![AtomId(4)]),
+        sum: NumForm::Lit(0),
+    }),
+    Entity::Atom(AtomId(4)),
+)]
+#[case::path_start(
+    Constraint::Molecule(MoleculeConstraint::Path {
+        start: AtomId(4),
+        end: AtomId(0),
+        expr: PathExpr::bond(BondForm::default()),
+    }),
+    Entity::Atom(AtomId(4)),
+)]
+#[case::path_end(
+    Constraint::Molecule(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(4),
+        expr: PathExpr::bond(BondForm::default()),
     }),
     Entity::Atom(AtomId(4)),
 )]
@@ -1765,11 +1782,11 @@ fn framed_eq_under_molecules(
         noncovalent: right_noncovalent,
         stereo_atoms: right_stereo_atoms,
         stereo_bonds: right_stereo_bonds,
-        constraints: constraints_with_molecule(Constraint::Molecule(
-            MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(2), AtomId(0)]),
-            },
-        )),
+        constraints: constraints_with_molecule(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(2),
+            end: AtomId(0),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        })),
     });
     let correspondence = MoleculeRemapping::new(
         GraphRemapping::new(
@@ -2320,9 +2337,7 @@ fn test_molecule_normalized_eq_entity_data(
 
     let mut constraint = entries;
     constraint.constraints =
-        constraints_with_molecule(Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(0), AtomId(1), AtomId(2)]),
-        }));
+        constraints_with_molecule(Constraint::Molecule(MoleculeConstraint::Connected));
     differences.push(Molecule::from_entries(constraint));
 
     assert_eq!(
@@ -3593,14 +3608,11 @@ fn test_molecule_degree(#[case] molecule: Molecule, #[case] atom: AtomId, #[case
 #[case::single(chain(3), 1)]
 #[case::two(two_components(), 2)]
 #[case::empty(Molecule::default(), 0)]
-fn test_molecule_enumerate_connected_components(
-    #[case] molecule: Molecule,
-    #[case] expected: usize,
-) {
+fn test_molecule_connected_components(#[case] molecule: Molecule, #[case] expected: usize) {
     let cc = molecule
         .graph()
-        .enumerate_connected_components(ConnectedComponentsAlgorithm::Bfs);
-    assert_eq!(cc.len(), expected);
+        .connected_components(ConnectedComponentsAlgorithm::Bfs);
+    assert_eq!(cc.count(), expected);
 }
 
 #[rstest]
@@ -4887,7 +4899,7 @@ fn test_molecule_compact_stereo_bond_topology_ids_removal(restoration_entries: M
 fn test_molecule_extend_constraints(restoration_entries: MoleculeEntries) {
     let original = Molecule::from_entries(restoration_entries);
     let mut molecule = original.clone();
-    let constraint = Constraint::Molecule(MoleculeConstraint::Connected { atoms: None });
+    let constraint = Constraint::Molecule(MoleculeConstraint::Connected);
     molecule.push_constraint(constraint.clone());
     molecule.extend_constraints(vec![constraint.clone(), constraint.clone()]);
     let mut expected = original.clone();
@@ -4911,8 +4923,10 @@ fn test_molecule_remove_constraint_at(restoration_entries: MoleculeEntries) {
     let removed = molecule.remove_constraint_at(0);
     assert_eq!(
         removed,
-        Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(0), AtomId(2)]),
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(2),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
         })
     );
     assert_eq!(
@@ -7327,8 +7341,10 @@ fn test_molecule_editor_add_noncovalent_bond(#[from(rich_molecule)] molecule: Mo
 fn test_molecule_editor_constraints_mut(#[from(rich_molecule)] molecule: Molecule) {
     let mut b = molecule.edit();
     b.constraints_mut()
-        .push(Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(0), AtomId(1)]),
+        .push(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
         }));
     b.constraints_mut()
         .push(Constraint::Molecule(MoleculeConstraint::ChargeSum {
@@ -7337,10 +7353,12 @@ fn test_molecule_editor_constraints_mut(#[from(rich_molecule)] molecule: Molecul
         }));
     let result = b.finish().unwrap();
     assert_eq!(
-        result.constraints(),
+        result.raw_constraints(),
         &Constraints::from(vec![
-            Constraint::Molecule(MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(0), AtomId(1)]),
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
             }),
             Constraint::Molecule(MoleculeConstraint::ChargeSum {
                 atoms: Some(vec![AtomId(0)]),
@@ -8309,7 +8327,7 @@ fn test_molecule_lift_constraints_drains_inline_stores(
         DativeBondId(0),
         DativeBondConstraintForm::ring_membership(RingScope::All, NumForm::Lit(1)),
     ));
-    assert_same_constraints(molecule.constraints(), &expected);
+    assert_same_constraints(molecule.raw_constraints(), &expected);
 }
 
 #[rstest]
@@ -8334,7 +8352,7 @@ fn test_molecule_lift_constraints_appends_to_existing(#[from(rich_molecule)] mol
         AtomId(0),
         AtomConstraintForm::Valence(NumForm::Lit(4)),
     ));
-    assert_same_constraints(molecule.constraints(), &expected);
+    assert_same_constraints(molecule.raw_constraints(), &expected);
 }
 
 #[rstest]
@@ -8440,7 +8458,7 @@ fn test_molecule_inline_constraints_skips_combinator_nested(
 
     let mut expected = Constraints::new();
     expected.push(nested);
-    assert_same_constraints(molecule.constraints(), &expected);
+    assert_same_constraints(molecule.raw_constraints(), &expected);
     assert!(molecule.atom(AtomId(0)).attributes().constraints.is_empty());
     assert!(molecule.bond(BondId(0)).attributes().constraints.is_empty());
 }
@@ -8454,8 +8472,10 @@ fn test_molecule_inline_constraints_skips_relational_and_molecule(
         system: AromaticSystemId(0),
         atom: AtomId(0),
     });
-    let mol = Constraint::Molecule(MoleculeConstraint::Connected {
-        atoms: Some(vec![AtomId(0), AtomId(1)]),
+    let mol = Constraint::Molecule(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(1),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
     });
     editor.constraints_mut().push(rel.clone());
     editor.constraints_mut().push(mol.clone());
@@ -8469,7 +8489,7 @@ fn test_molecule_inline_constraints_skips_relational_and_molecule(
     let mut expected = Constraints::new();
     expected.push(rel);
     expected.push(mol);
-    assert_same_constraints(molecule.constraints(), &expected);
+    assert_same_constraints(molecule.raw_constraints(), &expected);
     assert_eq!(
         molecule.atom(AtomId(0)).attributes().constraints,
         AtomConstraintsForm::from_iter([AtomConstraintForm::Valence(NumForm::Lit(4))])
@@ -8788,8 +8808,10 @@ fn test_molecule_combine_from_entries(
         entries.stereo_bonds[0].2.clone(),
     ));
     expected.constraints.extend(vec![
-        Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(4), AtomId(6)]),
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(4),
+            end: AtomId(6),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
         }),
         shifted_constraint,
     ]);
@@ -8894,11 +8916,11 @@ fn test_molecule_combine_from_stereo() {
             ],
             StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
         )],
-        constraints: Constraints::from_iter([Constraint::Molecule(
-            MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(0), AtomId(4)]),
-            },
-        )]),
+        constraints: Constraints::from_iter([Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(4),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        })]),
         ..Default::default()
     });
     let mut union = left;
@@ -8921,11 +8943,11 @@ fn test_molecule_combine_from_stereo() {
             ],
             StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
         )],
-        constraints: Constraints::from_iter([Constraint::Molecule(
-            MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(1), AtomId(5)]),
-            },
-        )]),
+        constraints: Constraints::from_iter([Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(1),
+            end: AtomId(5),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        })]),
         ..Default::default()
     });
     assert_eq!(union, expected);
@@ -9020,8 +9042,10 @@ fn test_molecule_split_interleaved() {
             (AtomId(1), AtomId(4), BondForm::from_order(2)),
         ],
         constraints: Constraints::from_iter([
-            Constraint::Molecule(MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(3), AtomId(0)]),
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(3),
+                end: AtomId(0),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
             }),
             Constraint::Molecule(MoleculeConstraint::BondOrderSum {
                 bonds: Some(vec![BondId(1)]),
@@ -9033,11 +9057,11 @@ fn test_molecule_split_interleaved() {
     let first = Molecule::from_entries(MoleculeEntries {
         atoms: vec![AtomForm::from_element(Element::C); 2],
         bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
-        constraints: Constraints::from_iter([Constraint::Molecule(
-            MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(1), AtomId(0)]),
-            },
-        )]),
+        constraints: Constraints::from_iter([Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(1),
+            end: AtomId(0),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        })]),
         ..Default::default()
     });
     let second = Molecule::from_entries(MoleculeEntries {
@@ -9182,11 +9206,11 @@ fn test_molecule_split_stereo() {
             ],
             StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
         )],
-        constraints: Constraints::from_iter([Constraint::Molecule(
-            MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(2), AtomId(6)]),
-            },
-        )]),
+        constraints: Constraints::from_iter([Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(2),
+            end: AtomId(6),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        })]),
         ..Default::default()
     });
     let components = mol.tracked_split();
@@ -9220,11 +9244,11 @@ fn test_molecule_split_stereo() {
             ],
             StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
         )],
-        constraints: Constraints::from_iter([Constraint::Molecule(
-            MoleculeConstraint::Connected {
-                atoms: Some(vec![AtomId(0), AtomId(4)]),
-            },
-        )]),
+        constraints: Constraints::from_iter([Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(4),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        })]),
         ..Default::default()
     });
     let lone_correspondence = MoleculeCorrespondence::new(
@@ -9443,6 +9467,61 @@ fn test_molecule_split_constraint_entity_kinds(
             (right, expected_right.reverse())
         ]
     );
+}
+
+#[rstest]
+#[case::connected(Constraint::Molecule(MoleculeConstraint::Connected))]
+#[case::path_distinct(Constraint::Molecule(MoleculeConstraint::Path {
+    start: AtomId(0),
+    end: AtomId(1),
+    expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+}))]
+#[case::path_same_endpoint(Constraint::Molecule(MoleculeConstraint::Path {
+    start: AtomId(0),
+    end: AtomId(0),
+    expr: PathExpr::bond(BondForm::default()),
+}))]
+fn test_molecule_try_from_entries_molecule_constraint(#[case] constraint: Constraint) {
+    let entries = MoleculeEntries {
+        atoms: vec![
+            AtomForm::from_element(Element::C),
+            AtomForm::from_element(Element::O),
+        ],
+        constraints: Constraints::from(constraint.clone()),
+        ..Default::default()
+    };
+    let molecule = Molecule::try_from_entries(entries).unwrap();
+    assert_eq!(molecule.raw_constraints(), &Constraints::from(constraint));
+}
+
+#[rstest]
+fn test_molecule_split_connected() {
+    let molecule = Molecule::from_entries(MoleculeEntries {
+        atoms: vec![
+            AtomForm::from_element(Element::C),
+            AtomForm::from_element(Element::O),
+        ],
+        constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected)),
+        ..Default::default()
+    });
+    assert_eq!(molecule.split(), vec![molecule]);
+}
+
+#[rstest]
+fn test_molecule_split_path() {
+    let spanning = Molecule::from_entries(MoleculeEntries {
+        atoms: vec![
+            AtomForm::from_element(Element::C),
+            AtomForm::from_element(Element::O),
+        ],
+        constraints: Constraints::from(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::default()),
+        })),
+        ..Default::default()
+    });
+    assert_eq!(spanning.split(), vec![spanning]);
 }
 
 #[rstest]

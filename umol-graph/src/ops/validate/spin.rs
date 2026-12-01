@@ -393,7 +393,7 @@ mod tests {
     #[rstest]
     #[case::unrelated_constraint(
         MoleculeEntries {
-            constraints: Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }).into(),
+            constraints: Constraint::Molecule(MoleculeConstraint::Connected).into(),
             ..Default::default()
         },
         Solution::Determined(()),
@@ -450,9 +450,9 @@ mod tests {
     #[case::invalid_coupling_nested_in_and_or_not(
         MoleculeEntries {
             constraints: vec![
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
                 Constraint::Or(vec![
-                    Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                    Constraint::Molecule(MoleculeConstraint::Connected),
                     Constraint::And(vec![Constraint::Not(Box::new(Constraint::Molecule(
                         MoleculeConstraint::UnpairedElectronCoupling {
                             atoms: None,
@@ -490,7 +490,7 @@ mod tests {
                     atoms: None,
                     unpaired_electrons: UnpairedElectronsForm::from((2_u8, 3_u8)),
                 }),
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+                Constraint::Molecule(MoleculeConstraint::Connected),
                 Constraint::Molecule(MoleculeConstraint::UnpairedElectronCoupling {
                     atoms: None,
                     unpaired_electrons: UnpairedElectronsForm::from((2_u8, 2_u8)),

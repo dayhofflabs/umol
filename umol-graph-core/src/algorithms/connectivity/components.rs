@@ -13,7 +13,98 @@ pub enum ConnectedComponentsAlgorithm {
     Bfs,
 }
 
+/// Partition of a [`Graph`]'s vertices into connected components.
+///
+/// Issued by [`Graph::connected_components`]. Components are ordered by their
+/// least [`NodeId`], and members within each component are sorted by [`NodeId`].
+/// Queries taking a [`NodeId`] return `None` when the node id is out of range.
+///
+/// # Semantic properties
+///
+/// - `component_of(a) == component_of(b)` holds iff a path connects `a` and `b`.
+/// - `is_connected()` holds iff `count() <= 1` (empty and singleton graphs are
+///   connected).
+/// - `iter()` yields the exact slices emitted by
+///   [`Graph::visit_connected_components`].
+/// - All [`ConnectedComponentsAlgorithm`] variants produce equal partitions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphComponents {
+    components: Vec<u32>,
+    members: Vec<NodeId>,
+    offsets: Vec<usize>,
+}
+
+impl GraphComponents {
+    /// Number of connected components (`0` for an empty graph).
+    pub fn count(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    /// Number of nodes covered by this partition.
+    pub fn node_count(&self) -> usize {
+        self.components.len()
+    }
+
+    /// Whether the graph has at most one connected component.
+    pub fn is_connected(&self) -> bool {
+        self.count() <= 1
+    }
+
+    /// Component index of `node` in `0..self.count()`, or `None` if out of range.
+    pub fn component_of(&self, node: NodeId) -> Option<usize> {
+        self.components.get(node.index()).map(|&c| c as usize)
+    }
+
+    /// Whether `a` and `b` lie in the same connected component, or `None` if either
+    /// node is out of range.
+    pub fn same_component(&self, a: NodeId, b: NodeId) -> Option<bool> {
+        Some(self.component_of(a)? == self.component_of(b)?)
+    }
+
+    /// Sorted node slice of component `index`, or `None` if `index >= self.count()`.
+    pub fn component(&self, index: usize) -> Option<&[NodeId]> {
+        let start = *self.offsets.get(index)?;
+        let end = *self.offsets.get(index + 1)?;
+        Some(&self.members[start..end])
+    }
+
+    /// Sorted node slice of the component containing `node`, or `None` if `node`
+    /// is out of range.
+    pub fn members_of(&self, node: NodeId) -> Option<&[NodeId]> {
+        self.component(self.component_of(node)?)
+    }
+
+    /// Iterate over the sorted node slices of all connected components in
+    /// canonical order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &[NodeId]> + '_ {
+        self.offsets.windows(2).map(|w| &self.members[w[0]..w[1]])
+    }
+}
+
 impl Graph {
+    /// Partition this graph's vertices into connected components.
+    pub fn connected_components(&self, algorithm: ConnectedComponentsAlgorithm) -> GraphComponents {
+        let node_count = self.node_count();
+        let mut components = vec![0u32; node_count];
+        let mut members = Vec::with_capacity(node_count);
+        let mut offsets = vec![0usize];
+        let mut index = 0u32;
+        let _: ControlFlow<()> = self.visit_connected_components(algorithm, |component| {
+            for &node in component {
+                components[node.index()] = index;
+            }
+            members.extend_from_slice(component);
+            offsets.push(members.len());
+            index += 1;
+            ControlFlow::Continue(())
+        });
+        GraphComponents {
+            components,
+            members,
+            offsets,
+        }
+    }
+
     /// Visits each connected component as a borrowed, sorted node slice.
     ///
     /// # Semantic properties
@@ -150,5 +241,69 @@ mod tests {
     ) {
         let g = Graph::new(node_count, &edges);
         assert_eq!(g.enumerate_connected_components(Bfs), expected);
+    }
+
+    #[rstest]
+    #[case::empty(Graph::new(0, &[]), 0, 0, true, vec![], vec![(NodeId(0), NodeId(0), None)])]
+    #[case::singleton(
+        Graph::new(1, &[]),
+        1,
+        1,
+        true,
+        vec![vec![NodeId(0)]],
+        vec![(NodeId(0), NodeId(0), Some(true)), (NodeId(0), NodeId(1), None)],
+    )]
+    #[case::isolated(
+        Graph::new(3, &[]),
+        3,
+        3,
+        false,
+        vec![vec![NodeId(0)], vec![NodeId(1)], vec![NodeId(2)]],
+        vec![(NodeId(0), NodeId(1), Some(false)), (NodeId(2), NodeId(2), Some(true))],
+    )]
+    #[case::interleaved(
+        Graph::new(6, &[[0, 4], [4, 2], [2, 1], [3, 5]]),
+        2,
+        6,
+        false,
+        vec![vec![NodeId(0), NodeId(1), NodeId(2), NodeId(4)], vec![NodeId(3), NodeId(5)]],
+        vec![
+            (NodeId(0), NodeId(4), Some(true)),
+            (NodeId(1), NodeId(2), Some(true)),
+            (NodeId(3), NodeId(5), Some(true)),
+            (NodeId(0), NodeId(3), Some(false)),
+            (NodeId(4), NodeId(5), Some(false)),
+            (NodeId(0), NodeId(6), None),
+        ],
+    )]
+    fn test_graph_connected_components(
+        #[case] graph: Graph,
+        #[case] expected_count: usize,
+        #[case] expected_nodes: usize,
+        #[case] expected_connected: bool,
+        #[case] expected_slices: Vec<Vec<NodeId>>,
+        #[case] pairs: Vec<(NodeId, NodeId, Option<bool>)>,
+    ) {
+        let cc = graph.connected_components(Bfs);
+        assert_eq!(cc.count(), expected_count);
+        assert_eq!(cc.node_count(), expected_nodes);
+        assert_eq!(cc.is_connected(), expected_connected);
+        let collected: Vec<Vec<NodeId>> = cc.iter().map(|slice| slice.to_vec()).collect();
+        assert_eq!(collected, expected_slices);
+        assert_eq!(cc.iter().len(), expected_count);
+        assert_eq!(cc.component(expected_count), None);
+        for (idx, expected_slice) in expected_slices.iter().enumerate() {
+            assert_eq!(cc.component(idx), Some(expected_slice.as_slice()));
+            for &node in expected_slice {
+                assert_eq!(cc.component_of(node), Some(idx));
+                assert_eq!(cc.members_of(node), Some(expected_slice.as_slice()));
+            }
+        }
+        assert_eq!(cc.component_of(NodeId(expected_nodes as u32)), None);
+        assert_eq!(cc.members_of(NodeId(expected_nodes as u32)), None);
+        for (a, b, expected) in pairs {
+            assert_eq!(cc.same_component(a, b), expected);
+            assert_eq!(cc.same_component(b, a), expected);
+        }
     }
 }

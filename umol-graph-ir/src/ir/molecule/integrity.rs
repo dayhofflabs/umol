@@ -715,12 +715,15 @@ fn check_molecule_constraint_references(
 ) -> Result<(), Entity> {
     match constraint {
         MoleculeConstraint::ChargeSum { atoms, .. }
-        | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. }
-        | MoleculeConstraint::Connected { atoms } => {
+        | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. } => {
             check_references(contains, atoms.iter().flatten().copied().map(Entity::Atom))
         }
         MoleculeConstraint::BondOrderSum { bonds, .. } => {
             check_references(contains, bonds.iter().flatten().copied().map(Entity::Bond))
+        }
+        MoleculeConstraint::Connected => Ok(()),
+        MoleculeConstraint::Path { start, end, .. } => {
+            check_references(contains, [Entity::Atom(*start), Entity::Atom(*end)])
         }
     }
 }

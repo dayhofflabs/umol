@@ -109,15 +109,16 @@ fn bench_constraint_dsl(c: &mut Criterion) {
         "bond_leaf_flag",
         r##"{:bond [0 {:aromatic true}]}"##,
     );
+    bench_pair::<ConstraintDsl>(&mut g, "molecule_connected", r##":connected"##);
     bench_pair::<ConstraintDsl>(
         &mut g,
-        "molecule_connected",
-        r##"{:connected {:atoms [0 1 2 3 4 5]}}"##,
+        "molecule_path",
+        r##"{:path {:start 0 :end 5 :expr {:repeat {:expr {:bond "*"} :count "(1..)"}}}}"##,
     );
     bench_pair::<ConstraintDsl>(
         &mut g,
         "nested_combinators",
-        r##"{:and [{:or [{:atom [0 {:valence 3}]} {:atom [0 {:valence 4}]}]} {:not {:connected {:atoms [0 1]}}}]}"##,
+        r##"{:and [{:or [{:atom [0 {:valence 3}]} {:atom [0 {:valence 4}]}]} {:not {:intramolecular [0 1]}}]}"##,
     );
     g.finish();
 }
@@ -128,7 +129,7 @@ fn bench_constraints_dsl(c: &mut Criterion) {
     bench_pair::<ConstraintsDsl>(
         &mut g,
         "mixed_small",
-        r##"[{:atom [0 {:valence 4}]} {:connected {:atoms [0 1]}} {:not {:bond [0 {:aromatic true}]}}]"##,
+        r##"[{:atom [0 {:valence 4}]} {:intramolecular [0 1]} {:not {:bond [0 {:aromatic true}]}}]"##,
     );
     g.finish();
 }

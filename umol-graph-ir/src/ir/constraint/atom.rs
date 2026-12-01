@@ -343,6 +343,14 @@ impl AtomConstraintKey {
             | Self::RingMembership(_) => ReframeKind::Independent,
         }
     }
+
+    /// Whether this key denotes a ring constraint (`#x`, `#y`, `#R`, `#R(s)`).
+    pub fn is_ring(self) -> bool {
+        matches!(
+            self,
+            Self::RingDegree | Self::RingValence | Self::RingMembership(_)
+        )
+    }
 }
 
 /// Atom constraint container, unique by key, sorted flat vector storage.
@@ -522,6 +530,11 @@ impl AtomConstraintsForm {
 
     pub fn ring_size_count(&self, s: u8) -> &NumForm {
         self.ring_membership(RingScope::Size(s))
+    }
+
+    /// Whether this container stores any ring constraint (`#x`, `#y`, `#R`, `#R(s)`).
+    pub fn has_ring_constraints(&self) -> bool {
+        self.entries.iter().any(|c| c.key().is_ring())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1684,6 +1697,49 @@ mod tests {
         #[case] expected: ReframeKind,
     ) {
         assert_eq!(key.reframe_kind(), expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::valence(AtomConstraintKey::Valence, false)]
+    #[case::donated_pairs(AtomConstraintKey::DonatedPairs, false)]
+    #[case::accepted_pairs(AtomConstraintKey::AcceptedPairs, false)]
+    #[case::aromatic_valence(AtomConstraintKey::AromaticValence, false)]
+    #[case::multicenter_valence(AtomConstraintKey::MulticenterValence, false)]
+    #[case::tetrahedral_stereo(AtomConstraintKey::TetrahedralStereo, false)]
+    #[case::degree(AtomConstraintKey::Degree, false)]
+    #[case::total_degree(AtomConstraintKey::TotalDegree, false)]
+    #[case::total_valence(AtomConstraintKey::TotalValence, false)]
+    #[case::total_hydrogens(AtomConstraintKey::TotalHydrogens, false)]
+    #[case::ring_degree(AtomConstraintKey::RingDegree, true)]
+    #[case::ring_valence(AtomConstraintKey::RingValence, true)]
+    #[case::ring_membership_all(AtomConstraintKey::RingMembership(RingScope::All), true)]
+    #[case::ring_membership_size(AtomConstraintKey::RingMembership(RingScope::Size(6)), true)]
+    fn test_atom_constraint_key_is_ring(#[case] key: AtomConstraintKey, #[case] expected: bool) {
+        assert_eq!(key.is_ring(), expected);
+    }
+
+    #[rstest]
+    #[case::empty(AtomConstraintsForm::new(), false)]
+    #[case::non_ring(AtomConstraintsForm::from(vec![AtomConstraintForm::valence(4)]), false)]
+    #[case::ring_degree(AtomConstraintsForm::from(vec![AtomConstraintForm::ring_degree(2)]), true)]
+    #[case::ring_valence(AtomConstraintsForm::from(vec![AtomConstraintForm::ring_valence(2)]), true)]
+    #[case::ring_membership(
+        AtomConstraintsForm::from(vec![AtomConstraintForm::ring_membership(RingScope::All, 1)]),
+        true
+    )]
+    #[case::mixed(
+        AtomConstraintsForm::from(vec![
+            AtomConstraintForm::valence(4),
+            AtomConstraintForm::ring_membership(RingScope::Size(5), 1),
+        ]),
+        true
+    )]
+    fn test_atom_constraints_form_has_ring_constraints(
+        #[case] constraints: AtomConstraintsForm,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraints.has_ring_constraints(), expected);
     }
 
     #[rstest]

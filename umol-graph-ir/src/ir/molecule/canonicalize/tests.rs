@@ -22,9 +22,9 @@ use crate::ir::{
     BondForm, BondId, Constraint, Contradiction, DativeBondForm, DativeBondId, ElementForm, Entity,
     MoleculeConstraint, MoleculeCorrespondence, MoleculeEntries, MulticenterBondForm,
     MulticenterBondId, NoncovalentBondForm, NoncovalentBondId, NoncovalentBondKind,
-    NoncovalentBondKindForm, NumForm, StereoAtomConstraintForm, StereoAtomForm, StereoAtomId,
-    StereoBondForm, StereoBondId, StereoConfigurationForm, StereoCoset, StereoKind, StereoLigand,
-    StereoLigandKind, StereoLigandPair, Topicity, TopicityForm, TopicityRelationForm,
+    NoncovalentBondKindForm, NumForm, PathExpr, StereoAtomConstraintForm, StereoAtomForm,
+    StereoAtomId, StereoBondForm, StereoBondId, StereoConfigurationForm, StereoCoset, StereoKind,
+    StereoLigand, StereoLigandKind, StereoLigandPair, Topicity, TopicityForm, TopicityRelationForm,
 };
 use crate::mol_dsl;
 
@@ -3443,4 +3443,66 @@ fn test_molecule_canonicalize_algorithm_parity(#[case] molecule: Molecule) {
     );
     assert!(molecule.canonical_eq(&renumbered, &nauty));
     assert!(molecule.canonical_eq(&renumbered, &trail_ir));
+}
+
+#[rstest]
+#[case::endpoint_swap(
+    Constraint::Molecule(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(2),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::from_order(1)), NumForm::RangeFrom(1)),
+    }),
+    Constraint::Molecule(MoleculeConstraint::Path {
+        start: AtomId(2),
+        end: AtomId(0),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::from_order(1)), NumForm::RangeFrom(1)),
+    }),
+    true,
+)]
+#[case::different_endpoints(
+    Constraint::Molecule(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(1),
+        expr: PathExpr::bond(BondForm::default()),
+    }),
+    Constraint::Molecule(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(2),
+        expr: PathExpr::bond(BondForm::default()),
+    }),
+    false,
+)]
+fn test_molecule_canonicalize_path(
+    #[case] left_constraint: Constraint,
+    #[case] right_constraint: Constraint,
+    #[case] expected_equal: bool,
+    #[values(AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty)]
+    automorphism_algorithm: AutomorphismAlgorithm,
+) {
+    let context = CanonicalizeContext {
+        automorphism_algorithm,
+    };
+    let left = Molecule::from_entries(MoleculeEntries {
+        atoms: vec![AtomForm::from_element(Element::C); 3],
+        bonds: vec![
+            (AtomId(0), AtomId(1), BondForm::from_order(1)),
+            (AtomId(1), AtomId(2), BondForm::from_order(1)),
+        ],
+        constraints: Constraints::from(left_constraint),
+        ..Default::default()
+    });
+    let right = Molecule::from_entries(MoleculeEntries {
+        atoms: vec![AtomForm::from_element(Element::C); 3],
+        bonds: vec![
+            (AtomId(0), AtomId(1), BondForm::from_order(1)),
+            (AtomId(1), AtomId(2), BondForm::from_order(1)),
+        ],
+        constraints: Constraints::from(right_constraint),
+        ..Default::default()
+    });
+    assert_eq!(left.canonical_eq(&right, &context), expected_equal);
+    assert_eq!(
+        left.canonicalize(&context) == right.canonicalize(&context),
+        expected_equal
+    );
 }

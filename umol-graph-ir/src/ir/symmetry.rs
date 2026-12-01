@@ -8,10 +8,11 @@ use std::{iter, mem};
 
 use umol_graph_core::{
     AutomorphismAlgorithm, AutomorphismGroup, AutomorphismScratch, CanonicalLabeling, EdgeId,
-    Graph, NodeId, UnionFind,
+    Graph, NodeId, QuerySymmetryConstraints, TargetSymmetry, UnionFind,
 };
 
-use super::incidence::IncidenceGraph;
+use super::entity::DescriptionLevel;
+use super::incidence::{IncidenceGraph, IncidenceLevel, IncidenceNodeId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InitialColors {
@@ -933,25 +934,172 @@ const SUBGROUP_SEARCH_NODE_BUDGET: usize = 8192;
 const SCHREIER_UNVISITED: u32 = u32::MAX;
 const SCHREIER_ROOT_GEN: u32 = u32::MAX;
 
-/// Project permutation generators onto a prefix domain `0..prefix_len`, dropping identity
-/// projections.
-pub(crate) fn project_generators(
-    generators: &[Vec<NodeId>],
-    prefix_len: usize,
-) -> Vec<Vec<NodeId>> {
-    let mut projected = Vec::with_capacity(generators.len());
-    for generator in generators {
-        let slice = &generator[..prefix_len];
-        debug_assert!(slice.iter().all(|node| node.index() < prefix_len));
-        if slice
-            .iter()
-            .enumerate()
-            .any(|(index, node)| node.index() != index)
-        {
-            projected.push(slice.to_vec());
+/// Proper automorphism generating set over an incidence-graph node domain.
+///
+/// Carries the description level whose invariants the generators preserve, the incidence domain
+/// on which the permutations act (`0..node_count`), and only non-identity generators.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AutomorphismGenerators {
+    level: DescriptionLevel,
+    domain: IncidenceLevel,
+    node_count: usize,
+    generators: Vec<Vec<NodeId>>,
+}
+
+impl AutomorphismGenerators {
+    pub(crate) fn trivial(
+        level: DescriptionLevel,
+        domain: IncidenceLevel,
+        node_count: usize,
+    ) -> Self {
+        Self {
+            level,
+            domain,
+            node_count,
+            generators: Vec::new(),
         }
     }
-    projected
+
+    pub(crate) fn from_raw(
+        level: DescriptionLevel,
+        domain: IncidenceLevel,
+        node_count: usize,
+        generators: Vec<Vec<NodeId>>,
+    ) -> Self {
+        let generators = generators
+            .into_iter()
+            .filter(|generator| {
+                debug_assert_eq!(generator.len(), node_count);
+                generator
+                    .iter()
+                    .enumerate()
+                    .any(|(index, node)| node.index() != index)
+            })
+            .collect();
+        Self {
+            level,
+            domain,
+            node_count,
+            generators,
+        }
+    }
+
+    pub(crate) fn is_trivial(&self) -> bool {
+        self.generators.is_empty()
+    }
+
+    /// Project generators onto a prefix domain `0..prefix_len`, dropping identity projections.
+    pub(crate) fn project_prefix(&self, domain: IncidenceLevel, prefix_len: usize) -> Self {
+        debug_assert!(domain <= self.domain);
+        debug_assert!(prefix_len <= self.node_count);
+        if self.generators.is_empty() {
+            return Self::trivial(self.level, domain, prefix_len);
+        }
+        if domain == self.domain && prefix_len == self.node_count {
+            return self.clone();
+        }
+        let mut projected = Vec::with_capacity(self.generators.len());
+        for generator in &self.generators {
+            let slice = &generator[..prefix_len];
+            debug_assert!(slice.iter().all(|node| node.index() < prefix_len));
+            if slice
+                .iter()
+                .enumerate()
+                .any(|(index, node)| node.index() != index)
+            {
+                projected.push(slice.to_vec());
+            }
+        }
+        Self {
+            level: self.level,
+            domain,
+            node_count: prefix_len,
+            generators: projected,
+        }
+    }
+
+    /// Project generators acting on `source` onto a sub-entity incidence graph `target`,
+    /// dropping identity projections.
+    pub(crate) fn project_incidence(
+        &self,
+        source: &IncidenceGraph,
+        target: &IncidenceGraph,
+        target_domain: IncidenceLevel,
+    ) -> Self {
+        debug_assert_eq!(source.node_count(), self.node_count);
+        debug_assert!(target_domain <= self.domain);
+        let target_node_count = target.node_count();
+        if self.generators.is_empty() {
+            return Self::trivial(self.level, target_domain, target_node_count);
+        }
+        let mut projected = Vec::with_capacity(self.generators.len());
+        for generator in &self.generators {
+            let mut perm = vec![NodeId(0); target_node_count];
+            let mut moved = false;
+            for target_node in target.node_ids() {
+                let entity = target.entity(target_node);
+                let source_node = source
+                    .node_of(entity)
+                    .expect("target entity belongs to source incidence graph");
+                let image_entity =
+                    source.entity(IncidenceNodeId::from(generator[source_node.index()]));
+                let image_target_node = target
+                    .node_of(image_entity)
+                    .expect("automorphism maps target entity to target entity");
+                let image = NodeId::from(image_target_node);
+                if image.index() != target_node.index() {
+                    moved = true;
+                }
+                perm[target_node.index()] = image;
+            }
+            if moved {
+                projected.push(perm);
+            }
+        }
+        Self {
+            level: self.level,
+            domain: target_domain,
+            node_count: target_node_count,
+            generators: projected,
+        }
+    }
+
+    pub(crate) fn to_query_symmetry(&self, graph: &Graph) -> Option<QuerySymmetryConstraints> {
+        debug_assert_eq!(graph.node_count(), self.node_count);
+        if self.generators.is_empty() {
+            return None;
+        }
+        Some(
+            QuerySymmetryConstraints::try_from_generators(graph, &self.generators)
+                .expect("proper automorphism generators are valid graph automorphisms"),
+        )
+    }
+
+    pub(crate) fn to_target_symmetry(&self, graph: &Graph) -> TargetSymmetry {
+        debug_assert_eq!(graph.node_count(), self.node_count);
+        TargetSymmetry::try_from_generators(graph, &self.generators)
+            .expect("proper automorphism generators are valid graph automorphisms")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn level(&self) -> DescriptionLevel {
+        self.level
+    }
+
+    #[cfg(test)]
+    pub(crate) fn domain(&self) -> IncidenceLevel {
+        self.domain
+    }
+
+    #[cfg(test)]
+    pub(crate) fn node_count(&self) -> usize {
+        self.node_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn as_raw(&self) -> &[Vec<NodeId>] {
+        &self.generators
+    }
 }
 
 enum SubgroupSearchOutcome {

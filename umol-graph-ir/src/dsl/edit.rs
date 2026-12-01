@@ -11,7 +11,9 @@ use super::aromatic::{AromaticSystemConstraintDsl, AromaticSystemDsl, AromaticSy
 use super::atom::{AtomConstraintDsl, AtomDsl, AtomUpdateDsl};
 use super::bond::{BondConstraintDsl, BondDsl, BondUpdateDsl};
 use super::config::MoleculeDefaults;
-use super::constraint::{expect_map, parse_unpaired_electrons, render_unpaired_electrons};
+use super::constraint::{
+    expect_map, parse_unpaired_electrons, render_unpaired_electrons, PathExprDsl,
+};
 use super::dative::{DativeBondConstraintDsl, DativeBondDsl, DativeBondUpdateDsl};
 use super::edn_utils::{parse_single_key_map, single_key_map};
 use super::error::ParseError;
@@ -30,13 +32,13 @@ use super::stereo::{
 };
 use crate::ir::aromatic::AromaticSystemUpdate;
 use crate::ir::atom::{AtomUpdate, ElementForm, IsotopeMassForm};
-use crate::ir::bond::BondUpdate;
+use crate::ir::bond::{BondForm, BondUpdate};
 use crate::ir::constraint::{
     AromaticSystemConstraintForm, AromaticSystemConstraintKey, AtomConstraintForm,
     AtomConstraintKey, BondConstraintForm, BondConstraintKey, Constraint, DativeBondConstraintForm,
     DativeBondConstraintKey, LigandPermutation, MoleculeConstraint, MulticenterBondConstraintForm,
     MulticenterBondConstraintKey, NoncovalentBondConstraintForm, NoncovalentBondConstraintKey,
-    OrientedLigandPermutation, RelationalConstraint, RingScope, StereoAtomConstraintForm,
+    OrientedLigandPermutation, PathExpr, RelationalConstraint, RingScope, StereoAtomConstraintForm,
     StereoAtomConstraintKey, StereoBondConstraintForm, StereoBondConstraintKey, StereoLigandPair,
 };
 use crate::ir::dative::DativeBondUpdate;
@@ -5685,6 +5687,15 @@ fn intern<H: Eq>(handles: &mut Vec<H>, handle: H) -> usize {
 }
 
 fn parse_constraint(edn: &Edn<'_>, handles: &mut ConstraintHandles) -> Result<Constraint, DeError> {
+    if let Edn::Keyword(key) = edn {
+        return match key.as_str() {
+            "connected" => Ok(Constraint::Molecule(MoleculeConstraint::Connected)),
+            other => Err(DeError::Custom(format!(
+                "unknown constraint keyword :{}",
+                other
+            ))),
+        };
+    }
     let (key, payload) = parse_single_key_map(edn, "constraint")?;
     Ok(match key {
         "atom" => {
@@ -5752,9 +5763,11 @@ fn parse_constraint(edn: &Edn<'_>, handles: &mut ConstraintHandles) -> Result<Co
         "and" => Constraint::And(parse_constraint_vec(payload, handles)?),
         "or" => Constraint::Or(parse_constraint_vec(payload, handles)?),
         "not" => Constraint::Not(Box::new(parse_constraint(payload, handles)?)),
-        "charge-sum" | "unpaired-electron-coupling" | "bond-order-sum" | "connected" => {
-            Constraint::Molecule(parse_molecule_constraint(key, payload, handles)?)
-        }
+        "charge-sum"
+        | "unpaired-electron-coupling"
+        | "bond-order-sum"
+        | "intramolecular"
+        | "path" => Constraint::Molecule(parse_molecule_constraint(key, payload, handles)?),
         _ => Constraint::Relational(parse_relational_constraint(key, payload, handles)?),
     })
 }
@@ -5889,9 +5902,9 @@ fn parse_molecule_constraint(
     payload: &Edn<'_>,
     handles: &mut ConstraintHandles,
 ) -> Result<MoleculeConstraint, DeError> {
-    let map = expect_map(payload, "molecule constraint")?;
     Ok(match key {
         "charge-sum" => {
+            let map = expect_map(payload, "molecule constraint")?;
             let mut helper = EdnMapHelper::new(map);
             let atoms = helper
                 .optional::<Vec<AtomHandle>>("atoms")?
@@ -5904,6 +5917,7 @@ fn parse_molecule_constraint(
             }
         }
         "unpaired-electron-coupling" => {
+            let map = expect_map(payload, "molecule constraint")?;
             let mut helper = EdnMapHelper::new(map);
             let atoms = helper
                 .optional::<Vec<AtomHandle>>("atoms")?
@@ -5923,6 +5937,7 @@ fn parse_molecule_constraint(
             }
         }
         "bond-order-sum" => {
+            let map = expect_map(payload, "molecule constraint")?;
             let mut helper = EdnMapHelper::new(map);
             let bonds = helper
                 .optional::<Vec<BondHandle>>("bonds")?
@@ -5934,13 +5949,33 @@ fn parse_molecule_constraint(
                 sum: sum.into_ir(&()),
             }
         }
-        "connected" => {
+        "intramolecular" => {
+            let (start, end) = parse_pair(payload, "intramolecular")?;
+            let start_handle = AtomHandle::from_edn(start)?;
+            let end_handle = AtomHandle::from_edn(end)?;
+            if start_handle == end_handle {
+                return Err(DeError::Custom(
+                    "intramolecular requires 2 distinct atoms".into(),
+                ));
+            }
+            MoleculeConstraint::Path {
+                start: handles.atom(start_handle),
+                end: handles.atom(end_handle),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+            }
+        }
+        "path" => {
+            let map = expect_map(payload, "path")?;
             let mut helper = EdnMapHelper::new(map);
-            let atoms = helper
-                .optional::<Vec<AtomHandle>>("atoms")?
-                .map(|atoms| atoms.into_iter().map(|atom| handles.atom(atom)).collect());
+            let start: AtomHandle = helper.required("start")?;
+            let end: AtomHandle = helper.required("end")?;
+            let expr: PathExprDsl = helper.required("expr")?;
             helper.finalize()?;
-            MoleculeConstraint::Connected { atoms }
+            MoleculeConstraint::Path {
+                start: handles.atom(start),
+                end: handles.atom(end),
+                expr: expr.into_ir(&()),
+            }
         }
         _ => unreachable!("molecule-constraint key was classified by parse_constraint"),
     })
@@ -6005,20 +6040,16 @@ fn render_molecule_constraint(
             map.insert(Edn::keyword("sum"), NumDsl::from_ir(sum, &()).to_edn());
             single_key_map("bond-order-sum", Edn::Map(map))
         }
-        MoleculeConstraint::Connected { atoms } => {
-            let mut map = EdnMap::with_capacity(1);
-            if let Some(atoms) = atoms {
-                map.insert(
-                    Edn::keyword("atoms"),
-                    render_handle_vec(
-                        &atoms
-                            .iter()
-                            .map(|id| handles.atoms[id.index()].clone())
-                            .collect::<Vec<_>>(),
-                    ),
-                );
-            }
-            single_key_map("connected", Edn::Map(map))
+        MoleculeConstraint::Connected => Edn::keyword("connected"),
+        MoleculeConstraint::Path { start, end, expr } => {
+            let mut map = EdnMap::with_capacity(3);
+            map.insert(Edn::keyword("start"), handles.atoms[start.index()].to_edn());
+            map.insert(Edn::keyword("end"), handles.atoms[end.index()].to_edn());
+            map.insert(
+                Edn::keyword("expr"),
+                PathExprDsl::from_ir(expr, &()).to_edn(),
+            );
+            single_key_map("path", Edn::Map(map))
         }
     }
 }
@@ -7396,21 +7427,17 @@ mod tests {
         }]),
     )]
     #[case::constraint_add(
-        "{:constraint {:add {:connected {}}}}",
+        "{:constraint {:add :connected}}",
         MoleculeDefaults::new(),
         Edits::from_iter([Edit::AddMoleculeConstraint {
-            constraint: Box::new(
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }).into(),
-            ),
+            constraint: Box::new(Constraint::Molecule(MoleculeConstraint::Connected).into()),
         }]),
     )]
     #[case::constraint_remove(
-        "{:constraint {:remove {:connected {}}}}",
+        "{:constraint {:remove :connected}}",
         MoleculeDefaults::new(),
         Edits::from_iter([Edit::RemoveMoleculeConstraint {
-            constraint: Box::new(
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }).into(),
-            ),
+            constraint: Box::new(Constraint::Molecule(MoleculeConstraint::Connected).into()),
         }]),
     )]
     #[case::constraint_positional(
@@ -7513,12 +7540,10 @@ mod tests {
     )]
     #[case::constraint_add(
         Edit::AddMoleculeConstraint {
-            constraint: Box::new(
-                Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }).into(),
-            ),
+            constraint: Box::new(Constraint::Molecule(MoleculeConstraint::Connected).into()),
         },
         MoleculeDefaults::new(),
-        "{:constraint {:add {:connected {}}}}",
+        "{:constraint {:add :connected}}",
     )]
     fn test_edit_input_from_edit(
         #[case] edit: Edit,
@@ -8244,7 +8269,9 @@ mod tests {
     #[case::bond_subset(
         "{:bond-order-sum {:bonds [2 {:new 0}] :sum 3}}")]
     #[case::whole_molecule(
-        "{:connected {}}")]
+        ":connected")]
+    #[case::path(
+        "{:path {:start 1 :end {:new 0} :expr {:repeat {:expr {:bond :single} :count \"(1..)\"}}}}")]
     fn test_constraint_edit_dsl_roundtrip(#[case] input: &str) {
         let parsed = ConstraintEditDsl::from_edn_str(input).unwrap();
         let rebuilt = ConstraintEditDsl::from_edit(parsed.clone().into_edit());
@@ -8276,6 +8303,18 @@ mod tests {
     }
 
     #[rstest]
+    #[case::intramolecular_id_new(
+        "{:intramolecular [1 {:new 0}]}",
+        "{:path {:start 1 :end {:new 0} :expr {:repeat {:expr {:bond \"*\"} :count \"(1..)\"}}}}"
+    )]
+    fn test_constraint_edit_dsl_intramolecular(#[case] input: &str, #[case] canonical: &str) {
+        let parsed = ConstraintEditDsl::from_edn_str(input).unwrap();
+        let expected = ConstraintEditDsl::from_edn_str(canonical).unwrap();
+        assert_eq!(parsed, expected);
+        assert_eq!(parsed.to_edn(), read_string(canonical).unwrap());
+    }
+
+    #[rstest]
     #[case::keyword(
         "{:atom [:carbon {:valence 4}]}",
         DeError::TypeMismatch {
@@ -8288,6 +8327,43 @@ mod tests {
         "{:bond [{:atoms [0 1]} {:aromatic true}]}",
         DeError::MissingField {
             key: "new".to_string(),
+            path: Vec::new(),
+        },
+    )]
+    #[case::connected_empty_map(
+        "{:connected {}}",
+        DeError::UnknownField {
+            key: "connected".to_string(),
+            path: vec!["constraint edit".to_string()],
+        },
+    )]
+    #[case::connected_atoms_map(
+        "{:connected {:atoms [0 1]}}",
+        DeError::UnknownField {
+            key: "connected".to_string(),
+            path: vec!["constraint edit".to_string()],
+        },
+    )]
+    #[case::unknown_keyword(
+        ":bogus",
+        DeError::Custom("unknown constraint keyword :bogus".to_string()),
+    )]
+    #[case::intramolecular_arity(
+        "{:intramolecular [0]}",
+        DeError::Custom("intramolecular: expected 2 elements, got 1".to_string()),
+    )]
+    #[case::intramolecular_same_id(
+        "{:intramolecular [0 0]}",
+        DeError::Custom("intramolecular requires 2 distinct atoms".to_string()),
+    )]
+    #[case::intramolecular_same_new(
+        "{:intramolecular [{:new 0} {:new 0}]}",
+        DeError::Custom("intramolecular requires 2 distinct atoms".to_string()),
+    )]
+    #[case::path_missing_expr(
+        "{:path {:start 0 :end 1}}",
+        DeError::MissingField {
+            key: "expr".to_string(),
             path: Vec::new(),
         },
     )]

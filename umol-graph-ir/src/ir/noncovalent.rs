@@ -1,4 +1,4 @@
-//! Noncovalent bond form.
+//! Noncovalent bond form and containers.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -18,6 +18,264 @@ use super::frame::NoncovalentBondsFrameAction;
 use super::id::{AtomId, NoncovalentBondId};
 use super::span::EntitySpan;
 use super::traits::{AsColor, AsLit, FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
+
+/// Noncovalent bond: two-atom non-bonded interaction tagged by an
+/// interaction kind. No bond order, no charge or spin — these do not apply
+/// to noncovalent interactions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Normalize, Lattice)]
+pub struct NoncovalentBondForm {
+    pub kind: NoncovalentBondKindForm,
+    pub constraints: NoncovalentBondConstraintsForm,
+}
+
+/// Attribute update for a noncovalent bond. The kind is optional, and an
+/// undetermined constraint removes its key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NoncovalentBondUpdate {
+    pub kind: Option<NoncovalentBondKindForm>,
+    pub constraints: NoncovalentBondConstraintsForm,
+}
+
+/// Field discriminants of [`NoncovalentBondForm`], mirroring `NoncovalentBondFieldChange`'s variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
+pub enum NoncovalentBondFieldKind {
+    Kind,
+}
+
+impl NoncovalentBondFieldKind {
+    /// The behavior of the field under an action on the participant frame of its entity.
+    pub fn reframe_kind(self) -> ReframeKind {
+        match self {
+            Self::Kind => ReframeKind::Independent,
+        }
+    }
+}
+
+impl From<&str> for NoncovalentBondForm {
+    fn from(s: &str) -> Self {
+        s.parse().expect("invalid noncovalent bond string")
+    }
+}
+
+impl NoncovalentBondForm {
+    pub fn new(kind: NoncovalentBondKindForm) -> Self {
+        Self {
+            kind,
+            constraints: NoncovalentBondConstraintsForm::new(),
+        }
+    }
+
+    pub fn from_kind(kind: NoncovalentBondKind) -> Self {
+        Self::new(NoncovalentBondKindForm::Lit(kind))
+    }
+
+    pub fn with_kind(mut self, kind: impl Into<NoncovalentBondKindForm>) -> Self {
+        self.kind = kind.into();
+        self
+    }
+
+    /// Add a single constraint, replacing any existing entry of the same
+    /// kind (last-wins per `NoncovalentBondConstraintsForm::set`). Chainable.
+    pub fn with_constraint(mut self, constraint: impl Into<NoncovalentBondConstraintForm>) -> Self {
+        self.constraints.set(constraint.into());
+        self
+    }
+
+    /// Fill non-principal inherent fields bearing `Undetermined.`
+    pub fn into_concrete(self) -> Self {
+        self
+    }
+
+    /// Add each constraint from the iterator, replacing any existing entry
+    /// of the same kind (last-wins per `NoncovalentBondConstraintsForm::set`).
+    /// Does not clear existing constraints; use `bond.constraints.clear()`
+    /// or direct field assignment for wipe-and-replace.
+    pub fn with_constraints<I>(mut self, constraints: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<NoncovalentBondConstraintForm>,
+    {
+        for c in constraints {
+            self.constraints.set(c.into());
+        }
+        self
+    }
+
+    /// Return true exactly when the stored interaction kind is [`NoncovalentBondKindForm::Undetermined`].
+    pub fn is_wildcard(&self) -> bool {
+        self.kind.is_undetermined()
+    }
+
+    /// Return true if all inherent fields are ground, constraints are ignored.
+    pub fn is_concrete(&self) -> bool {
+        let NoncovalentBondForm {
+            kind,
+            constraints: _,
+        } = self;
+        kind.is_ground()
+    }
+
+    /// Apply an attribute update, leaving an omitted kind and constraint keys unchanged.
+    pub fn update(&self, update: &NoncovalentBondUpdate) -> Self {
+        let mut constraints = self.constraints.clone();
+        constraints.update(&update.constraints);
+        NoncovalentBondForm {
+            kind: update.kind.clone().unwrap_or_else(|| self.kind.clone()),
+            constraints,
+        }
+    }
+
+    pub fn difference_to(&self, other: &Self) -> NoncovalentBondUpdate {
+        let mut constraints = NoncovalentBondConstraintsForm::new();
+        for new in other.constraints.iter() {
+            if self
+                .constraints
+                .get(new.key())
+                .is_none_or(|old| !old.normalized_eq(new))
+            {
+                constraints.set(new.clone());
+            }
+        }
+        for old in self.constraints.iter() {
+            if other.constraints.get(old.key()).is_none() {
+                constraints.set(old.as_undetermined());
+            }
+        }
+        NoncovalentBondUpdate {
+            kind: (!self.kind.normalized_eq(&other.kind)).then(|| other.kind.clone()),
+            constraints,
+        }
+    }
+}
+
+impl FrameTransport for NoncovalentBondForm {
+    type Action = DynPermutation;
+
+    fn reframe_by(self, action: &Self::Action) -> Option<Self> {
+        if action.degree() != 2 {
+            return None;
+        }
+        let Self { kind, constraints } = self;
+        Some(Self {
+            kind,
+            constraints: constraints.reframe_by(action)?,
+        })
+    }
+}
+
+/// The inherent fields and constraint container of a [`NoncovalentBondForm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct NoncovalentBondColor<'a>(&'a NoncovalentBondForm);
+
+/// The field color of [`NoncovalentBondForm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct NoncovalentBondFieldColor<'a> {
+    kind: &'a NoncovalentBondKindForm,
+}
+
+impl AsColor for NoncovalentBondForm {
+    type Color<'a> = NoncovalentBondColor<'a>;
+    type FieldColor<'a> = NoncovalentBondFieldColor<'a>;
+
+    fn as_color(&self) -> Self::Color<'_> {
+        NoncovalentBondColor(self)
+    }
+
+    fn as_field_color(&self) -> Self::FieldColor<'_> {
+        NoncovalentBondFieldColor { kind: &self.kind }
+    }
+}
+
+/// Noncovalent interaction kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NoncovalentBondKindForm {
+    #[default]
+    Undetermined,
+    Lit(NoncovalentBondKind),
+}
+
+impl NoncovalentBondKindForm {
+    pub fn undetermined() -> Self {
+        Self::Undetermined
+    }
+
+    pub fn lit(kind: NoncovalentBondKind) -> Self {
+        Self::Lit(kind)
+    }
+}
+
+impl From<NoncovalentBondKind> for NoncovalentBondKindForm {
+    fn from(kind: NoncovalentBondKind) -> Self {
+        Self::Lit(kind)
+    }
+}
+
+impl Normalize for NoncovalentBondKindForm {
+    /// Both variants are already normalized — nothing folds.
+    fn normalize(self) -> Result<Self, Contradiction> {
+        Ok(self)
+    }
+
+    fn normalized_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl AsLit for NoncovalentBondKindForm {
+    type Lit = NoncovalentBondKind;
+
+    /// The specific interaction kind, only when it is a literal.
+    #[inline]
+    fn as_lit(&self) -> Option<NoncovalentBondKind> {
+        match self {
+            Self::Lit(k) => Some(*k),
+            Self::Undetermined => None,
+        }
+    }
+}
+
+impl Lattice for NoncovalentBondKindForm {
+    fn is_undetermined(&self) -> bool {
+        matches!(self, Self::Undetermined)
+    }
+
+    fn is_ground(&self) -> bool {
+        matches!(self, Self::Lit(_))
+    }
+
+    fn is_compatible(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Undetermined, _) | (_, Self::Undetermined) => true,
+            (Self::Lit(a), Self::Lit(b)) => a == b,
+        }
+    }
+
+    fn meet(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Undetermined, x) | (x, Self::Undetermined) => Some(x.clone()),
+            (Self::Lit(a), Self::Lit(b)) if a == b => Some(Self::Lit(*a)),
+            _ => None,
+        }
+    }
+
+    fn join(&self, other: &Self) -> Result<Self, NoJoinError> {
+        Ok(match (self, other) {
+            (Self::Undetermined, _) | (_, Self::Undetermined) => Self::Undetermined,
+            (Self::Lit(a), Self::Lit(b)) if a == b => Self::Lit(*a),
+            _ => Self::Undetermined,
+        })
+    }
+}
+
+/// Fundamental kind of a noncovalent interaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NoncovalentBondKind {
+    HydrogenBond,
+    HalogenBond,
+    ChalcogenBond,
+    Ionic,
+    VanDerWaals,
+}
 
 /// A noncovalent bond's atom pair and attributes.
 ///
@@ -561,266 +819,6 @@ fn participant_order(action: &DynPermutation) -> [ParticipantPosition; 2] {
         ParticipantPosition(action.image()[0] as u32),
         ParticipantPosition(action.image()[1] as u32),
     ]
-}
-
-/// Noncovalent bond: two-atom non-bonded interaction tagged by an
-/// interaction kind. No bond order, no charge or spin — these do not apply
-/// to noncovalent interactions.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Normalize, Lattice)]
-pub struct NoncovalentBondForm {
-    pub kind: NoncovalentBondKindForm,
-    pub constraints: NoncovalentBondConstraintsForm,
-}
-
-/// Attribute update for a noncovalent bond. The kind is optional, and an
-/// undetermined constraint removes its key.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NoncovalentBondUpdate {
-    pub kind: Option<NoncovalentBondKindForm>,
-    pub constraints: NoncovalentBondConstraintsForm,
-}
-
-/// Field discriminants of [`NoncovalentBondForm`], mirroring `NoncovalentBondFieldChange`'s variants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
-pub enum NoncovalentBondFieldKind {
-    Kind,
-}
-
-impl NoncovalentBondFieldKind {
-    /// The behavior of the field under an action on the participant frame of its entity.
-    pub fn reframe_kind(self) -> ReframeKind {
-        match self {
-            Self::Kind => ReframeKind::Independent,
-        }
-    }
-}
-
-impl From<&str> for NoncovalentBondForm {
-    fn from(s: &str) -> Self {
-        s.parse().expect("invalid noncovalent bond string")
-    }
-}
-
-impl NoncovalentBondForm {
-    /// Concrete: every inherent field is ground; the constraint channel does
-    /// not bear on concreteness.
-    pub fn is_concrete(&self) -> bool {
-        let NoncovalentBondForm {
-            kind,
-            constraints: _,
-        } = self;
-        kind.is_ground()
-    }
-    pub fn new(kind: NoncovalentBondKindForm) -> Self {
-        Self {
-            kind,
-            constraints: NoncovalentBondConstraintsForm::new(),
-        }
-    }
-
-    pub fn from_kind(kind: NoncovalentBondKind) -> Self {
-        Self::new(NoncovalentBondKindForm::Lit(kind))
-    }
-
-    pub fn with_kind(mut self, kind: impl Into<NoncovalentBondKindForm>) -> Self {
-        self.kind = kind.into();
-        self
-    }
-
-    /// Add a single constraint, replacing any existing entry of the same
-    /// kind (last-wins per `NoncovalentBondConstraintsForm::set`). Chainable.
-    pub fn with_constraint(mut self, constraint: impl Into<NoncovalentBondConstraintForm>) -> Self {
-        self.constraints.set(constraint.into());
-        self
-    }
-
-    /// Add each constraint from the iterator, replacing any existing entry
-    /// of the same kind (last-wins per `NoncovalentBondConstraintsForm::set`).
-    /// Does not clear existing constraints; use `bond.constraints.clear()`
-    /// or direct field assignment for wipe-and-replace.
-    pub fn with_constraints<I>(mut self, constraints: I) -> Self
-    where
-        I: IntoIterator,
-        I::Item: Into<NoncovalentBondConstraintForm>,
-    {
-        for c in constraints {
-            self.constraints.set(c.into());
-        }
-        self
-    }
-
-    /// Returns true exactly when the stored interaction kind is [`NoncovalentBondKindForm::Undetermined`].
-    pub fn is_wildcard(&self) -> bool {
-        self.kind.is_undetermined()
-    }
-
-    /// No-op on value fields: `NoncovalentBondForm` has no value-bearing field
-    /// besides `kind`, which is essential and never filled. Constraints are
-    /// preserved. Provided for API symmetry.
-    pub fn into_concrete(self) -> Self {
-        self
-    }
-
-    /// Apply an attribute update, leaving an omitted kind and constraint keys unchanged.
-    pub fn update(&self, update: &NoncovalentBondUpdate) -> Self {
-        let mut constraints = self.constraints.clone();
-        constraints.update(&update.constraints);
-        NoncovalentBondForm {
-            kind: update.kind.clone().unwrap_or_else(|| self.kind.clone()),
-            constraints,
-        }
-    }
-
-    pub fn difference_to(&self, other: &Self) -> NoncovalentBondUpdate {
-        let mut constraints = NoncovalentBondConstraintsForm::new();
-        for new in other.constraints.iter() {
-            if self
-                .constraints
-                .get(new.key())
-                .is_none_or(|old| !old.normalized_eq(new))
-            {
-                constraints.set(new.clone());
-            }
-        }
-        for old in self.constraints.iter() {
-            if other.constraints.get(old.key()).is_none() {
-                constraints.set(old.as_undetermined());
-            }
-        }
-        NoncovalentBondUpdate {
-            kind: (!self.kind.normalized_eq(&other.kind)).then(|| other.kind.clone()),
-            constraints,
-        }
-    }
-}
-
-impl FrameTransport for NoncovalentBondForm {
-    type Action = DynPermutation;
-
-    fn reframe_by(self, action: &Self::Action) -> Option<Self> {
-        if action.degree() != 2 {
-            return None;
-        }
-        let Self { kind, constraints } = self;
-        Some(Self {
-            kind,
-            constraints: constraints.reframe_by(action)?,
-        })
-    }
-}
-
-/// The inherent fields and constraint container of a [`NoncovalentBondForm`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct NoncovalentBondColor<'a>(&'a NoncovalentBondForm);
-
-/// The field color of [`NoncovalentBondForm`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct NoncovalentBondFieldColor<'a> {
-    kind: &'a NoncovalentBondKindForm,
-}
-
-impl AsColor for NoncovalentBondForm {
-    type Color<'a> = NoncovalentBondColor<'a>;
-    type FieldColor<'a> = NoncovalentBondFieldColor<'a>;
-
-    fn as_color(&self) -> Self::Color<'_> {
-        NoncovalentBondColor(self)
-    }
-
-    fn as_field_color(&self) -> Self::FieldColor<'_> {
-        NoncovalentBondFieldColor { kind: &self.kind }
-    }
-}
-
-/// Noncovalent interaction kind.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum NoncovalentBondKindForm {
-    #[default]
-    Undetermined,
-    Lit(NoncovalentBondKind),
-}
-
-impl NoncovalentBondKindForm {
-    pub fn undetermined() -> Self {
-        Self::Undetermined
-    }
-
-    pub fn lit(kind: NoncovalentBondKind) -> Self {
-        Self::Lit(kind)
-    }
-}
-
-impl From<NoncovalentBondKind> for NoncovalentBondKindForm {
-    fn from(kind: NoncovalentBondKind) -> Self {
-        Self::Lit(kind)
-    }
-}
-
-impl Normalize for NoncovalentBondKindForm {
-    /// Both variants are already normalized — nothing folds.
-    fn normalize(self) -> Result<Self, Contradiction> {
-        Ok(self)
-    }
-
-    fn normalized_eq(&self, other: &Self) -> bool {
-        self == other
-    }
-}
-
-impl AsLit for NoncovalentBondKindForm {
-    type Lit = NoncovalentBondKind;
-
-    /// The specific interaction kind, only when it is a literal.
-    #[inline]
-    fn as_lit(&self) -> Option<NoncovalentBondKind> {
-        match self {
-            Self::Lit(k) => Some(*k),
-            Self::Undetermined => None,
-        }
-    }
-}
-
-impl Lattice for NoncovalentBondKindForm {
-    fn is_undetermined(&self) -> bool {
-        matches!(self, Self::Undetermined)
-    }
-
-    fn is_ground(&self) -> bool {
-        matches!(self, Self::Lit(_))
-    }
-
-    fn is_compatible(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Undetermined, _) | (_, Self::Undetermined) => true,
-            (Self::Lit(a), Self::Lit(b)) => a == b,
-        }
-    }
-
-    fn meet(&self, other: &Self) -> Option<Self> {
-        match (self, other) {
-            (Self::Undetermined, x) | (x, Self::Undetermined) => Some(x.clone()),
-            (Self::Lit(a), Self::Lit(b)) if a == b => Some(Self::Lit(*a)),
-            _ => None,
-        }
-    }
-
-    fn join(&self, other: &Self) -> Result<Self, NoJoinError> {
-        Ok(match (self, other) {
-            (Self::Undetermined, _) | (_, Self::Undetermined) => Self::Undetermined,
-            (Self::Lit(a), Self::Lit(b)) if a == b => Self::Lit(*a),
-            _ => Self::Undetermined,
-        })
-    }
-}
-
-/// Fundamental kind of a noncovalent interaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum NoncovalentBondKind {
-    HydrogenBond,
-    HalogenBond,
-    ChalcogenBond,
-    Ionic,
-    VanDerWaals,
 }
 
 #[cfg(test)]

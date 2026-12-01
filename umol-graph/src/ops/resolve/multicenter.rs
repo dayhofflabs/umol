@@ -4,7 +4,6 @@
 use thiserror::Error;
 use umol_graph_ir::ir::{
     AtomConstraintKey, Edits, Lattice, Molecule, MulticenterBondHandle, Normalize, NumForm,
-    UnpairedElectronsForm,
 };
 use umol_utils::solution::Solution;
 
@@ -85,7 +84,7 @@ impl MulticenterBondsResolver {
         let mut unpaired_electrons = Vec::new();
         for bond_id in molecule.multicenter_bonds().ids() {
             let bond = molecule.multicenter_bond(bond_id).attributes();
-            let mut selected_unpaired_electrons = bond.unpaired_electrons.clone();
+            let selected_unpaired_electrons = bond.unpaired_electrons.clone().into_high_spin();
             let default_charge = bond.charge.is_undetermined();
             if default_charge {
                 charges.push((
@@ -93,11 +92,6 @@ impl MulticenterBondsResolver {
                     NumForm::Undetermined,
                     NumForm::Lit(0),
                 ));
-            }
-            if selected_unpaired_electrons.is_undetermined() {
-                selected_unpaired_electrons = UnpairedElectronsForm::closed_shell();
-            } else {
-                selected_unpaired_electrons.high_spin_complete();
             }
             if let Some(policy) = wildcards {
                 admissible = admissible
@@ -181,7 +175,7 @@ mod tests {
     use rstest::rstest;
     use umol_graph_ir::ir::{
         AtomConstraintForm, AtomId, Edit, Edits, MoleculeApplyError, MulticenterBondId,
-        MulticenterValenceForm, RollbackMethod, TransactionError,
+        MulticenterValenceForm, RollbackMethod, TransactionError, UnpairedElectronsForm,
     };
     use umol_graph_ir::{mol_dsl, multicenter_dsl};
 

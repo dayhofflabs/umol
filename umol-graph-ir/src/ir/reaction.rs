@@ -14,10 +14,11 @@ use std::mem;
 use std::sync::Arc;
 use std::vec::IntoIter;
 
-use dpo::check_reaction_dpo;
 pub use dpo::DpoContradiction;
+use dpo::{check_dangling_dependencies, check_reaction_dpo};
+pub(super) use dpo::{check_virtual_ligand_dependencies, RemovedEntities};
 pub use integrity::ReactionIntegrityError;
-use umol_graph_core::{AutomorphismAlgorithm, Correspondence, NodeId};
+use umol_graph_core::{AutomorphismAlgorithm, Correspondence};
 use umol_perm::{DynPermutation, Permutation};
 
 use super::aromatic::{
@@ -42,7 +43,7 @@ use super::edit::{
     NoncovalentBondFieldChange, NoncovalentBondHandle, StereoAtomFieldChange, StereoAtomHandle,
     StereoAtomRemoval, StereoBondFieldChange, StereoBondHandle, StereoBondRemoval,
 };
-use super::entity::Entity;
+use super::entity::{DescriptionLevel, Entity};
 use super::error::{ApplyError, ApplyPreconditionError, Contradiction, MoleculeApplyError};
 use super::frame::{
     AromaticSystemsFrameAction, DativeBondsFrameAction, MulticenterBondsFrameAction,
@@ -53,17 +54,18 @@ use super::id::{
     AromaticSystemId, AtomId, BondId, DativeBondId, MulticenterBondId, NoncovalentBondId,
     StereoAtomId, StereoBondId,
 };
-use super::incidence::{IncidenceGraph, IncidenceNodeId};
-use super::ligand::{StereoLigand, StereoLigandKind};
+use super::incidence::{IncidenceGraph, IncidenceLevel};
+use super::ligand::StereoLigand;
 #[cfg(test)]
 use super::molecule::MoleculeEntries;
-use super::molecule::{GraphSymmetryConfig, Molecule, MoleculeIntegrityError};
+use super::molecule::{Molecule, MoleculeIntegrityError};
 use super::multicenter::{
     multicenter_bond_representative_action, MulticenterBondForm, MulticenterBondUpdate,
 };
 use super::noncovalent::{
     noncovalent_bond_representative_action, NoncovalentBondForm, NoncovalentBondUpdate,
 };
+use super::num::NumForm;
 use super::reaction_span::ReactionSpan;
 use super::stereo::{
     stereo_atom_representative_action, stereo_bond_representative_action, StereoConfigurationForm,
@@ -72,7 +74,7 @@ use super::stereo::{
 use super::substructure::{
     PreparedSubstructureHost, PreparedSubstructurePattern, SubstructureMatchConfig,
 };
-use super::symmetry::project_generators;
+use super::symmetry::AutomorphismGenerators;
 use super::traits::{FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
 
 /// A reaction as one full molecule state (`lhs`) plus one resolved delta (`deltas`).
@@ -326,14 +328,16 @@ pub struct PreparedReaction {
 }
 
 impl PreparedReaction {
-    /// Validate reaction-wide application preconditions and precompile `reaction.lhs()` under
-    /// `config`.
+    /// Validate reaction-wide application preconditions (delta normalization and rule-intrinsic
+    /// DPO validity on `reaction.lhs()`) and precompile `reaction.lhs()` under `config`.
     ///
     /// # Errors
     ///
-    /// Returns [`ApplyPreconditionError`] when `reaction` fails a reaction-wide structural
-    /// precondition (the same checks performed by [`Reaction::apply`]). Precondition checks run
-    /// before pattern preparation.
+    /// Returns [`ApplyPreconditionError::InconsistentReaction`] when deltas cannot be normalized
+    /// or [`ApplyPreconditionError::ReactionDpo`] when `reaction` violates its rule-intrinsic DPO
+    /// condition (dangling removals or `#h`/`#n` modifications incompatible with retained `lhs`
+    /// stereo virtual ligands), matching [`Reaction::apply`]. Precondition checks run before
+    /// pattern preparation.
     ///
     /// # Panics
     ///
@@ -1401,13 +1405,19 @@ impl Reaction {
     /// appended); removals compact their entity ids. The supplied correspondence must
     /// be total on the pattern and agree with the mapped topology, overlay incidence, and stereo
     /// sites; incompatible stereo ligand frames are reported separately.
-    /// Returns `Ok(None)` when this match is inapplicable because of dangling incidence or a
-    /// structural conflict in the product.
+    /// Returns `Ok(None)` when this match is inapplicable because of match-time host dangling
+    /// incidence, a `#h`/`#n` modification incompatible with a retained host stereo frame's
+    /// virtual ligands, or a structural conflict in the product. Does not re-evaluate `self.lhs`
+    /// molecule-level constraints (such as `Path` predicates) against `host`; callers supplying
+    /// their own correspondence bypass pattern matching, whereas [`Self::apply`] and
+    /// [`PreparedReaction::apply`] enforce admitted `lhs` constraints during matching.
     ///
     /// # Errors
     ///
-    /// Returns an error for inconsistent deltas, an invalid supplied correspondence or stereo
-    /// frame, failed edit execution, or a violated internal application invariant.
+    /// Returns [`ApplyError::ReactionDpo`] when this reaction violates its rule-intrinsic DPO
+    /// condition on `self.lhs`, and returns errors for inconsistent deltas, an invalid supplied
+    /// correspondence or stereo frame, failed edit execution, or a violated internal application
+    /// invariant.
     ///
     /// # Semantic properties
     ///
@@ -1568,6 +1578,7 @@ impl Reaction {
         if !bond_endpoints_are_disjoint(&deltas) {
             return Err(ApplyError::Inconsistent);
         }
+        check_reaction_dpo(&self.lhs, &deltas).map_err(ApplyError::ReactionDpo)?;
         self.apply_deltas_at(host, correspondence, &deltas)
     }
 
@@ -1724,14 +1735,13 @@ impl Reaction {
         let mut sets = Edits::new();
         let mut remove_atoms: Vec<AtomHandle> = Vec::new();
         let mut remove_bonds: Vec<BondHandle> = Vec::new();
-        let mut removed_host_atoms: Vec<AtomId> = Vec::new();
-        let mut removed_host_bonds: HashSet<BondId> = HashSet::new();
-        let mut removed_host_dative: HashSet<DativeBondId> = HashSet::new();
-        let mut removed_host_aromatic: HashSet<AromaticSystemId> = HashSet::new();
-        let mut removed_host_multicenter: HashSet<MulticenterBondId> = HashSet::new();
-        let mut removed_host_noncovalent: HashSet<NoncovalentBondId> = HashSet::new();
-        let mut removed_host_stereo_atom: HashSet<StereoAtomId> = HashSet::new();
-        let mut removed_host_stereo_bond: HashSet<StereoBondId> = HashSet::new();
+        let mut removed_host = RemovedEntities::default();
+        let mut replaced_host_stereo_atom: HashSet<StereoAtomId> = HashSet::new();
+        let mut replaced_host_stereo_bond: HashSet<StereoBondId> = HashSet::new();
+        let mut modified_host_virtual_counts: BTreeMap<
+            AtomId,
+            (Option<&NumForm>, Option<&NumForm>),
+        > = BTreeMap::new();
         let mut constraint_deltas: Vec<ConstraintDelta> = Vec::new();
 
         for delta in deltas.iter() {
@@ -1741,10 +1751,11 @@ impl Reaction {
                 }
                 Delta::Atom(AtomDelta::Remove { id, .. }) => {
                     let removed = host_atom(*id)?;
-                    removed_host_atoms.push(removed);
+                    removed_host.atoms.insert(removed);
                     remove_atoms.push(AtomHandle::Id(removed));
                 }
                 Delta::Atom(AtomDelta::ModifyField { id, change }) => {
+                    let host_id = host_atom(*id)?;
                     let update = match change {
                         AtomFieldChange::Element { new, .. } => AtomUpdate {
                             element: Some(new.clone()),
@@ -1758,20 +1769,25 @@ impl Reaction {
                             charge: Some(new.clone()),
                             ..Default::default()
                         },
-                        AtomFieldChange::ImplicitHydrogens { new, .. } => AtomUpdate {
-                            implicit_hydrogens: Some(new.clone()),
-                            ..Default::default()
-                        },
-                        AtomFieldChange::LonePairs { new, .. } => AtomUpdate {
-                            lone_pairs: Some(new.clone()),
-                            ..Default::default()
-                        },
+                        AtomFieldChange::ImplicitHydrogens { new, .. } => {
+                            modified_host_virtual_counts.entry(host_id).or_default().0 = Some(new);
+                            AtomUpdate {
+                                implicit_hydrogens: Some(new.clone()),
+                                ..Default::default()
+                            }
+                        }
+                        AtomFieldChange::LonePairs { new, .. } => {
+                            modified_host_virtual_counts.entry(host_id).or_default().1 = Some(new);
+                            AtomUpdate {
+                                lone_pairs: Some(new.clone()),
+                                ..Default::default()
+                            }
+                        }
                         AtomFieldChange::UnpairedElectrons { old, new } => AtomUpdate {
                             unpaired_electrons: old.difference_to(new),
                             ..Default::default()
                         },
                     };
-                    let host_id = host_atom(*id)?;
                     sets.update_atom(
                         AtomHandle::Id(host_id),
                         host.atom(host_id).attributes(),
@@ -1803,7 +1819,7 @@ impl Reaction {
                 }
                 Delta::Bond(BondDelta::Remove { id, .. }) => {
                     let removed = host_bond(*id)?;
-                    removed_host_bonds.insert(removed);
+                    removed_host.bonds.insert(removed);
                     remove_bonds.push(BondHandle::Id(removed));
                 }
                 Delta::Bond(BondDelta::ModifyField { id, change }) => {
@@ -1877,7 +1893,7 @@ impl Reaction {
                     }
                     DativeBondDelta::Add { .. } => {}
                     DativeBondDelta::Remove { id, .. } => {
-                        removed_host_dative.insert(host_dative(*id)?);
+                        removed_host.dative_bonds.insert(host_dative(*id)?);
                     }
                 },
                 Delta::AromaticSystem(a) => match a {
@@ -1925,7 +1941,7 @@ impl Reaction {
                     }
                     AromaticSystemDelta::Add { .. } => {}
                     AromaticSystemDelta::Remove { id, .. } => {
-                        removed_host_aromatic.insert(host_aromatic(*id)?);
+                        removed_host.aromatic_systems.insert(host_aromatic(*id)?);
                     }
                 },
                 Delta::MulticenterBond(mc) => match mc {
@@ -1975,7 +1991,9 @@ impl Reaction {
                     }
                     MulticenterBondDelta::Add { .. } => {}
                     MulticenterBondDelta::Remove { id, .. } => {
-                        removed_host_multicenter.insert(host_multicenter(*id)?);
+                        removed_host
+                            .multicenter_bonds
+                            .insert(host_multicenter(*id)?);
                     }
                 },
                 Delta::NoncovalentBond(nc) => match nc {
@@ -2011,12 +2029,14 @@ impl Reaction {
                     }
                     NoncovalentBondDelta::Add { .. } => {}
                     NoncovalentBondDelta::Remove { id, .. } => {
-                        removed_host_noncovalent.insert(host_noncovalent(*id)?);
+                        removed_host
+                            .noncovalent_bonds
+                            .insert(host_noncovalent(*id)?);
                     }
                 },
                 // Stereo modifications lower directly after reframing into the matched host frame.
-                // `Add` is lowered in the second pass; `Remove` tracks the host id for the DPO
-                // dangling check.
+                // `Add` and kind-changing `ModifyField` replacements lower in the second pass;
+                // explicit `Remove` records the host id for the DPO gluing check.
                 Delta::StereoAtom(s) => match s {
                     StereoAtomDelta::ModifyField { id, change } => {
                         let host_id = host_stereo_atom(*id)?;
@@ -2029,7 +2049,7 @@ impl Reaction {
                             .zip(new.kind())
                             .is_some_and(|(old, new)| old != new)
                         {
-                            removed_host_stereo_atom.insert(host_id);
+                            replaced_host_stereo_atom.insert(host_id);
                             continue;
                         }
                         sets.push(Edit::ModifyStereoAtomField {
@@ -2041,11 +2061,13 @@ impl Reaction {
                         })
                     }
                     StereoAtomDelta::ModifyConstraint { id, kind, old, new } => {
-                        if removed_host_stereo_atom.contains(&host_stereo_atom(*id)?) {
+                        let host_id = host_stereo_atom(*id)?;
+                        if replaced_host_stereo_atom.contains(&host_id)
+                            || removed_host.stereo_atoms.contains(&host_id)
+                        {
                             continue;
                         }
                         if let Some(constraint) = new.as_ref().or(old.as_ref()) {
-                            let host_id = host_stereo_atom(*id)?;
                             sets.push(Edit::ModifyStereoAtomConstraint {
                                 id: StereoAtomHandle::Id(host_id),
                                 kind: *kind,
@@ -2061,7 +2083,7 @@ impl Reaction {
                     }
                     StereoAtomDelta::Add { .. } => {}
                     StereoAtomDelta::Remove { id, .. } => {
-                        removed_host_stereo_atom.insert(host_stereo_atom(*id)?);
+                        removed_host.stereo_atoms.insert(host_stereo_atom(*id)?);
                     }
                 },
                 Delta::StereoBond(s) => match s {
@@ -2076,7 +2098,7 @@ impl Reaction {
                             .zip(new.kind())
                             .is_some_and(|(old, new)| old != new)
                         {
-                            removed_host_stereo_bond.insert(host_id);
+                            replaced_host_stereo_bond.insert(host_id);
                             continue;
                         }
                         sets.push(Edit::ModifyStereoBondField {
@@ -2088,11 +2110,13 @@ impl Reaction {
                         })
                     }
                     StereoBondDelta::ModifyConstraint { id, kind, old, new } => {
-                        if removed_host_stereo_bond.contains(&host_stereo_bond(*id)?) {
+                        let host_id = host_stereo_bond(*id)?;
+                        if replaced_host_stereo_bond.contains(&host_id)
+                            || removed_host.stereo_bonds.contains(&host_id)
+                        {
                             continue;
                         }
                         if let Some(constraint) = new.as_ref().or(old.as_ref()) {
-                            let host_id = host_stereo_bond(*id)?;
                             sets.push(Edit::ModifyStereoBondConstraint {
                                 id: StereoBondHandle::Id(host_id),
                                 kind: *kind,
@@ -2108,112 +2132,20 @@ impl Reaction {
                     }
                     StereoBondDelta::Add { .. } => {}
                     StereoBondDelta::Remove { id, .. } => {
-                        removed_host_stereo_bond.insert(host_stereo_bond(*id)?);
+                        removed_host.stereo_bonds.insert(host_stereo_bond(*id)?);
                     }
                 },
                 Delta::Constraint(c) => constraint_deltas.push(c.clone()),
             }
         }
 
-        // DPO gluing condition: a deleted host atom keeps no bond or overlay the rule does not
-        // also delete.
-        for &host_atom in &removed_host_atoms {
-            let atom = host.atom(host_atom);
-            for bond in atom.bond_ids() {
-                if !removed_host_bonds.contains(&bond) {
-                    return Ok(None);
-                }
-            }
-            for dative in atom.dative_bond_ids() {
-                if !removed_host_dative.contains(&dative) {
-                    return Ok(None);
-                }
-            }
-            if let Some(aromatic) = atom.aromatic_system_id() {
-                if !removed_host_aromatic.contains(&aromatic) {
-                    return Ok(None);
-                }
-            }
-            for multicenter in atom.multicenter_bond_ids() {
-                if !removed_host_multicenter.contains(&multicenter) {
-                    return Ok(None);
-                }
-            }
-            for noncovalent in atom.noncovalent_bond_ids() {
-                if !removed_host_noncovalent.contains(&noncovalent) {
-                    return Ok(None);
-                }
-            }
-            // Stereo views include site atoms/endpoints and ligand anchors.
-            for stereo_atom in host.stereo_atoms().incident_ids(host_atom) {
-                if !removed_host_stereo_atom.contains(&stereo_atom) {
-                    return Ok(None);
-                }
-            }
-            for stereo_bond in host.stereo_bonds().incident_to_atom_ids(host_atom) {
-                if !removed_host_stereo_bond.contains(&stereo_bond) {
-                    return Ok(None);
-                }
-            }
-        }
-
-        for &bond in &removed_host_bonds {
-            let [first, second] = host.bond(bond).atom_ids();
-            if let Some(system) = host.atom(first).aromatic_system_id() {
-                if host.atom(second).aromatic_system_id() == Some(system)
-                    && !removed_host_aromatic.contains(&system)
-                {
-                    return Ok(None);
-                }
-            }
-            if host
-                .stereo_bonds()
-                .at_id(bond)
-                .is_some_and(|id| !removed_host_stereo_bond.contains(&id))
-            {
-                return Ok(None);
-            }
-            for (site, ligand) in [(first, second), (second, first)] {
-                if let Some(view) = host.stereo_atoms().at(site) {
-                    if !removed_host_stereo_atom.contains(&view.id())
-                        && view
-                            .ligand_ids()
-                            .contains(&StereoLigand::new(ligand, StereoLigandKind::Atom))
-                    {
-                        return Ok(None);
-                    }
-                }
-                for view in host.stereo_bonds().incident_as_site(site) {
-                    if removed_host_stereo_bond.contains(&view.id()) {
-                        continue;
-                    }
-                    let [first, second] = view.site().atom_ids();
-                    let ligands = view.ligand_ids();
-                    let survives = |block: &[StereoLigand], site: AtomId, opposite: AtomId| {
-                        block.iter().all(|ligand| match ligand.kind {
-                            StereoLigandKind::Atom => {
-                                ligand.atom_id != opposite
-                                    && host
-                                        .raw_graph()
-                                        .find_edge(NodeId::from(site), NodeId::from(ligand.atom_id))
-                                        .is_some_and(|id| {
-                                            !removed_host_bonds.contains(&BondId::from(id))
-                                        })
-                            }
-                            StereoLigandKind::ImplicitHydrogen
-                            | StereoLigandKind::LonePair
-                            | StereoLigandKind::Virtual => ligand.atom_id == site,
-                        })
-                    };
-                    if !(survives(&ligands[..2], first, second)
-                        && survives(&ligands[2..], second, first)
-                        || survives(&ligands[..2], second, first)
-                            && survives(&ligands[2..], first, second))
-                    {
-                        return Ok(None);
-                    }
-                }
-            }
+        // DPO gluing condition: deleted host entities keep no retained dependent, and `#h`/`#n`
+        // changes remain compatible with retained stereo frames' virtual ligands.
+        if check_dangling_dependencies(host, &removed_host).is_err()
+            || check_virtual_ligand_dependencies(host, &modified_host_virtual_counts, &removed_host)
+                .is_err()
+        {
+            return Ok(None);
         }
 
         // `AddAtoms` is the first edit, so created atoms take `New(0..k)` in ascending id order.
@@ -2401,7 +2333,7 @@ impl Reaction {
                     new_stereo_atom_handles.insert(*id, handle);
                 }
                 Delta::StereoAtom(StereoAtomDelta::ModifyField { id, .. })
-                    if removed_host_stereo_atom.contains(&host_stereo_atom(*id)?) =>
+                    if replaced_host_stereo_atom.contains(&host_stereo_atom(*id)?) =>
                 {
                     let rule = self.lhs.stereo_atom(*id);
                     let mut attributes = rule.attributes().clone();
@@ -2468,7 +2400,7 @@ impl Reaction {
                     new_stereo_bond_handles.insert(*id, handle);
                 }
                 Delta::StereoBond(StereoBondDelta::ModifyField { id, .. })
-                    if removed_host_stereo_bond.contains(&host_stereo_bond(*id)?) =>
+                    if replaced_host_stereo_bond.contains(&host_stereo_bond(*id)?) =>
                 {
                     let rule = self.lhs.stereo_bond(*id);
                     let mut attributes = rule.attributes().clone();
@@ -2738,7 +2670,7 @@ impl Reaction {
         Ok(Some((product, correspondence)))
     }
 
-    fn prepare_deltas(&self) -> Result<Deltas, ApplyPreconditionError> {
+    pub(super) fn prepare_deltas(&self) -> Result<Deltas, ApplyPreconditionError> {
         if !stereo_delta_domains_are_valid(&self.lhs, &self.deltas) {
             return Err(ApplyPreconditionError::InconsistentReaction);
         }
@@ -2767,76 +2699,56 @@ impl Reaction {
     /// either `lhs.raw_graph()` (`lhs_incidence.is_none()`) or `lhs_incidence.raw_graph()`
     /// (`lhs_incidence.is_some()`).
     ///
-    /// Falls back conservatively to `{1}` (empty generator list) if span conversion or span
-    /// symmetry coloring fails.
+    /// Falls back conservatively to `{1}` if span conversion or span symmetry coloring fails.
     fn proper_lhs_generators(
         &self,
         lhs_incidence: Option<&IncidenceGraph>,
         algorithm: AutomorphismAlgorithm,
-    ) -> Vec<Vec<NodeId>> {
+    ) -> AutomorphismGenerators {
+        let (target_domain, target_node_count) = match lhs_incidence {
+            None => (IncidenceLevel::Topology, self.lhs.atoms().count()),
+            Some(incidence) => (IncidenceLevel::Constitution, incidence.node_count()),
+        };
         if self.deltas.is_empty() {
-            return match lhs_incidence {
-                None => self.lhs.proper_atom_generators(algorithm, true),
-                Some(_) => {
-                    let symmetry = self
-                        .lhs
-                        .graph_symmetry(&GraphSymmetryConfig {
-                            automorphism_algorithm: algorithm,
-                            include_constraints: true,
-                            ..GraphSymmetryConfig::default()
-                        })
-                        .into_graph_symmetry();
-                    self.lhs.proper_incidence_generators(&symmetry)
-                }
-            };
+            return self
+                .lhs
+                .proper_generators(DescriptionLevel::Full, target_domain, algorithm);
         }
 
         let Ok(span) = self.to_reaction_span() else {
-            return Vec::new();
+            return AutomorphismGenerators::trivial(
+                DescriptionLevel::Full,
+                target_domain,
+                target_node_count,
+            );
         };
-        let Some((span_incidence, span_generators)) = span.proper_incidence_generators(algorithm)
-        else {
-            return Vec::new();
+        let Some((span_incidence, span_generators)) = span.proper_generators(algorithm) else {
+            return AutomorphismGenerators::trivial(
+                DescriptionLevel::Full,
+                target_domain,
+                target_node_count,
+            );
         };
-        if span_generators.is_empty() {
-            return Vec::new();
+        if span_generators.is_trivial() {
+            return AutomorphismGenerators::trivial(
+                DescriptionLevel::Full,
+                target_domain,
+                target_node_count,
+            );
         }
 
         match lhs_incidence {
-            None => project_generators(&span_generators, self.lhs.atoms().count()),
+            None => span_generators.project_prefix(target_domain, target_node_count),
             Some(lhs_incidence) => {
-                let lhs_node_count = lhs_incidence.node_count();
-                let mut projected = Vec::with_capacity(span_generators.len());
-                for generator in &span_generators {
-                    let mut perm = vec![NodeId(0); lhs_node_count];
-                    let mut moved = false;
-                    for lhs_node in lhs_incidence.node_ids() {
-                        let entity = lhs_incidence.entity(lhs_node);
-                        let span_node = span_incidence
-                            .node_of(entity)
-                            .expect("lhs entity belongs to reaction span incidence graph");
-                        let image_entity = span_incidence
-                            .entity(IncidenceNodeId::from(generator[span_node.index()]));
-                        let image_lhs_node = lhs_incidence
-                            .node_of(image_entity)
-                            .expect("span automorphism maps lhs entity to lhs entity");
-                        let target = NodeId::from(image_lhs_node);
-                        if target.index() != lhs_node.index() {
-                            moved = true;
-                        }
-                        perm[lhs_node.index()] = target;
-                    }
-                    if moved {
-                        projected.push(perm);
-                    }
-                }
-                projected
+                span_generators.project_incidence(&span_incidence, lhs_incidence, target_domain)
             }
         }
     }
 
     /// Every product of applying the reaction to `host`: one per injective match of `lhs` into
-    /// `host` under `match_config` that satisfies the match-local DPO and structural conditions.
+    /// `host` under `match_config` that satisfies the match-local DPO gluing conditions (no
+    /// dangling host dependents, retained host stereo virtual ligands compatible with `#h`/`#n`
+    /// changes, and no structural product conflict).
     ///
     /// The returned iterator owns snapshots of this reaction and `host`. Matching is eager;
     /// output construction is lazy and follows match order. Match-local rejection is skipped;
@@ -2845,8 +2757,9 @@ impl Reaction {
     /// # Errors
     ///
     /// Returns [`ApplyPreconditionError`] before match enumeration when this reaction fails a
-    /// reaction-wide structural precondition. Failures arising while realizing a selected match
-    /// remain [`ApplyError`] iterator items.
+    /// reaction-wide structural precondition (inconsistent deltas or a rule-intrinsic DPO
+    /// contradiction on `self.lhs` via [`ApplyPreconditionError::ReactionDpo`]). Failures arising
+    /// while realizing a selected match remain [`ApplyError`] iterator items.
     ///
     /// # Panics
     ///
@@ -3626,7 +3539,7 @@ mod tests {
         AromaticSystemConstraintForm, AtomConstraintForm, BondConstraintForm, Constraint,
         Constraints, DativeBondConstraintForm, LigandPermutation, LigandSymmetryForm,
         MoleculeConstraint, MulticenterBondConstraintForm, NoncovalentBondConstraintForm,
-        OrientedLigandPermutation, RelationalConstraint, StereoAtomConstraintForm,
+        OrientedLigandPermutation, PathExpr, RelationalConstraint, StereoAtomConstraintForm,
         StereoBondConstraintForm, StereoLigandPair, StereogenicityForm, TopicityForm,
         TopicityRelationForm,
     };
@@ -3637,7 +3550,6 @@ mod tests {
     use super::super::ligand::StereoLigandKind;
     use super::super::molecule::TransactionError;
     use super::super::noncovalent::{NoncovalentBondForm, NoncovalentBondKind};
-    use super::super::num::NumForm;
     use super::super::stereo::{
         StereoAtomForm, StereoBondForm, StereoCoset, StereoKind, Stereogenicity, Topicity,
     };
@@ -6709,7 +6621,7 @@ mod tests {
 
     #[rstest]
     fn test_reaction_apply_at_non_normal_constraint() {
-        let connected = Constraint::Molecule(MoleculeConstraint::Connected { atoms: None });
+        let connected = Constraint::Molecule(MoleculeConstraint::Connected);
         let lhs = Molecule::from_entries(MoleculeEntries {
             constraints: Constraints::from(Constraint::And(vec![connected.clone()])),
             ..Default::default()
@@ -7360,9 +7272,12 @@ mod tests {
                 ..aromatic_bond_entries
             })
         });
-        assert_eq!(reaction.apply_at(&host, &occurrence), Ok(expected.clone()));
         match expected {
             Some(expected) => {
+                assert_eq!(
+                    reaction.apply_at(&host, &occurrence),
+                    Ok(Some(expected.clone()))
+                );
                 let (product, witness) = reaction
                     .tracked_apply_at(&host, &occurrence)
                     .unwrap()
@@ -7400,6 +7315,50 @@ mod tests {
                         .unwrap()
                         .collect::<Result<Vec<_>, _>>(),
                     Ok(supplied)
+                );
+            }
+            None if include_system => {
+                let contradiction = DpoContradiction::Dangling {
+                    removed: Entity::Bond(BondId(0)),
+                    dependent: Entity::AromaticSystem(AromaticSystemId(0)),
+                };
+                for found in occurrences {
+                    assert_eq!(
+                        reaction.apply_at(&host, &found),
+                        Err(ApplyError::ReactionDpo(contradiction.clone()))
+                    );
+                    assert_eq!(
+                        reaction.tracked_apply_at(&host, &found),
+                        Err(ApplyError::ReactionDpo(contradiction.clone()))
+                    );
+                    assert_eq!(
+                        reaction.apply_at_to_reaction(&host, &found),
+                        Err(ApplyError::ReactionDpo(contradiction.clone()))
+                    );
+                    assert_eq!(
+                        reaction.apply_at_to_reaction_span(&host, &found),
+                        Err(ApplyError::ReactionDpo(contradiction.clone()))
+                    );
+                }
+                assert_eq!(
+                    reaction.apply(&host, config).unwrap_err(),
+                    ApplyPreconditionError::ReactionDpo(contradiction.clone())
+                );
+                assert_eq!(
+                    reaction.tracked_apply(&host, config).unwrap_err(),
+                    ApplyPreconditionError::ReactionDpo(contradiction.clone())
+                );
+                assert_eq!(
+                    reaction.apply_to_reaction(&host, config).unwrap_err(),
+                    ApplyPreconditionError::ReactionDpo(contradiction.clone())
+                );
+                assert_eq!(
+                    reaction.apply_to_reaction_span(&host, config).unwrap_err(),
+                    ApplyPreconditionError::ReactionDpo(contradiction.clone())
+                );
+                assert_eq!(
+                    PreparedReaction::new(&reaction, config).unwrap_err(),
+                    ApplyPreconditionError::ReactionDpo(contradiction)
                 );
             }
             None => {
@@ -7650,6 +7609,40 @@ mod tests {
                     .collect::<Result<Vec<_>, _>>(),
                 Ok(vec![expected])
             );
+        } else if include_stereo {
+            let dependent = if deleted == BondId(3) {
+                Entity::StereoAtom(StereoAtomId(0))
+            } else {
+                Entity::StereoBond(StereoBondId(0))
+            };
+            let contradiction = DpoContradiction::Dangling {
+                removed: Entity::Bond(deleted),
+                dependent,
+            };
+            assert_eq!(
+                reaction.apply_at(&host, occurrence),
+                Err(ApplyError::ReactionDpo(contradiction.clone()))
+            );
+            assert_eq!(
+                reaction.tracked_apply_at(&host, occurrence),
+                Err(ApplyError::ReactionDpo(contradiction.clone()))
+            );
+            assert_eq!(
+                reaction.apply_at_to_reaction(&host, occurrence),
+                Err(ApplyError::ReactionDpo(contradiction.clone()))
+            );
+            assert_eq!(
+                reaction.apply_at_to_reaction_span(&host, occurrence),
+                Err(ApplyError::ReactionDpo(contradiction.clone()))
+            );
+            assert_eq!(
+                reaction.apply(&host, config).unwrap_err(),
+                ApplyPreconditionError::ReactionDpo(contradiction.clone())
+            );
+            assert_eq!(
+                PreparedReaction::new(&reaction, config).unwrap_err(),
+                ApplyPreconditionError::ReactionDpo(contradiction)
+            );
         } else {
             assert_eq!(reaction.apply_at(&host, occurrence), Ok(None));
             assert_eq!(reaction.tracked_apply_at(&host, occurrence), Ok(None));
@@ -7687,6 +7680,7 @@ mod tests {
     fn test_reaction_apply_at_stereo_bond_ligands(
         #[case] ligands: Vec<StereoLigand>,
         #[case] applicable: bool,
+        #[values(false, true)] include_stereo: bool,
     ) {
         let mut entries = MoleculeEntries {
             atoms: vec![AtomForm::from_element(Element::C); 3],
@@ -7702,8 +7696,12 @@ mod tests {
             ..Default::default()
         };
         let host = Molecule::from_entries(entries.clone());
+        let mut pattern = entries.clone();
+        if !include_stereo {
+            pattern.stereo_bonds.clear();
+        }
         let reaction = Reaction::new(
-            host.clone(),
+            Molecule::from_entries(pattern),
             Deltas::from_iter([Delta::Bond(BondDelta::Remove {
                 id: BondId(1),
                 atoms: [AtomId(0), AtomId(2)],
@@ -7718,9 +7716,13 @@ mod tests {
             Correspondence::empty(),
             Correspondence::empty(),
             Correspondence::empty(),
-            Correspondence::identity(1),
+            if include_stereo {
+                Correspondence::identity(1)
+            } else {
+                Correspondence::new(vec![], 0, 1).unwrap()
+            },
         );
-        let expected = applicable.then(|| {
+        if applicable {
             entries.bonds.pop();
             let witness = MoleculeCorrespondence::new(
                 Correspondence::identity(3),
@@ -7732,9 +7734,933 @@ mod tests {
                 Correspondence::empty(),
                 Correspondence::identity(1),
             );
-            (Molecule::from_entries(entries), witness)
+            assert_eq!(
+                reaction.tracked_apply_at(&host, &occurrence),
+                Ok(Some((Molecule::from_entries(entries), witness)))
+            );
+        } else if include_stereo {
+            assert_eq!(
+                reaction.tracked_apply_at(&host, &occurrence),
+                Err(ApplyError::ReactionDpo(DpoContradiction::Dangling {
+                    removed: Entity::Bond(BondId(1)),
+                    dependent: Entity::StereoBond(StereoBondId(0)),
+                }))
+            );
+        } else {
+            assert_eq!(reaction.tracked_apply_at(&host, &occurrence), Ok(None));
+        }
+    }
+
+    #[rstest]
+    #[case::h_drop_rejected(
+        1,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::Lit(0),
+        }],
+        false,
+    )]
+    #[case::h_raise_rejected(
+        1,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::Lit(2),
+        }],
+        false,
+    )]
+    #[case::n_drop_rejected(
+        0,
+        1,
+        vec![StereoLigandKind::LonePair],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_lone_pairs(1),
+        vec![AtomFieldChange::LonePairs {
+            old: NumForm::Lit(1),
+            new: NumForm::Lit(0),
+        }],
+        false,
+    )]
+    #[case::n_raise_rejected(
+        0,
+        1,
+        vec![StereoLigandKind::LonePair],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_lone_pairs(1),
+        vec![AtomFieldChange::LonePairs {
+            old: NumForm::Lit(1),
+            new: NumForm::Lit(2),
+        }],
+        false,
+    )]
+    #[case::absent_n_unconstrained(
+        1,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_lone_pairs(0),
+        vec![AtomFieldChange::LonePairs {
+            old: NumForm::Lit(0),
+            new: NumForm::Lit(2),
+        }],
+        true,
+    )]
+    #[case::virtual_drop_h_without_n_rejected(
+        1,
+        0,
+        vec![StereoLigandKind::Virtual],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::Lit(0),
+        }],
+        false,
+    )]
+    #[case::virtual_drop_h_with_n1_applicable(
+        1,
+        1,
+        vec![StereoLigandKind::Virtual],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::Lit(0),
+        }],
+        true,
+    )]
+    #[case::virtual_swap_h_to_n_applicable(
+        1,
+        0,
+        vec![StereoLigandKind::Virtual],
+        AtomId(0),
+        AtomForm::from_element(Element::C)
+            .with_implicit_hydrogens(1)
+            .with_lone_pairs(0),
+        vec![
+            AtomFieldChange::ImplicitHydrogens {
+                old: NumForm::Lit(1),
+                new: NumForm::Lit(0),
+            },
+            AtomFieldChange::LonePairs {
+                old: NumForm::Lit(0),
+                new: NumForm::Lit(1),
+            },
+        ],
+        true,
+    )]
+    #[case::h_and_virtual_drop_n_rejected(
+        1,
+        1,
+        vec![StereoLigandKind::ImplicitHydrogen, StereoLigandKind::Virtual],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_lone_pairs(1),
+        vec![AtomFieldChange::LonePairs {
+            old: NumForm::Lit(1),
+            new: NumForm::Lit(0),
+        }],
+        false,
+    )]
+    #[case::non_concrete_undetermined_applicable(
+        1,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::Undetermined,
+        }],
+        true,
+    )]
+    #[case::non_concrete_lit_set_with_one_applicable(
+        1,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::lit_set([0, 1]),
+        }],
+        true,
+    )]
+    #[case::non_concrete_range_from_one_applicable(
+        1,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::range_from(1),
+        }],
+        true,
+    )]
+    #[case::non_concrete_lit_set_without_one_rejected(
+        1,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::lit_set([0, 2]),
+        }],
+        false,
+    )]
+    #[case::non_concrete_range_from_two_rejected(
+        1,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::range_from(2),
+        }],
+        false,
+    )]
+    #[case::noop_h_delta_on_broken_host_applicable(
+        0,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(0),
+        AtomForm::from_element(Element::C),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Undetermined,
+            new: NumForm::Lit(0),
+        }],
+        true,
+    )]
+    #[case::unrelated_broken_host_stereo_applicable(
+        0,
+        0,
+        vec![StereoLigandKind::ImplicitHydrogen],
+        AtomId(1),
+        AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
+        vec![AtomFieldChange::ImplicitHydrogens {
+            old: NumForm::Lit(1),
+            new: NumForm::Lit(0),
+        }],
+        true,
+    )]
+    fn test_reaction_apply_at_stereo_atom_virtual_ligands(
+        #[case] host_h: i64,
+        #[case] host_n: i64,
+        #[case] virtual_ligands: Vec<StereoLigandKind>,
+        #[case] target_atom: AtomId,
+        #[case] rule_atom: AtomForm,
+        #[case] changes: Vec<AtomFieldChange>,
+        #[case] applicable: bool,
+    ) {
+        let mut ligands: Vec<StereoLigand> = (1..=(4 - virtual_ligands.len() as u32))
+            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+            .collect();
+        ligands.extend(
+            virtual_ligands
+                .into_iter()
+                .map(|kind| StereoLigand::new(AtomId(0), kind)),
+        );
+        let mut entries = MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C)
+                    .with_implicit_hydrogens(host_h)
+                    .with_lone_pairs(host_n),
+                AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::Cl),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                (AtomId(0), AtomId(3), BondForm::from_order(1)),
+            ],
+            stereo_atoms: vec![(
+                AtomId(0),
+                ligands,
+                StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+            )],
+            ..Default::default()
+        };
+        let host = Molecule::from_entries(entries.clone());
+        let deltas: Deltas = changes
+            .iter()
+            .cloned()
+            .map(|change| {
+                Delta::Atom(AtomDelta::ModifyField {
+                    id: AtomId(0),
+                    change,
+                })
+            })
+            .collect();
+        let reaction = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![rule_atom],
+                ..Default::default()
+            }),
+            deltas,
+        );
+        let correspondence = MoleculeCorrespondence::new(
+            Correspondence::from_images(&[target_atom], 4),
+            Correspondence::new(vec![], 0, 3).unwrap(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::new(vec![], 0, 1).unwrap(),
+            Correspondence::empty(),
+        );
+        let expected = applicable.then(|| {
+            for change in &changes {
+                match change {
+                    AtomFieldChange::ImplicitHydrogens { new, .. } => {
+                        entries.atoms[target_atom.index()].implicit_hydrogens = new.clone();
+                    }
+                    AtomFieldChange::LonePairs { new, .. } => {
+                        entries.atoms[target_atom.index()].lone_pairs = new.clone();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Molecule::from_entries(entries)
         });
-        assert_eq!(reaction.tracked_apply_at(&host, &occurrence), Ok(expected));
+        assert_eq!(
+            reaction.apply_at(&host, &correspondence),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .tracked_apply_at(&host, &correspondence)
+                .map(|applied| applied.map(|(product, _)| product)),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .apply_at_to_reaction(&host, &correspondence)
+                .map(|applied| applied.map(|r| r.to_reaction_span().unwrap().rhs())),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .apply_at_to_reaction_span(&host, &correspondence)
+                .map(|applied| applied.map(|span| span.rhs())),
+            Ok(expected.clone())
+        );
+        let products: Vec<Molecule> = reaction
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(products, expected.into_iter().collect::<Vec<_>>());
+    }
+
+    #[rstest]
+    #[case::chiral_rejected(true, false, false)]
+    #[case::achiral_applicable(false, false, true)]
+    #[case::explicit_removal_applicable(true, true, true)]
+    fn test_reaction_apply_at_stereo_atom_oxidation(
+        #[case] has_stereo: bool,
+        #[case] remove_stereo: bool,
+        #[case] applicable: bool,
+    ) {
+        let mut entries = MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C).with_implicit_hydrogens(3),
+                AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
+                AtomForm::from_element(Element::C).with_implicit_hydrogens(2),
+                AtomForm::from_element(Element::C).with_implicit_hydrogens(3),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                (AtomId(1), AtomId(2), BondForm::from_order(1)),
+                (AtomId(1), AtomId(3), BondForm::from_order(1)),
+                (AtomId(3), AtomId(4), BondForm::from_order(1)),
+            ],
+            stereo_atoms: if has_stereo {
+                vec![(
+                    AtomId(1),
+                    vec![
+                        StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 1_u32),
+                )]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        };
+        let host = Molecule::from_entries(entries.clone());
+        let mut deltas = vec![
+            Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(0),
+                },
+            }),
+            Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(1),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(0),
+                },
+            }),
+            Delta::Bond(BondDelta::ModifyField {
+                id: BondId(0),
+                change: BondFieldChange::Order {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(2),
+                },
+            }),
+        ];
+        let (lhs, correspondence) = if remove_stereo {
+            let ligands = vec![
+                StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            ];
+            let attributes =
+                StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined);
+            deltas.push(Delta::StereoAtom(StereoAtomDelta::Remove {
+                id: StereoAtomId(0),
+                site: AtomId(0),
+                ligands: ligands.clone(),
+                attributes: attributes.clone(),
+            }));
+            (
+                Molecule::from_entries(MoleculeEntries {
+                    atoms: vec![
+                        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                        AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
+                        AtomForm::from_element(Element::C),
+                        AtomForm::from_element(Element::C),
+                    ],
+                    bonds: vec![
+                        (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                        (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                        (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                    ],
+                    stereo_atoms: vec![(AtomId(0), ligands, attributes)],
+                    ..Default::default()
+                }),
+                MoleculeCorrespondence::new(
+                    Correspondence::from_images(&[AtomId(1), AtomId(2), AtomId(0), AtomId(3)], 5),
+                    Correspondence::from_images(&[BondId(1), BondId(0), BondId(2)], 4),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::identity(1),
+                    Correspondence::empty(),
+                ),
+            )
+        } else {
+            (
+                Molecule::from_entries(MoleculeEntries {
+                    atoms: vec![
+                        AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                        AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
+                    ],
+                    bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
+                    ..Default::default()
+                }),
+                MoleculeCorrespondence::new(
+                    Correspondence::from_images(&[AtomId(1), AtomId(2)], 5),
+                    Correspondence::from_images(&[BondId(1)], 4),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::new(vec![], 0, usize::from(has_stereo)).unwrap(),
+                    Correspondence::empty(),
+                ),
+            )
+        };
+        let reaction = Reaction::new(lhs, Deltas::from_iter(deltas));
+        let expected = applicable.then(|| {
+            entries.atoms[1].implicit_hydrogens = NumForm::Lit(0);
+            entries.atoms[2].implicit_hydrogens = NumForm::Lit(0);
+            entries.bonds[1].2 = BondForm::from_order(2);
+            entries.stereo_atoms.clear();
+            Molecule::from_entries(entries)
+        });
+        assert_eq!(
+            reaction.apply_at(&host, &correspondence),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .tracked_apply_at(&host, &correspondence)
+                .map(|applied| applied.map(|(product, _)| product)),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .apply_at_to_reaction(&host, &correspondence)
+                .map(|applied| applied.map(|r| r.to_reaction_span().unwrap().rhs())),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .apply_at_to_reaction_span(&host, &correspondence)
+                .map(|applied| applied.map(|span| span.rhs())),
+            Ok(expected.clone())
+        );
+        let products: Vec<Molecule> = reaction
+            .apply(
+                &host,
+                SubstructureMatchConfig {
+                    reduce_pattern_symmetry: true,
+                    ..MATCH_CONFIG
+                },
+            )
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(products, expected.into_iter().collect::<Vec<_>>());
+    }
+
+    #[rstest]
+    #[case::stereo_h_raise_rejected(true, false, false, false)]
+    #[case::achiral_h_raise_applicable(false, false, false, true)]
+    #[case::explicit_removal_applicable(true, true, false, true)]
+    #[case::lone_pair_drop_rejected(true, false, true, false)]
+    fn test_reaction_apply_at_stereo_bond_virtual_ligands(
+        #[case] has_stereo: bool,
+        #[case] remove_stereo: bool,
+        #[case] lone_pair: bool,
+        #[case] applicable: bool,
+    ) {
+        let mut entries = if lone_pair {
+            MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C)
+                        .with_implicit_hydrogens(1)
+                        .with_lone_pairs(0),
+                    AtomForm::from_element(Element::N)
+                        .with_implicit_hydrogens(0)
+                        .with_lone_pairs(1),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(2)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(1), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_bonds: vec![(
+                    BondId(0),
+                    vec![
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(1), StereoLigandKind::LonePair),
+                    ],
+                    StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+                )],
+                ..Default::default()
+            }
+        } else {
+            MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(3),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(3),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(1), AtomId(2), BondForm::from_order(2)),
+                    (AtomId(2), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_bonds: if has_stereo {
+                    vec![(
+                        BondId(1),
+                        vec![
+                            StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
+                            StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+                            StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                            StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+                        ],
+                        StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+                    )]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            }
+        };
+        let host = Molecule::from_entries(entries.clone());
+        let (reaction, correspondence) = if lone_pair {
+            (
+                Reaction::new(
+                    Molecule::from_entries(MoleculeEntries {
+                        atoms: vec![AtomForm::from_element(Element::N).with_lone_pairs(1)],
+                        ..Default::default()
+                    }),
+                    Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                        id: AtomId(0),
+                        change: AtomFieldChange::LonePairs {
+                            old: NumForm::Lit(1),
+                            new: NumForm::Lit(0),
+                        },
+                    })]),
+                ),
+                MoleculeCorrespondence::new(
+                    Correspondence::from_images(&[AtomId(1)], 4),
+                    Correspondence::new(vec![], 0, 3).unwrap(),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::empty(),
+                    Correspondence::new(vec![], 0, 1).unwrap(),
+                ),
+            )
+        } else {
+            let mut deltas = vec![
+                Delta::Atom(AtomDelta::ModifyField {
+                    id: AtomId(0),
+                    change: AtomFieldChange::ImplicitHydrogens {
+                        old: NumForm::Lit(1),
+                        new: NumForm::Lit(2),
+                    },
+                }),
+                Delta::Atom(AtomDelta::ModifyField {
+                    id: AtomId(1),
+                    change: AtomFieldChange::ImplicitHydrogens {
+                        old: NumForm::Lit(1),
+                        new: NumForm::Lit(2),
+                    },
+                }),
+                Delta::Bond(BondDelta::ModifyField {
+                    id: BondId(0),
+                    change: BondFieldChange::Order {
+                        old: NumForm::Lit(2),
+                        new: NumForm::Lit(1),
+                    },
+                }),
+            ];
+            if remove_stereo {
+                let ligands = vec![
+                    StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+                ];
+                let attributes =
+                    StereoBondForm::new(StereoKind::CisTrans, StereoCoset::Undetermined);
+                deltas.push(Delta::StereoBond(StereoBondDelta::Remove {
+                    id: StereoBondId(0),
+                    site: BondId(0),
+                    ligands: ligands.clone(),
+                    attributes: attributes.clone(),
+                }));
+                (
+                    Reaction::new(
+                        Molecule::from_entries(MoleculeEntries {
+                            atoms: vec![
+                                AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                                AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                                AtomForm::from_element(Element::C),
+                                AtomForm::from_element(Element::C),
+                            ],
+                            bonds: vec![
+                                (AtomId(0), AtomId(1), BondForm::from_order(2)),
+                                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                                (AtomId(1), AtomId(3), BondForm::from_order(1)),
+                            ],
+                            stereo_bonds: vec![(BondId(0), ligands, attributes)],
+                            ..Default::default()
+                        }),
+                        Deltas::from_iter(deltas),
+                    ),
+                    MoleculeCorrespondence::new(
+                        Correspondence::from_images(
+                            &[AtomId(1), AtomId(2), AtomId(0), AtomId(3)],
+                            4,
+                        ),
+                        Correspondence::from_images(&[BondId(1), BondId(0), BondId(2)], 3),
+                        Correspondence::empty(),
+                        Correspondence::empty(),
+                        Correspondence::empty(),
+                        Correspondence::empty(),
+                        Correspondence::empty(),
+                        Correspondence::identity(1),
+                    ),
+                )
+            } else {
+                (
+                    Reaction::new(
+                        Molecule::from_entries(MoleculeEntries {
+                            atoms: vec![
+                                AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                                AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                            ],
+                            bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(2))],
+                            ..Default::default()
+                        }),
+                        Deltas::from_iter(deltas),
+                    ),
+                    MoleculeCorrespondence::new(
+                        Correspondence::from_images(&[AtomId(1), AtomId(2)], 4),
+                        Correspondence::from_images(&[BondId(1)], 3),
+                        Correspondence::empty(),
+                        Correspondence::empty(),
+                        Correspondence::empty(),
+                        Correspondence::empty(),
+                        Correspondence::empty(),
+                        Correspondence::new(vec![], 0, usize::from(has_stereo)).unwrap(),
+                    ),
+                )
+            }
+        };
+        let expected = applicable.then(|| {
+            entries.atoms[1].implicit_hydrogens = NumForm::Lit(2);
+            entries.atoms[2].implicit_hydrogens = NumForm::Lit(2);
+            entries.bonds[1].2 = BondForm::from_order(1);
+            entries.stereo_bonds.clear();
+            Molecule::from_entries(entries)
+        });
+        assert_eq!(
+            reaction.apply_at(&host, &correspondence),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .tracked_apply_at(&host, &correspondence)
+                .map(|applied| applied.map(|(product, _)| product)),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .apply_at_to_reaction(&host, &correspondence)
+                .map(|applied| applied.map(|r| r.to_reaction_span().unwrap().rhs())),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .apply_at_to_reaction_span(&host, &correspondence)
+                .map(|applied| applied.map(|span| span.rhs())),
+            Ok(expected.clone())
+        );
+        let products: Vec<Molecule> = reaction
+            .apply(
+                &host,
+                SubstructureMatchConfig {
+                    reduce_pattern_symmetry: true,
+                    ..MATCH_CONFIG
+                },
+            )
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(products, expected.into_iter().collect::<Vec<_>>());
+    }
+
+    #[rstest]
+    #[case::stereo_atom_same_kind(false, StereoKind::Tetrahedral, 1_u32)]
+    #[case::stereo_atom_kind_change(false, StereoKind::SquarePlanar, 0_u32)]
+    #[case::stereo_bond_kind_change(true, StereoKind::Axial, 0_u32)]
+    fn test_reaction_apply_at_stereo_virtual_ligand_modify(
+        #[case] is_bond: bool,
+        #[case] new_kind: StereoKind,
+        #[case] new_coset: u32,
+        #[values(0, 1)] host_n: i64,
+    ) {
+        let (mut host_entries, pattern, delta, correspondence) = if is_bond {
+            let ligands = vec![
+                StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+                StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+            ];
+            let host_entries = MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C)
+                        .with_implicit_hydrogens(1)
+                        .with_lone_pairs(host_n),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(2)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(1), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_bonds: vec![(
+                    BondId(0),
+                    ligands.clone(),
+                    StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+                )],
+                ..Default::default()
+            };
+            let pattern = Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                ],
+                bonds: host_entries.bonds.clone(),
+                stereo_bonds: vec![(
+                    BondId(0),
+                    ligands,
+                    StereoBondForm::new(StereoKind::CisTrans, StereoCoset::Undetermined),
+                )],
+                ..Default::default()
+            });
+            let delta = Delta::StereoBond(StereoBondDelta::ModifyField {
+                id: StereoBondId(0),
+                change: StereoBondFieldChange::Configuration {
+                    old: StereoConfigurationForm::kinded(
+                        StereoKind::CisTrans,
+                        StereoCoset::Undetermined,
+                    ),
+                    new: StereoConfigurationForm::kinded(new_kind, new_coset),
+                },
+            });
+            let correspondence = MoleculeCorrespondence::new(
+                Correspondence::identity(4),
+                Correspondence::identity(3),
+                Correspondence::empty(),
+                Correspondence::empty(),
+                Correspondence::empty(),
+                Correspondence::empty(),
+                Correspondence::empty(),
+                Correspondence::identity(1),
+            );
+            (host_entries, pattern, delta, correspondence)
+        } else {
+            let ligands = vec![
+                StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+            ];
+            let host_entries = MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C)
+                        .with_implicit_hydrogens(1)
+                        .with_lone_pairs(host_n),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                    AtomForm::from_element(Element::Br),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    ligands.clone(),
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                )],
+                ..Default::default()
+            };
+            let pattern = Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                    AtomForm::from_element(Element::Br),
+                ],
+                bonds: host_entries.bonds.clone(),
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    ligands,
+                    StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined),
+                )],
+                ..Default::default()
+            });
+            let delta = Delta::StereoAtom(StereoAtomDelta::ModifyField {
+                id: StereoAtomId(0),
+                change: StereoAtomFieldChange::Configuration {
+                    old: StereoConfigurationForm::kinded(
+                        StereoKind::Tetrahedral,
+                        StereoCoset::Undetermined,
+                    ),
+                    new: StereoConfigurationForm::kinded(new_kind, new_coset),
+                },
+            });
+            let correspondence = MoleculeCorrespondence::new(
+                Correspondence::identity(4),
+                Correspondence::identity(3),
+                Correspondence::empty(),
+                Correspondence::empty(),
+                Correspondence::empty(),
+                Correspondence::empty(),
+                Correspondence::identity(1),
+                Correspondence::empty(),
+            );
+            (host_entries, pattern, delta, correspondence)
+        };
+        let host = Molecule::from_entries(host_entries.clone());
+        let reaction = Reaction::new(
+            pattern,
+            Deltas::from_iter([
+                Delta::Atom(AtomDelta::ModifyField {
+                    id: AtomId(0),
+                    change: AtomFieldChange::ImplicitHydrogens {
+                        old: NumForm::Undetermined,
+                        new: NumForm::Lit(0),
+                    },
+                }),
+                delta,
+            ]),
+        );
+        let expected = (host_n == 1).then(|| {
+            host_entries.atoms[0].implicit_hydrogens = NumForm::Lit(0);
+            if is_bond {
+                host_entries.stereo_bonds[0].2 = StereoBondForm::new(new_kind, new_coset);
+            } else {
+                host_entries.stereo_atoms[0].2 = StereoAtomForm::new(new_kind, new_coset);
+            }
+            Molecule::from_entries(host_entries)
+        });
+        assert_eq!(
+            reaction.apply_at(&host, &correspondence),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .tracked_apply_at(&host, &correspondence)
+                .map(|applied| applied.map(|(product, _)| product)),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .apply_at_to_reaction(&host, &correspondence)
+                .map(|applied| applied.map(|r| r.to_reaction_span().unwrap().rhs())),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            reaction
+                .apply_at_to_reaction_span(&host, &correspondence)
+                .map(|applied| applied.map(|span| span.rhs())),
+            Ok(expected.clone())
+        );
+        let products: Vec<Molecule> = reaction
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(products, expected.into_iter().collect::<Vec<_>>());
     }
 
     #[rstest]
@@ -8074,7 +9000,7 @@ mod tests {
         .expect("the atom correspondence describes the molecule pair");
         let result = reaction.apply_at(&host, &correspondence).unwrap().unwrap();
         assert_eq!(
-            result.constraints(),
+            result.raw_constraints(),
             &Constraints::from(Constraint::Molecule(MoleculeConstraint::ChargeSum {
                 atoms: Some(vec![AtomId(1), AtomId(2)]),
                 sum: NumForm::Lit(0),
@@ -8206,7 +9132,7 @@ mod tests {
         .expect("the atom correspondence describes the molecule pair");
         let result = reaction.apply_at(&host, &correspondence).unwrap().unwrap();
 
-        assert_eq!(result.constraints(), &Constraints::from(constraint));
+        assert_eq!(result.raw_constraints(), &Constraints::from(constraint));
     }
 
     #[rstest]
@@ -8278,13 +9204,279 @@ mod tests {
             }),
             Deltas::from_iter([Delta::Atom(AtomDelta::Remove { id: AtomId(0), attributes: AtomForm::from_element(Element::C) })]),
         ),
-        ApplyPreconditionError::ReactionDpo(DpoContradiction::DanglingBond { atom: AtomId(0), bond: BondId(0) }),
+        ApplyPreconditionError::ReactionDpo(DpoContradiction::Dangling {
+            removed: Entity::Atom(AtomId(0)),
+            dependent: Entity::Bond(BondId(0)),
+        }),
+    )]
+    #[case::reaction_dpo_stereo_atom_virtual_h(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::O),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(0),
+                },
+            })]),
+        ),
+        ApplyPreconditionError::ReactionDpo(DpoContradiction::VirtualLigand {
+            atom: AtomId(0),
+            dependent: Entity::StereoAtom(StereoAtomId(0)),
+        }),
+    )]
+    #[case::reaction_dpo_stereo_bond_virtual_h(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(2)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(1), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_bonds: vec![(
+                    BondId(0),
+                    vec![
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(2),
+                },
+            })]),
+        ),
+        ApplyPreconditionError::ReactionDpo(DpoContradiction::VirtualLigand {
+            atom: AtomId(0),
+            dependent: Entity::StereoBond(StereoBondId(0)),
+        }),
     )]
     fn test_reaction_prepare_deltas_error(
         #[case] reaction: Reaction,
         #[case] expected: ApplyPreconditionError,
     ) {
         assert_eq!(reaction.prepare_deltas().unwrap_err(), expected);
+    }
+
+    #[rstest]
+    #[case::atom_dangling_bond(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C), AtomForm::from_element(Element::O)],
+                bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Atom(AtomDelta::Remove {
+                id: AtomId(0),
+                attributes: AtomForm::from_element(Element::C),
+            })]),
+        ),
+        DpoContradiction::Dangling {
+            removed: Entity::Atom(AtomId(0)),
+            dependent: Entity::Bond(BondId(0)),
+        },
+    )]
+    #[case::stereo_atom_virtual_h_drop(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::O),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(0),
+                },
+            })]),
+        ),
+        DpoContradiction::VirtualLigand {
+            atom: AtomId(0),
+            dependent: Entity::StereoAtom(StereoAtomId(0)),
+        },
+    )]
+    #[case::stereo_atom_kind_change_virtual_h_drop(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::O),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([
+                Delta::StereoAtom(StereoAtomDelta::ModifyField {
+                    id: StereoAtomId(0),
+                    change: StereoAtomFieldChange::Configuration {
+                        old: StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32).configuration,
+                        new: StereoAtomForm::new(StereoKind::SquarePlanar, 0_u32).configuration,
+                    },
+                }),
+                Delta::Atom(AtomDelta::ModifyField {
+                    id: AtomId(0),
+                    change: AtomFieldChange::ImplicitHydrogens {
+                        old: NumForm::Lit(1),
+                        new: NumForm::Lit(0),
+                    },
+                }),
+            ]),
+        ),
+        DpoContradiction::VirtualLigand {
+            atom: AtomId(0),
+            dependent: Entity::StereoAtom(StereoAtomId(0)),
+        },
+    )]
+    #[case::stereo_bond_virtual_h_raise(
+        Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::F),
+                    AtomForm::from_element(Element::Cl),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(2)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(1), AtomId(3), BondForm::from_order(1)),
+                ],
+                stereo_bonds: vec![(
+                    BondId(0),
+                    vec![
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+                )],
+                ..Default::default()
+            }),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(2),
+                },
+            })]),
+        ),
+        DpoContradiction::VirtualLigand {
+            atom: AtomId(0),
+            dependent: Entity::StereoBond(StereoBondId(0)),
+        },
+    )]
+    fn test_reaction_apply_at_dpo_error(
+        #[case] reaction: Reaction,
+        #[case] expected: DpoContradiction,
+    ) {
+        let host = reaction.lhs().clone();
+        let occurrence = MoleculeCorrespondence::new(
+            Correspondence::identity(host.atoms().count()),
+            Correspondence::identity(host.bonds().count()),
+            Correspondence::identity(host.dative_bonds().count()),
+            Correspondence::identity(host.aromatic_systems().count()),
+            Correspondence::identity(host.multicenter_bonds().count()),
+            Correspondence::identity(host.noncovalent_bonds().count()),
+            Correspondence::identity(host.stereo_atoms().count()),
+            Correspondence::identity(host.stereo_bonds().count()),
+        );
+        assert_eq!(
+            reaction.apply_at(&host, &occurrence),
+            Err(ApplyError::ReactionDpo(expected.clone()))
+        );
+        assert_eq!(
+            reaction.tracked_apply_at(&host, &occurrence),
+            Err(ApplyError::ReactionDpo(expected.clone()))
+        );
+        assert_eq!(
+            reaction.apply_at_to_reaction(&host, &occurrence),
+            Err(ApplyError::ReactionDpo(expected.clone()))
+        );
+        assert_eq!(
+            reaction.apply_at_to_reaction_span(&host, &occurrence),
+            Err(ApplyError::ReactionDpo(expected.clone()))
+        );
+        assert_eq!(
+            reaction.apply(&host, MATCH_CONFIG).unwrap_err(),
+            ApplyPreconditionError::ReactionDpo(expected.clone())
+        );
+        assert_eq!(
+            PreparedReaction::new(&reaction, MATCH_CONFIG).unwrap_err(),
+            ApplyPreconditionError::ReactionDpo(expected)
+        );
     }
 
     #[rustfmt::skip]
@@ -9506,7 +10698,9 @@ mod tests {
     }
 
     #[rstest]
-    #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
+    #[should_panic(
+        expected = "substructure matching does not evaluate ChargeSum molecule constraint"
+    )]
     fn test_reaction_apply_to_host_panics_on_lhs_molecule_constraints() {
         let host = PreparedSubstructureHost::new(&mol_dsl!(r#"{:atoms ["C"]}"#));
         let reaction = Reaction::new(
@@ -9582,9 +10776,9 @@ mod tests {
                 attributes: AtomForm::from_element(Element::C),
             })]),
         ),
-        ApplyPreconditionError::ReactionDpo(DpoContradiction::DanglingBond {
-            atom: AtomId(0),
-            bond: BondId(0),
+        ApplyPreconditionError::ReactionDpo(DpoContradiction::Dangling {
+            removed: Entity::Atom(AtomId(0)),
+            dependent: Entity::Bond(BondId(0)),
         })
     )]
     #[case::inconsistent_duplicate_bond_endpoints(
@@ -9648,9 +10842,9 @@ mod tests {
                 attributes: AtomForm::from_element(Element::C),
             })]),
         ),
-        ApplyPreconditionError::ReactionDpo(DpoContradiction::DanglingBond {
-            atom: AtomId(0),
-            bond: BondId(0),
+        ApplyPreconditionError::ReactionDpo(DpoContradiction::Dangling {
+            removed: Entity::Atom(AtomId(0)),
+            dependent: Entity::Bond(BondId(0)),
         })
     )]
     fn test_prepared_reaction_new_error(
@@ -9666,7 +10860,9 @@ mod tests {
     }
 
     #[rstest]
-    #[should_panic(expected = "substructure matching does not evaluate molecule constraints")]
+    #[should_panic(
+        expected = "substructure matching does not evaluate ChargeSum molecule constraint"
+    )]
     fn test_prepared_reaction_new_molecule_constraints_error(
         #[values(
             SubstructureMatchAlgorithm::GraphAndOverlays,
@@ -10206,5 +11402,201 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[rstest]
+    #[case::connected(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+        MoleculeConstraint::Connected,
+    )))])]
+    #[case::path_lhs_atoms(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::default()),
+        },
+    )))])]
+    #[case::path_same_endpoint(vec![Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(0),
+            expr: PathExpr::bond(BondForm::default()),
+        },
+    )))])]
+    #[case::path_added_atom(vec![
+        Delta::Atom(AtomDelta::Add {
+            id: AtomId(2),
+            attributes: AtomForm::from_element(Element::N),
+        }),
+        Delta::Constraint(ConstraintDelta::Add(Constraint::Molecule(
+            MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(2),
+                expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+            },
+        ))),
+    ])]
+    fn test_reaction_try_new_path_constraint(#[case] deltas: Vec<Delta>) {
+        let lhs = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C),
+                AtomForm::from_element(Element::O),
+            ],
+            ..Default::default()
+        });
+        let deltas = Deltas::from_iter(deltas);
+        let reaction = Reaction::try_new(lhs.clone(), deltas.clone()).unwrap();
+        assert_eq!(reaction.lhs(), &lhs);
+        assert_eq!(reaction.deltas(), &deltas);
+    }
+
+    #[rstest]
+    #[case::invalid_start(AtomId(2), AtomId(0), Entity::Atom(AtomId(2)))]
+    #[case::invalid_end(AtomId(0), AtomId(2), Entity::Atom(AtomId(2)))]
+    fn test_reaction_try_new_path_constraint_error(
+        #[case] start: AtomId,
+        #[case] end: AtomId,
+        #[case] entity: Entity,
+    ) {
+        let lhs = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C),
+                AtomForm::from_element(Element::O),
+            ],
+            ..Default::default()
+        });
+        let deltas = Deltas::from_iter([Delta::Constraint(ConstraintDelta::Add(
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start,
+                end,
+                expr: PathExpr::bond(BondForm::default()),
+            }),
+        ))]);
+        assert_eq!(
+            Reaction::try_new(lhs, deltas),
+            Err(ReactionIntegrityError::InvalidReference { entity }),
+        );
+    }
+
+    #[rstest]
+    #[case::intramolecular_cyclization(
+        Reaction::new(
+            mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
+            Deltas::from_iter([Delta::Bond(BondDelta::Add {
+                id: BondId(0),
+                atoms: [AtomId(0), AtomId(1)],
+                attributes: BondForm::from_order(1),
+            })]),
+        ),
+        mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]] :constraints [{:charge-sum {:sum 0}}]}"#),
+        vec![
+            mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [0 2 "1"]] :constraints [{:charge-sum {:sum 0}}]}"#),
+        ],
+    )]
+    #[case::intermolecular_coupling(
+        Reaction::new(
+            mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:not {:intramolecular [0 1]}}]}"#),
+            Deltas::from_iter([Delta::Bond(BondDelta::Add {
+                id: BondId(0),
+                atoms: [AtomId(0), AtomId(1)],
+                attributes: BondForm::from_order(1),
+            })]),
+        ),
+        mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+        vec![
+            mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [0 4 "1"]]}"#),
+            mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}"#),
+            mol_dsl!(r#"{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"]]}"#),
+        ],
+    )]
+    #[case::asymmetric_path_preserves_distinct_sites(
+        Reaction::new(
+            mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"]] :constraints [{:path {:start 1 :end 2 :expr {:bond "2"}}}]}"#),
+            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::Charge {
+                    old: NumForm::Undetermined,
+                    new: NumForm::Lit(1),
+                },
+            })]),
+        ),
+        mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"] [3 4 "1"]]}"#),
+        vec![
+            mol_dsl!(r#"{:atoms ["C#c+" "C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"] [3 4 "1"]]}"#),
+            mol_dsl!(r#"{:atoms ["C" "C#c+" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"] [0 3 "2"] [3 4 "1"]]}"#),
+        ],
+    )]
+    fn test_reaction_apply_path_constraint(
+        #[case] reaction: Reaction,
+        #[case] host: Molecule,
+        #[case] mut expected: Vec<Molecule>,
+    ) {
+        expected.sort_by_key(|m| format!("{m:?}"));
+        let prepared_host = PreparedSubstructureHost::new(&host);
+        for strategy in [
+            SubstructureMatchAlgorithm::GraphAndOverlays,
+            SubstructureMatchAlgorithm::Incidence,
+        ] {
+            for (reduce_pattern_symmetry, reduce_host_symmetry) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let config = SubstructureMatchConfig {
+                    match_algorithm: strategy,
+                    reduce_pattern_symmetry,
+                    reduce_host_symmetry,
+                    ..MATCH_CONFIG
+                };
+                let prepared = PreparedReaction::new(&reaction, config).unwrap();
+                let mut direct: Vec<Molecule> = reaction
+                    .apply(&host, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let mut via_prepared: Vec<Molecule> = prepared
+                    .apply_to_host(&prepared_host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                direct.sort_by_key(|m| format!("{m:?}"));
+                via_prepared.sort_by_key(|m| format!("{m:?}"));
+                assert_eq!(
+                    direct, expected,
+                    "{strategy:?} ({reduce_pattern_symmetry},{reduce_host_symmetry})",
+                );
+                assert_eq!(
+                    via_prepared, expected,
+                    "{strategy:?} ({reduce_pattern_symmetry},{reduce_host_symmetry})",
+                );
+            }
+        }
+    }
+
+    #[rstest]
+    fn test_reaction_apply_at_path_constraint() {
+        let reaction = Reaction::new(
+            mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
+            Deltas::from_iter([Delta::Bond(BondDelta::Add {
+                id: BondId(0),
+                atoms: [AtomId(0), AtomId(1)],
+                attributes: BondForm::from_order(1),
+            })]),
+        );
+        let host = mol_dsl!(r#"{:atoms ["C" "O"] :bonds []}"#);
+
+        let matched: Vec<Molecule> = reaction
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(matched, vec![]);
+
+        let correspondence = MoleculeCorrespondence::induce(
+            reaction.lhs(),
+            &host,
+            Correspondence::from_images(&[AtomId(0), AtomId(1)], host.atoms().count()),
+        )
+        .expect("atom correspondence describes the disconnected host");
+        assert_eq!(
+            reaction.apply_at(&host, &correspondence).unwrap(),
+            Some(mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#)),
+        );
     }
 }

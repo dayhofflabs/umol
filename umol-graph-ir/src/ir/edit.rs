@@ -2476,8 +2476,11 @@ fn map_molecule_constraint_entities(
             bonds: ids.map(|ids| ids.into_iter().map(map_bond).collect()),
             sum,
         },
-        MoleculeConstraint::Connected { atoms: ids } => MoleculeConstraint::Connected {
-            atoms: ids.map(|ids| ids.into_iter().map(map_atom).collect()),
+        MoleculeConstraint::Connected => MoleculeConstraint::Connected,
+        MoleculeConstraint::Path { start, end, expr } => MoleculeConstraint::Path {
+            start: map_atom(start),
+            end: map_atom(end),
+            expr,
         },
     }
 }
@@ -2625,8 +2628,7 @@ fn collect_molecule_constraint_entities(
 ) {
     match constraint {
         MoleculeConstraint::ChargeSum { atoms, .. }
-        | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. }
-        | MoleculeConstraint::Connected { atoms } => {
+        | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. } => {
             if let Some(atoms) = atoms {
                 entities.extend(atoms.iter().copied().map(Entity::Atom));
             }
@@ -2635,6 +2637,11 @@ fn collect_molecule_constraint_entities(
             if let Some(bonds) = bonds {
                 entities.extend(bonds.iter().copied().map(Entity::Bond));
             }
+        }
+        MoleculeConstraint::Connected => {}
+        MoleculeConstraint::Path { start, end, .. } => {
+            entities.insert(Entity::Atom(*start));
+            entities.insert(Entity::Atom(*end));
         }
     }
 }
@@ -3166,8 +3173,9 @@ mod tests {
     use super::super::constraint::{
         AromaticSystemConstraintsForm, AromaticValenceForm, AtomConstraintsForm,
         BondConstraintsForm, DativeBondConstraintsForm, MoleculeConstraint,
-        MulticenterBondConstraintsForm, NoncovalentBondConstraintsForm, RelationalConstraint,
-        RingScope, StereoAtomConstraintsForm, StereoBondConstraintsForm, StereogenicityForm,
+        MulticenterBondConstraintsForm, NoncovalentBondConstraintsForm, PathExpr,
+        RelationalConstraint, RingScope, StereoAtomConstraintsForm, StereoBondConstraintsForm,
+        StereogenicityForm,
     };
     use super::super::molecule::{Molecule, MoleculeEntries};
     use super::super::noncovalent::NoncovalentBondKind;
@@ -3869,7 +3877,7 @@ mod tests {
 
     #[rstest]
     fn test_edits_molecule_constraint() {
-        let constraint = Constraint::Molecule(MoleculeConstraint::Connected { atoms: None });
+        let constraint = Constraint::Molecule(MoleculeConstraint::Connected);
         let mut edits = Edits::new();
         edits.add_molecule_constraint(constraint.clone().into());
         edits.remove_molecule_constraint(constraint.clone().into());
@@ -4022,9 +4030,7 @@ mod tests {
                 bonds: Vec::new(),
             },
             Edit::AddMoleculeConstraint {
-                constraint: Box::new(
-                    Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }).into(),
-                ),
+                constraint: Box::new(Constraint::Molecule(MoleculeConstraint::Connected).into()),
             },
         ];
         let edits: Edits = entries.clone().into_iter().collect();
@@ -4781,12 +4787,33 @@ mod tests {
             multicenter_bonds: vec![], noncovalent_bonds: vec![], stereo_atoms: vec![], stereo_bonds: vec![],
         },
     )]
-    #[case::molecule_all_atoms(
-        Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+    #[case::molecule_connected(
+        Constraint::Molecule(MoleculeConstraint::Connected),
         vec![],
         ConstraintEdit {
-            constraint: Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }),
+            constraint: Constraint::Molecule(MoleculeConstraint::Connected),
             atoms: vec![], bonds: vec![], dative_bonds: vec![], aromatic_systems: vec![],
+            multicenter_bonds: vec![], noncovalent_bonds: vec![], stereo_atoms: vec![], stereo_bonds: vec![],
+        },
+    )]
+    #[case::molecule_path(
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(2),
+            end: AtomId(0),
+            expr: PathExpr::bond(BondForm::from_order(1)),
+        }),
+        vec![
+            (Entity::Atom(AtomId(0)), EntityHandle::Atom(AtomHandle::Id(AtomId(0)))),
+            (Entity::Atom(AtomId(2)), EntityHandle::Atom(AtomHandle::New(0))),
+        ],
+        ConstraintEdit {
+            constraint: Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(1),
+                end: AtomId(0),
+                expr: PathExpr::bond(BondForm::from_order(1)),
+            }),
+            atoms: vec![AtomHandle::Id(AtomId(0)), AtomHandle::New(0)],
+            bonds: vec![], dative_bonds: vec![], aromatic_systems: vec![],
             multicenter_bonds: vec![], noncovalent_bonds: vec![], stereo_atoms: vec![], stereo_bonds: vec![],
         },
     )]
@@ -4892,9 +4919,15 @@ mod tests {
                             parallel: BondId(0),
                         },
                     ))),
-                    Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(0), AtomId(1), AtomId(0)]),
+                    Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(0),
+                        end: AtomId(1),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
                     }),
+                    Constraint::Molecule(MoleculeConstraint::Connected),
                 ]),
                 Constraint::Molecule(MoleculeConstraint::ChargeSum {
                     atoms: None,
@@ -4992,9 +5025,15 @@ mod tests {
                             parallel: BondId(5),
                         }
                     ))),
-                    Constraint::Molecule(MoleculeConstraint::Connected {
-                        atoms: Some(vec![AtomId(4), AtomId(12), AtomId(4)])
+                    Constraint::Molecule(MoleculeConstraint::Path {
+                        start: AtomId(4),
+                        end: AtomId(12),
+                        expr: PathExpr::repeat(
+                            PathExpr::bond(BondForm::default()),
+                            NumForm::RangeFrom(1),
+                        ),
                     }),
+                    Constraint::Molecule(MoleculeConstraint::Connected),
                 ]),
                 Constraint::Molecule(MoleculeConstraint::ChargeSum {
                     atoms: None,

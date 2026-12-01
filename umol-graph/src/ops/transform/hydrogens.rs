@@ -305,14 +305,14 @@ fn collect_topology_references(
             }
             | MoleculeConstraint::UnpairedElectronCoupling {
                 atoms: Some(ids), ..
-            }
-            | MoleculeConstraint::Connected { atoms: Some(ids) } => atoms.extend(ids),
+            } => atoms.extend(ids),
+            MoleculeConstraint::Path { start, end, .. } => atoms.extend([*start, *end]),
             MoleculeConstraint::BondOrderSum {
                 bonds: Some(ids), ..
             } => bonds.extend(ids),
             MoleculeConstraint::ChargeSum { atoms: None, .. }
             | MoleculeConstraint::UnpairedElectronCoupling { atoms: None, .. }
-            | MoleculeConstraint::Connected { atoms: None }
+            | MoleculeConstraint::Connected
             | MoleculeConstraint::BondOrderSum { bonds: None, .. } => {}
         },
         Constraint::Relational(item) => match item {

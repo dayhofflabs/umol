@@ -346,7 +346,7 @@ mod tests {
     ))]
     #[case::molecule(ConstraintInvariantsContradiction::Molecule(
         MoleculeConstraintInvariantsContradiction {
-            constraint: MoleculeConstraint::Connected { atoms: None },
+            constraint: MoleculeConstraint::Connected,
         }
     ))]
     #[case::logical(ConstraintInvariantsContradiction::Logical {

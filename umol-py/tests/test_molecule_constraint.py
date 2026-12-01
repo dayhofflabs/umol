@@ -3,6 +3,7 @@ import pytest
 from umol import (
     AtomConstraintForm,
     AtomForm,
+    BondForm,
     Constraint,
     ConstraintDelta,
     ConstraintEdit,
@@ -15,6 +16,7 @@ from umol import (
     ConstraintsView,
     Molecule,
     MoleculeConstraint,
+    PathExpr,
     RelationalConstraint,
     UnpairedElectronsForm,
 )
@@ -138,8 +140,12 @@ def test_relational_constraint_fields(variant, fields, expected):
         (MoleculeConstraint.ChargeSum, ("atoms", "sum"), ((3, 1, 3), NumForm.Lit(1))),
         (MoleculeConstraint.ChargeSum, ("atoms", "sum"), (None, NumForm.Lit(0))),
         (MoleculeConstraint.BondOrderSum, ("bonds", "sum"), ((2, 0, 2), NumForm.Lit(3))),
-        (MoleculeConstraint.Connected, ("atoms",), ((3, 1, 3),)),
-        (MoleculeConstraint.Connected, ("atoms",), (None,)),
+        (MoleculeConstraint.Connected, (), ()),
+        (
+            MoleculeConstraint.Path,
+            ("start", "end", "expr"),
+            (0, 2, PathExpr.Repeat(PathExpr.Bond(BondForm.single()), NumForm.RangeFrom(1))),
+        ),
         (
             MoleculeConstraint.UnpairedElectronCoupling,
             ("atoms", "unpaired_electrons"),
@@ -157,9 +163,9 @@ def test_molecule_constraint_fields(variant, fields, expected):
     assert tuple(getattr(value, field) for field in fields) == expected
     assert variant(**dict(zip(fields, expected))) == value
     assert variant(**{field: getattr(value, field) for field in fields}) == value
-    if expected[0] is not None:
-        assert type(getattr(value, fields[0])) is tuple
-    for field in fields:
+    for field, payload in zip(fields, expected):
+        if isinstance(payload, tuple):
+            assert type(getattr(value, field)) is tuple
         with pytest.raises(AttributeError):
             setattr(value, field, None)
     expected_fields = ", ".join(
@@ -168,8 +174,58 @@ def test_molecule_constraint_fields(variant, fields, expected):
     assert repr(value) == f"MoleculeConstraint.{variant.__name__}({expected_fields})"
 
 
+def test_path_expr_bond_and_repeat():
+    bond = BondForm.single()
+    step = PathExpr.Bond(bond)
+    bond.order = 2
+
+    assert step.__match_args__ == ("_0",)
+    assert step._0 == BondForm.single()
+    assert step._0.readonly is True
+    with pytest.raises(TypeError):
+        step._0.order = 3
+    with pytest.raises(AttributeError):
+        step._0 = BondForm.double()
+    assert repr(step) == "PathExpr.Bond(BondForm.parse('1'))"
+
+    repeated = PathExpr.Repeat(step, NumForm.RangeFrom(1))
+    assert repeated == PathExpr.Repeat(expr=step, count=NumForm.RangeFrom(1))
+    assert repeated.__match_args__ == ("expr", "count")
+    assert repeated.expr == step
+    assert repeated.count == NumForm.RangeFrom(1)
+    assert repr(repeated) == (
+        "PathExpr.Repeat(expr=PathExpr.Bond(BondForm.parse('1')), count=NumForm.RangeFrom(1))"
+    )
+    with pytest.raises(AttributeError):
+        repeated.count = NumForm.Lit(2)
+
+
+def test_path_expr_reverse_and_normalize():
+    step = PathExpr.Bond(BondForm.single())
+    singleton_repeat = PathExpr.Repeat(step, NumForm.Lit(1))
+    range_repeat = PathExpr.Repeat(step, NumForm.RangeFrom(1))
+
+    assert step.reverse() == step
+    assert isinstance(step.reverse(), PathExpr.Bond)
+    assert range_repeat.reverse() == range_repeat
+    assert isinstance(range_repeat.reverse(), PathExpr.Repeat)
+
+    normalized = singleton_repeat.normalize()
+    assert normalized == step
+    assert singleton_repeat.normalized_eq(step) is True
+    assert singleton_repeat != step
+
+    path_reversed = MoleculeConstraint.Path(3, 1, singleton_repeat)
+    assert path_reversed.normalize() == MoleculeConstraint.Path(1, 3, step)
+    assert path_reversed.normalized_eq(MoleculeConstraint.Path(1, 3, step)) is True
+
+    unsat = PathExpr.Repeat(step, NumForm.LitSet(set()))
+    with pytest.raises(ContradictionError, match="^reached a contradiction$"):
+        unsat.normalize()
+
+
 def connected_constraint():
-    return Constraint.Molecule(MoleculeConstraint.Connected(None))
+    return Constraint.Molecule(MoleculeConstraint.Connected())
 
 
 def test_moleculeconstraint_unpaired_electron_coupling():
@@ -194,8 +250,8 @@ def test_constraints_sequence():
     assert constraints[-1] == entry
     assert list(constraints) == [entry, entry]
     assert repr(constraints) == (
-        "Constraints([Constraint.Molecule(MoleculeConstraint.Connected(atoms=None)), "
-        "Constraint.Molecule(MoleculeConstraint.Connected(atoms=None))])"
+        "Constraints([Constraint.Molecule(MoleculeConstraint.Connected()), "
+        "Constraint.Molecule(MoleculeConstraint.Connected())])"
     )
 
 
@@ -278,9 +334,9 @@ def test_constraints_normalize_identity(entries):
     assert source.normalized_eq(equal) is True
     normalized = source.normalize()
     assert normalized == source
-    normalized.append(Constraint.Molecule(MoleculeConstraint.Connected(None)))
+    normalized.append(Constraint.Molecule(MoleculeConstraint.Connected()))
     assert normalized == Constraints(
-        entries + [Constraint.Molecule(MoleculeConstraint.Connected(None))]
+        entries + [Constraint.Molecule(MoleculeConstraint.Connected())]
     )
     assert source == Constraints(entries)
     assert equal == Constraints(entries)

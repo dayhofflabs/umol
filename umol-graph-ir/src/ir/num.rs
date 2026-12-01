@@ -98,6 +98,14 @@ impl NumForm {
     pub fn pred_expr(expression: PredExpr) -> Self {
         Self::PredExpr(Box::new(expression))
     }
+
+    /// Whether the stored form is an expression variant (`ArithExpr` or `PredExpr`).
+    ///
+    /// Non-canonicalizing, aligned with [`AsLit::as_lit`] and [`Lattice::is_ground`];
+    /// normalize first if constant-folded expressions should not count as expressions.
+    pub fn is_expr(&self) -> bool {
+        matches!(self, Self::ArithExpr(_) | Self::PredExpr(_))
+    }
 }
 
 impl From<i64> for NumForm {
@@ -719,6 +727,20 @@ mod tests {
     #[case::predicate(NumForm::pred_expr(PredExpr::Mem(ArithExpr::Var("x".to_string()), MemOp::In, BTreeSet::from([1, 2]))), NumForm::PredExpr(Box::new(PredExpr::Mem(ArithExpr::Var("x".to_string()), MemOp::In, BTreeSet::from([1, 2])))))]
     fn test_num_form_constructors(#[case] actual: NumForm, #[case] expected: NumForm) {
         assert_eq!(actual, expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::undetermined(NumForm::Undetermined, false)]
+    #[case::lit(NumForm::Lit(2), false)]
+    #[case::lit_set(NumForm::lit_set([1, 2]), false)]
+    #[case::range_from(NumForm::RangeFrom(1), false)]
+    #[case::range_to(NumForm::RangeTo(5), false)]
+    #[case::constant_arith_non_canonicalizing(NumForm::arith_expr(ArithExpr::Lit(2)), true)]
+    #[case::var(NumForm::var("k"), true)]
+    #[case::pred(NumForm::pred_expr(PredExpr::Rel(ArithExpr::Var("k".into()), RelOp::Ge, ArithExpr::Lit(1))), true)]
+    fn test_num_form_is_expr(#[case] form: NumForm, #[case] expected: bool) {
+        assert_eq!(form.is_expr(), expected);
     }
 
     #[rustfmt::skip]

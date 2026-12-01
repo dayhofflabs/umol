@@ -26,7 +26,9 @@ pub use algorithms::common_subgraph::{
     McesAlgorithm, McisAlgorithm, McsConnectivity,
 };
 pub use algorithms::connected_subgraphs::SubgraphEnumerationAlgorithm;
-pub use algorithms::connectivity::{BiconnectedComponentsAlgorithm, ConnectedComponentsAlgorithm};
+pub use algorithms::connectivity::{
+    BiconnectedComponentsAlgorithm, ConnectedComponentsAlgorithm, GraphComponents,
+};
 pub use algorithms::cycles::{
     Cycle, MinimumCycleBasis, MinimumCycleBasisAlgorithm, RelevantCycleCount,
     RelevantCycleEnumerationAlgorithm, ShortestCycleAlgorithm, SimpleCycleEnumerationAlgorithm,
@@ -38,7 +40,7 @@ pub use algorithms::matching::{
     MatchingEnumerationAlgorithm, PerfectMatchingAlgorithm, PlanarEmbedding, PlanarEmbeddingError,
     PlanarMatchingCountError,
 };
-pub use algorithms::paths::PathEnumerationAlgorithm;
+pub use algorithms::paths::{PathEnumerationAlgorithm, ShortestPathAlgorithm};
 pub use algorithms::refinement::{
     CircularRefinementAlgorithm, CircularRefinementHash, Refinement, RefinementAlgorithm,
     RefinementHash, RefinementRounds,

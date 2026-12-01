@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use umol_graph::export::export_reaction_smiles_with;
 use umol_graph::fingerprint::featurize_reaction;
@@ -23,7 +23,7 @@ use umol_graph_core::{
 };
 use umol_graph_ir::dsl::ReactionDsl as GraphIrReactionDsl;
 use umol_graph_ir::ir::{
-    ApplyError as GraphIrApplyError, AtomId, FromIr, IntoIr, Molecule as GraphIrMolecule,
+    AtomId, FromIr, IntoIr, Molecule as GraphIrMolecule,
     MoleculeCorrespondence as GraphIrMoleculeCorrespondence,
     PreparedReaction as GraphIrPreparedReaction, Reaction as GraphIrReaction,
     ReactionApplicationIter as GraphIrReactionApplicationIter,
@@ -47,8 +47,8 @@ use crate::correspondence::{
 use crate::defaults::ReactionDefaults;
 use crate::delta::Deltas;
 use crate::error::{
-    contradiction_error, fingerprint_error, metadata_error, parse_error, reaction_integrity_error,
-    reaction_smiles_input_error, reaction_smiles_output_error, transaction_error,
+    apply_error, contradiction_error, fingerprint_error, metadata_error, parse_error,
+    reaction_integrity_error, reaction_smiles_input_error, reaction_smiles_output_error,
     InvalidStructureError,
 };
 use crate::fingerprint::config::ReactionCombinedFingerprintConfig;
@@ -848,8 +848,7 @@ impl ReactionApplicationIter {
     fn __next__(&mut self) -> PyResult<Option<Molecule>> {
         match self.inner.next() {
             Some(Ok(product)) => Ok(Some(Molecule::from_rust(product))),
-            Some(Err(GraphIrApplyError::Transaction(error))) => Err(transaction_error(error)),
-            Some(Err(error)) => Err(PyRuntimeError::new_err(error.to_string())),
+            Some(Err(error)) => Err(apply_error(error)),
             None => Ok(None),
         }
     }
@@ -880,8 +879,7 @@ impl TrackedReactionApplicationIter {
                 Molecule::from_rust(product),
                 PyMoleculeCorrespondence::from_rust(correspondence),
             ))),
-            Some(Err(GraphIrApplyError::Transaction(error))) => Err(transaction_error(error)),
-            Some(Err(error)) => Err(PyRuntimeError::new_err(error.to_string())),
+            Some(Err(error)) => Err(apply_error(error)),
             None => Ok(None),
         }
     }
@@ -907,8 +905,7 @@ impl ReactionApplicationToReactionIter {
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Reaction>> {
         match self.inner.next() {
             Some(Ok(reaction)) => Reaction::from_rust(py, reaction).map(Some),
-            Some(Err(GraphIrApplyError::Transaction(error))) => Err(transaction_error(error)),
-            Some(Err(error)) => Err(PyRuntimeError::new_err(error.to_string())),
+            Some(Err(error)) => Err(apply_error(error)),
             None => Ok(None),
         }
     }
@@ -934,8 +931,7 @@ impl ReactionApplicationToReactionSpanIter {
     fn __next__(&mut self) -> PyResult<Option<PyReactionSpan>> {
         match self.inner.next() {
             Some(Ok(span)) => Ok(Some(PyReactionSpan::from_rust(span))),
-            Some(Err(GraphIrApplyError::Transaction(error))) => Err(transaction_error(error)),
-            Some(Err(error)) => Err(PyRuntimeError::new_err(error.to_string())),
+            Some(Err(error)) => Err(apply_error(error)),
             None => Ok(None),
         }
     }
@@ -964,8 +960,7 @@ impl ReactionProductsIter {
             Some(Ok(products)) => Ok(Some(
                 products.into_iter().map(Molecule::from_rust).collect(),
             )),
-            Some(Err(GraphIrApplyError::Transaction(error))) => Err(transaction_error(error)),
-            Some(Err(error)) => Err(PyRuntimeError::new_err(error.to_string())),
+            Some(Err(error)) => Err(apply_error(error)),
             None => Ok(None),
         }
     }
@@ -1493,10 +1488,10 @@ mod tests {
         })],
     )]
     #[case::molecule_constraint(
-        r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add {:connected {}}}}]}"##,
+        r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add :connected}}]}"##,
         1,
         vec![GraphIrDelta::Constraint(GraphIrConstraintDelta::Add(
-            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None }),
+            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected),
         ))],
     )]
     fn test_reaction_parse(
@@ -1956,10 +1951,10 @@ mod tests {
     )]
     #[case::molecule_constraint(
         r#"{:atoms ["C"] :bonds []}"#,
-        r#"{:atoms ["C"] :bonds [] :constraints [{:connected {}}]}"#,
+        r#"{:atoms ["C"] :bonds [] :constraints [:connected]}"#,
         vec![(0, 0)],
         vec![GraphIrDelta::Constraint(GraphIrConstraintDelta::Add(
-            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected { atoms: None }),
+            GraphIrConstraint::Molecule(GraphIrMoleculeConstraint::Connected),
         ))],
     )]
     fn test_reaction_from_sides_entities(
@@ -2770,7 +2765,7 @@ mod tests {
             assert!(error.is_instance_of::<InvalidStructureError>(py));
             assert_eq!(
                 error.value(py).str().unwrap().extract::<String>().unwrap(),
-                "invalid reaction: deleted atom AtomId(0) leaves dangling bond BondId(0)"
+                "invalid reaction: deleted atom 0 leaves dangling bond 0"
             );
         });
     }
@@ -3299,7 +3294,7 @@ mod tests {
         r##"{:lhs {:atoms ["C" "F" "Cl" "Br" "I"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th1"}]} :deltas [{:stereo-atom {:modify [0 "Th0"]}}]}"##
     )]
     #[case::molecule_constraint(
-        r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add {:connected {}}}}]}"##
+        r##"{:lhs {:atoms ["C"]} :deltas [{:constraint {:add :connected}}]}"##
     )]
     fn test_reaction_str_roundtrip(#[case] text: &str) {
         Python::attach(|py| {

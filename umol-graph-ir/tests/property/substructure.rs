@@ -26,6 +26,31 @@
 //!    small symmetric molecules (`n <= 5`) with elements, bond orders, aromatic overlays, and
 //!    stereo atoms/bonds checked against an independent exhaustive atom-permutation enumeration
 //!    of proper automorphisms and exact `(G_Q x G_H)`-orbit partitions.
+//! 6. **Concrete path-constraint laws & direct simple-path enumeration
+//!    (`test_substructure_path_laws_concrete`):** small concrete molecules (`n = 3..=6`) with
+//!    single-bond, bounded, ranged, set-valued, nested-repeat, and ring-filtered `PathExpr`
+//!    predicates checked against direct `Graph::enumerate_simple_paths_between` evaluation for
+//!    the constrained subset law, `Not(Path)` exact complement, endpoint symmetry, and
+//!    cross-strategy / cross-algorithm / prepared parity.
+//! 7. **Partial-host strong Kleene soundness (`test_substructure_path_partial_host_soundness`):**
+//!    small molecules mixing literal and undetermined bond orders verifying `Path` / `Not(Path)`
+//!    disjointness, subset inclusion, solution-set inclusion across concrete bond realizations,
+//!    and cross-strategy / cross-algorithm / prepared parity.
+//! 8. **Single-bond adjacency equivalence (`test_substructure_path_adjacency_equivalence`):**
+//!    small concrete molecules (`n = 2..=6`) verifying `Path(0, 1, Bond(b))` equals a bonded
+//!    2-atom pattern with edge `b` (wildcard, order-filtered, and ring-filtered), and
+//!    `Not(Path(0, 1, Bond(*)))` equals non-adjacent pairs.
+//! 9. **Edge-perturbation monotonicity (`test_substructure_path_monotonicity`):** small concrete
+//!    molecules (`n = 3..=6`) verifying bond-addition monotonicity for ring-free reachability and
+//!    bounded paths, bond-removal monotonicity for bounded ring-free paths, and dual `Not(Path)`
+//!    antitonicity.
+//! 10. **Path-constrained combinator symmetry & exact orbits
+//!     (`test_substructure_path_symmetry_and_combinators`):** small symmetric molecules (`n = 3..=5`)
+//!     paired with induced patterns carrying `Path` combinator trees (`Path`, `Not`, `And`, `Or`),
+//!     checked against direct `Graph::enumerate_simple_paths_between` evaluation and independent
+//!     exhaustive `(G_Q x G_H)`-orbit partitions across all four symmetry modes, both
+//!     `AutomorphismAlgorithm`s, both strategies, all four `SubgraphIsomorphismAlgorithm`s, and
+//!     prepared carriers.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -35,14 +60,17 @@ use rstest::rstest;
 use umol_chem::element::Element;
 use umol_graph_core::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
 use umol_graph_core::{
-    AutomorphismAlgorithm, RelevantCycleEnumerationAlgorithm, SubgraphIsomorphismAlgorithm,
+    AutomorphismAlgorithm, NodeId, PathEnumerationAlgorithm, RelevantCycleEnumerationAlgorithm,
+    SubgraphIsomorphismAlgorithm,
 };
 use umol_graph_ir::ir::SubstructureMatchAlgorithm::{GraphAndOverlays, Incidence};
 use umol_graph_ir::ir::{
-    AromaticSystemForm, AtomForm, AtomId, BondForm, BondId, ElectronCountsForm, FrameTransport,
-    Molecule, MoleculeCorrespondence, MoleculeEntries, PreparedSubstructureHost,
-    PreparedSubstructurePattern, StereoAtomForm, StereoBondForm, StereoKind, StereoLigand,
-    StereoLigandKind, SubstructureMatchAlgorithm, SubstructureMatchConfig,
+    AromaticSystemForm, AtomForm, AtomId, BondConstraintForm, BondForm, BondId, Constraint,
+    ElectronCountsForm, FrameTransport, Lattice, Molecule, MoleculeConstraint,
+    MoleculeCorrespondence, MoleculeEntries, Normalize, NumForm, PathExpr,
+    PreparedSubstructureHost, PreparedSubstructurePattern, RingConfig, RingModel, RingScope,
+    RingViews, StereoAtomForm, StereoBondForm, StereoKind, StereoLigand, StereoLigandKind,
+    SubstructureMatchAlgorithm, SubstructureMatchConfig,
 };
 use umol_graph_ir::mol_dsl;
 use umol_perm::Permutation;
@@ -230,7 +258,395 @@ fn is_proper_atom_automorphism(molecule: &Molecule, perm: &[usize]) -> bool {
         }
     }
 
+    if !molecule.raw_constraints().is_empty() {
+        let orig = Constraint::And(molecule.raw_constraints().as_slice().to_vec())
+            .normalize()
+            .ok();
+        let mapped = Constraint::And(
+            molecule
+                .raw_constraints()
+                .iter()
+                .map(|constraint| permute_path_constraint_tree(constraint, perm))
+                .collect(),
+        )
+        .normalize()
+        .ok();
+        if orig.is_none() || orig != mapped {
+            return false;
+        }
+    }
+
     true
+}
+
+fn permute_path_constraint_tree(constraint: &Constraint, perm: &[usize]) -> Constraint {
+    match constraint {
+        Constraint::Molecule(MoleculeConstraint::Path { start, end, expr }) => {
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(perm[start.index()] as u32),
+                end: AtomId(perm[end.index()] as u32),
+                expr: expr.clone(),
+            })
+        }
+        Constraint::And(children) => Constraint::And(
+            children
+                .iter()
+                .map(|child| permute_path_constraint_tree(child, perm))
+                .collect(),
+        ),
+        Constraint::Or(children) => Constraint::Or(
+            children
+                .iter()
+                .map(|child| permute_path_constraint_tree(child, perm))
+                .collect(),
+        ),
+        Constraint::Not(inner) => {
+            Constraint::Not(Box::new(permute_path_constraint_tree(inner, perm)))
+        }
+        other => panic!("unexpected non-path constraint in orbit check: {other:?}"),
+    }
+}
+
+/// Independent regular-language length set (in `0..atom_count`) for a concrete/ranged `PathExpr`,
+/// computed by direct k-fold Minkowski sum without using `PathLengthSet` or production path logic.
+fn enumerated_allowed_lengths(expr: &PathExpr, atom_count: usize) -> (&BondForm, BTreeSet<usize>) {
+    match expr {
+        PathExpr::Bond(step) => {
+            let mut lengths = BTreeSet::new();
+            if atom_count >= 2 {
+                lengths.insert(1);
+            }
+            (step, lengths)
+        }
+        PathExpr::Repeat { expr: inner, count } => {
+            let (step, inner_lengths) = enumerated_allowed_lengths(inner, atom_count);
+            let max_len = atom_count.saturating_sub(1);
+            let mut result = BTreeSet::new();
+            let admits = |k: usize| count.matches(&NumForm::Lit(k as i64));
+            if admits(0) {
+                result.insert(0);
+            }
+            if inner_lengths.is_empty() {
+                return (step, result);
+            }
+            let mut current = BTreeSet::from([0usize]);
+            let inner_has_zero = inner_lengths.contains(&0);
+            for k in 1..=atom_count {
+                let mut next = BTreeSet::new();
+                for &a in &current {
+                    for &b in &inner_lengths {
+                        if a + b <= max_len {
+                            next.insert(a + b);
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                current = next;
+                if admits(k) {
+                    result.extend(&current);
+                }
+            }
+            if inner_has_zero && admits(atom_count + 1) {
+                result.extend(&current);
+            }
+            (step, result)
+        }
+    }
+}
+
+/// Independent concrete-host bond predicate check used as the edge filter for
+/// `Graph::enumerate_simple_paths_between`.
+fn enumerated_bond_matches(
+    host: &Molecule,
+    bond_id: BondId,
+    step: &BondForm,
+    rings: Option<&RingViews<'_>>,
+) -> bool {
+    let actual = host.bond(bond_id).attributes();
+    if !step.order.matches(&actual.order) {
+        return false;
+    }
+    for entry in step.constraints.iter() {
+        match entry {
+            BondConstraintForm::RingMembership(membership) => {
+                let derived = rings
+                    .expect("rings required for ring-filtered path")
+                    .bond(bond_id)
+                    .ring_membership(membership.scope);
+                if !membership.count.matches(&derived) {
+                    return false;
+                }
+            }
+            other => panic!("unexpected bond constraint in path test: {other:?}"),
+        }
+    }
+    true
+}
+
+/// Independent definition-level evaluation of a single concrete/ranged `Path` predicate via
+/// `Graph::enumerate_simple_paths_between`.
+fn enumerated_simple_path_holds(
+    host: &Molecule,
+    start: AtomId,
+    end: AtomId,
+    expr: &PathExpr,
+    rings: Option<&RingViews<'_>>,
+) -> bool {
+    let atom_count = host.atoms().count();
+    let (step, lengths) = enumerated_allowed_lengths(expr, atom_count);
+    if start == end {
+        return lengths.contains(&0);
+    }
+    let Some(&max_len) = lengths.iter().max() else {
+        return false;
+    };
+    if max_len == 0 {
+        return false;
+    }
+    let paths = host.raw_graph().enumerate_simple_paths_between(
+        NodeId::from(start),
+        NodeId::from(end),
+        max_len,
+        |edge| enumerated_bond_matches(host, BondId::from(edge), step, rings),
+        PathEnumerationAlgorithm::Dfs,
+    );
+    paths.iter().any(|path| lengths.contains(&path.len()))
+}
+
+/// Independent boolean evaluation of a `Path` combinator tree on a concrete host under an
+/// atom embedding.
+fn enumerated_constraint_tree_holds(
+    host: &Molecule,
+    embedding: &[AtomId],
+    constraint: &Constraint,
+    rings: Option<&RingViews<'_>>,
+) -> bool {
+    match constraint {
+        Constraint::Molecule(MoleculeConstraint::Path { start, end, expr }) => {
+            enumerated_simple_path_holds(
+                host,
+                embedding[start.index()],
+                embedding[end.index()],
+                expr,
+                rings,
+            )
+        }
+        Constraint::And(children) => children
+            .iter()
+            .all(|child| enumerated_constraint_tree_holds(host, embedding, child, rings)),
+        Constraint::Or(children) => {
+            children.is_empty()
+                || children
+                    .iter()
+                    .any(|child| enumerated_constraint_tree_holds(host, embedding, child, rings))
+        }
+        Constraint::Not(inner) => !enumerated_constraint_tree_holds(host, embedding, inner, rings),
+        other => panic!("unexpected non-path constraint in path evaluation: {other:?}"),
+    }
+}
+
+/// Small concrete molecule (`n = 3..=6`, elements `C`/`N`/`O`, literal bond orders `1`/`2`).
+fn concrete_small_molecule_strategy(min_atoms: usize, max_atoms: usize) -> BoxedStrategy<Molecule> {
+    (min_atoms..=max_atoms)
+        .prop_flat_map(|n| {
+            let elems = prop::collection::vec(
+                prop_oneof![Just(Element::C), Just(Element::N), Just(Element::O)],
+                n,
+            );
+            let pair_count = n * (n - 1) / 2;
+            let orders = prop::collection::vec(
+                prop_oneof![
+                    3 => Just(0u8),
+                    2 => Just(1u8),
+                    1 => Just(2u8),
+                ],
+                pair_count,
+            );
+            (elems, orders).prop_map(move |(elems, orders)| {
+                let atoms = elems.into_iter().map(AtomForm::from_element).collect();
+                let mut bonds = Vec::new();
+                let mut idx = 0;
+                for u in 0..n {
+                    for v in (u + 1)..n {
+                        let order = orders[idx];
+                        idx += 1;
+                        if order > 0 {
+                            bonds.push((
+                                AtomId(u as u32),
+                                AtomId(v as u32),
+                                BondForm::from_order(order),
+                            ));
+                        }
+                    }
+                }
+                Molecule::from_entries(MoleculeEntries {
+                    atoms,
+                    bonds,
+                    ..Default::default()
+                })
+            })
+        })
+        .boxed()
+}
+
+#[derive(Clone, Debug)]
+struct PartialBondMolecule {
+    atoms: Vec<AtomForm>,
+    // 1 = literal 1, 2 = literal 2, 3 = undetermined ("*")
+    bonds: Vec<(AtomId, AtomId, u8)>,
+}
+
+/// Small molecule mixing concrete (`1`/`2`) and undetermined (`*`) bond orders, returned with
+/// its bond-order vector so concrete realizations can be constructed deterministically.
+fn partial_bond_molecule_strategy() -> BoxedStrategy<PartialBondMolecule> {
+    (3usize..=6usize)
+        .prop_flat_map(|n| {
+            let elems = prop::collection::vec(prop_oneof![Just(Element::C), Just(Element::N)], n);
+            let pair_count = n * (n - 1) / 2;
+            // 0 = absent, 1 = literal 1, 2 = literal 2, 3 = undetermined ("*")
+            let codes = prop::collection::vec(
+                prop_oneof![
+                    3 => Just(0u8),
+                    2 => Just(1u8),
+                    1 => Just(2u8),
+                    2 => Just(3u8),
+                ],
+                pair_count,
+            );
+            (elems, codes).prop_map(move |(elems, codes)| {
+                let atoms = elems.into_iter().map(AtomForm::from_element).collect();
+                let mut bonds = Vec::new();
+                let mut idx = 0;
+                for u in 0..n {
+                    for v in (u + 1)..n {
+                        let code = codes[idx];
+                        idx += 1;
+                        if code > 0 {
+                            bonds.push((AtomId(u as u32), AtomId(v as u32), code));
+                        }
+                    }
+                }
+                PartialBondMolecule { atoms, bonds }
+            })
+        })
+        .boxed()
+}
+
+/// Concrete/ranged `PathExpr` strategy covering single-bond, reachability, bounded, ranged,
+/// set-valued, zero-length, nested-repeat, and ring-filtered predicates.
+fn concrete_path_expr_strategy(allow_rings: bool) -> BoxedStrategy<PathExpr> {
+    let bond_step = if allow_rings {
+        prop_oneof![
+            Just(BondForm::default()),
+            Just(BondForm::from_order(1)),
+            Just(BondForm::from_order(2)),
+            Just(BondForm::new(NumForm::lit_set([1, 2]))),
+            Just(
+                BondForm::from_order(1).with_constraint(BondConstraintForm::ring_membership(
+                    RingScope::All,
+                    NumForm::RangeFrom(1)
+                )),
+            ),
+            Just(
+                BondForm::default().with_constraint(BondConstraintForm::ring_membership(
+                    RingScope::All,
+                    NumForm::Lit(0)
+                )),
+            ),
+            Just(
+                BondForm::default().with_constraint(BondConstraintForm::ring_membership(
+                    RingScope::Size(3),
+                    NumForm::RangeFrom(1)
+                )),
+            ),
+            Just(
+                BondForm::default().with_constraint(BondConstraintForm::ring_membership(
+                    RingScope::Size(4),
+                    NumForm::RangeFrom(1)
+                )),
+            ),
+        ]
+        .boxed()
+    } else {
+        prop_oneof![
+            Just(BondForm::default()),
+            Just(BondForm::from_order(1)),
+            Just(BondForm::from_order(2)),
+            Just(BondForm::new(NumForm::lit_set([1, 2]))),
+        ]
+        .boxed()
+    };
+
+    let single_count = prop_oneof![
+        Just(NumForm::RangeFrom(1)),
+        Just(NumForm::RangeFrom(2)),
+        Just(NumForm::RangeTo(3)),
+        Just(NumForm::RangeTo(4)),
+        Just(NumForm::Lit(0)),
+        Just(NumForm::Lit(1)),
+        Just(NumForm::Lit(2)),
+        Just(NumForm::Lit(3)),
+        Just(NumForm::lit_set([1, 3])),
+        Just(NumForm::lit_set([2, 3])),
+        Just(NumForm::Undetermined),
+    ];
+
+    prop_oneof![
+        2 => bond_step.clone().prop_map(PathExpr::bond),
+        4 => (bond_step.clone(), single_count).prop_map(|(b, c)| PathExpr::repeat(PathExpr::bond(b), c)),
+        1 => (
+            bond_step,
+            prop_oneof![Just(NumForm::lit_set([1, 2])), Just(NumForm::Lit(2)), Just(NumForm::lit_set([0, 2]))],
+            prop_oneof![Just(NumForm::Lit(2)), Just(NumForm::RangeFrom(1))],
+        )
+            .prop_map(|(b, inner, outer)| PathExpr::repeat(PathExpr::repeat(PathExpr::bond(b), inner), outer)),
+    ]
+    .boxed()
+}
+
+/// Add a single molecule-level constraint to a clone of `base`.
+fn with_molecule_constraint(base: &Molecule, constraint: Constraint) -> Molecule {
+    let mut editor = base.clone().edit();
+    editor.constraints_mut().push(constraint);
+    editor
+        .finish()
+        .expect("path constraint references valid atoms")
+}
+
+/// Small `Path` combinator tree over pattern atom count `n >= 2`.
+fn path_combinator_tree_strategy(n: usize) -> BoxedStrategy<Constraint> {
+    let leaf = (0..n as u32, 0..n as u32, concrete_path_expr_strategy(true))
+        .prop_map(|(start, end, expr)| {
+            Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(start),
+                end: AtomId(end),
+                expr,
+            })
+        })
+        .boxed();
+    prop_oneof![
+        2 => leaf.clone(),
+        2 => leaf.clone().prop_map(|c| Constraint::Not(Box::new(c))),
+        2 => prop::collection::vec(
+            prop_oneof![
+                leaf.clone(),
+                leaf.clone().prop_map(|c| Constraint::Not(Box::new(c))),
+            ],
+            2..=3,
+        )
+        .prop_map(Constraint::And),
+        2 => prop::collection::vec(
+            prop_oneof![
+                leaf.clone(),
+                leaf.prop_map(|c| Constraint::Not(Box::new(c))),
+            ],
+            2..=3,
+        )
+        .prop_map(Constraint::Or),
+    ]
+    .boxed()
 }
 
 fn exact_orbit_partition(
@@ -833,6 +1249,545 @@ proptest! {
                         let reps = sorted_atom_embeddings(&prepared.matches_in_host(&prepared_host));
                         let count = prepared.count_matches_in_host(&prepared_host);
 
+                        prop_assert_eq!(
+                            count,
+                            expected_count,
+                            "{:?}/{:?}/{:?} ({},{})",
+                            strategy,
+                            auto_alg,
+                            subiso,
+                            red_q,
+                            red_h
+                        );
+                        prop_assert_eq!(reps.len() as u64, expected_count);
+                        prop_assert_eq!(
+                            &exact_orbit_partition(&reps, active_q, active_h),
+                            &expected_orbits,
+                            "{:?}/{:?}/{:?} ({},{})",
+                            strategy,
+                            auto_alg,
+                            subiso,
+                            red_q,
+                            red_h
+                        );
+                        if let Some(expected_reps) = &baseline_reps {
+                            prop_assert_eq!(&reps, expected_reps);
+                        } else {
+                            baseline_reps = Some(reps);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Concrete path-constraint laws:
+    /// - direct agreement with `Graph::enumerate_simple_paths_between`;
+    /// - constrained subset law (`matches(P + Path) ⊆ matches(P)` and `matches(P + Not(Path)) ⊆ matches(P)`);
+    /// - `Not(Path)` exact complement on concrete hosts;
+    /// - endpoint symmetry (`Path(u, v, e)` == `Path(v, u, e)`);
+    /// - cross-strategy, cross-algorithm, and prepared parity.
+    #[test]
+    fn test_substructure_path_laws_concrete(
+        host in concrete_small_molecule_strategy(3, 6),
+        start_elem in prop_oneof![Just(None), Just(Some(Element::C)), Just(Some(Element::N))],
+        end_elem in prop_oneof![Just(None), Just(Some(Element::C)), Just(Some(Element::O))],
+        same_endpoint in any::<bool>(),
+        expr in concrete_path_expr_strategy(true),
+    ) {
+        let base_pattern = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                start_elem.map_or_else(AtomForm::default, AtomForm::from_element),
+                end_elem.map_or_else(AtomForm::default, AtomForm::from_element),
+            ],
+            ..Default::default()
+        });
+        let end_id = if same_endpoint { AtomId(0) } else { AtomId(1) };
+        let path_constraint = Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: end_id,
+            expr: expr.clone(),
+        });
+        let reversed_constraint = Constraint::Molecule(MoleculeConstraint::Path {
+            start: end_id,
+            end: AtomId(0),
+            expr: expr.clone(),
+        });
+        let negated_constraint = Constraint::Not(Box::new(path_constraint.clone()));
+
+        let pat_pos = with_molecule_constraint(&base_pattern, path_constraint.clone());
+        let pat_rev = with_molecule_constraint(&base_pattern, reversed_constraint);
+        let pat_neg = with_molecule_constraint(&base_pattern, negated_constraint);
+
+        let rings = expr
+            .has_ring_constraints()
+            .then(|| host.rings(RingModel::default(), RingConfig::default()));
+        let unconstrained = sorted_matches(&base_pattern, &host, GraphAndOverlays, BitsetRi);
+        let expected_pos: Vec<Vec<AtomId>> = unconstrained
+            .iter()
+            .filter(|emb| {
+                enumerated_simple_path_holds(
+                    &host,
+                    emb[0],
+                    emb[end_id.index()],
+                    &expr,
+                    rings.as_ref(),
+                )
+            })
+            .cloned()
+            .collect();
+        let expected_neg: Vec<Vec<AtomId>> = unconstrained
+            .iter()
+            .filter(|emb| {
+                !enumerated_simple_path_holds(
+                    &host,
+                    emb[0],
+                    emb[end_id.index()],
+                    &expr,
+                    rings.as_ref(),
+                )
+            })
+            .cloned()
+            .collect();
+
+        let prepared_host = PreparedSubstructureHost::new(&host);
+        for strategy in STRATEGIES {
+            for subiso in SUBISO {
+                let config = SubstructureMatchConfig {
+                    match_algorithm: strategy,
+                    subgraph_isomorphism_algorithm: subiso,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: false,
+                };
+                let direct_pos =
+                    sorted_atom_embeddings(&pat_pos.substructure_matches(&host, config));
+                let direct_rev =
+                    sorted_atom_embeddings(&pat_rev.substructure_matches(&host, config));
+                let direct_neg =
+                    sorted_atom_embeddings(&pat_neg.substructure_matches(&host, config));
+
+                prop_assert_eq!(&direct_pos, &expected_pos, "{:?}/{:?}", strategy, subiso);
+                prop_assert_eq!(&direct_rev, &expected_pos, "{:?}/{:?}", strategy, subiso);
+                prop_assert_eq!(&direct_neg, &expected_neg, "{:?}/{:?}", strategy, subiso);
+
+                // Constrained subset + exact complement on concrete host.
+                let pos_set: BTreeSet<&Vec<AtomId>> = direct_pos.iter().collect();
+                let neg_set: BTreeSet<&Vec<AtomId>> = direct_neg.iter().collect();
+                let base_set: BTreeSet<&Vec<AtomId>> = unconstrained.iter().collect();
+                prop_assert!(pos_set.is_disjoint(&neg_set));
+                let union: BTreeSet<&Vec<AtomId>> = pos_set.union(&neg_set).copied().collect();
+                prop_assert_eq!(union, base_set);
+
+                // Prepared pattern/host parity and all match modes.
+                let prep_pos = PreparedSubstructurePattern::new(&pat_pos, config);
+                prop_assert_eq!(
+                    &sorted_atom_embeddings(&prep_pos.matches_in_host(&prepared_host)),
+                    &expected_pos
+                );
+                prop_assert_eq!(
+                    prep_pos.count_matches_in_host(&prepared_host),
+                    expected_pos.len() as u64
+                );
+                prop_assert_eq!(
+                    prep_pos.has_match_in_host(&prepared_host),
+                    !expected_pos.is_empty()
+                );
+                let first = prep_pos.first_match_in_host(&prepared_host);
+                prop_assert_eq!(first.is_some(), !expected_pos.is_empty());
+                if let Some(corr) = first {
+                    let emb: Vec<AtomId> = corr
+                        .atoms()
+                        .matched_pairs()
+                        .iter()
+                        .map(|&(_, h)| h)
+                        .collect();
+                    prop_assert!(expected_pos.contains(&emb));
+                }
+                let mut visited = Vec::new();
+                let _: ControlFlow<()> = prep_pos.visit_embeddings_in_host(&prepared_host, |emb| {
+                    visited.push(emb.to_vec());
+                    ControlFlow::Continue(())
+                });
+                visited.sort();
+                prop_assert_eq!(&visited, &expected_pos);
+            }
+        }
+    }
+
+    /// Partial-host strong Kleene (`K₃`) soundness: on a host with undetermined bond orders,
+    /// `Path` and `Not(Path)` are disjoint subsets of unconstrained matches, and every match
+    /// accepted on the partial host remains accepted in every concrete realization of that host.
+    #[test]
+    fn test_substructure_path_partial_host_soundness(
+        spec in partial_bond_molecule_strategy(),
+        expr in concrete_path_expr_strategy(false),
+    ) {
+        let PartialBondMolecule { atoms, bonds: bond_codes } = spec;
+        let build_host = |undetermined_fill: Option<u8>| {
+            let bonds = bond_codes
+                .iter()
+                .map(|&(u, v, code)| {
+                    let form = match code {
+                        1 => BondForm::from_order(1),
+                        2 => BondForm::from_order(2),
+                        _ => undetermined_fill.map_or_else(BondForm::default, BondForm::from_order),
+                    };
+                    (u, v, form)
+                })
+                .collect();
+            Molecule::from_entries(MoleculeEntries {
+                atoms: atoms.clone(),
+                bonds,
+                ..Default::default()
+            })
+        };
+
+        let partial_host = build_host(None);
+        let real_order1 = build_host(Some(1));
+        let real_order2 = build_host(Some(2));
+
+        let base_pattern = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::default(), AtomForm::default()],
+            ..Default::default()
+        });
+        let path_constraint = Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr,
+        });
+        let pat_pos = with_molecule_constraint(&base_pattern, path_constraint.clone());
+        let pat_neg = with_molecule_constraint(&base_pattern, Constraint::Not(Box::new(path_constraint)));
+
+        let base_set: BTreeSet<Vec<AtomId>> =
+            sorted_matches(&base_pattern, &partial_host, GraphAndOverlays, BitsetRi)
+                .into_iter()
+                .collect();
+        let pos_partial: BTreeSet<Vec<AtomId>> =
+            sorted_matches(&pat_pos, &partial_host, GraphAndOverlays, BitsetRi)
+                .into_iter()
+                .collect();
+        let neg_partial: BTreeSet<Vec<AtomId>> =
+            sorted_matches(&pat_neg, &partial_host, GraphAndOverlays, BitsetRi)
+                .into_iter()
+                .collect();
+
+        prop_assert!(pos_partial.is_disjoint(&neg_partial));
+        prop_assert!(pos_partial.is_subset(&base_set));
+        prop_assert!(neg_partial.is_subset(&base_set));
+
+        for realization in [&real_order1, &real_order2] {
+            let pos_real: BTreeSet<Vec<AtomId>> =
+                sorted_matches(&pat_pos, realization, GraphAndOverlays, BitsetRi)
+                    .into_iter()
+                    .collect();
+            let neg_real: BTreeSet<Vec<AtomId>> =
+                sorted_matches(&pat_neg, realization, GraphAndOverlays, BitsetRi)
+                    .into_iter()
+                    .collect();
+            prop_assert!(pos_partial.is_subset(&pos_real));
+            prop_assert!(neg_partial.is_subset(&neg_real));
+        }
+
+        let prepared_host = PreparedSubstructureHost::new(&partial_host);
+        let expected_pos: Vec<Vec<AtomId>> = pos_partial.into_iter().collect();
+        let expected_neg: Vec<Vec<AtomId>> = neg_partial.into_iter().collect();
+        for strategy in STRATEGIES {
+            for subiso in SUBISO {
+                let config = SubstructureMatchConfig {
+                    match_algorithm: strategy,
+                    subgraph_isomorphism_algorithm: subiso,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: false,
+                };
+                prop_assert_eq!(
+                    &sorted_atom_embeddings(
+                        &PreparedSubstructurePattern::new(&pat_pos, config)
+                            .matches_in_host(&prepared_host)
+                    ),
+                    &expected_pos
+                );
+                prop_assert_eq!(
+                    &sorted_atom_embeddings(
+                        &PreparedSubstructurePattern::new(&pat_neg, config)
+                            .matches_in_host(&prepared_host)
+                    ),
+                    &expected_neg
+                );
+            }
+        }
+    }
+
+    /// Adjacency equivalence: an edgeless 2-atom pattern carrying `Path(0, 1, Bond(b))` matches
+    /// the exact same embeddings as the 2-atom pattern bonded by `b`; `Not(Path(0, 1, Bond(*)))`
+    /// matches exactly non-adjacent distinct pairs.
+    #[test]
+    fn test_substructure_path_adjacency_equivalence(
+        host in concrete_small_molecule_strategy(2, 6),
+        bond_step in prop_oneof![
+            Just(BondForm::default()),
+            Just(BondForm::from_order(1)),
+            Just(BondForm::from_order(2)),
+            Just(
+                BondForm::from_order(1).with_constraint(BondConstraintForm::ring_membership(
+                    RingScope::All,
+                    NumForm::RangeFrom(1),
+                ))
+            ),
+            Just(
+                BondForm::default().with_constraint(BondConstraintForm::ring_membership(
+                    RingScope::All,
+                    NumForm::Lit(0),
+                ))
+            ),
+        ],
+    ) {
+        let bonded_pattern = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::default(), AtomForm::default()],
+            bonds: vec![(AtomId(0), AtomId(1), bond_step.clone())],
+            ..Default::default()
+        });
+        let path_pattern = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::default(), AtomForm::default()],
+            constraints: Constraint::Molecule(MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::bond(bond_step),
+            })
+            .into(),
+            ..Default::default()
+        });
+        let non_adjacent_pattern = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::default(), AtomForm::default()],
+            constraints: Constraint::Not(Box::new(Constraint::Molecule(
+                MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::bond(BondForm::default()),
+                },
+            )))
+            .into(),
+            ..Default::default()
+        });
+
+        let expected_non_adjacent: Vec<Vec<AtomId>> = {
+            let n = host.atoms().count();
+            let mut pairs = Vec::new();
+            for u in 0..n {
+                for v in 0..n {
+                    if u != v
+                        && host
+                            .raw_graph()
+                            .find_edge(NodeId(u as u32), NodeId(v as u32))
+                            .is_none()
+                    {
+                        pairs.push(vec![AtomId(u as u32), AtomId(v as u32)]);
+                    }
+                }
+            }
+            pairs.sort();
+            pairs
+        };
+
+        for strategy in STRATEGIES {
+            for subiso in SUBISO {
+                prop_assert_eq!(
+                    sorted_matches(&path_pattern, &host, strategy, subiso),
+                    sorted_matches(&bonded_pattern, &host, strategy, subiso),
+                    "{:?}/{:?}",
+                    strategy,
+                    subiso
+                );
+                prop_assert_eq!(
+                    &sorted_matches(&non_adjacent_pattern, &host, strategy, subiso),
+                    &expected_non_adjacent,
+                    "{:?}/{:?}",
+                    strategy,
+                    subiso
+                );
+            }
+        }
+    }
+
+    /// Edge-perturbation monotonicity on ring-free path expressions:
+    /// - adding a localized bond never removes matches of `Path` (and never adds matches of `Not(Path)`);
+    /// - removing a localized bond never adds matches of `Path` (and never removes matches of `Not(Path)`).
+    #[test]
+    fn test_substructure_path_monotonicity(
+        host in concrete_small_molecule_strategy(3, 6),
+        added_order in 1u8..=2u8,
+        pick in 0usize..32usize,
+        expr in concrete_path_expr_strategy(false),
+    ) {
+        let base_pattern = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::default(), AtomForm::default()],
+            ..Default::default()
+        });
+        let path_constraint = Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr,
+        });
+        let pat_pos = with_molecule_constraint(&base_pattern, path_constraint.clone());
+        let pat_neg = with_molecule_constraint(
+            &base_pattern,
+            Constraint::Not(Box::new(path_constraint)),
+        );
+
+        let pos_base: BTreeSet<Vec<AtomId>> =
+            sorted_matches(&pat_pos, &host, GraphAndOverlays, BitsetRi)
+                .into_iter()
+                .collect();
+        let neg_base: BTreeSet<Vec<AtomId>> =
+            sorted_matches(&pat_neg, &host, GraphAndOverlays, BitsetRi)
+                .into_iter()
+                .collect();
+
+        // Bond-addition monotonicity (covers reachability `Repeat(Bond(*), 1..)` and bounded counts).
+        let n = host.atoms().count();
+        let mut non_edges = Vec::new();
+        for u in 0..n {
+            for v in (u + 1)..n {
+                if host
+                    .raw_graph()
+                    .find_edge(NodeId(u as u32), NodeId(v as u32))
+                    .is_none()
+                {
+                    non_edges.push((AtomId(u as u32), AtomId(v as u32)));
+                }
+            }
+        }
+        if !non_edges.is_empty() {
+            let (u, v) = non_edges[pick % non_edges.len()];
+            let mut bonds: Vec<(AtomId, AtomId, BondForm)> = host
+                .bonds()
+                .iter()
+                .map(|b| {
+                    let [a, c] = b.atom_ids();
+                    (a, c, b.attributes().clone())
+                })
+                .collect();
+            bonds.push((u, v, BondForm::from_order(added_order)));
+            let host_plus = Molecule::from_entries(MoleculeEntries {
+                atoms: host.atoms().iter().map(|a| a.attributes().clone()).collect(),
+                bonds,
+                ..Default::default()
+            });
+            let pos_plus: BTreeSet<Vec<AtomId>> =
+                sorted_matches(&pat_pos, &host_plus, GraphAndOverlays, BitsetRi)
+                    .into_iter()
+                    .collect();
+            let neg_plus: BTreeSet<Vec<AtomId>> =
+                sorted_matches(&pat_neg, &host_plus, GraphAndOverlays, BitsetRi)
+                    .into_iter()
+                    .collect();
+            prop_assert!(pos_base.is_subset(&pos_plus));
+            prop_assert!(neg_plus.is_subset(&neg_base));
+        }
+
+        // Bond-removal monotonicity (covers bounded/ranged/set-valued/nested counts).
+        let bond_count = host.bonds().count();
+        if bond_count > 0 {
+            let drop_idx = pick % bond_count;
+            let bonds: Vec<(AtomId, AtomId, BondForm)> = host
+                .bonds()
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != drop_idx)
+                .map(|(_, b)| {
+                    let [a, c] = b.atom_ids();
+                    (a, c, b.attributes().clone())
+                })
+                .collect();
+            let host_minus = Molecule::from_entries(MoleculeEntries {
+                atoms: host.atoms().iter().map(|a| a.attributes().clone()).collect(),
+                bonds,
+                ..Default::default()
+            });
+            let pos_minus: BTreeSet<Vec<AtomId>> =
+                sorted_matches(&pat_pos, &host_minus, GraphAndOverlays, BitsetRi)
+                    .into_iter()
+                    .collect();
+            let neg_minus: BTreeSet<Vec<AtomId>> =
+                sorted_matches(&pat_neg, &host_minus, GraphAndOverlays, BitsetRi)
+                    .into_iter()
+                    .collect();
+            prop_assert!(pos_minus.is_subset(&pos_base));
+            prop_assert!(neg_base.is_subset(&neg_minus));
+        }
+    }
+
+    /// Path-constrained combinator trees (`Path`, `Not`, `And`, `Or`) on symmetric scaffolds:
+    /// validates agreement with direct `Graph::enumerate_simple_paths_between` evaluation AND exact
+    /// `(G_Q x G_H)`-orbit partitions across all four symmetry modes, both `AutomorphismAlgorithm`s,
+    /// both strategies, all four `SubgraphIsomorphismAlgorithm`s, and prepared carriers.
+    #[test]
+    fn test_substructure_path_symmetry_and_combinators(
+        (host, subset, constraint) in small_symmetric_molecule_strategy().prop_flat_map(|m| {
+            let n = m.atoms().count();
+            let ids: Vec<AtomId> = (0..n as u32).map(AtomId).collect();
+            prop::sample::subsequence(ids, 2..=n).prop_flat_map(move |sub| {
+                let k = sub.len();
+                (Just(m.clone()), Just(sub), path_combinator_tree_strategy(k))
+            })
+        }),
+    ) {
+        let base_pattern = host.extract(&host.induced_subgraph(&subset));
+        let pattern = with_molecule_constraint(&base_pattern, constraint.clone());
+        let prepared_host = PreparedSubstructureHost::new(&host);
+
+        let rings = constraint
+            .has_ring_constraints()
+            .then(|| host.rings(RingModel::default(), RingConfig::default()));
+        let unconstrained = sorted_matches(&base_pattern, &host, GraphAndOverlays, BitsetRi);
+        let expected_full: Vec<Vec<AtomId>> = unconstrained
+            .into_iter()
+            .filter(|emb| {
+                enumerated_constraint_tree_holds(&host, emb, &constraint, rings.as_ref())
+            })
+            .collect();
+
+        let full = sorted_matches(&pattern, &host, GraphAndOverlays, BitsetRi);
+        prop_assert_eq!(&full, &expected_full);
+
+        let q_group = exhaustive_proper_automorphisms(&pattern);
+        let h_group = exhaustive_proper_automorphisms(&host);
+        let trivial_q = vec![(0..pattern.atoms().count()).collect::<Vec<_>>()];
+        let trivial_h = vec![(0..host.atoms().count()).collect::<Vec<_>>()];
+
+        let modes = [
+            (false, false, &trivial_q, &trivial_h),
+            (true, false, &q_group, &trivial_h),
+            (false, true, &trivial_q, &h_group),
+            (true, true, &q_group, &h_group),
+        ];
+
+        for (red_q, red_h, active_q, active_h) in modes {
+            let expected_orbits = exact_orbit_partition(&full, active_q, active_h);
+            let expected_count = expected_orbits.len() as u64;
+
+            for strategy in STRATEGIES {
+                let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
+                for auto_alg in AUTO_ALGS {
+                    for subiso in SUBISO {
+                        let config = SubstructureMatchConfig {
+                            match_algorithm: strategy,
+                            subgraph_isomorphism_algorithm: subiso,
+                            relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                            automorphism_algorithm: auto_alg,
+                            reduce_pattern_symmetry: red_q,
+                            reduce_host_symmetry: red_h,
+                        };
+                        let prepared = PreparedSubstructurePattern::new(&pattern, config);
+                        let reps = sorted_atom_embeddings(&prepared.matches_in_host(&prepared_host));
+                        let direct_reps =
+                            sorted_atom_embeddings(&pattern.substructure_matches(&host, config));
+                        let count = prepared.count_matches_in_host(&prepared_host);
+
+                        prop_assert_eq!(&reps, &direct_reps);
                         prop_assert_eq!(
                             count,
                             expected_count,

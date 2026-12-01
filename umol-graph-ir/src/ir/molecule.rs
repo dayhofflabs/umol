@@ -50,11 +50,11 @@ use super::view::{
     AromaticSystemEditorViewMut, AromaticSystemView, AromaticSystemViewMut, AromaticSystemViews,
     AtomEditorViewMut, AtomView, AtomViewMut, AtomViews, BondEditorViewMut, BondView, BondViewMut,
     BondViews, DativeBondEditorViewMut, DativeBondView, DativeBondViewMut, DativeBondViews,
-    GraphView, MulticenterBondEditorViewMut, MulticenterBondView, MulticenterBondViewMut,
-    MulticenterBondViews, NeighborView, NoncovalentBondEditorViewMut, NoncovalentBondView,
-    NoncovalentBondViewMut, NoncovalentBondViews, RingViews, StereoAtomEditorViewMut,
-    StereoAtomView, StereoAtomViewMut, StereoAtomViews, StereoBondEditorViewMut, StereoBondView,
-    StereoBondViewMut, StereoBondViews,
+    GraphView, MoleculeConstraintsView, MulticenterBondEditorViewMut, MulticenterBondView,
+    MulticenterBondViewMut, MulticenterBondViews, NeighborView, NoncovalentBondEditorViewMut,
+    NoncovalentBondView, NoncovalentBondViewMut, NoncovalentBondViews, RingViews,
+    StereoAtomEditorViewMut, StereoAtomView, StereoAtomViewMut, StereoAtomViews,
+    StereoBondEditorViewMut, StereoBondView, StereoBondViewMut, StereoBondViews,
 };
 
 mod apply;
@@ -265,6 +265,11 @@ impl Molecule {
     /// Underlying stereo-bond set.
     pub fn raw_stereo_bonds(&self) -> &StereoBonds {
         &self.stereo_bonds
+    }
+
+    /// Underlying molecule-scope constraints list.
+    pub fn raw_constraints(&self) -> &Constraints {
+        &self.constraints
     }
 
     /// Complete framed equality under an entity-id remapping from `self` to `other`.
@@ -766,8 +771,10 @@ impl Molecule {
         StereoBondEditorViewMut::new(&mut self.stereo_bonds, id)
     }
 
-    pub fn constraints(&self) -> &Constraints {
-        &self.constraints
+    /// Constraint reading of this molecule: stored molecule-scope constraints
+    /// and derived path-constraint predicates.
+    pub fn constraints(&self) -> MoleculeConstraintsView<'_> {
+        MoleculeConstraintsView::new(self)
     }
 
     pub(crate) fn constraints_mut(&mut self) -> &mut Constraints {
@@ -2730,8 +2737,7 @@ impl Molecule {
             Constraint::Relational(relational) => self.relational_constraint_atoms(relational),
             Constraint::Molecule(molecule) => match molecule {
                 MoleculeConstraint::ChargeSum { atoms, .. }
-                | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. }
-                | MoleculeConstraint::Connected { atoms } => {
+                | MoleculeConstraint::UnpairedElectronCoupling { atoms, .. } => {
                     atoms.clone().unwrap_or_else(all_atoms)
                 }
                 MoleculeConstraint::BondOrderSum { bonds, .. } => match bonds {
@@ -2741,6 +2747,8 @@ impl Molecule {
                         .collect(),
                     None => all_atoms(),
                 },
+                MoleculeConstraint::Connected => all_atoms(),
+                MoleculeConstraint::Path { start, end, .. } => vec![*start, *end],
             },
             Constraint::And(constraints) | Constraint::Or(constraints) => constraints
                 .iter()

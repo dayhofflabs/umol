@@ -3,11 +3,13 @@
 use std::collections::BTreeSet;
 
 use thiserror::Error;
-use umol_graph_core::ConnectedComponentsAlgorithm;
-use umol_graph_ir::ir::{AtomId, BondId, Entity, Lattice, Molecule, MoleculeConstraint, NumForm};
+use umol_graph_ir::ir::{
+    AtomId, BondId, BooleanValue, Entity, Lattice, Molecule, MoleculeConstraint, NumForm,
+    RingConfig, RingModel,
+};
 use umol_utils::solution::Solution;
 
-use super::{ConstraintInvariantsError, ConstraintValidateConfig};
+use super::{ConstraintInvariantsError, ConstraintValidateConfig, DerivedKind};
 
 /// Evaluates one molecule-scope aggregate or connectivity constraint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,9 +58,57 @@ impl MoleculeConstraintInvariantsValidator {
                     .fold(NumForm::Lit(0), |sum, order| sum + order);
                 return Ok(evaluate(sum, &derived, constraint));
             }
-            MoleculeConstraint::Connected { atoms } => {
-                let atoms = atom_subset(molecule, atoms.as_deref())?;
-                connected(molecule, &atoms, config.connected_components_algorithm)
+            MoleculeConstraint::Connected => molecule
+                .graph()
+                .connected_components(config.connected_components_algorithm)
+                .is_connected(),
+            MoleculeConstraint::Path { start, end, expr } => {
+                if !molecule.atoms().contains(*start) {
+                    return Err(ConstraintInvariantsError::InvalidReference {
+                        entity: Entity::Atom(*start),
+                    });
+                }
+                if !molecule.atoms().contains(*end) {
+                    return Err(ConstraintInvariantsError::InvalidReference {
+                        entity: Entity::Atom(*end),
+                    });
+                }
+                let rings = expr.has_ring_constraints().then(|| {
+                    molecule
+                        .rings(
+                            RingModel::default(),
+                            RingConfig {
+                                relevant_cycle_algorithm: config.relevant_cycle_algorithm,
+                                ..RingConfig::default()
+                            },
+                        )
+                        .into_ring_set()
+                });
+                let components = expr.has_repeat().then(|| {
+                    molecule
+                        .graph()
+                        .connected_components(config.connected_components_algorithm)
+                });
+                let mut view = molecule.constraints();
+                if let Some(rings) = &rings {
+                    view = view.with_rings(rings);
+                }
+                if let Some(components) = &components {
+                    view = view.with_components(components);
+                }
+                let outcome = match config.derived_kind {
+                    DerivedKind::Derived => view.derived(constraint),
+                    DerivedKind::DerivedComplete => view.derived_complete(constraint),
+                };
+                return Ok(match outcome {
+                    BooleanValue::True => Solution::Determined(()),
+                    BooleanValue::Unknown => Solution::Underdetermined(()),
+                    BooleanValue::False => {
+                        Solution::Contradictory(MoleculeConstraintInvariantsContradiction {
+                            constraint: constraint.clone(),
+                        })
+                    }
+                });
             }
         };
 
@@ -132,38 +182,15 @@ fn bond_subset(
     }
 }
 
-/// Whether every selected atom belongs to one localized-bond component. Paths may pass through
-/// atoms outside the selected subset; empty and singleton subsets are connected.
-fn connected(
-    molecule: &Molecule,
-    atoms: &[AtomId],
-    algorithm: ConnectedComponentsAlgorithm,
-) -> bool {
-    if atoms.len() < 2 {
-        return true;
-    }
-    let selected: BTreeSet<_> = atoms.iter().copied().collect();
-    molecule
-        .graph()
-        .enumerate_connected_components(algorithm)
-        .into_iter()
-        .any(|component| {
-            component
-                .into_iter()
-                .filter(|atom| selected.contains(atom))
-                .count()
-                == atoms.len()
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::{fixture, rstest};
-    use umol_graph_core::RelevantCycleEnumerationAlgorithm;
-    use umol_graph_ir::ir::UnpairedElectronsForm;
+    use umol_graph_core::{ConnectedComponentsAlgorithm, RelevantCycleEnumerationAlgorithm};
+    use umol_graph_ir::ir::{
+        BondConstraintForm, BondForm, BooleanForm, PathExpr, RingScope, UnpairedElectronsForm,
+    };
     use umol_graph_ir::mol_dsl;
 
-    use super::super::DerivedKind;
     use super::*;
 
     const CONFIG: ConstraintValidateConfig = ConstraintValidateConfig {
@@ -209,14 +236,20 @@ mod tests {
         atoms: None,
         unpaired_electrons: UnpairedElectronsForm::default(),
     })]
-    #[case::connected_subset(MoleculeConstraint::Connected {
-        atoms: Some(vec![AtomId(0), AtomId(2)]),
+    #[case::path_adjacent(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(1),
+        expr: PathExpr::bond(BondForm::from_order(1)),
     })]
-    #[case::connected_empty(MoleculeConstraint::Connected {
-        atoms: Some(vec![]),
+    #[case::path_reachable(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(2),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
     })]
-    #[case::connected_singleton(MoleculeConstraint::Connected {
-        atoms: Some(vec![AtomId(3)]),
+    #[case::path_same_endpoint_zero(MoleculeConstraint::Path {
+        start: AtomId(3),
+        end: AtomId(3),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(0)),
     })]
     fn test_molecule_constraint_validator_validate(
         aggregate_molecule: Molecule,
@@ -233,6 +266,105 @@ mod tests {
     }
 
     #[rstest]
+    #[case::connected(
+        r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"]]}"#,
+        MoleculeConstraint::Connected,
+        CONFIG,
+        Solution::Determined(()),
+    )]
+    #[case::path_ring_in_cycle(
+        r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [2 3 "1"]]}"#,
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(2),
+            expr: PathExpr::repeat(
+                PathExpr::bond(BondForm::from_order(1).with_constraint(
+                    BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+                )),
+                NumForm::RangeFrom(1),
+            ),
+        },
+        CONFIG,
+        Solution::Determined(()),
+    )]
+    #[case::path_ring_exocyclic_contradiction(
+        r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [2 3 "1"]]}"#,
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(3),
+            expr: PathExpr::repeat(
+                PathExpr::bond(BondForm::from_order(1).with_constraint(
+                    BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+                )),
+                NumForm::RangeFrom(1),
+            ),
+        },
+        CONFIG,
+        Solution::Contradictory(MoleculeConstraintInvariantsContradiction {
+            constraint: MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(3),
+                expr: PathExpr::repeat(
+                    PathExpr::bond(BondForm::from_order(1).with_constraint(
+                        BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+                    )),
+                    NumForm::RangeFrom(1),
+                ),
+            },
+        }),
+    )]
+    #[case::path_aromatic_open_underdetermined(
+        r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#,
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(
+                BondForm::from_order(1)
+                    .with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true))),
+            ),
+        },
+        ConstraintValidateConfig {
+            derived_kind: DerivedKind::Derived,
+            ..CONFIG
+        },
+        Solution::Underdetermined(()),
+    )]
+    #[case::path_aromatic_closed_contradiction(
+        r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#,
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(
+                BondForm::from_order(1)
+                    .with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true))),
+            ),
+        },
+        CONFIG,
+        Solution::Contradictory(MoleculeConstraintInvariantsContradiction {
+            constraint: MoleculeConstraint::Path {
+                start: AtomId(0),
+                end: AtomId(1),
+                expr: PathExpr::bond(
+                    BondForm::from_order(1)
+                        .with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true))),
+                ),
+            },
+        }),
+    )]
+    fn test_molecule_constraint_validator_validate_connectivity(
+        #[case] input: &str,
+        #[case] constraint: MoleculeConstraint,
+        #[case] config: ConstraintValidateConfig,
+        #[case] expected: Solution<(), MoleculeConstraintInvariantsContradiction>,
+    ) {
+        let molecule = mol_dsl!(input);
+        assert_eq!(
+            MoleculeConstraintInvariantsValidator.validate(&molecule, &constraint, config),
+            Ok(expected),
+        );
+    }
+
+    #[rstest]
     #[case::charge(MoleculeConstraint::ChargeSum {
         atoms: None,
         sum: NumForm::Lit(0),
@@ -241,10 +373,7 @@ mod tests {
         bonds: None,
         sum: NumForm::Lit(0),
     })]
-    #[case::connected_all(MoleculeConstraint::Connected { atoms: None })]
-    #[case::connected_subset(MoleculeConstraint::Connected {
-        atoms: Some(vec![]),
-    })]
+    #[case::connected(MoleculeConstraint::Connected)]
     fn test_molecule_constraint_validator_validate_empty(#[case] constraint: MoleculeConstraint) {
         assert_eq!(
             MoleculeConstraintInvariantsValidator.validate(
@@ -288,6 +417,22 @@ mod tests {
             },
         },
     )]
+    #[case::path_undetermined_order(
+        r#"{:atoms ["C" "C"] :bonds [[0 1 "*"]]}"#,
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::from_order(1)),
+        },
+    )]
+    #[case::path_symbolic_count(
+        r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#,
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::var("k")),
+        },
+    )]
     fn test_molecule_constraint_validator_validate_partial(
         #[case] input: &str,
         #[case] constraint: MoleculeConstraint,
@@ -295,7 +440,7 @@ mod tests {
         let molecule = mol_dsl!(input);
 
         assert_eq!(
-            MoleculeConstraintInvariantsValidator.validate(&molecule, &constraint, CONFIG,),
+            MoleculeConstraintInvariantsValidator.validate(&molecule, &constraint, CONFIG),
             Ok(Solution::Underdetermined(())),
         );
     }
@@ -317,10 +462,22 @@ mod tests {
         bonds: None,
         sum: NumForm::Lit(3),
     })]
-    #[case::connected_subset(MoleculeConstraint::Connected {
-        atoms: Some(vec![AtomId(0), AtomId(3)]),
+    #[case::connected(MoleculeConstraint::Connected)]
+    #[case::path_disconnected(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(3),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
     })]
-    #[case::connected_all(MoleculeConstraint::Connected { atoms: None })]
+    #[case::path_wrong_order(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(1),
+        expr: PathExpr::bond(BondForm::from_order(2)),
+    })]
+    #[case::path_same_endpoint_positive(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(0),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+    })]
     fn test_molecule_constraint_validator_validate_contradiction(
         aggregate_molecule: Molecule,
         #[case] constraint: MoleculeConstraint,
@@ -361,9 +518,19 @@ mod tests {
         },
         Entity::Bond(BondId(99)),
     )]
-    #[case::connected(
-        MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(99)]),
+    #[case::path_invalid_start(
+        MoleculeConstraint::Path {
+            start: AtomId(99),
+            end: AtomId(0),
+            expr: PathExpr::bond(BondForm::default()),
+        },
+        Entity::Atom(AtomId(99)),
+    )]
+    #[case::path_invalid_end(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(99),
+            expr: PathExpr::bond(BondForm::default()),
         },
         Entity::Atom(AtomId(99)),
     )]

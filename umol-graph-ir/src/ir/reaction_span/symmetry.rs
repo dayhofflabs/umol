@@ -18,7 +18,8 @@ use super::super::span::{ConstraintSpan, EntitySpan};
 use super::super::stereo::integrity::{check_stereo_atom_kind, check_stereo_bond_kind};
 use super::super::stereo::StereoKind;
 use super::super::symmetry::{
-    extract_subgroup_generators, rank_colors, AutomorphismAdapter, InitialColors,
+    extract_subgroup_generators, rank_colors, AutomorphismAdapter, AutomorphismGenerators,
+    InitialColors,
 };
 use super::super::traits::{AsColor, FrameTransport, Normalize, Reframe};
 use super::canonicalize::remapping_from_images;
@@ -170,14 +171,21 @@ impl ReactionSpan {
     /// Returns `None` when initial coloring rejects malformed span attributes or when a stereo or
     /// constraint check encounters a contradiction; callers treat `None` as the trivial subgroup
     /// `{1}`.
-    pub(crate) fn proper_incidence_generators(
+    pub(crate) fn proper_generators(
         &self,
         algorithm: AutomorphismAlgorithm,
-    ) -> Option<(IncidenceGraph, Vec<Vec<NodeId>>)> {
+    ) -> Option<(IncidenceGraph, AutomorphismGenerators)> {
         let incidence = self.incidence_graph(IncidenceLevel::Full);
         let node_count = incidence.node_count();
         if node_count <= 1 {
-            return Some((incidence, Vec::new()));
+            return Some((
+                incidence,
+                AutomorphismGenerators::trivial(
+                    DescriptionLevel::Full,
+                    IncidenceLevel::Full,
+                    node_count,
+                ),
+            ));
         }
 
         let colors = initial_colors(self, &incidence, DescriptionLevel::Structure, true).ok()?;
@@ -189,13 +197,28 @@ impl ReactionSpan {
         );
         let generators = group.generators();
         if generators.is_empty() {
-            return Some((incidence, Vec::new()));
+            return Some((
+                incidence,
+                AutomorphismGenerators::trivial(
+                    DescriptionLevel::Full,
+                    IncidenceLevel::Full,
+                    node_count,
+                ),
+            ));
         }
 
         let has_stereo = self.stereo_atoms().count() > 0 || self.stereo_bonds().count() > 0;
         let has_constraints = !self.constraints().is_empty();
         if !has_stereo && !has_constraints {
-            return Some((incidence, generators.to_vec()));
+            return Some((
+                incidence,
+                AutomorphismGenerators::from_raw(
+                    DescriptionLevel::Full,
+                    IncidenceLevel::Full,
+                    node_count,
+                    generators.to_vec(),
+                ),
+            ));
         }
 
         if has_stereo {
@@ -220,6 +243,38 @@ impl ReactionSpan {
             return None;
         }
 
+        let mut referenced_constraint_nodes = Vec::new();
+        if has_constraints {
+            let mut referenced = BTreeSet::new();
+            for span in self.constraints() {
+                match span {
+                    ConstraintSpan::Unchanged(constraint)
+                    | ConstraintSpan::Added(constraint)
+                    | ConstraintSpan::Removed(constraint) => {
+                        collect_constraint_entities(constraint, &mut referenced);
+                    }
+                }
+            }
+            for entity in referenced {
+                match entity {
+                    Entity::Bond(bond) => {
+                        if bond.index() >= self.graph().edge_count() {
+                            return None;
+                        }
+                        let [first, second] = self
+                            .graph()
+                            .edge_endpoints(EdgeId::from(bond))
+                            .map(AtomId::from);
+                        referenced_constraint_nodes.push(incidence.node_of(Entity::Atom(first))?);
+                        referenced_constraint_nodes.push(incidence.node_of(Entity::Atom(second))?);
+                    }
+                    other => {
+                        referenced_constraint_nodes.push(incidence.node_of(other)?);
+                    }
+                }
+            }
+        }
+
         let preserves_constraints = |node_images: &[NodeId]| -> bool {
             let remapping = remapping_from_images(self, self, &incidence, node_images);
             self.framed_eq_under(self, &remapping)
@@ -228,7 +283,15 @@ impl ReactionSpan {
             (!has_stereo || remapping_preserves_stereo(self, self, &incidence, generator))
                 && (!has_constraints || preserves_constraints(generator))
         }) {
-            return Some((incidence, generators.to_vec()));
+            return Some((
+                incidence,
+                AutomorphismGenerators::from_raw(
+                    DescriptionLevel::Full,
+                    IncidenceLevel::Full,
+                    node_count,
+                    generators.to_vec(),
+                ),
+            ));
         }
 
         let mut base = Vec::new();
@@ -294,44 +357,8 @@ impl ReactionSpan {
             tagged_records.push((max_pos, SpanStereoRecordId::Bond(id)));
         }
 
-        if has_constraints {
-            let mut referenced = BTreeSet::new();
-            for span in self.constraints() {
-                match span {
-                    ConstraintSpan::Unchanged(constraint)
-                    | ConstraintSpan::Added(constraint)
-                    | ConstraintSpan::Removed(constraint) => {
-                        collect_constraint_entities(constraint, &mut referenced);
-                    }
-                }
-            }
-            for entity in referenced {
-                match entity {
-                    Entity::Bond(bond) => {
-                        let [first, second] = self
-                            .graph()
-                            .edge_endpoints(EdgeId::from(bond))
-                            .map(AtomId::from);
-                        add_base(
-                            incidence
-                                .node_of(Entity::Atom(first))
-                                .expect("constraint bond endpoint is in incidence graph"),
-                        );
-                        add_base(
-                            incidence
-                                .node_of(Entity::Atom(second))
-                                .expect("constraint bond endpoint is in incidence graph"),
-                        );
-                    }
-                    other => {
-                        add_base(
-                            incidence
-                                .node_of(other)
-                                .expect("constraint entity is in full incidence graph"),
-                        );
-                    }
-                }
-            }
+        for node in referenced_constraint_nodes {
+            add_base(node);
         }
 
         if base.is_empty() {
@@ -370,7 +397,13 @@ impl ReactionSpan {
             (!has_stereo || remapping_preserves_stereo(self, self, &incidence, generator))
                 && (!has_constraints || preserves_constraints(generator))
         }));
-        Some((incidence, proper))
+        let generators = AutomorphismGenerators::from_raw(
+            DescriptionLevel::Full,
+            IncidenceLevel::Full,
+            node_count,
+            proper,
+        );
+        Some((incidence, generators))
     }
 }
 

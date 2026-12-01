@@ -3,11 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
+use std::ops::ControlFlow;
 use std::slice::Iter;
 use std::vec::IntoIter;
 
 use umol_perm::{DynPermutation, Permutation};
 
+use super::super::bond::BondForm;
+use super::super::boolean::BooleanValue;
 use super::super::compact::MoleculeCompaction;
 use super::super::correspondence::MoleculeCorrespondence;
 use super::super::edit::{CascadedConstraints, ModifiedConstraint, RemovedConstraint};
@@ -257,6 +260,91 @@ impl Constraint {
             Self::And(xs) | Self::Or(xs) => xs.is_empty(),
             Self::Not(_) => false,
         }
+    }
+
+    /// Whether any leaf in this constraint tree carries a ring constraint (`#x`, `#y`, `#R`).
+    pub fn has_ring_constraints(&self) -> bool {
+        self.any_leaf(|leaf| match leaf {
+            Self::Atom(_, c) => c.key().is_ring(),
+            Self::Bond(_, c) => c.key().is_ring(),
+            Self::DativeBond(_, c) => c.key().is_ring(),
+            Self::Relational(r) => r.has_ring_constraints(),
+            Self::Molecule(m) => m.has_ring_constraints(),
+            Self::AromaticSystem(..)
+            | Self::MulticenterBond(..)
+            | Self::NoncovalentBond(..)
+            | Self::StereoAtom(..)
+            | Self::StereoBond(..) => false,
+            Self::And(_) | Self::Or(_) | Self::Not(_) => {
+                unreachable!("leaf visitor skips combinators")
+            }
+        })
+    }
+
+    /// Visit every non-combinator leaf (`Atom`..`StereoBond`, `Relational`, `Molecule`)
+    /// in left-to-right pre-order until traversal completes or `visitor` returns
+    /// [`ControlFlow::Break`].
+    pub fn visit_leaves<B>(
+        &self,
+        mut visitor: impl FnMut(&Constraint) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        fn visit<B>(
+            constraint: &Constraint,
+            visitor: &mut impl FnMut(&Constraint) -> ControlFlow<B>,
+        ) -> ControlFlow<B> {
+            match constraint {
+                Constraint::And(children) | Constraint::Or(children) => {
+                    for child in children {
+                        visit(child, visitor)?;
+                    }
+                    ControlFlow::Continue(())
+                }
+                Constraint::Not(inner) => visit(inner, visitor),
+                leaf => visitor(leaf),
+            }
+        }
+        visit(self, &mut visitor)
+    }
+
+    /// Whether any non-combinator leaf satisfies `predicate`.
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&Constraint) -> bool) -> bool {
+        self.visit_leaves(|leaf| {
+            if predicate(leaf) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
+    /// Evaluate the propositional combinators (`And`, `Or`, `Not`) under strong
+    /// Kleene (`K₃`) logic using `leaf` to evaluate each non-combinator leaf.
+    ///
+    /// Empty `And([])` and `Or([])` both evaluate to [`BooleanValue::True`]
+    /// (matching [`Self::is_vacuous`] and [`Normalize`]); `And` short-circuits
+    /// on `False` and `Or` on `True`.
+    pub fn evaluate(&self, mut leaf: impl FnMut(&Constraint) -> BooleanValue) -> BooleanValue {
+        fn evaluate_rec(
+            constraint: &Constraint,
+            leaf: &mut impl FnMut(&Constraint) -> BooleanValue,
+        ) -> BooleanValue {
+            match constraint {
+                Constraint::And(children) => {
+                    BooleanValue::all(children.iter().map(|child| evaluate_rec(child, leaf)))
+                }
+                Constraint::Or(children) => {
+                    if children.is_empty() {
+                        BooleanValue::True
+                    } else {
+                        BooleanValue::any(children.iter().map(|child| evaluate_rec(child, leaf)))
+                    }
+                }
+                Constraint::Not(inner) => !evaluate_rec(inner, leaf),
+                other => leaf(other),
+            }
+        }
+        evaluate_rec(self, &mut leaf)
     }
 
     pub fn compact(self, compaction: &MoleculeCompaction) -> Option<Self> {
@@ -671,6 +759,45 @@ impl Constraints {
         self.0.iter()
     }
 
+    /// Whether any stored constraint carries a ring constraint (`#x`, `#y`, `#R`).
+    pub fn has_ring_constraints(&self) -> bool {
+        self.0.iter().any(Constraint::has_ring_constraints)
+    }
+
+    /// Visit every non-combinator leaf across all stored constraints in order
+    /// until traversal completes or `visitor` returns [`ControlFlow::Break`].
+    pub fn visit_leaves<B>(
+        &self,
+        mut visitor: impl FnMut(&Constraint) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        for constraint in &self.0 {
+            constraint.visit_leaves(&mut visitor)?;
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Whether any non-combinator leaf across all stored constraints satisfies `predicate`.
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&Constraint) -> bool) -> bool {
+        self.visit_leaves(|leaf| {
+            if predicate(leaf) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
+    /// Evaluate all stored constraints as a strong Kleene (`K₃`) conjunction
+    /// using `leaf` to evaluate each non-combinator leaf (`True` when empty).
+    pub fn evaluate(&self, mut leaf: impl FnMut(&Constraint) -> BooleanValue) -> BooleanValue {
+        BooleanValue::all(
+            self.0
+                .iter()
+                .map(|constraint| constraint.evaluate(&mut leaf)),
+        )
+    }
+
     pub fn push(&mut self, c: Constraint) {
         self.0.push(c);
     }
@@ -807,13 +934,105 @@ impl From<Vec<Constraint>> for Constraints {
     }
 }
 
-/// Molecule-scope predicates: non-logical, unanchored assertions whose scope
-/// is the molecule as a whole or a declared subset of entities.
+/// Recursive simple-path predicate over localized bonds.
 ///
-/// For `ChargeSum` / `UnpairedElectronCoupling` / `BondOrderSum` / `Connected`,
-/// an `atoms` (or `bonds`) value of `None` denotes the entire molecule's atoms
-/// (or bonds), making the predicate stable across structural growth.
-/// `Some(vec)` denotes a fixed subset.
+/// A path expression describes the bond-label sequence of a simple path
+/// (no repeated vertices) between two endpoints in a molecule's localized-bond
+/// topology.
+///
+/// # Semantic properties
+///
+/// [`Normalize::normalize`] normalizes nested [`BondForm`] and [`NumForm`] values
+/// and collapses single-step repetitions (`Repeat { expr, count: NumForm::Lit(1) }`)
+/// to their inner expression. Normalization is idempotent and returns
+/// `Err(Contradiction)` when an inner form is unsatisfiable.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PathExpr {
+    /// One localized bond satisfying the pattern.
+    Bond(BondForm),
+    /// The inner expression repeated a number of times satisfying `count`.
+    Repeat { expr: Box<PathExpr>, count: NumForm },
+}
+
+impl PathExpr {
+    /// Construct a single-bond path step.
+    pub fn bond(bond: BondForm) -> Self {
+        Self::Bond(bond)
+    }
+
+    /// Construct a repeated path expression.
+    pub fn repeat(expr: Self, count: NumForm) -> Self {
+        Self::Repeat {
+            expr: Box::new(expr),
+            count,
+        }
+    }
+
+    /// Reverse the traversal direction of this path expression.
+    ///
+    /// On an undirected localized-bond graph, `Path(start, end, expr)` is
+    /// equivalent to `Path(end, start, expr.reverse())`.
+    pub fn reverse(self) -> Self {
+        match self {
+            Self::Bond(bond) => Self::Bond(bond),
+            Self::Repeat { expr, count } => Self::Repeat {
+                expr: Box::new(expr.reverse()),
+                count,
+            },
+        }
+    }
+
+    /// Whether this expression contains any ring constraint (`#R`).
+    pub fn has_ring_constraints(&self) -> bool {
+        match self {
+            Self::Bond(bond) => bond.constraints.has_ring_constraints(),
+            Self::Repeat { expr, .. } => expr.has_ring_constraints(),
+        }
+    }
+
+    /// Whether this expression contains any `Repeat` layer.
+    pub fn has_repeat(&self) -> bool {
+        match self {
+            Self::Bond(_) => false,
+            Self::Repeat { .. } => true,
+        }
+    }
+
+    /// Whether this expression is a single localized-bond step (`PathExpr::Bond`).
+    pub fn is_single_bond(&self) -> bool {
+        matches!(self, Self::Bond(_))
+    }
+}
+
+impl Normalize for PathExpr {
+    fn normalize(self) -> Result<Self, Contradiction> {
+        match self {
+            Self::Bond(bond) => Ok(Self::Bond(bond.normalize()?)),
+            Self::Repeat { expr, count } => {
+                let expr = expr.normalize()?;
+                let count = count.normalize()?;
+                if count == NumForm::Lit(1) {
+                    Ok(expr)
+                } else {
+                    Ok(Self::Repeat {
+                        expr: Box::new(expr),
+                        count,
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// Molecule-scope predicates: non-logical, unanchored assertions whose scope
+/// is the molecule as a whole, a declared subset of entities, or an atom pair.
+///
+/// For `ChargeSum` / `UnpairedElectronCoupling` / `BondOrderSum`, an `atoms`
+/// (or `bonds`) value of `None` denotes the entire molecule's atoms (or bonds),
+/// making the predicate stable across structural growth. `Some(vec)` denotes a
+/// fixed subset. `Connected` asserts whole-molecule localized-bond connectivity
+/// (at most one connected component). `Path` relates two endpoints through the
+/// localized-bond simple paths between them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MoleculeConstraint {
     ChargeSum {
@@ -828,8 +1047,11 @@ pub enum MoleculeConstraint {
         bonds: Option<Vec<BondId>>,
         sum: NumForm,
     },
-    Connected {
-        atoms: Option<Vec<AtomId>>,
+    Connected,
+    Path {
+        start: AtomId,
+        end: AtomId,
+        expr: PathExpr,
     },
 }
 
@@ -837,8 +1059,8 @@ impl MoleculeConstraint {
     /// A constraint is vacuous when its value-bearing payload is
     /// `Undetermined`: `ChargeSum`/`BondOrderSum` with `Undetermined` sum,
     /// `UnpairedElectronCoupling` with both unpaired-electron fields
-    /// `Undetermined`. `Connected` is structural and never vacuous in this
-    /// sense.
+    /// `Undetermined`. `Connected` and `Path` are structural and never vacuous
+    /// in this sense.
     pub fn is_vacuous(&self) -> bool {
         match self {
             Self::ChargeSum { sum, .. } => sum.is_undetermined(),
@@ -846,7 +1068,18 @@ impl MoleculeConstraint {
             Self::UnpairedElectronCoupling {
                 unpaired_electrons, ..
             } => unpaired_electrons.is_undetermined(),
-            Self::Connected { .. } => false,
+            Self::Connected | Self::Path { .. } => false,
+        }
+    }
+
+    /// Whether this constraint carries any ring constraint (`#R`).
+    pub fn has_ring_constraints(&self) -> bool {
+        match self {
+            Self::Path { expr, .. } => expr.has_ring_constraints(),
+            Self::ChargeSum { .. }
+            | Self::UnpairedElectronCoupling { .. }
+            | Self::BondOrderSum { .. }
+            | Self::Connected => false,
         }
     }
 
@@ -870,9 +1103,11 @@ impl MoleculeConstraint {
                 let bonds = compact_bond_subset(bonds, compaction)?;
                 Some(MoleculeConstraint::BondOrderSum { bonds, sum })
             }
-            MoleculeConstraint::Connected { atoms } => {
-                let atoms = compact_atom_subset(atoms, compaction)?;
-                Some(MoleculeConstraint::Connected { atoms })
+            MoleculeConstraint::Connected => Some(MoleculeConstraint::Connected),
+            MoleculeConstraint::Path { start, end, expr } => {
+                let start = compaction.compact_atom(start)?;
+                let end = compaction.compact_atom(end)?;
+                Some(MoleculeConstraint::Path { start, end, expr })
             }
         }
     }
@@ -905,16 +1140,20 @@ impl MoleculeConstraint {
                 bonds: map_bond_subset(bonds, correspondence)?,
                 sum,
             },
-            MoleculeConstraint::Connected { atoms } => MoleculeConstraint::Connected {
-                atoms: map_atom_subset(atoms, correspondence)?,
+            MoleculeConstraint::Connected => MoleculeConstraint::Connected,
+            MoleculeConstraint::Path { start, end, expr } => MoleculeConstraint::Path {
+                start: correspondence.atoms().right_of(start)?,
+                end: correspondence.atoms().right_of(end)?,
+                expr,
             },
         })
     }
 }
 
 impl Normalize for MoleculeConstraint {
-    /// Normalize the value payload (`sum` / `unpaired_electrons`) and sort and deduplicate
-    /// each atom/bond subset; refs are otherwise unchanged.
+    /// Normalize value payloads (`sum`, `unpaired_electrons`, `expr`), sort and
+    /// deduplicate each atom/bond subset, and orient `Path` endpoints so
+    /// `start <= end` (reversing `expr` when swapped).
     fn normalize(self) -> Result<Self, Contradiction> {
         fn normalize_subset<T: Ord>(mut values: Vec<T>) -> Vec<T> {
             values.sort_unstable();
@@ -937,9 +1176,19 @@ impl Normalize for MoleculeConstraint {
                 bonds: bonds.map(normalize_subset),
                 sum: sum.normalize()?,
             },
-            Self::Connected { atoms } => Self::Connected {
-                atoms: atoms.map(normalize_subset),
-            },
+            Self::Connected => Self::Connected,
+            Self::Path { start, end, expr } => {
+                let expr = expr.normalize()?;
+                if start <= end {
+                    Self::Path { start, end, expr }
+                } else {
+                    Self::Path {
+                        start: end,
+                        end: start,
+                        expr: expr.reverse(),
+                    }
+                }
+            }
         })
     }
 }
@@ -1381,6 +1630,180 @@ mod tests {
         assert_eq!(input.reframe_by(&overlays_frame_action), Some(expected));
     }
 
+    #[rstest]
+    #[case::atom_non_ring(Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4)), false)]
+    #[case::atom_ring(Constraint::Atom(AtomId(0), AtomConstraintForm::ring_degree(2)), true)]
+    #[case::bond_non_ring(Constraint::Bond(BondId(0), BondConstraintForm::aromatic(true)), false)]
+    #[case::bond_ring(
+        Constraint::Bond(BondId(0), BondConstraintForm::ring_membership(RingScope::All, 1)),
+        true
+    )]
+    #[case::dative_ring(
+        Constraint::DativeBond(
+            DativeBondId(0),
+            DativeBondConstraintForm::ring_membership(RingScope::Size(6), 1),
+        ),
+        true
+    )]
+    #[case::relational_ring(
+        Constraint::Relational(RelationalConstraint::AromaticSystemAnyAtom {
+            system: AromaticSystemId(0),
+            predicate: Box::new(AtomConstraintForm::ring_valence(2)),
+        }),
+        true
+    )]
+    #[case::molecule_connected(Constraint::Molecule(MoleculeConstraint::Connected), false)]
+    #[case::molecule_path_ring(
+        Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::repeat(
+                PathExpr::bond(BondForm::default().with_constraint(
+                    BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+                )),
+                NumForm::RangeFrom(1),
+            ),
+        }),
+        true
+    )]
+    #[case::nested_not_and_ring(
+        Constraint::Not(Box::new(Constraint::And(vec![
+            Constraint::Molecule(MoleculeConstraint::Connected),
+            Constraint::Atom(AtomId(0), AtomConstraintForm::ring_membership(RingScope::All, 1)),
+        ]))),
+        true
+    )]
+    #[case::empty_and(Constraint::And(vec![]), false)]
+    fn test_constraint_has_ring_constraints(
+        #[case] constraint: Constraint,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraint.has_ring_constraints(), expected);
+    }
+
+    #[rstest]
+    fn test_constraint_visit_leaves() {
+        let a = Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4));
+        let b = Constraint::Bond(BondId(0), BondConstraintForm::aromatic(true));
+        let c = Constraint::Molecule(MoleculeConstraint::Connected);
+        let tree = Constraint::And(vec![
+            a.clone(),
+            Constraint::Not(Box::new(Constraint::Or(vec![b.clone(), c.clone()]))),
+            Constraint::And(vec![]),
+        ]);
+
+        let mut visited = Vec::new();
+        let flow: ControlFlow<()> = tree.visit_leaves(|leaf| {
+            visited.push(leaf.clone());
+            ControlFlow::Continue(())
+        });
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(visited, vec![a.clone(), b.clone(), c]);
+
+        let mut before_break = Vec::new();
+        let stopped = tree.visit_leaves(|leaf| {
+            before_break.push(leaf.clone());
+            if leaf == &b {
+                ControlFlow::Break(leaf.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(stopped, ControlFlow::Break(b.clone()));
+        assert_eq!(before_break, vec![a, b]);
+    }
+
+    #[rstest]
+    #[case::matching_nested(
+        Constraint::Not(Box::new(Constraint::Or(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4)),
+            Constraint::Molecule(MoleculeConstraint::Connected),
+        ]))),
+        true
+    )]
+    #[case::absent(
+        Constraint::And(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4)),
+            Constraint::Bond(BondId(0), BondConstraintForm::aromatic(true)),
+        ]),
+        false
+    )]
+    #[case::empty_combinator(Constraint::Or(vec![]), false)]
+    fn test_constraint_any_leaf(#[case] constraint: Constraint, #[case] expected: bool) {
+        assert_eq!(
+            constraint.any_leaf(|leaf| matches!(
+                leaf,
+                Constraint::Molecule(MoleculeConstraint::Connected)
+            )),
+            expected,
+        );
+    }
+
+    #[rstest]
+    #[case::empty_and_vacuous(Constraint::And(vec![]), BooleanValue::True)]
+    #[case::empty_or_vacuous(Constraint::Or(vec![]), BooleanValue::True)]
+    #[case::not_empty_and(Constraint::Not(Box::new(Constraint::And(vec![]))), BooleanValue::False)]
+    #[case::not_empty_or(Constraint::Not(Box::new(Constraint::Or(vec![]))), BooleanValue::False)]
+    #[case::and_true_unknown(
+        Constraint::And(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+        ]),
+        BooleanValue::Unknown
+    )]
+    #[case::and_unknown_false(
+        Constraint::And(vec![
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+            Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)),
+        ]),
+        BooleanValue::False
+    )]
+    #[case::or_unknown_true(
+        Constraint::Or(vec![
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+        ]),
+        BooleanValue::True
+    )]
+    #[case::or_unknown_false(
+        Constraint::Or(vec![
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+            Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)),
+        ]),
+        BooleanValue::Unknown
+    )]
+    #[case::not_unknown(
+        Constraint::Not(Box::new(Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)))),
+        BooleanValue::Unknown
+    )]
+    #[case::not_false(
+        Constraint::Not(Box::new(Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)))),
+        BooleanValue::True
+    )]
+    #[case::and_short_circuits_on_false(
+        Constraint::And(vec![
+            Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)),
+            Constraint::Atom(AtomId(99), AtomConstraintForm::valence(0)),
+        ]),
+        BooleanValue::False
+    )]
+    #[case::or_short_circuits_on_true(
+        Constraint::Or(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+            Constraint::Atom(AtomId(99), AtomConstraintForm::valence(0)),
+        ]),
+        BooleanValue::True
+    )]
+    fn test_constraint_evaluate(#[case] constraint: Constraint, #[case] expected: BooleanValue) {
+        let actual = constraint.evaluate(|leaf| match leaf {
+            Constraint::Atom(AtomId(0), _) => BooleanValue::True,
+            Constraint::Atom(AtomId(1), _) => BooleanValue::Unknown,
+            Constraint::Atom(AtomId(2), _) => BooleanValue::False,
+            other => panic!("leaf should not have been evaluated: {other:?}"),
+        });
+        assert_eq!(actual, expected);
+    }
+
     #[rustfmt::skip]
     #[rstest]
     #[case::atom_shifts(
@@ -1653,7 +2076,7 @@ mod tests {
     #[case::charge(Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: Some(vec![AtomId(2), AtomId(0)]), sum: NumForm::Lit(1) }), Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: Some(vec![AtomId(5), AtomId(3)]), sum: NumForm::Lit(1) }))]
     #[case::unpaired(Constraint::Molecule(MoleculeConstraint::UnpairedElectronCoupling { atoms: Some(vec![AtomId(2), AtomId(0)]), unpaired_electrons: UnpairedElectronsForm::from((0_u8, 1_u8)) }), Constraint::Molecule(MoleculeConstraint::UnpairedElectronCoupling { atoms: Some(vec![AtomId(5), AtomId(3)]), unpaired_electrons: UnpairedElectronsForm::from((0_u8, 1_u8)) }))]
     #[case::order(Constraint::Molecule(MoleculeConstraint::BondOrderSum { bonds: Some(vec![BondId(2), BondId(0)]), sum: NumForm::Lit(2) }), Constraint::Molecule(MoleculeConstraint::BondOrderSum { bonds: Some(vec![BondId(5), BondId(3)]), sum: NumForm::Lit(2) }))]
-    #[case::connected(Constraint::Molecule(MoleculeConstraint::Connected { atoms: Some(vec![AtomId(2), AtomId(0)]) }), Constraint::Molecule(MoleculeConstraint::Connected { atoms: Some(vec![AtomId(5), AtomId(3)]) }))]
+    #[case::path(Constraint::Molecule(MoleculeConstraint::Path { start: AtomId(2), end: AtomId(0), expr: PathExpr::bond(BondForm::from_order(1)) }), Constraint::Molecule(MoleculeConstraint::Path { start: AtomId(5), end: AtomId(3), expr: PathExpr::bond(BondForm::from_order(1)) }))]
     #[case::relational_dative_donors(Constraint::Relational(RelationalConstraint::DativeBondDonors { bond: DativeBondId(2), atoms: vec![AtomId(2), AtomId(0)] }), Constraint::Relational(RelationalConstraint::DativeBondDonors { bond: DativeBondId(5), atoms: vec![AtomId(5), AtomId(3)] }))]
     #[case::relational_dative_donor(Constraint::Relational(RelationalConstraint::DativeBondDonor { bond: DativeBondId(2), atom: AtomId(0) }), Constraint::Relational(RelationalConstraint::DativeBondDonor { bond: DativeBondId(5), atom: AtomId(3) }))]
     #[case::relational_dative_parallel(Constraint::Relational(RelationalConstraint::DativeBondParallels { dative: DativeBondId(2), parallel: BondId(0) }), Constraint::Relational(RelationalConstraint::DativeBondParallels { dative: DativeBondId(5), parallel: BondId(3) }))]
@@ -1700,8 +2123,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::all_atoms(Constraint::Molecule(MoleculeConstraint::Connected { atoms: None }))]
-    #[case::empty_subset(Constraint::Molecule(MoleculeConstraint::Connected { atoms: Some(vec![]) }))]
+    #[case::connected(Constraint::Molecule(MoleculeConstraint::Connected))]
+    #[case::empty_subset(Constraint::Molecule(MoleculeConstraint::ChargeSum {
+        atoms: Some(vec![]),
+        sum: NumForm::Lit(0),
+    }))]
     #[case::empty_and(Constraint::And(vec![]))]
     #[case::empty_or(Constraint::Or(vec![]))]
     fn test_constraint_map_identity(#[case] input: Constraint) {
@@ -1775,7 +2201,9 @@ mod tests {
         AtomId(1),
         AtomConstraintForm::valence(4)
     ))))]
-    #[case::atom_subset(Constraint::Molecule(MoleculeConstraint::Connected { atoms: Some(vec![AtomId(2), AtomId(1)]) }))]
+    #[case::atom_subset(Constraint::Molecule(MoleculeConstraint::ChargeSum { atoms: Some(vec![AtomId(2), AtomId(1)]), sum: NumForm::Lit(0) }))]
+    #[case::path_start(Constraint::Molecule(MoleculeConstraint::Path { start: AtomId(1), end: AtomId(2), expr: PathExpr::bond(BondForm::default()) }))]
+    #[case::path_end(Constraint::Molecule(MoleculeConstraint::Path { start: AtomId(2), end: AtomId(1), expr: PathExpr::bond(BondForm::default()) }))]
     #[case::bond_subset(Constraint::Molecule(MoleculeConstraint::BondOrderSum { bonds: Some(vec![BondId(2), BondId(1)]), sum: NumForm::Lit(2) }))]
     #[case::relational_atoms(Constraint::Relational(RelationalConstraint::StereoAtomLigands { stereo_atom: StereoAtomId(2), atoms: vec![AtomId(2), AtomId(1)] }))]
     #[case::relational_bond(Constraint::Relational(RelationalConstraint::DativeBondParallels { dative: DativeBondId(2), parallel: BondId(1) }))]
@@ -1874,9 +2302,7 @@ mod tests {
     #[rstest]
     fn test_constraints_take() {
         let mut cs = Constraints::new();
-        cs.push(Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(0), AtomId(1)]),
-        }));
+        cs.push(Constraint::Molecule(MoleculeConstraint::Connected));
         cs.push(Constraint::Molecule(MoleculeConstraint::ChargeSum {
             atoms: Some(vec![AtomId(0)]),
             sum: NumForm::Lit(0),
@@ -1890,9 +2316,7 @@ mod tests {
     #[rstest]
     fn test_constraints_clear() {
         let mut cs = Constraints::new();
-        cs.push(Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(0)]),
-        }));
+        cs.push(Constraint::Molecule(MoleculeConstraint::Connected));
         cs.clear();
         assert!(cs.is_empty());
     }
@@ -1969,8 +2393,10 @@ mod tests {
             BondId(2),
             BondConstraintForm::ring_membership(RingScope::Size(6), 1),
         ));
-        cs.push(Constraint::Molecule(MoleculeConstraint::Connected {
-            atoms: Some(vec![AtomId(0), AtomId(2)]),
+        cs.push(Constraint::Molecule(MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(2),
+            expr: PathExpr::bond(BondForm::default()),
         }));
 
         let (cs, update) = cs.tracked_compact(&id_compaction(vec![1], vec![1]));
@@ -1983,8 +2409,10 @@ mod tests {
                     BondId(1),
                     BondConstraintForm::ring_membership(RingScope::Size(6), 1)
                 ),
-                Constraint::Molecule(MoleculeConstraint::Connected {
-                    atoms: Some(vec![AtomId(0), AtomId(1)]),
+                Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::bond(BondForm::default()),
                 }),
             ],
         );
@@ -2009,11 +2437,15 @@ mod tests {
                     },
                     ModifiedConstraint {
                         position: 3,
-                        old: Constraint::Molecule(MoleculeConstraint::Connected {
-                            atoms: Some(vec![AtomId(0), AtomId(2)]),
+                        old: Constraint::Molecule(MoleculeConstraint::Path {
+                            start: AtomId(0),
+                            end: AtomId(2),
+                            expr: PathExpr::bond(BondForm::default()),
                         }),
-                        new: Constraint::Molecule(MoleculeConstraint::Connected {
-                            atoms: Some(vec![AtomId(0), AtomId(1)]),
+                        new: Constraint::Molecule(MoleculeConstraint::Path {
+                            start: AtomId(0),
+                            end: AtomId(1),
+                            expr: PathExpr::bond(BondForm::default()),
                         }),
                     },
                 ],
@@ -2146,6 +2578,214 @@ mod tests {
         assert_eq!(input.normalize(), expected);
     }
 
+    #[rstest]
+    #[case::empty(Constraints::new(), false)]
+    #[case::non_ring(
+        Constraints::from(Constraint::Molecule(MoleculeConstraint::Connected)),
+        false
+    )]
+    #[case::ring_present(
+        Constraints::from(vec![
+            Constraint::Molecule(MoleculeConstraint::Connected),
+            Constraint::Bond(BondId(0), BondConstraintForm::ring_membership(RingScope::All, 1)),
+        ]),
+        true
+    )]
+    fn test_constraints_has_ring_constraints(
+        #[case] constraints: Constraints,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraints.has_ring_constraints(), expected);
+    }
+
+    #[rstest]
+    fn test_constraints_visit_leaves_and_any_leaf() {
+        let a = Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4));
+        let b = Constraint::Molecule(MoleculeConstraint::Connected);
+        let constraints = Constraints::from(vec![
+            Constraint::Not(Box::new(a.clone())),
+            Constraint::Or(vec![b.clone()]),
+        ]);
+
+        let mut leaves = Vec::new();
+        let _: ControlFlow<()> = constraints.visit_leaves(|leaf| {
+            leaves.push(leaf.clone());
+            ControlFlow::Continue(())
+        });
+        assert_eq!(leaves, vec![a.clone(), b.clone()]);
+        assert_eq!(
+            constraints.visit_leaves(|leaf| ControlFlow::Break(leaf.clone())),
+            ControlFlow::Break(a),
+        );
+        assert!(constraints.any_leaf(|leaf| leaf == &b));
+        assert!(!constraints.any_leaf(|leaf| matches!(leaf, Constraint::Bond(..))));
+    }
+
+    #[rstest]
+    #[case::empty(Constraints::new(), BooleanValue::True)]
+    #[case::all_true(
+        Constraints::from(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+            Constraint::Not(Box::new(Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)))),
+        ]),
+        BooleanValue::True
+    )]
+    #[case::unknown_retained(
+        Constraints::from(vec![
+            Constraint::Atom(AtomId(0), AtomConstraintForm::valence(1)),
+            Constraint::Atom(AtomId(1), AtomConstraintForm::valence(2)),
+        ]),
+        BooleanValue::Unknown
+    )]
+    #[case::short_circuits_on_false(
+        Constraints::from(vec![
+            Constraint::Atom(AtomId(2), AtomConstraintForm::valence(3)),
+            Constraint::Atom(AtomId(99), AtomConstraintForm::valence(0)),
+        ]),
+        BooleanValue::False
+    )]
+    fn test_constraints_evaluate(#[case] constraints: Constraints, #[case] expected: BooleanValue) {
+        let actual = constraints.evaluate(|leaf| match leaf {
+            Constraint::Atom(AtomId(0), _) => BooleanValue::True,
+            Constraint::Atom(AtomId(1), _) => BooleanValue::Unknown,
+            Constraint::Atom(AtomId(2), _) => BooleanValue::False,
+            other => panic!("leaf should not have been evaluated: {other:?}"),
+        });
+        assert_eq!(actual, expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::bond_any(PathExpr::bond(BondForm::default()), false)]
+    #[case::bond_aromatic(
+        PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::Aromatic(BooleanForm::Lit(true)))),
+        false,
+    )]
+    #[case::bond_ring_all(
+        PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)))),
+        true,
+    )]
+    #[case::bond_ring_size(
+        PathExpr::bond(BondForm::from_order(1).with_constraint(BondConstraintForm::ring_membership(RingScope::Size(6), 1))),
+        true,
+    )]
+    #[case::repeat_any(
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+        false,
+    )]
+    #[case::nested_repeat_ring(
+        PathExpr::repeat(
+            PathExpr::repeat(
+                PathExpr::bond(BondForm::default().with_constraint(BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)))),
+                NumForm::Lit(2),
+            ),
+            NumForm::RangeFrom(1),
+        ),
+        true,
+    )]
+    fn test_path_expr_has_ring_constraints(#[case] expr: PathExpr, #[case] expected: bool) {
+        assert_eq!(expr.has_ring_constraints(), expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::bond_any(PathExpr::bond(BondForm::default()), false, true)]
+    #[case::bond_order(PathExpr::bond(BondForm::from_order(2)), false, true)]
+    #[case::repeat_lit_one(PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(1)), true, false)]
+    #[case::repeat_range_from(PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)), true, false)]
+    #[case::nested_repeat(
+        PathExpr::repeat(
+            PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(2)),
+            NumForm::RangeFrom(1),
+        ),
+        true,
+        false,
+    )]
+    fn test_path_expr_has_repeat_and_is_single_bond(
+        #[case] expr: PathExpr,
+        #[case] expected_has_repeat: bool,
+        #[case] expected_is_single_bond: bool,
+    ) {
+        assert_eq!(expr.has_repeat(), expected_has_repeat);
+        assert_eq!(expr.is_single_bond(), expected_is_single_bond);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::bond(PathExpr::bond(BondForm::from_order(1)))]
+    #[case::repeat(PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)))]
+    #[case::nested_repeat(PathExpr::repeat(
+        PathExpr::repeat(PathExpr::bond(BondForm::from_order(2)), NumForm::Lit(2)),
+        NumForm::RangeTo(4),
+    ))]
+    fn test_path_expr_reverse_identity(#[case] input: PathExpr) {
+        assert_eq!(input.clone().reverse(), input);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::bond_folds_order(
+        PathExpr::bond(BondForm::new(NumForm::arith_expr(ArithExpr::Lit(2)))),
+        Ok(PathExpr::bond(BondForm::from_order(2))),
+    )]
+    #[case::repeat_lit_one_collapses(
+        PathExpr::repeat(PathExpr::bond(BondForm::from_order(1)), NumForm::Lit(1)),
+        Ok(PathExpr::bond(BondForm::from_order(1))),
+    )]
+    #[case::repeat_singleton_one_collapses(
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::lit_set([1_i64])),
+        Ok(PathExpr::bond(BondForm::default())),
+    )]
+    #[case::repeat_arith_one_collapses(
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::arith_expr(ArithExpr::Lit(1))),
+        Ok(PathExpr::bond(BondForm::default())),
+    )]
+    #[case::nested_repeat_ones_collapse(
+        PathExpr::repeat(
+            PathExpr::repeat(PathExpr::bond(BondForm::from_order(1)), NumForm::Lit(1)),
+            NumForm::Lit(1),
+        ),
+        Ok(PathExpr::bond(BondForm::from_order(1))),
+    )]
+    #[case::repeat_folds_count_and_inner(
+        PathExpr::repeat(
+            PathExpr::bond(BondForm::new(NumForm::lit_set([1_i64]))),
+            NumForm::arith_expr(ArithExpr::Lit(3)),
+        ),
+        Ok(PathExpr::repeat(PathExpr::bond(BondForm::from_order(1)), NumForm::Lit(3))),
+    )]
+    #[case::contradictory_bond(
+        PathExpr::bond(BondForm::new(NumForm::lit_set(Vec::<i64>::new()))),
+        Err(Contradiction),
+    )]
+    #[case::contradictory_count(
+        PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::lit_set(Vec::<i64>::new())),
+        Err(Contradiction),
+    )]
+    #[case::contradictory_inner_in_zero_repeat(
+        PathExpr::repeat(
+            PathExpr::bond(BondForm::new(NumForm::lit_set(Vec::<i64>::new()))),
+            NumForm::Lit(0),
+        ),
+        Err(Contradiction),
+    )]
+    fn test_path_expr_normalize(
+        #[case] input: PathExpr,
+        #[case] expected: Result<PathExpr, Contradiction>,
+    ) {
+        assert_eq!(input.normalize(), expected);
+    }
+
+    #[rustfmt::skip]
+    #[rstest]
+    #[case::bond(PathExpr::bond(BondForm::from_order(1)))]
+    #[case::repeat_zero(PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Lit(0)))]
+    #[case::repeat_range_from(PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)))]
+    #[case::repeat_undetermined(PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Undetermined))]
+    fn test_path_expr_normalize_identity(#[case] input: PathExpr) {
+        assert_eq!(input.clone().normalize(), Ok(input));
+    }
+
     #[rustfmt::skip]
     #[rstest]
     #[case::charge_sum_lit(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }, false)]
@@ -2154,12 +2794,53 @@ mod tests {
     #[case::unpaired_electron_coupling_undetermined(MoleculeConstraint::UnpairedElectronCoupling { atoms: None, unpaired_electrons: UnpairedElectronsForm::default() }, true)]
     #[case::bond_order_sum_lit(MoleculeConstraint::BondOrderSum { bonds: None, sum: NumForm::Lit(4) }, false)]
     #[case::bond_order_sum_undetermined(MoleculeConstraint::BondOrderSum { bonds: None, sum: NumForm::Undetermined }, true)]
-    #[case::connected(MoleculeConstraint::Connected { atoms: None }, false)]
+    #[case::connected(MoleculeConstraint::Connected, false)]
+    #[case::path_any_bond(MoleculeConstraint::Path { start: AtomId(0), end: AtomId(1), expr: PathExpr::bond(BondForm::default()) }, false)]
+    #[case::path_undetermined_repeat(MoleculeConstraint::Path { start: AtomId(0), end: AtomId(1), expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::Undetermined) }, false)]
     fn test_molecule_constraint_is_vacuous(
         #[case] c: MoleculeConstraint,
         #[case] expected: bool,
     ) {
         assert_eq!(c.is_vacuous(), expected);
+    }
+
+    #[rstest]
+    #[case::connected(MoleculeConstraint::Connected, false)]
+    #[case::charge_sum(MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) }, false)]
+    #[case::bond_order_sum(
+        MoleculeConstraint::BondOrderSum { bonds: None, sum: NumForm::Lit(2) },
+        false
+    )]
+    #[case::unpaired_electron_coupling(
+        MoleculeConstraint::UnpairedElectronCoupling {
+            atoms: None,
+            unpaired_electrons: UnpairedElectronsForm::from((0_u8, 1_u8)),
+        },
+        false
+    )]
+    #[case::path_non_ring(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::from_order(1)),
+        },
+        false
+    )]
+    #[case::path_ring(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::bond(BondForm::default().with_constraint(
+                BondConstraintForm::ring_membership(RingScope::All, NumForm::RangeFrom(1)),
+            )),
+        },
+        true
+    )]
+    fn test_molecule_constraint_has_ring_constraints(
+        #[case] constraint: MoleculeConstraint,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(constraint.has_ring_constraints(), expected);
     }
 
     #[rustfmt::skip]
@@ -2177,12 +2858,28 @@ mod tests {
         MoleculeConstraint::BondOrderSum { bonds: Some(vec![BondId(2), BondId(0), BondId(2)]), sum: NumForm::arith_expr(ArithExpr::Lit(4)) },
         Ok(MoleculeConstraint::BondOrderSum { bonds: Some(vec![BondId(0), BondId(2)]), sum: NumForm::Lit(4) }),
     )]
-    #[case::connected_sorts(
-        MoleculeConstraint::Connected { atoms: Some(vec![AtomId(3), AtomId(1), AtomId(2)]) },
-        Ok(MoleculeConstraint::Connected { atoms: Some(vec![AtomId(1), AtomId(2), AtomId(3)]) }),
+    #[case::path_orders_endpoints_and_folds(
+        MoleculeConstraint::Path {
+            start: AtomId(3),
+            end: AtomId(1),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::new(NumForm::lit_set([1_i64]))), NumForm::Lit(1)),
+        },
+        Ok(MoleculeConstraint::Path {
+            start: AtomId(1),
+            end: AtomId(3),
+            expr: PathExpr::bond(BondForm::from_order(1)),
+        }),
     )]
     #[case::charge_sum_empty_litset_contradiction(
         MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::lit_set(Vec::<i64>::new()) },
+        Err(Contradiction),
+    )]
+    #[case::path_contradictory_expr(
+        MoleculeConstraint::Path {
+            start: AtomId(0),
+            end: AtomId(1),
+            expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::lit_set(Vec::<i64>::new())),
+        },
         Err(Contradiction),
     )]
     fn test_molecule_constraint_normalize(
@@ -2193,7 +2890,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::connected_none(MoleculeConstraint::Connected { atoms: None })]
+    #[case::connected(MoleculeConstraint::Connected)]
+    #[case::path_ordered(MoleculeConstraint::Path {
+        start: AtomId(0),
+        end: AtomId(2),
+        expr: PathExpr::repeat(PathExpr::bond(BondForm::default()), NumForm::RangeFrom(1)),
+    })]
+    #[case::path_same_endpoint(MoleculeConstraint::Path {
+        start: AtomId(1),
+        end: AtomId(1),
+        expr: PathExpr::bond(BondForm::default()),
+    })]
     fn test_molecule_constraint_normalize_identity(#[case] input: MoleculeConstraint) {
         assert_eq!(input.clone().normalize(), Ok(input));
     }
@@ -2202,7 +2909,12 @@ mod tests {
     #[rstest]
     #[case::charge_before_connected(
         MoleculeConstraint::ChargeSum { atoms: None, sum: NumForm::Lit(0) },
-        MoleculeConstraint::Connected { atoms: None },
+        MoleculeConstraint::Connected,
+        Ordering::Less,
+    )]
+    #[case::connected_before_path(
+        MoleculeConstraint::Connected,
+        MoleculeConstraint::Path { start: AtomId(0), end: AtomId(1), expr: PathExpr::bond(BondForm::default()) },
         Ordering::Less,
     )]
     fn test_molecule_constraint_cmp(
@@ -2260,20 +2972,25 @@ mod tests {
         id_compaction(vec![], vec![1]),
         Some(MoleculeConstraint::BondOrderSum { bonds: None, sum: NumForm::Lit(0) }),
     )]
-    #[case::connected_shifts(
-        MoleculeConstraint::Connected { atoms: Some(vec![AtomId(0), AtomId(2), AtomId(3)]) },
+    #[case::connected_passes_through(
+        MoleculeConstraint::Connected,
         id_compaction(vec![1], vec![]),
-        Some(MoleculeConstraint::Connected { atoms: Some(vec![AtomId(0), AtomId(1), AtomId(2)]) }),
+        Some(MoleculeConstraint::Connected),
     )]
-    #[case::connected_drops_when_atom_removed(
-        MoleculeConstraint::Connected { atoms: Some(vec![AtomId(1)]) },
+    #[case::path_shifts(
+        MoleculeConstraint::Path { start: AtomId(0), end: AtomId(2), expr: PathExpr::bond(BondForm::from_order(1)) },
+        id_compaction(vec![1], vec![]),
+        Some(MoleculeConstraint::Path { start: AtomId(0), end: AtomId(1), expr: PathExpr::bond(BondForm::from_order(1)) }),
+    )]
+    #[case::path_drops_when_start_removed(
+        MoleculeConstraint::Path { start: AtomId(1), end: AtomId(2), expr: PathExpr::bond(BondForm::default()) },
         id_compaction(vec![1], vec![]),
         None,
     )]
-    #[case::connected_all_atoms_passes_through(
-        MoleculeConstraint::Connected { atoms: None },
+    #[case::path_drops_when_end_removed(
+        MoleculeConstraint::Path { start: AtomId(0), end: AtomId(1), expr: PathExpr::bond(BondForm::default()) },
         id_compaction(vec![1], vec![]),
-        Some(MoleculeConstraint::Connected { atoms: None }),
+        None,
     )]
     fn test_molecule_constraint_compact(
         #[case] c: MoleculeConstraint,

@@ -603,7 +603,7 @@ impl StereoPerceiver {
                     let Ok(count) = count.clone().normalize() else {
                         continue 'assignments;
                     };
-                    if matches!(count, NumForm::ArithExpr(_) | NumForm::PredExpr(_)) {
+                    if count.is_expr() {
                         unresolved_count = true;
                     } else if !count.is_compatible(&NumForm::Lit(required as i64)) {
                         continue 'assignments;

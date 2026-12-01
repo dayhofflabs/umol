@@ -6,6 +6,7 @@ pub(crate) mod bond;
 pub(crate) mod boolean;
 pub(crate) mod canonicalize;
 pub(crate) mod compact;
+pub(crate) mod components;
 pub(crate) mod compose;
 pub(crate) mod constraint;
 pub(crate) mod correspondence;
@@ -42,12 +43,13 @@ pub use aromatic::{
 };
 pub use atom::{AtomFieldKind, AtomForm, AtomUpdate, ElementForm, IsotopeMass, IsotopeMassForm};
 pub use bond::{BondFieldKind, BondForm, BondUpdate};
-pub use boolean::BooleanForm;
+pub use boolean::{BooleanForm, BooleanValue};
 pub use canonicalize::{
     Canonicalize, CanonicalizeContext, MoleculeCanonicalizeError, ReactionCanonicalizeError,
     ReactionSpanCanonicalizeError,
 };
 pub use compact::{MoleculeCompaction, UndoCompaction};
+pub use components::ConnectedComponents;
 pub use constraint::{
     aromatic_covalence, AromaticSystemConstraintForm, AromaticSystemConstraintKey,
     AromaticSystemConstraintsForm, AromaticValence, AromaticValenceForm, AtomConstraintForm,
@@ -57,7 +59,7 @@ pub use constraint::{
     MoleculeConstraint, MulticenterBondConstraintForm, MulticenterBondConstraintKey,
     MulticenterBondConstraintsForm, MulticenterValence, MulticenterValenceForm,
     NoncovalentBondConstraintForm, NoncovalentBondConstraintKey, NoncovalentBondConstraintsForm,
-    OrientedLigandPermutation, RelationalConstraint, RingMembershipForm, RingScope,
+    OrientedLigandPermutation, PathExpr, RelationalConstraint, RingMembershipForm, RingScope,
     StereoAtomConstraintForm, StereoAtomConstraintKey, StereoAtomConstraintsForm,
     StereoBondConstraintForm, StereoBondConstraintKey, StereoBondConstraintsForm, StereoLigandPair,
     StereogenicityForm, TopicityForm, TopicityRelationForm,
@@ -146,10 +148,10 @@ pub use view::{
     AtomConstraintsView, AtomEditorViewMut, AtomView, AtomViewMut, AtomViews, BondConstraintsView,
     BondEditorViewMut, BondView, BondViewMut, BondViews, DativeBondConstraintsView,
     DativeBondEditorViewMut, DativeBondView, DativeBondViewMut, DativeBondViews, GraphSymmetryView,
-    MulticenterBondConstraintsView, MulticenterBondEditorViewMut, MulticenterBondView,
-    MulticenterBondViewMut, MulticenterBondViews, NeighborView, NoncovalentBondConstraintsView,
-    NoncovalentBondEditorViewMut, NoncovalentBondView, NoncovalentBondViewMut,
-    NoncovalentBondViews, RingAtomView, RingBondView, RingView, RingViews,
+    MoleculeConstraintsView, MulticenterBondConstraintsView, MulticenterBondEditorViewMut,
+    MulticenterBondView, MulticenterBondViewMut, MulticenterBondViews, NeighborView,
+    NoncovalentBondConstraintsView, NoncovalentBondEditorViewMut, NoncovalentBondView,
+    NoncovalentBondViewMut, NoncovalentBondViews, RingAtomView, RingBondView, RingView, RingViews,
     StereoAtomConstraintsView, StereoAtomEditorViewMut, StereoAtomView, StereoAtomViewMut,
     StereoAtomViews, StereoBondConstraintsView, StereoBondEditorViewMut, StereoBondView,
     StereoBondViewMut, StereoBondViews, StereoLigandView,

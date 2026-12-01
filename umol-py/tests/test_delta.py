@@ -1672,7 +1672,7 @@ def test_deltas_sequence():
                 constraint=Constraint.Atom(3, AtomConstraintForm.Valence(NumForm.Lit(4))),
             )),
             Delta.Constraint(ConstraintDelta.Remove(
-                constraint=Constraint.Molecule(MoleculeConstraint.Connected(None)),
+                constraint=Constraint.Molecule(MoleculeConstraint.Connected()),
             )),
             Delta.StereoAtom(StereoAtomDelta.ModifyConstraint(
                 id=5, kind=None, old=None,

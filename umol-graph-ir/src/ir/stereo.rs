@@ -1,5 +1,4 @@
-//! Stereochemistry forms: the configuration value and the operator-expression
-//! tree over it.
+//! Stereochemistry forms and containers.
 //!
 //! A configuration value is a dense coset index per stereo kind, corresponds to OpenSMILES
 //! numbering for SP, TB, and OH.
@@ -28,9 +27,1463 @@ use super::constraint::{
 use super::error::{Contradiction, NoJoinError};
 use super::frame::{StereoAtomsFrameAction, StereoBondsFrameAction};
 use super::id::{AtomId, BondId, StereoAtomId, StereoBondId};
-use super::ligand::StereoLigand;
+use super::ligand::{StereoLigand, StereoLigandKind};
+use super::num::NumForm;
 use super::span::EntitySpan;
 use super::traits::{AsColor, AsLit, FrameTransport, Lattice, Normalize, Reframe, ReframeKind};
+
+/// Defines the stereo entity forms.
+macro_rules! stereo_element {
+    (
+        $(#[doc = $doc:literal])+
+        $name:ident, $constraints:ident, $constraint:ident, $allows_action:expr
+    ) => {
+        $(#[doc = $doc])+
+        ///
+        /// A stored arrangement does not assert stereogenicity; nonstereogenic and
+        /// prostereogenic arrangements remain representable.
+        ///
+        /// Constraints derive their meaning from the configuration's kind. With an
+        /// undetermined configuration they remain in raw storage but are semantically
+        /// vacuous. A known kind with an undetermined coset retains its constraints.
+        /// Raw equality, hashing, and mutation observe the stored payload.
+        ///
+        /// # Semantic properties
+        ///
+        /// Normalization discards kindless constraints before interpreting their contents.
+        /// Lattice operations and normalized equality ignore that payload, including
+        /// contradictions within it. Meeting with a kinded form cannot activate it;
+        /// joining to an undetermined kind discards the result's constraints.
+        #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name {
+            pub configuration: StereoConfigurationForm,
+            pub constraints: $constraints,
+        }
+
+        impl Normalize for $name {
+            fn normalize(self) -> Result<Self, Contradiction> {
+                if self.configuration.is_undetermined() {
+                    return Ok(Self::default());
+                }
+                Ok(Self {
+                    configuration: self.configuration.normalize()?,
+                    constraints: self.constraints.normalize()?,
+                })
+            }
+
+            fn normalized_eq(&self, other: &Self) -> bool {
+                if self == other {
+                    return true;
+                }
+                if self.configuration.is_undetermined() {
+                    return other.configuration.is_undetermined();
+                }
+                if other.configuration.is_undetermined() {
+                    return false;
+                }
+                self.clone().normalize() == other.clone().normalize()
+            }
+        }
+
+        impl Lattice for $name {
+            fn is_undetermined(&self) -> bool {
+                self.configuration.is_undetermined()
+            }
+
+            fn is_ground(&self) -> bool {
+                self.configuration.is_ground() && self.constraints.is_ground()
+            }
+
+            fn meet(&self, other: &Self) -> Option<Self> {
+                if self.configuration.is_undetermined() {
+                    if other.configuration.is_undetermined() {
+                        return Some(Self::default());
+                    }
+                    return other.clone().normalize().ok();
+                }
+                if other.configuration.is_undetermined() {
+                    return self.clone().normalize().ok();
+                }
+                Some(Self {
+                    configuration: self.configuration.meet(&other.configuration)?,
+                    constraints: self.constraints.meet(&other.constraints)?,
+                })
+            }
+
+            fn join(&self, other: &Self) -> Result<Self, NoJoinError> {
+                let configuration = self.configuration.join(&other.configuration)?;
+                let constraints = if configuration.is_undetermined()
+                    || self.constraints.is_empty()
+                    || other.constraints.is_empty()
+                {
+                    $constraints::new()
+                } else {
+                    self.constraints.join(&other.constraints)?
+                };
+                Ok(Self { configuration, constraints })
+            }
+
+            fn matches(&self, target: &Self) -> bool {
+                if self.configuration.is_undetermined() {
+                    return target.is_compatible(target);
+                }
+                self.configuration.matches(&target.configuration)
+                    && self.constraints.matches(&target.constraints)
+            }
+
+            fn is_compatible(&self, other: &Self) -> bool {
+                if !self.configuration.is_compatible(&other.configuration) {
+                    return false;
+                }
+                match (
+                    self.configuration.is_undetermined(),
+                    other.configuration.is_undetermined(),
+                ) {
+                    (true, true) => true,
+                    (true, false) => other.constraints.is_compatible(&other.constraints),
+                    (false, true) => self.constraints.is_compatible(&self.constraints),
+                    (false, false) => self.constraints.is_compatible(&other.constraints),
+                }
+            }
+        }
+
+        impl FrameTransport for $constraint {
+            type Action = Permutation;
+
+            fn reframe_by(self, action: &Self::Action) -> Option<Self> {
+                if !($allows_action)(*action) {
+                    return None;
+                }
+                let inverse = action.inverse();
+                let reframe_permutation = |value: LigandPermutation| {
+                    (value.0.degree() == action.degree()).then(|| {
+                        LigandPermutation(inverse.compose(value.0).compose(*action))
+                    })
+                };
+                Some(match self {
+                    Self::LigandSymmetry(symmetry) => Self::LigandSymmetry(LigandSymmetryForm {
+                        permutation: OrientedLigandPermutation {
+                            permutation: reframe_permutation(symmetry.permutation.permutation)?,
+                            orientation: symmetry.permutation.orientation,
+                        },
+                        invariant: symmetry.invariant,
+                    }),
+                    Self::Topicity(topicity) => {
+                        let first = topicity.pair.first().index();
+                        let second = topicity.pair.second().index();
+                        if first >= action.degree() || second >= action.degree() {
+                            return None;
+                        }
+                        Self::Topicity(TopicityForm {
+                            pair: StereoLigandPair::new(
+                                inverse.apply(first).into(),
+                                inverse.apply(second).into(),
+                            ),
+                            relation: topicity.relation,
+                        })
+                    }
+                    Self::Stereogenicity(stereogenicity) => {
+                        Self::Stereogenicity(stereogenicity)
+                    }
+                })
+            }
+        }
+
+        impl FrameTransport for $constraints {
+            type Action = Permutation;
+
+            fn reframe_by(self, action: &Self::Action) -> Option<Self> {
+                if !($allows_action)(*action) {
+                    return None;
+                }
+                self.into_iter()
+                    .map(|constraint| {
+                        constraint.reframe_by(action)
+                    })
+                    .collect()
+            }
+        }
+
+        /// Configuration, permutation-valued constraints, and topicity positions move together.
+        /// `None` when the permutation is not an action of the configured stereo kind or its degree
+        /// is incompatible with a frame-relative constraint.
+        impl FrameTransport for $name {
+            type Action = Permutation;
+
+            fn reframe_by(self, action: &Self::Action) -> Option<Self> {
+                if !($allows_action)(*action) {
+                    return None;
+                }
+                let Self {
+                    configuration,
+                    constraints,
+                } = self;
+                Some(Self {
+                    configuration: configuration.reframe_by(action)?,
+                    constraints: constraints.reframe_by(action)?,
+                })
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(s: &str) -> Self {
+                s.parse()
+                    .expect(concat!("invalid ", stringify!($name), " string"))
+            }
+        }
+
+        impl $name {
+            pub fn new(kind: StereoKind, coset: impl Into<StereoCoset>) -> Self {
+                Self {
+                    configuration: StereoConfigurationForm::kinded(kind, coset),
+                    constraints: $constraints::new(),
+                }
+            }
+
+            /// Return true when the stored stereo kind or coset is undetermined.
+            pub fn is_wildcard(&self) -> bool {
+                matches!(
+                    self.configuration,
+                    StereoConfigurationForm::Undetermined
+                        | StereoConfigurationForm::Kinded(_, StereoCoset::Undetermined)
+                )
+            }
+
+            /// Return true if all inherent fields are ground, ignore constraints.
+            pub fn is_concrete(&self) -> bool {
+                let $name {
+                    configuration,
+                    constraints: _,
+                } = self;
+                configuration.is_ground()
+            }
+
+            /// Add a single constraint, replacing any existing entry with the same key.
+            pub fn with_constraint(mut self, constraint: impl Into<$constraint>) -> Self {
+                self.constraints.set(constraint.into());
+                self
+            }
+
+            /// Add each constraint from iterator.
+            pub fn with_constraints<I>(mut self, constraints: I) -> Self
+            where
+                I: IntoIterator,
+                I::Item: Into<$constraint>,
+            {
+                self.constraints.extend(constraints.into_iter().map(Into::into));
+                self
+            }
+
+            /// Fill all non-principal inherent fields.
+            pub fn into_concrete(self) -> Self {
+                self
+            }
+
+            /// Apply a ligand-position permutation to the configuration in its current frame.
+            /// Frame-relative constraints are unchanged; use [`FrameTransport::reframe_by`] when the
+            /// stored ligand frame itself is reordered.
+            pub fn apply(&self, permutation: Permutation) -> Option<Self> {
+                Some(Self {
+                    configuration: self.configuration.apply(permutation)?,
+                    constraints: self.constraints.clone(),
+                })
+            }
+
+            /// The kind involution (`~`).
+            pub fn swap(&self) -> Option<Self> {
+                Some(Self {
+                    configuration: self.configuration.swap()?,
+                    constraints: self.constraints.clone(),
+                })
+            }
+
+            /// The enantiomer / mirror (`'`).
+            pub fn mirror(&self) -> Option<Self> {
+                Some(Self {
+                    configuration: self.configuration.mirror()?,
+                    constraints: self.constraints.clone(),
+                })
+            }
+
+        }
+
+    };
+}
+
+stereo_element! {
+    /// Stereo atom form with geometry class, configuration, and per-site constraints.
+    StereoAtomForm, StereoAtomConstraintsForm, StereoAtomConstraintForm, |_: Permutation| true
+}
+
+stereo_element! {
+    /// Stereo bond form with cis/trans configuration and per-site constraints.
+    StereoBondForm, StereoBondConstraintsForm, StereoBondConstraintForm, |action: Permutation| {
+        StereoKind::CisTrans.class_key().space().allows(action)
+    }
+}
+
+/// Field discriminants of [`StereoAtomForm`], mirroring `StereoAtomFieldChange`'s variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
+pub enum StereoAtomFieldKind {
+    Configuration,
+}
+
+impl StereoAtomFieldKind {
+    /// The behavior of the field under an action on the participant frame of its entity.
+    pub fn reframe_kind(self) -> ReframeKind {
+        match self {
+            Self::Configuration => ReframeKind::Relative,
+        }
+    }
+}
+
+/// Field discriminants of [`StereoBondForm`], mirroring `StereoBondFieldChange`'s variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
+pub enum StereoBondFieldKind {
+    Configuration,
+}
+
+impl StereoBondFieldKind {
+    /// The behavior of the field under an action on the participant frame of its entity.
+    pub fn reframe_kind(self) -> ReframeKind {
+        match self {
+            Self::Configuration => ReframeKind::Relative,
+        }
+    }
+}
+
+/// Configuration portion of a stereo-element update.
+///
+/// `Unchanged` omits the field, `Undetermined` explicitly clears it, and
+/// `Kinded` carries either an absolute coset or a kind-only relative update.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StereoConfigurationUpdate {
+    #[default]
+    Unchanged,
+    Undetermined,
+    Kinded {
+        kind: StereoKind,
+        coset: Option<StereoCoset>,
+    },
+}
+
+impl StereoConfigurationUpdate {
+    pub(crate) fn apply_to(&self, current: &StereoConfigurationForm) -> StereoConfigurationForm {
+        match self {
+            Self::Unchanged => current.clone(),
+            Self::Undetermined => StereoConfigurationForm::Undetermined,
+            Self::Kinded {
+                kind,
+                coset: Some(coset),
+            } => StereoConfigurationForm::kinded(*kind, coset.clone()),
+            Self::Kinded { kind, coset: None } => match current {
+                StereoConfigurationForm::Kinded(current_kind, current_coset)
+                    if current_kind == kind =>
+                {
+                    StereoConfigurationForm::kinded(*kind, current_coset.clone())
+                }
+                _ => StereoConfigurationForm::kinded(*kind, StereoCoset::Undetermined),
+            },
+        }
+    }
+
+    pub(crate) fn kind(&self) -> Option<StereoKind> {
+        match self {
+            Self::Kinded { kind, .. } => Some(*kind),
+            Self::Unchanged | Self::Undetermined => None,
+        }
+    }
+}
+
+/// Attribute update for a stereo atom.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StereoAtomUpdate {
+    pub configuration: StereoConfigurationUpdate,
+    pub constraints: StereoAtomConstraintsForm,
+}
+
+/// Attribute update for a stereo bond.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StereoBondUpdate {
+    pub configuration: StereoConfigurationUpdate,
+    pub constraints: StereoBondConstraintsForm,
+}
+
+impl StereoAtomForm {
+    /// Apply a raw attribute update, retaining constraints even when the result is kindless.
+    pub fn update(&self, update: &StereoAtomUpdate) -> Self {
+        let mut constraints = self.constraints.clone();
+        constraints.update(&update.constraints);
+        Self {
+            configuration: update.configuration.apply_to(&self.configuration),
+            constraints,
+        }
+    }
+
+    /// Derive the minimal normalized attribute update carrying `self` to `other`.
+    ///
+    /// Constraint differences are omitted when the target is kindless.
+    ///
+    /// # Semantic properties
+    ///
+    /// For normalizable source and target forms,
+    /// `self.update(&self.difference_to(other)).normalized_eq(other)` holds.
+    /// This does not preserve latent kindless payload for a later kind assignment.
+    pub fn difference_to(&self, other: &Self) -> StereoAtomUpdate {
+        let mut constraints = StereoAtomConstraintsForm::new();
+        if other.configuration.kind().is_some() {
+            for new in other.constraints.iter() {
+                if self
+                    .constraints
+                    .get(new.key())
+                    .is_none_or(|old| !old.normalized_eq(new))
+                {
+                    constraints.set(new.clone());
+                }
+            }
+            for old in self.constraints.iter() {
+                if other.constraints.get(old.key()).is_none() {
+                    constraints.set(old.as_undetermined());
+                }
+            }
+        }
+        let configuration = if self.configuration.normalized_eq(&other.configuration) {
+            match self.configuration.kind() {
+                Some(kind) if !constraints.is_empty() => {
+                    StereoConfigurationUpdate::Kinded { kind, coset: None }
+                }
+                _ => StereoConfigurationUpdate::Unchanged,
+            }
+        } else {
+            match &other.configuration {
+                StereoConfigurationForm::Undetermined => StereoConfigurationUpdate::Undetermined,
+                StereoConfigurationForm::Kinded(kind, coset) => StereoConfigurationUpdate::Kinded {
+                    kind: *kind,
+                    coset: Some(coset.clone()),
+                },
+            }
+        };
+        StereoAtomUpdate {
+            configuration,
+            constraints,
+        }
+    }
+}
+
+/// The color of a [`StereoAtomForm`]: the stereo kind and the stereogenicity constraint. The coset
+/// and the other constraints are relative to the ligand frame and are not part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct StereoAtomColor<'a> {
+    kind: Option<StereoKind>,
+    stereogenicity: &'a StereogenicityForm,
+}
+
+/// The field color of [`StereoAtomForm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct StereoAtomFieldColor {
+    kind: Option<StereoKind>,
+}
+
+impl AsColor for StereoAtomForm {
+    type Color<'a> = StereoAtomColor<'a>;
+    type FieldColor<'a> = StereoAtomFieldColor;
+
+    fn as_color(&self) -> Self::Color<'_> {
+        StereoAtomColor {
+            kind: self.configuration.kind(),
+            stereogenicity: self.constraints.stereogenicity(),
+        }
+    }
+
+    fn as_field_color(&self) -> Self::FieldColor<'_> {
+        StereoAtomFieldColor {
+            kind: self.configuration.kind(),
+        }
+    }
+}
+
+impl StereoBondForm {
+    /// Apply a raw attribute update, retaining constraints even when the result is kindless.
+    pub fn update(&self, update: &StereoBondUpdate) -> Self {
+        let mut constraints = self.constraints.clone();
+        constraints.update(&update.constraints);
+        Self {
+            configuration: update.configuration.apply_to(&self.configuration),
+            constraints,
+        }
+    }
+
+    /// Derive the minimal normalized attribute update carrying `self` to `other`.
+    ///
+    /// Constraint differences are omitted when the target is kindless.
+    ///
+    /// # Semantic properties
+    ///
+    /// For normalizable source and target forms,
+    /// `self.update(&self.difference_to(other)).normalized_eq(other)` holds.
+    /// This does not preserve latent kindless payload for a later kind assignment.
+    pub fn difference_to(&self, other: &Self) -> StereoBondUpdate {
+        let mut constraints = StereoBondConstraintsForm::new();
+        if other.configuration.kind().is_some() {
+            for new in other.constraints.iter() {
+                if self
+                    .constraints
+                    .get(new.key())
+                    .is_none_or(|old| !old.normalized_eq(new))
+                {
+                    constraints.set(new.clone());
+                }
+            }
+            for old in self.constraints.iter() {
+                if other.constraints.get(old.key()).is_none() {
+                    constraints.set(old.as_undetermined());
+                }
+            }
+        }
+        let configuration = if self.configuration.normalized_eq(&other.configuration) {
+            match self.configuration.kind() {
+                Some(kind) if !constraints.is_empty() => {
+                    StereoConfigurationUpdate::Kinded { kind, coset: None }
+                }
+                _ => StereoConfigurationUpdate::Unchanged,
+            }
+        } else {
+            match &other.configuration {
+                StereoConfigurationForm::Undetermined => StereoConfigurationUpdate::Undetermined,
+                StereoConfigurationForm::Kinded(kind, coset) => StereoConfigurationUpdate::Kinded {
+                    kind: *kind,
+                    coset: Some(coset.clone()),
+                },
+            }
+        };
+        StereoBondUpdate {
+            configuration,
+            constraints,
+        }
+    }
+}
+
+/// The color of a [`StereoBondForm`]: the stereo kind and the stereogenicity constraint. The coset
+/// and the other constraints are relative to the ligand frame and are not part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct StereoBondColor<'a> {
+    kind: Option<StereoKind>,
+    stereogenicity: &'a StereogenicityForm,
+}
+
+/// The field color of [`StereoBondForm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct StereoBondFieldColor {
+    kind: Option<StereoKind>,
+}
+
+impl AsColor for StereoBondForm {
+    type Color<'a> = StereoBondColor<'a>;
+    type FieldColor<'a> = StereoBondFieldColor;
+
+    fn as_color(&self) -> Self::Color<'_> {
+        StereoBondColor {
+            kind: self.configuration.kind(),
+            stereogenicity: self.constraints.stereogenicity(),
+        }
+    }
+
+    fn as_field_color(&self) -> Self::FieldColor<'_> {
+        StereoBondFieldColor {
+            kind: self.configuration.kind(),
+        }
+    }
+}
+
+/// Stereo kind: the atom-centered coordination geometries and the bond-centered cis/trans kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, strum::EnumCount)]
+pub enum StereoKind {
+    Tetrahedral,
+    CisTrans,
+    Axial,
+    SquarePlanar,
+    TrigonalBipyramidal,
+    Octahedral,
+}
+
+impl StereoKind {
+    /// The `umol-perm` class key for this stereo kind.
+    pub fn class_key(self) -> ClassKey {
+        match self {
+            StereoKind::Tetrahedral => ClassKey::Tetrahedral,
+            StereoKind::CisTrans => ClassKey::CisTrans,
+            StereoKind::Axial => ClassKey::Axial,
+            StereoKind::SquarePlanar => ClassKey::SquarePlanar,
+            StereoKind::TrigonalBipyramidal => ClassKey::TrigonalBipyramidal,
+            StereoKind::Octahedral => ClassKey::Octahedral,
+        }
+    }
+
+    /// Number of ligand positions in this stereo kind.
+    pub fn degree(self) -> usize {
+        self.class_key().space().degree()
+    }
+
+    /// Number of cosets/configurations in this stereo kind.
+    pub fn count(self) -> usize {
+        self.class_key().space().count()
+    }
+
+    /// Whether this stereo kind can encode local handedness.
+    pub fn is_chiral_class(self) -> bool {
+        self.class_key().space().is_chiral()
+    }
+
+    /// Kind-specific `~` involution. Chiral kinds borrow the orientation-reversing
+    /// generator from umol-perm; achiral kinds use a chosen ligand swap (no improper
+    /// generator to borrow — theirs is the identity):
+    /// - cis/trans: swap the two configurations
+    /// - square-planar: swap the diagonal ligand pair
+    pub fn involution(self) -> Permutation {
+        let coset_space = self.class_key().space();
+        if coset_space.is_chiral() {
+            coset_space.improper()
+        } else {
+            match self {
+                StereoKind::CisTrans => Permutation::from_image(&[1, 0, 2, 3]),
+                StereoKind::SquarePlanar => Permutation::from_image(&[2, 1, 0, 3]),
+                _ => unreachable!("only achiral kinds reach the chosen-swap branch"),
+            }
+        }
+    }
+
+    /// Act on coset index `index` by `permutation`, through the class's coset algebra.
+    pub fn act(self, index: u32, permutation: Permutation) -> Option<u32> {
+        self.class_key().space().reindex(index, permutation)
+    }
+
+    /// The mirror (improper, μ) generator as a permutation: chiral kinds use the
+    /// orientation-reversing generator; achiral kinds act trivially on cosets.
+    pub fn mirror_permutation(self) -> Permutation {
+        if self.is_chiral_class() {
+            self.class_key().space().improper()
+        } else {
+            Permutation::identity(self.degree())
+        }
+    }
+
+    /// Whether `g` and `h` induce the same coset permutation for this kind.
+    fn coset_action_eq(self, g: Permutation, h: Permutation) -> bool {
+        let s = self.class_key().space();
+        (0..s.count() as u32).all(|i| s.reindex(i, g) == s.reindex(i, h))
+    }
+
+    /// Normalize coset permutation, priority `Mirror > Swap > Apply`; `None`
+    /// when it acts as the identity on cosets.
+    pub fn canonicalize_permutation(self, g: Permutation) -> Option<CosetOp> {
+        if self.coset_action_eq(g, Permutation::identity(self.degree())) {
+            None
+        } else if self.is_chiral_class() && self.coset_action_eq(g, self.mirror_permutation()) {
+            Some(CosetOp::Mirror)
+        } else if self.coset_action_eq(g, self.involution()) {
+            Some(CosetOp::Swap)
+        } else {
+            Some(CosetOp::Apply(g))
+        }
+    }
+}
+
+/// Permutation in canonical priority form, `Mirror` > `Swap` > `Apply`, kind-dependent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CosetOp {
+    Swap,
+    Mirror,
+    Apply(Permutation),
+}
+
+/// Topicity of two ligands of one stereo atom or stereo bond (derived ground value).
+///
+/// The variants are the topic relations of
+/// [Mislow and Siegel (1984)](https://doi.org/10.1021/ja00323a043), Figure 1. The symmetry
+/// operations are those that keep the stereo atom or stereo bond in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, VariantArray)]
+pub enum Topicity {
+    /// Ligands of the same constitution that a proper symmetry operation relates.
+    Homotopic,
+    /// Ligands of the same constitution that only an improper symmetry operation relates.
+    Enantiotopic,
+    /// Ligands of the same constitution that no symmetry operation relates.
+    Diastereotopic,
+    /// Ligands of different constitution, "constitutionally heterotopic" in the paper.
+    Distinct,
+}
+
+/// Stereogenicity of one stereo atom or stereo bond (derived ground value).
+///
+/// The definitions follow [Mislow and Siegel (1984)](https://doi.org/10.1021/ja00323a043).
+/// A stereogenic center is one that "can have two non-equivalent configurations" (footnote 24).
+/// A prostereogenic one is a center where "replacement of a single ligand leads to a stereogenic
+/// center" (p. 3326 and footnote 74). The IUPAC recommendations of
+/// [1974](https://doi.org/10.1351/pac197645010011), Rule E-4.12, and of
+/// [1996](https://doi.org/10.1351/pac199668122193) call such a center prochiral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, VariantArray)]
+pub enum Stereogenicity {
+    /// Not stereogenic, and no replacement of a single ligand by a new one makes it stereogenic.
+    Nonstereogenic,
+    /// Not stereogenic, and stereogenic after one ligand is replaced by a new one.
+    Prostereogenic,
+    /// Another coset of its kind gives a different molecule.
+    Stereogenic,
+}
+
+/// Kind of stereogenic site for one stereo atom or stereo bond.
+///
+/// The class is a property of the constitution, decided among the stereo atoms and stereo bonds
+/// the molecule has. It does not depend on the configurations stored in them.
+/// The kinds are computed together by
+/// [Molecule::stereogenic_site_kinds](crate::ir::Molecule::stereogenic_site_kinds).
+///
+/// "Stereogenic unit" is the term of the IUPAC recommendations of
+/// [1996](https://doi.org/10.1351/pac199668122193) for a focus of stereoisomerism. The two kinds
+/// of stereogenic unit are those of
+/// [Razinger et al. (1993)](https://doi.org/10.1021/ci00016a003) and of
+/// [Perdih and Razinger (1994)](https://doi.org/10.1016/S0957-4166(00)86237-0).
+/// [`Self::Prostereogenic`] is the term of
+/// [Mislow and Siegel (1984)](https://doi.org/10.1021/ja00323a043), footnote 74.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum StereogenicSiteKind {
+    /// A stereogenic unit whose ligands are constitutionally different: the "true-stereocenter"
+    /// of Razinger et al. and the "constitutional stereogenic centre" of Perdih and Razinger.
+    Constitutional,
+    /// A stereogenic unit with constitutionally equal ligands, whose configuration changes the
+    /// stereoisomer for some assignment of the other units: the "para-stereocenter" of Razinger
+    /// et al. and the "configurational stereogenic centre" of Perdih and Razinger.
+    Configurational,
+    /// Not a stereogenic unit, and one after a single ligand is replaced by a new one.
+    Prostereogenic,
+    /// None of the other three.
+    Nonstereogenic,
+}
+
+/// Element-side stereo configuration: either undetermined (geometry not yet
+/// known, so no coset) or `Kinded` — a concrete geometry bound to a coset that
+/// may still be open. `*` (`Undetermined`) and `Th*` (`Kinded(Tetrahedral,
+/// Undetermined)`) are distinct. `normalize` folds the coset under the kind.
+/// Consumers check the configuration prerequisites their operations require.
+/// Neither aggregate construction nor normalization validates coset ranges.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StereoConfigurationForm {
+    #[default]
+    Undetermined,
+    Kinded(StereoKind, StereoCoset),
+}
+
+impl StereoConfigurationForm {
+    pub fn undetermined() -> Self {
+        Self::Undetermined
+    }
+
+    pub fn kinded(kind: StereoKind, coset: impl Into<StereoCoset>) -> Self {
+        Self::Kinded(kind, coset.into())
+    }
+
+    /// The coordination-geometry kind, or `None` when undetermined.
+    pub fn kind(&self) -> Option<StereoKind> {
+        match self {
+            Self::Kinded(kind, _) => Some(*kind),
+            Self::Undetermined => None,
+        }
+    }
+
+    /// The coset, or `None` when undetermined.
+    pub fn coset(&self) -> Option<&StereoCoset> {
+        match self {
+            Self::Kinded(_, coset) => Some(coset),
+            Self::Undetermined => None,
+        }
+    }
+
+    /// Mutable access to the coset, or `None` when undetermined.
+    pub fn coset_mut(&mut self) -> Option<&mut StereoCoset> {
+        match self {
+            Self::Kinded(_, coset) => Some(coset),
+            Self::Undetermined => None,
+        }
+    }
+
+    /// Relabel the ligand positions (`^`); `Undetermined` is fixed.
+    /// Returns `None` for an action incompatible with the known kind or an out-of-range literal index.
+    pub fn apply(&self, permutation: Permutation) -> Option<Self> {
+        self.map_kinded(|kind, coset| coset.apply(kind, permutation))
+    }
+
+    /// The kind involution (`~`).
+    pub fn swap(&self) -> Option<Self> {
+        self.map_kinded(|kind, coset| coset.swap(kind))
+    }
+
+    /// The enantiomer / mirror (`'`).
+    pub fn mirror(&self) -> Option<Self> {
+        self.map_kinded(|kind, coset| coset.mirror(kind))
+    }
+
+    fn map_kinded(
+        &self,
+        f: impl FnOnce(StereoKind, &StereoCoset) -> Option<StereoCoset>,
+    ) -> Option<Self> {
+        Some(match self {
+            Self::Undetermined => Self::Undetermined,
+            Self::Kinded(kind, coset) => Self::Kinded(*kind, f(*kind, coset)?),
+        })
+    }
+
+    /// Overwrite with `other`, field-wise: an `Undetermined` `other` keeps `self`; a same-kind
+    /// `other` with an `Undetermined` coset keeps `self`'s coset (a partial that fixes only the
+    /// kind); a differing kind or a determined coset overrides wholesale.
+    pub fn update(&self, other: &Self) -> Self {
+        match (self, other) {
+            (_, Self::Undetermined) => self.clone(),
+            (Self::Kinded(ks, cs), Self::Kinded(ko, StereoCoset::Undetermined)) if ks == ko => {
+                Self::Kinded(*ks, cs.clone())
+            }
+            (_, Self::Kinded(..)) => other.clone(),
+        }
+    }
+}
+
+impl From<(StereoKind, u32)> for StereoConfigurationForm {
+    fn from((kind, coset): (StereoKind, u32)) -> Self {
+        Self::Kinded(kind, StereoCoset::Lit(coset))
+    }
+}
+
+/// Encodes Ccw/Cw as tetrahedral cosets 0/1.
+impl From<TetrahedralConfiguration> for StereoConfigurationForm {
+    fn from(configuration: TetrahedralConfiguration) -> Self {
+        let coset = match configuration {
+            TetrahedralConfiguration::Ccw => 0,
+            TetrahedralConfiguration::Cw => 1,
+        };
+        Self::Kinded(StereoKind::Tetrahedral, StereoCoset::Lit(coset))
+    }
+}
+
+/// Encodes Z/E as cis/trans cosets 0/1.
+impl From<CisTransConfiguration> for StereoConfigurationForm {
+    fn from(configuration: CisTransConfiguration) -> Self {
+        let coset = match configuration {
+            CisTransConfiguration::Z => 0,
+            CisTransConfiguration::E => 1,
+        };
+        Self::Kinded(StereoKind::CisTrans, StereoCoset::Lit(coset))
+    }
+}
+
+impl Normalize for StereoConfigurationForm {
+    fn normalize(self) -> Result<Self, Contradiction> {
+        Ok(match self {
+            Self::Kinded(kind, coset) => Self::Kinded(kind, canon_coset(coset, kind)?),
+            Self::Undetermined => Self::Undetermined,
+        })
+    }
+
+    /// Delegates to the coset comparison under a shared kind; values of different kinds are
+    /// equal only when both are unsatisfiable.
+    fn normalized_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Kinded(kind, a), Self::Kinded(other_kind, b)) if kind == other_kind => {
+                coset_normalized_eq(a, b, *kind)
+            }
+            (Self::Kinded(kind, a), Self::Kinded(other_kind, b)) => {
+                canon_coset(a.clone(), *kind).is_err()
+                    && canon_coset(b.clone(), *other_kind).is_err()
+            }
+            _ => self == other,
+        }
+    }
+}
+
+impl AsLit for StereoConfigurationForm {
+    type Lit = StereoConfiguration;
+
+    fn as_lit(&self) -> Option<StereoConfiguration> {
+        match self {
+            Self::Kinded(kind, coset) => coset
+                .as_lit()
+                .map(|coset| StereoConfiguration { kind: *kind, coset }),
+            Self::Undetermined => None,
+        }
+    }
+}
+
+impl FrameTransport for StereoConfigurationForm {
+    type Action = Permutation;
+
+    /// The coset under the kind's action; an undetermined configuration has no kind and carries
+    /// unchanged. `None` when the permutation is not an action of the configured kind.
+    fn reframe_by(self, action: &Self::Action) -> Option<Self> {
+        if self.kind().is_some_and(|kind| {
+            kind.degree() != action.degree() || !kind.class_key().space().allows(*action)
+        }) {
+            return None;
+        }
+        self.apply(*action)
+    }
+}
+
+impl Lattice for StereoConfigurationForm {
+    fn is_undetermined(&self) -> bool {
+        matches!(self, Self::Undetermined)
+    }
+
+    fn is_ground(&self) -> bool {
+        matches!(self, Self::Kinded(_, StereoCoset::Lit(_)))
+    }
+
+    fn is_compatible(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Undetermined, Self::Undetermined) => true,
+            (Self::Undetermined, Self::Kinded(kind, coset))
+            | (Self::Kinded(kind, coset), Self::Undetermined) => {
+                coset_is_compatible(coset, &StereoCoset::Undetermined, *kind)
+            }
+            (Self::Kinded(ka, a), Self::Kinded(kb, b)) => {
+                ka == kb && coset_is_compatible(a, b, *ka)
+            }
+        }
+    }
+
+    fn meet(&self, other: &Self) -> Option<Self> {
+        let a = self.clone().normalize().ok()?;
+        let b = other.clone().normalize().ok()?;
+        match (&a, &b) {
+            (Self::Undetermined, x) | (x, Self::Undetermined) => Some(x.clone()),
+            (Self::Kinded(k1, ca), Self::Kinded(k2, cb)) => {
+                if k1 != k2 {
+                    return None;
+                }
+                Some(Self::Kinded(*k1, coset_meet(ca, cb, *k1)?))
+            }
+        }
+    }
+
+    fn join(&self, other: &Self) -> Result<Self, NoJoinError> {
+        let a = self.clone().normalize().unwrap_or(Self::Undetermined);
+        let b = other.clone().normalize().unwrap_or(Self::Undetermined);
+        Ok(match (&a, &b) {
+            (Self::Undetermined, _) | (_, Self::Undetermined) => Self::Undetermined,
+            (Self::Kinded(k1, ca), Self::Kinded(k2, cb)) => {
+                if k1 != k2 {
+                    Self::Undetermined
+                } else {
+                    Self::Kinded(*k1, coset_join(ca, cb, *k1))
+                }
+            }
+        })
+    }
+}
+
+/// Named tetrahedral configurations and their canonical coset indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TetrahedralConfiguration {
+    Ccw,
+    Cw,
+}
+
+/// Named cis/trans configurations and their canonical coset indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CisTransConfiguration {
+    Z,
+    E,
+}
+
+macro_rules! stereo_site {
+    ($name:ident) => {
+        /// A frame-independent stereo constraint for a fixed kind.
+        #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum $name {
+            #[default]
+            Undetermined,
+            NotStereo,
+            Stereo,
+        }
+
+        impl $name {
+            pub fn undetermined() -> Self {
+                Self::Undetermined
+            }
+
+            pub fn not_stereo() -> Self {
+                Self::NotStereo
+            }
+
+            pub fn stereo() -> Self {
+                Self::Stereo
+            }
+
+            pub fn is_stereo(&self) -> bool {
+                matches!(self, Self::Stereo)
+            }
+        }
+
+        impl From<bool> for $name {
+            fn from(stereo: bool) -> Self {
+                if stereo {
+                    Self::Stereo
+                } else {
+                    Self::NotStereo
+                }
+            }
+        }
+
+        impl Normalize for $name {
+            fn normalize(self) -> Result<Self, Contradiction> {
+                Ok(self)
+            }
+
+            fn normalized_eq(&self, other: &Self) -> bool {
+                self == other
+            }
+        }
+
+        impl AsLit for $name {
+            type Lit = bool;
+
+            fn as_lit(&self) -> Option<bool> {
+                match self {
+                    Self::Undetermined => None,
+                    Self::NotStereo => Some(false),
+                    Self::Stereo => Some(true),
+                }
+            }
+        }
+
+        impl Lattice for $name {
+            fn is_undetermined(&self) -> bool {
+                matches!(self, Self::Undetermined)
+            }
+
+            fn is_ground(&self) -> bool {
+                !self.is_undetermined()
+            }
+
+            fn is_compatible(&self, other: &Self) -> bool {
+                self.is_undetermined() || other.is_undetermined() || self == other
+            }
+
+            fn meet(&self, other: &Self) -> Option<Self> {
+                match (self, other) {
+                    (Self::Undetermined, value) | (value, Self::Undetermined) => {
+                        Some(value.clone())
+                    }
+                    _ => (self == other).then(|| self.clone()),
+                }
+            }
+
+            fn join(&self, other: &Self) -> Result<Self, NoJoinError> {
+                Ok(if self == other {
+                    self.clone()
+                } else {
+                    Self::Undetermined
+                })
+            }
+        }
+    };
+}
+
+stereo_site! { TetrahedralStereoForm }
+stereo_site! { CisTransStereoForm }
+
+/// Operator-expression term: a `Var` (with optional finite domain), a literal
+/// `Lit`/`LitSet` base, or one of these under the permutation-action operators
+/// `~` (swap), `'` (mirror), `^` (apply). Kind-relative — **no
+/// `Lattice`/`Normalize`** (structural `Eq` only); the owning configuration
+/// normalizes it under its concrete kind. For compatible actions, normalization composes the
+/// operator word into one net permutation: over a literal base it folds to a concrete
+/// coset; over a `Var` it leaves at most one operator layer.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StereoTerm {
+    Var(Box<(String, Option<BTreeSet<u32>>)>),
+    Lit(u32),
+    LitSet(BTreeSet<u32>),
+    Swap(Box<StereoTerm>),
+    Mirror(Box<StereoTerm>),
+    Apply(Box<StereoTerm>, Permutation),
+}
+
+impl StereoTerm {
+    /// A free coset variable `?name`.
+    pub fn var(name: impl Into<String>) -> Self {
+        Self::Var(Box::new((name.into(), None)))
+    }
+
+    /// A variable restricted to a finite coset domain `?name :: {…}`.
+    pub fn var_in(name: impl Into<String>, domain: impl IntoIterator<Item = u32>) -> Self {
+        Self::Var(Box::new((name.into(), Some(domain.into_iter().collect()))))
+    }
+
+    /// A finite literal-set base `{…}` (folds under the owner's kind).
+    pub fn lit_set(values: impl IntoIterator<Item = u32>) -> Self {
+        Self::LitSet(values.into_iter().collect())
+    }
+
+    /// `~inner` — the kind involution applied to `inner`.
+    pub fn swap(inner: Self) -> Self {
+        Self::Swap(Box::new(inner))
+    }
+
+    /// `'inner` — the enantiomer (mirror) of `inner`.
+    pub fn mirror(inner: Self) -> Self {
+        Self::Mirror(Box::new(inner))
+    }
+
+    /// `inner ^ permutation` — the group action of `permutation` on `inner`.
+    pub fn apply(inner: Self, permutation: Permutation) -> Self {
+        Self::Apply(Box::new(inner), permutation)
+    }
+}
+
+/// Dense coset-index expression (0-indexed per stereo kind): undetermined, a
+/// single index, a finite set, or an operator `Term` over a variable.
+/// Kind-relative — no `Lattice` or `Normalize`; the owning configuration
+/// normalizes it under its kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StereoCoset {
+    #[default]
+    Undetermined,
+    Lit(u32),
+    LitSet(BTreeSet<u32>),
+    Term(Box<StereoTerm>),
+}
+
+impl StereoCoset {
+    pub fn lit_set(values: impl IntoIterator<Item = u32>) -> Self {
+        Self::LitSet(values.into_iter().collect())
+    }
+
+    pub fn term(term: StereoTerm) -> Self {
+        Self::Term(Box::new(term))
+    }
+
+    /// Relabel the ligand positions (the `^` op): move each literal coset index through the kind's
+    /// coset algebra, eager on `Lit`/`LitSet`; an open `Term` keeps the operator layer.
+    fn apply(&self, kind: StereoKind, permutation: Permutation) -> Option<Self> {
+        if !kind.class_key().space().allows(permutation) {
+            return None;
+        }
+        self.map_index(
+            |c| kind.act(c, permutation),
+            |t| StereoTerm::apply(t, permutation),
+        )
+    }
+
+    /// The kind involution (the `~` op).
+    fn swap(&self, kind: StereoKind) -> Option<Self> {
+        self.map_index(|c| kind.act(c, kind.involution()), StereoTerm::swap)
+    }
+
+    /// The enantiomer / mirror (the `'` op).
+    fn mirror(&self, kind: StereoKind) -> Option<Self> {
+        self.map_index(
+            |c| kind.act(c, kind.mirror_permutation()),
+            StereoTerm::mirror,
+        )
+    }
+
+    /// Map each literal index by `lit`; an open `Term` is wrapped by `term` (the only case that keeps
+    /// an operator layer — a bare variable cannot be evaluated). `Undetermined` is fixed.
+    fn map_index(
+        &self,
+        lit: impl Fn(u32) -> Option<u32>,
+        term: impl FnOnce(StereoTerm) -> StereoTerm,
+    ) -> Option<Self> {
+        Some(match self {
+            Self::Undetermined => Self::Undetermined,
+            Self::Lit(c) => Self::Lit(lit(*c)?),
+            Self::LitSet(s) => Self::LitSet(s.iter().map(|&c| lit(c)).collect::<Option<_>>()?),
+            Self::Term(t) => Self::term(term((**t).clone())),
+        })
+    }
+}
+
+impl From<u32> for StereoCoset {
+    fn from(index: u32) -> Self {
+        Self::Lit(index)
+    }
+}
+
+impl AsLit for StereoCoset {
+    type Lit = u32;
+
+    /// The single coset index, only when literal. Kind-independent — so it lives on
+    /// the bare coset, unlike the kind-aware folding ops.
+    #[inline]
+    fn as_lit(&self) -> Option<u32> {
+        match self {
+            Self::Lit(i) => Some(*i),
+            _ => None,
+        }
+    }
+}
+
+/// A ground stereo configuration: a concrete geometry plus its coset index. The
+/// `AsLit` target of `StereoConfigurationForm` and the per-kind site types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StereoConfiguration {
+    pub kind: StereoKind,
+    pub coset: u32,
+}
+
+/// The literal coset-index set a positive coset denotes; `None` for the wildcard
+/// `Undetermined` and the symbolic `Term`. Used by `coset_meet`/`coset_join`
+/// after those two cases are handled.
+fn coset_to_set(coset: &StereoCoset) -> Option<BTreeSet<u32>> {
+    match coset {
+        StereoCoset::Lit(i) => Some(BTreeSet::from([*i])),
+        StereoCoset::LitSet(s) => Some(s.clone()),
+        StereoCoset::Undetermined | StereoCoset::Term(_) => None,
+    }
+}
+
+/// Walk a term's operator word into one net coset permutation (composed inner →
+/// outer), returning the base leaf (`Var`/`Lit`/`LitSet`) and that permutation.
+/// Returns `None` when an explicit action is incompatible with the kind.
+fn compose_term(term: &StereoTerm, kind: StereoKind) -> Option<(&StereoTerm, Permutation)> {
+    let output = match term {
+        StereoTerm::Swap(inner) => {
+            let (base, g) = compose_term(inner, kind)?;
+            (base, g.compose(kind.involution()))
+        }
+        StereoTerm::Mirror(inner) => {
+            let (base, g) = compose_term(inner, kind)?;
+            (base, g.compose(kind.mirror_permutation()))
+        }
+        StereoTerm::Apply(inner, p) => {
+            if !kind.class_key().space().allows(*p) {
+                return None;
+            }
+            let (base, g) = compose_term(inner, kind)?;
+            (base, g.compose(*p))
+        }
+        base => (base, Permutation::identity(kind.degree())),
+    };
+    Some(output)
+}
+
+/// Normalize a coset under `kind`. A `Term` over a `Var` renders by priority
+/// Mirror > Swap > Apply (canonicalizing the domain); every other form reduces to
+/// a literal index set that folds: ∅ → `Err` (the bottom `meet` uses to signal
+/// incompatible cosets), singleton → `Lit`, else `LitSet`. No universe folding
+/// (`full → Undetermined`). Plain literal indices are not range-checked.
+/// An incompatible action leaves the original term unchanged.
+pub(crate) fn canon_coset(
+    coset: StereoCoset,
+    kind: StereoKind,
+) -> Result<StereoCoset, Contradiction> {
+    let s = kind.class_key().space();
+    let set: BTreeSet<u32> = match &coset {
+        StereoCoset::Undetermined | StereoCoset::Lit(_) => return Ok(coset),
+        StereoCoset::LitSet(values) => values.clone(),
+        StereoCoset::Term(t) => {
+            let Some((base, g)) = compose_term(t, kind) else {
+                return Ok(coset);
+            };
+            match base {
+                StereoTerm::Var(v) => {
+                    let n = kind.count() as u32;
+                    let domain = match &v.1 {
+                        Some(set) if set.is_empty() => return Err(Contradiction),
+                        Some(set)
+                            if set.len() == n as usize
+                                && set.last().is_some_and(|&index| index < n) =>
+                        {
+                            None
+                        }
+                        Some(set) => Some(set.clone()),
+                        None => None,
+                    };
+                    let var = StereoTerm::Var(Box::new((v.0.clone(), domain)));
+                    let term = match kind.canonicalize_permutation(g) {
+                        None => var,
+                        Some(CosetOp::Mirror) => StereoTerm::Mirror(Box::new(var)),
+                        Some(CosetOp::Swap) => StereoTerm::Swap(Box::new(var)),
+                        Some(CosetOp::Apply(g)) => StereoTerm::Apply(Box::new(var), g),
+                    };
+                    return Ok(StereoCoset::term(term));
+                }
+                StereoTerm::Lit(i) => BTreeSet::from([s.reindex(*i, g).ok_or(Contradiction)?]),
+                StereoTerm::LitSet(values) => values
+                    .iter()
+                    .map(|i| s.reindex(*i, g).ok_or(Contradiction))
+                    .collect::<Result<_, _>>()?,
+                StereoTerm::Swap(_) | StereoTerm::Mirror(_) | StereoTerm::Apply(..) => {
+                    unreachable!("compose_term returns a base leaf")
+                }
+            }
+        }
+    };
+    if set.is_empty() {
+        Err(Contradiction)
+    } else if set.len() == 1 {
+        Ok(StereoCoset::Lit(set.into_iter().next().unwrap()))
+    } else {
+        Ok(StereoCoset::LitSet(set))
+    }
+}
+
+/// Equal normal forms under `kind`, or both unsatisfiable. `Undetermined` and `Lit` are normal
+/// under every kind and compare structurally.
+pub(crate) fn coset_normalized_eq(a: &StereoCoset, b: &StereoCoset, kind: StereoKind) -> bool {
+    match (a, b) {
+        (
+            StereoCoset::Undetermined | StereoCoset::Lit(_),
+            StereoCoset::Undetermined | StereoCoset::Lit(_),
+        ) => a == b,
+        _ => a == b || canon_coset(a.clone(), kind) == canon_coset(b.clone(), kind),
+    }
+}
+
+/// Greatest lower bound of two cosets under `kind` (canonicalizing operands);
+/// `Term` meets only an equal normalized `Term`.
+pub(crate) fn coset_meet(
+    a: &StereoCoset,
+    b: &StereoCoset,
+    kind: StereoKind,
+) -> Option<StereoCoset> {
+    let ca = canon_coset(a.clone(), kind).ok()?;
+    let cb = canon_coset(b.clone(), kind).ok()?;
+    use StereoCoset::{Lit, Term, Undetermined};
+    match (&ca, &cb) {
+        (Undetermined, _) => Some(cb),
+        (_, Undetermined) => Some(ca),
+        (Lit(a), Lit(b)) => (a == b).then_some(ca),
+        (Term(_), Term(_)) => (ca == cb).then_some(ca),
+        (Term(_), _) | (_, Term(_)) => None,
+        _ => {
+            let sa = coset_to_set(&ca).unwrap();
+            let sb = coset_to_set(&cb).unwrap();
+            canon_coset(
+                StereoCoset::LitSet(sa.intersection(&sb).copied().collect()),
+                kind,
+            )
+            .ok()
+        }
+    }
+}
+
+fn coset_is_compatible(a: &StereoCoset, b: &StereoCoset, kind: StereoKind) -> bool {
+    match (a, b) {
+        (StereoCoset::Undetermined, StereoCoset::Undetermined | StereoCoset::Lit(_))
+        | (StereoCoset::Lit(_), StereoCoset::Undetermined) => true,
+        (StereoCoset::Undetermined, StereoCoset::LitSet(s))
+        | (StereoCoset::LitSet(s), StereoCoset::Undetermined) => !s.is_empty(),
+        (StereoCoset::Lit(a), StereoCoset::Lit(b)) => a == b,
+        (StereoCoset::Lit(value), StereoCoset::LitSet(s))
+        | (StereoCoset::LitSet(s), StereoCoset::Lit(value)) => s.contains(value),
+        (StereoCoset::LitSet(a), StereoCoset::LitSet(b)) => !a.is_disjoint(b),
+        _ => coset_meet(a, b, kind).is_some(),
+    }
+}
+
+/// Least upper bound of two cosets under `kind`.
+pub(crate) fn coset_join(a: &StereoCoset, b: &StereoCoset, kind: StereoKind) -> StereoCoset {
+    let ca = canon_coset(a.clone(), kind).unwrap_or(StereoCoset::Undetermined);
+    let cb = canon_coset(b.clone(), kind).unwrap_or(StereoCoset::Undetermined);
+    use StereoCoset::{Term, Undetermined};
+    match (&ca, &cb) {
+        (Undetermined, _) | (_, Undetermined) => StereoCoset::Undetermined,
+        (Term(_), Term(_)) if ca == cb => ca,
+        (Term(_), _) | (_, Term(_)) => StereoCoset::Undetermined,
+        _ => {
+            let sa = coset_to_set(&ca).unwrap();
+            let sb = coset_to_set(&cb).unwrap();
+            canon_coset(StereoCoset::LitSet(sa.union(&sb).copied().collect()), kind)
+                .unwrap_or(StereoCoset::Undetermined)
+        }
+    }
+}
+
+/// Apply a ligand-order permutation to the outer coset form under `kind`.
+///
+/// Literals and set members are carried directly, preserving the set variant. A term is kept
+/// unchanged when the action fixes every coset; otherwise `Apply` wraps the whole supplied term.
+/// No existing operator or variable domain is normalized. Returns `None` for an incompatible
+/// action or an out-of-range literal or set member.
+pub(crate) fn coset_apply_permutation(
+    coset: &StereoCoset,
+    permutation: Permutation,
+    kind: StereoKind,
+) -> Option<StereoCoset> {
+    let s = kind.class_key().space();
+    if !s.allows(permutation) {
+        return None;
+    }
+    match coset {
+        StereoCoset::Undetermined => Some(StereoCoset::Undetermined),
+        StereoCoset::Lit(i) if permutation == Permutation::identity(kind.degree()) => {
+            s.unindex(*i)?;
+            Some(StereoCoset::Lit(*i))
+        }
+        StereoCoset::Lit(i) => Some(StereoCoset::Lit(s.reindex(*i, permutation)?)),
+        StereoCoset::LitSet(set) => Some(StereoCoset::LitSet(
+            set.iter()
+                .map(|i| s.reindex(*i, permutation))
+                .collect::<Option<_>>()?,
+        )),
+        StereoCoset::Term(t) => {
+            let identity = Permutation::identity(kind.degree());
+            Some(
+                if permutation == identity || kind.coset_action_eq(permutation, identity) {
+                    coset.clone()
+                } else {
+                    StereoCoset::term(StereoTerm::apply((**t).clone(), permutation))
+                },
+            )
+        }
+    }
+}
+
+// TODO: replace with StereoInvariantsValidator once tier-2 invariants move to umol-graph-ir.
+pub(crate) fn check_stereo_virtual_ligands(
+    ligands: &[StereoLigand],
+    atom: AtomId,
+    implicit_hydrogens: &NumForm,
+    lone_pairs: &NumForm,
+) -> bool {
+    let mut implicit_h_count = 0usize;
+    let mut lone_pair_count = 0usize;
+    let mut virtual_count = 0usize;
+    for ligand in ligands {
+        if ligand.atom_id != atom {
+            continue;
+        }
+        match ligand.kind {
+            StereoLigandKind::Atom => {}
+            StereoLigandKind::ImplicitHydrogen => implicit_h_count += 1,
+            StereoLigandKind::LonePair => lone_pair_count += 1,
+            StereoLigandKind::Virtual => virtual_count += 1,
+        }
+    }
+    if implicit_h_count > 1
+        || lone_pair_count > 1
+        || virtual_count > 1
+        || implicit_h_count + lone_pair_count + virtual_count > 2
+    {
+        return false;
+    }
+    let one = NumForm::Lit(1);
+    match (
+        implicit_h_count == 1,
+        lone_pair_count == 1,
+        virtual_count == 1,
+    ) {
+        (false, false, false) => true,
+        (true, false, false) => implicit_hydrogens.is_compatible(&one),
+        (false, true, false) => lone_pairs.is_compatible(&one),
+        (true, true, false) | (true, false, true) | (false, true, true) => {
+            implicit_hydrogens.is_compatible(&one) && lone_pairs.is_compatible(&one)
+        }
+        (false, false, true) => {
+            implicit_hydrogens.is_compatible(&one) || lone_pairs.is_compatible(&one)
+        }
+        (true, true, true) => unreachable!("checked virtual ligand count bound above"),
+    }
+}
 
 /// A stereo atom's site, ligand frame, and attributes.
 ///
@@ -1235,1416 +2688,6 @@ pub(crate) fn reframe_stereo_bond_spans_with(
     Ok(stereo_bonds)
 }
 
-/// Defines the stereo entity forms.
-macro_rules! stereo_element {
-    (
-        $(#[doc = $doc:literal])+
-        $name:ident, $constraints:ident, $constraint:ident, $allows_action:expr
-    ) => {
-        $(#[doc = $doc])+
-        ///
-        /// A stored arrangement does not assert stereogenicity; nonstereogenic and
-        /// prostereogenic arrangements remain representable.
-        ///
-        /// Constraints derive their meaning from the configuration's kind. With an
-        /// undetermined configuration they remain in raw storage but are semantically
-        /// vacuous. A known kind with an undetermined coset retains its constraints.
-        /// Raw equality, hashing, and mutation observe the stored payload.
-        ///
-        /// # Semantic properties
-        ///
-        /// Normalization discards kindless constraints before interpreting their contents.
-        /// Lattice operations and normalized equality ignore that payload, including
-        /// contradictions within it. Meeting with a kinded form cannot activate it;
-        /// joining to an undetermined kind discards the result's constraints.
-        #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name {
-            pub configuration: StereoConfigurationForm,
-            pub constraints: $constraints,
-        }
-
-        impl Normalize for $name {
-            fn normalize(self) -> Result<Self, Contradiction> {
-                if self.configuration.is_undetermined() {
-                    return Ok(Self::default());
-                }
-                Ok(Self {
-                    configuration: self.configuration.normalize()?,
-                    constraints: self.constraints.normalize()?,
-                })
-            }
-
-            fn normalized_eq(&self, other: &Self) -> bool {
-                if self == other {
-                    return true;
-                }
-                if self.configuration.is_undetermined() {
-                    return other.configuration.is_undetermined();
-                }
-                if other.configuration.is_undetermined() {
-                    return false;
-                }
-                self.clone().normalize() == other.clone().normalize()
-            }
-        }
-
-        impl Lattice for $name {
-            fn is_undetermined(&self) -> bool {
-                self.configuration.is_undetermined()
-            }
-
-            fn is_ground(&self) -> bool {
-                self.configuration.is_ground() && self.constraints.is_ground()
-            }
-
-            fn meet(&self, other: &Self) -> Option<Self> {
-                if self.configuration.is_undetermined() {
-                    if other.configuration.is_undetermined() {
-                        return Some(Self::default());
-                    }
-                    return other.clone().normalize().ok();
-                }
-                if other.configuration.is_undetermined() {
-                    return self.clone().normalize().ok();
-                }
-                Some(Self {
-                    configuration: self.configuration.meet(&other.configuration)?,
-                    constraints: self.constraints.meet(&other.constraints)?,
-                })
-            }
-
-            fn join(&self, other: &Self) -> Result<Self, NoJoinError> {
-                let configuration = self.configuration.join(&other.configuration)?;
-                let constraints = if configuration.is_undetermined()
-                    || self.constraints.is_empty()
-                    || other.constraints.is_empty()
-                {
-                    $constraints::new()
-                } else {
-                    self.constraints.join(&other.constraints)?
-                };
-                Ok(Self { configuration, constraints })
-            }
-
-            fn matches(&self, target: &Self) -> bool {
-                if self.configuration.is_undetermined() {
-                    return target.is_compatible(target);
-                }
-                self.configuration.matches(&target.configuration)
-                    && self.constraints.matches(&target.constraints)
-            }
-
-            fn is_compatible(&self, other: &Self) -> bool {
-                if !self.configuration.is_compatible(&other.configuration) {
-                    return false;
-                }
-                match (
-                    self.configuration.is_undetermined(),
-                    other.configuration.is_undetermined(),
-                ) {
-                    (true, true) => true,
-                    (true, false) => other.constraints.is_compatible(&other.constraints),
-                    (false, true) => self.constraints.is_compatible(&self.constraints),
-                    (false, false) => self.constraints.is_compatible(&other.constraints),
-                }
-            }
-        }
-
-        impl $name {
-            /// Concrete: every inherent field is ground; the constraint
-            /// channel does not bear on concreteness.
-            pub fn is_concrete(&self) -> bool {
-                let $name {
-                    configuration,
-                    constraints: _,
-                } = self;
-                configuration.is_ground()
-            }
-        }
-
-
-        impl FrameTransport for $constraint {
-            type Action = Permutation;
-
-            fn reframe_by(self, action: &Self::Action) -> Option<Self> {
-                if !($allows_action)(*action) {
-                    return None;
-                }
-                let inverse = action.inverse();
-                let reframe_permutation = |value: LigandPermutation| {
-                    (value.0.degree() == action.degree()).then(|| {
-                        LigandPermutation(inverse.compose(value.0).compose(*action))
-                    })
-                };
-                Some(match self {
-                    Self::LigandSymmetry(symmetry) => Self::LigandSymmetry(LigandSymmetryForm {
-                        permutation: OrientedLigandPermutation {
-                            permutation: reframe_permutation(symmetry.permutation.permutation)?,
-                            orientation: symmetry.permutation.orientation,
-                        },
-                        invariant: symmetry.invariant,
-                    }),
-                    Self::Topicity(topicity) => {
-                        let first = topicity.pair.first().index();
-                        let second = topicity.pair.second().index();
-                        if first >= action.degree() || second >= action.degree() {
-                            return None;
-                        }
-                        Self::Topicity(TopicityForm {
-                            pair: StereoLigandPair::new(
-                                inverse.apply(first).into(),
-                                inverse.apply(second).into(),
-                            ),
-                            relation: topicity.relation,
-                        })
-                    }
-                    Self::Stereogenicity(stereogenicity) => {
-                        Self::Stereogenicity(stereogenicity)
-                    }
-                })
-            }
-        }
-
-        impl FrameTransport for $constraints {
-            type Action = Permutation;
-
-            fn reframe_by(self, action: &Self::Action) -> Option<Self> {
-                if !($allows_action)(*action) {
-                    return None;
-                }
-                self.into_iter()
-                    .map(|constraint| {
-                        constraint.reframe_by(action)
-                    })
-                    .collect()
-            }
-        }
-
-        /// Configuration, permutation-valued constraints, and topicity positions move together.
-        /// `None` when the permutation is not an action of the configured stereo kind or its degree
-        /// is incompatible with a frame-relative constraint.
-        impl FrameTransport for $name {
-            type Action = Permutation;
-
-            fn reframe_by(self, action: &Self::Action) -> Option<Self> {
-                if !($allows_action)(*action) {
-                    return None;
-                }
-                let Self {
-                    configuration,
-                    constraints,
-                } = self;
-                Some(Self {
-                    configuration: configuration.reframe_by(action)?,
-                    constraints: constraints.reframe_by(action)?,
-                })
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(s: &str) -> Self {
-                s.parse()
-                    .expect(concat!("invalid ", stringify!($name), " string"))
-            }
-        }
-
-        impl $name {
-            pub fn new(kind: StereoKind, coset: impl Into<StereoCoset>) -> Self {
-                Self {
-                    configuration: StereoConfigurationForm::kinded(kind, coset),
-                    constraints: $constraints::new(),
-                }
-            }
-
-            /// Add a single constraint, replacing any existing entry with the same key.
-            pub fn with_constraint(mut self, constraint: impl Into<$constraint>) -> Self {
-                self.constraints.set(constraint.into());
-                self
-            }
-
-            /// Add each constraint from iterator.
-            pub fn with_constraints<I>(mut self, constraints: I) -> Self
-            where
-                I: IntoIterator,
-                I::Item: Into<$constraint>,
-            {
-                self.constraints.extend(constraints.into_iter().map(Into::into));
-                self
-            }
-
-            /// Returns true when the stored stereo kind or coset is undetermined.
-            pub fn is_wildcard(&self) -> bool {
-                matches!(
-                    self.configuration,
-                    StereoConfigurationForm::Undetermined
-                        | StereoConfigurationForm::Kinded(_, StereoCoset::Undetermined)
-                )
-            }
-
-            /// Retain the description unchanged; stereo configurations have no concrete default.
-            pub fn into_concrete(self) -> Self {
-                self
-            }
-
-            /// Apply a ligand-position permutation to the configuration in its current frame.
-            /// Frame-relative constraints are unchanged; use [`FrameTransport::reframe_by`] when the
-            /// stored ligand frame itself is reordered.
-            pub fn apply(&self, permutation: Permutation) -> Option<Self> {
-                Some(Self {
-                    configuration: self.configuration.apply(permutation)?,
-                    constraints: self.constraints.clone(),
-                })
-            }
-
-            /// The kind involution (`~`).
-            pub fn swap(&self) -> Option<Self> {
-                Some(Self {
-                    configuration: self.configuration.swap()?,
-                    constraints: self.constraints.clone(),
-                })
-            }
-
-            /// The enantiomer / mirror (`'`).
-            pub fn mirror(&self) -> Option<Self> {
-                Some(Self {
-                    configuration: self.configuration.mirror()?,
-                    constraints: self.constraints.clone(),
-                })
-            }
-
-        }
-
-    };
-}
-
-stereo_element! {
-    /// Stereo atom form with geometry class, configuration, and per-site constraints.
-    StereoAtomForm, StereoAtomConstraintsForm, StereoAtomConstraintForm, |_: Permutation| true
-}
-
-stereo_element! {
-    /// Stereo bond form with cis/trans configuration and per-site constraints.
-    StereoBondForm, StereoBondConstraintsForm, StereoBondConstraintForm, |action: Permutation| {
-        StereoKind::CisTrans.class_key().space().allows(action)
-    }
-}
-
-/// Field discriminants of [`StereoAtomForm`], mirroring `StereoAtomFieldChange`'s variants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
-pub enum StereoAtomFieldKind {
-    Configuration,
-}
-
-impl StereoAtomFieldKind {
-    /// The behavior of the field under an action on the participant frame of its entity.
-    pub fn reframe_kind(self) -> ReframeKind {
-        match self {
-            Self::Configuration => ReframeKind::Relative,
-        }
-    }
-}
-
-/// Field discriminants of [`StereoBondForm`], mirroring `StereoBondFieldChange`'s variants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
-pub enum StereoBondFieldKind {
-    Configuration,
-}
-
-impl StereoBondFieldKind {
-    /// The behavior of the field under an action on the participant frame of its entity.
-    pub fn reframe_kind(self) -> ReframeKind {
-        match self {
-            Self::Configuration => ReframeKind::Relative,
-        }
-    }
-}
-
-/// Configuration portion of a stereo-element update.
-///
-/// `Unchanged` omits the field, `Undetermined` explicitly clears it, and
-/// `Kinded` carries either an absolute coset or a kind-only relative update.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum StereoConfigurationUpdate {
-    #[default]
-    Unchanged,
-    Undetermined,
-    Kinded {
-        kind: StereoKind,
-        coset: Option<StereoCoset>,
-    },
-}
-
-impl StereoConfigurationUpdate {
-    pub(crate) fn apply_to(&self, current: &StereoConfigurationForm) -> StereoConfigurationForm {
-        match self {
-            Self::Unchanged => current.clone(),
-            Self::Undetermined => StereoConfigurationForm::Undetermined,
-            Self::Kinded {
-                kind,
-                coset: Some(coset),
-            } => StereoConfigurationForm::kinded(*kind, coset.clone()),
-            Self::Kinded { kind, coset: None } => match current {
-                StereoConfigurationForm::Kinded(current_kind, current_coset)
-                    if current_kind == kind =>
-                {
-                    StereoConfigurationForm::kinded(*kind, current_coset.clone())
-                }
-                _ => StereoConfigurationForm::kinded(*kind, StereoCoset::Undetermined),
-            },
-        }
-    }
-
-    pub(crate) fn kind(&self) -> Option<StereoKind> {
-        match self {
-            Self::Kinded { kind, .. } => Some(*kind),
-            Self::Unchanged | Self::Undetermined => None,
-        }
-    }
-}
-
-/// Attribute update for a stereo atom.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StereoAtomUpdate {
-    pub configuration: StereoConfigurationUpdate,
-    pub constraints: StereoAtomConstraintsForm,
-}
-
-/// Attribute update for a stereo bond.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StereoBondUpdate {
-    pub configuration: StereoConfigurationUpdate,
-    pub constraints: StereoBondConstraintsForm,
-}
-
-impl StereoAtomForm {
-    /// Apply a raw attribute update, retaining constraints even when the result is kindless.
-    pub fn update(&self, update: &StereoAtomUpdate) -> Self {
-        let mut constraints = self.constraints.clone();
-        constraints.update(&update.constraints);
-        Self {
-            configuration: update.configuration.apply_to(&self.configuration),
-            constraints,
-        }
-    }
-
-    /// Derive the minimal normalized attribute update carrying `self` to `other`.
-    ///
-    /// Constraint differences are omitted when the target is kindless.
-    ///
-    /// # Semantic properties
-    ///
-    /// For normalizable source and target forms,
-    /// `self.update(&self.difference_to(other)).normalized_eq(other)` holds.
-    /// This does not preserve latent kindless payload for a later kind assignment.
-    pub fn difference_to(&self, other: &Self) -> StereoAtomUpdate {
-        let mut constraints = StereoAtomConstraintsForm::new();
-        if other.configuration.kind().is_some() {
-            for new in other.constraints.iter() {
-                if self
-                    .constraints
-                    .get(new.key())
-                    .is_none_or(|old| !old.normalized_eq(new))
-                {
-                    constraints.set(new.clone());
-                }
-            }
-            for old in self.constraints.iter() {
-                if other.constraints.get(old.key()).is_none() {
-                    constraints.set(old.as_undetermined());
-                }
-            }
-        }
-        let configuration = if self.configuration.normalized_eq(&other.configuration) {
-            match self.configuration.kind() {
-                Some(kind) if !constraints.is_empty() => {
-                    StereoConfigurationUpdate::Kinded { kind, coset: None }
-                }
-                _ => StereoConfigurationUpdate::Unchanged,
-            }
-        } else {
-            match &other.configuration {
-                StereoConfigurationForm::Undetermined => StereoConfigurationUpdate::Undetermined,
-                StereoConfigurationForm::Kinded(kind, coset) => StereoConfigurationUpdate::Kinded {
-                    kind: *kind,
-                    coset: Some(coset.clone()),
-                },
-            }
-        };
-        StereoAtomUpdate {
-            configuration,
-            constraints,
-        }
-    }
-}
-
-/// The color of a [`StereoAtomForm`]: the stereo kind and the stereogenicity constraint. The coset
-/// and the other constraints are relative to the ligand frame and are not part of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct StereoAtomColor<'a> {
-    kind: Option<StereoKind>,
-    stereogenicity: &'a StereogenicityForm,
-}
-
-/// The field color of [`StereoAtomForm`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct StereoAtomFieldColor {
-    kind: Option<StereoKind>,
-}
-
-impl AsColor for StereoAtomForm {
-    type Color<'a> = StereoAtomColor<'a>;
-    type FieldColor<'a> = StereoAtomFieldColor;
-
-    fn as_color(&self) -> Self::Color<'_> {
-        StereoAtomColor {
-            kind: self.configuration.kind(),
-            stereogenicity: self.constraints.stereogenicity(),
-        }
-    }
-
-    fn as_field_color(&self) -> Self::FieldColor<'_> {
-        StereoAtomFieldColor {
-            kind: self.configuration.kind(),
-        }
-    }
-}
-
-impl StereoBondForm {
-    /// Apply a raw attribute update, retaining constraints even when the result is kindless.
-    pub fn update(&self, update: &StereoBondUpdate) -> Self {
-        let mut constraints = self.constraints.clone();
-        constraints.update(&update.constraints);
-        Self {
-            configuration: update.configuration.apply_to(&self.configuration),
-            constraints,
-        }
-    }
-
-    /// Derive the minimal normalized attribute update carrying `self` to `other`.
-    ///
-    /// Constraint differences are omitted when the target is kindless.
-    ///
-    /// # Semantic properties
-    ///
-    /// For normalizable source and target forms,
-    /// `self.update(&self.difference_to(other)).normalized_eq(other)` holds.
-    /// This does not preserve latent kindless payload for a later kind assignment.
-    pub fn difference_to(&self, other: &Self) -> StereoBondUpdate {
-        let mut constraints = StereoBondConstraintsForm::new();
-        if other.configuration.kind().is_some() {
-            for new in other.constraints.iter() {
-                if self
-                    .constraints
-                    .get(new.key())
-                    .is_none_or(|old| !old.normalized_eq(new))
-                {
-                    constraints.set(new.clone());
-                }
-            }
-            for old in self.constraints.iter() {
-                if other.constraints.get(old.key()).is_none() {
-                    constraints.set(old.as_undetermined());
-                }
-            }
-        }
-        let configuration = if self.configuration.normalized_eq(&other.configuration) {
-            match self.configuration.kind() {
-                Some(kind) if !constraints.is_empty() => {
-                    StereoConfigurationUpdate::Kinded { kind, coset: None }
-                }
-                _ => StereoConfigurationUpdate::Unchanged,
-            }
-        } else {
-            match &other.configuration {
-                StereoConfigurationForm::Undetermined => StereoConfigurationUpdate::Undetermined,
-                StereoConfigurationForm::Kinded(kind, coset) => StereoConfigurationUpdate::Kinded {
-                    kind: *kind,
-                    coset: Some(coset.clone()),
-                },
-            }
-        };
-        StereoBondUpdate {
-            configuration,
-            constraints,
-        }
-    }
-}
-
-/// The color of a [`StereoBondForm`]: the stereo kind and the stereogenicity constraint. The coset
-/// and the other constraints are relative to the ligand frame and are not part of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct StereoBondColor<'a> {
-    kind: Option<StereoKind>,
-    stereogenicity: &'a StereogenicityForm,
-}
-
-/// The field color of [`StereoBondForm`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct StereoBondFieldColor {
-    kind: Option<StereoKind>,
-}
-
-impl AsColor for StereoBondForm {
-    type Color<'a> = StereoBondColor<'a>;
-    type FieldColor<'a> = StereoBondFieldColor;
-
-    fn as_color(&self) -> Self::Color<'_> {
-        StereoBondColor {
-            kind: self.configuration.kind(),
-            stereogenicity: self.constraints.stereogenicity(),
-        }
-    }
-
-    fn as_field_color(&self) -> Self::FieldColor<'_> {
-        StereoBondFieldColor {
-            kind: self.configuration.kind(),
-        }
-    }
-}
-
-/// Stereo kind: the atom-centered coordination geometries and the bond-centered cis/trans kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, strum::EnumCount)]
-pub enum StereoKind {
-    Tetrahedral,
-    CisTrans,
-    Axial,
-    SquarePlanar,
-    TrigonalBipyramidal,
-    Octahedral,
-}
-
-impl StereoKind {
-    /// The `umol-perm` class key for this stereo kind.
-    pub fn class_key(self) -> ClassKey {
-        match self {
-            StereoKind::Tetrahedral => ClassKey::Tetrahedral,
-            StereoKind::CisTrans => ClassKey::CisTrans,
-            StereoKind::Axial => ClassKey::Axial,
-            StereoKind::SquarePlanar => ClassKey::SquarePlanar,
-            StereoKind::TrigonalBipyramidal => ClassKey::TrigonalBipyramidal,
-            StereoKind::Octahedral => ClassKey::Octahedral,
-        }
-    }
-
-    /// Number of ligand positions in this stereo kind.
-    pub fn degree(self) -> usize {
-        self.class_key().space().degree()
-    }
-
-    /// Number of cosets/configurations in this stereo kind.
-    pub fn count(self) -> usize {
-        self.class_key().space().count()
-    }
-
-    /// Whether this stereo kind can encode local handedness.
-    pub fn is_chiral_class(self) -> bool {
-        self.class_key().space().is_chiral()
-    }
-
-    /// Kind-specific `~` involution. Chiral kinds borrow the orientation-reversing
-    /// generator from umol-perm; achiral kinds use a chosen ligand swap (no improper
-    /// generator to borrow — theirs is the identity):
-    /// - cis/trans: swap the two configurations
-    /// - square-planar: swap the diagonal ligand pair
-    pub fn involution(self) -> Permutation {
-        let coset_space = self.class_key().space();
-        if coset_space.is_chiral() {
-            coset_space.improper()
-        } else {
-            match self {
-                StereoKind::CisTrans => Permutation::from_image(&[1, 0, 2, 3]),
-                StereoKind::SquarePlanar => Permutation::from_image(&[2, 1, 0, 3]),
-                _ => unreachable!("only achiral kinds reach the chosen-swap branch"),
-            }
-        }
-    }
-
-    /// Act on coset index `index` by `permutation`, through the class's coset algebra.
-    pub fn act(self, index: u32, permutation: Permutation) -> Option<u32> {
-        self.class_key().space().reindex(index, permutation)
-    }
-
-    /// The mirror (improper, μ) generator as a permutation: chiral kinds use the
-    /// orientation-reversing generator; achiral kinds act trivially on cosets.
-    pub fn mirror_permutation(self) -> Permutation {
-        if self.is_chiral_class() {
-            self.class_key().space().improper()
-        } else {
-            Permutation::identity(self.degree())
-        }
-    }
-
-    /// Whether `g` and `h` induce the same coset permutation for this kind.
-    fn coset_action_eq(self, g: Permutation, h: Permutation) -> bool {
-        let s = self.class_key().space();
-        (0..s.count() as u32).all(|i| s.reindex(i, g) == s.reindex(i, h))
-    }
-
-    /// Normalize coset permutation, priority `Mirror > Swap > Apply`; `None`
-    /// when it acts as the identity on cosets.
-    pub fn canonicalize_permutation(self, g: Permutation) -> Option<CosetOp> {
-        if self.coset_action_eq(g, Permutation::identity(self.degree())) {
-            None
-        } else if self.is_chiral_class() && self.coset_action_eq(g, self.mirror_permutation()) {
-            Some(CosetOp::Mirror)
-        } else if self.coset_action_eq(g, self.involution()) {
-            Some(CosetOp::Swap)
-        } else {
-            Some(CosetOp::Apply(g))
-        }
-    }
-}
-
-/// Permutation in canonical priority form, `Mirror` > `Swap` > `Apply`, kind-dependent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CosetOp {
-    Swap,
-    Mirror,
-    Apply(Permutation),
-}
-
-/// Topicity of two ligands of one stereo atom or stereo bond (derived ground value).
-///
-/// The variants are the topic relations of
-/// [Mislow and Siegel (1984)](https://doi.org/10.1021/ja00323a043), Figure 1. The symmetry
-/// operations are those that keep the stereo atom or stereo bond in place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, VariantArray)]
-pub enum Topicity {
-    /// Ligands of the same constitution that a proper symmetry operation relates.
-    Homotopic,
-    /// Ligands of the same constitution that only an improper symmetry operation relates.
-    Enantiotopic,
-    /// Ligands of the same constitution that no symmetry operation relates.
-    Diastereotopic,
-    /// Ligands of different constitution, "constitutionally heterotopic" in the paper.
-    Distinct,
-}
-
-/// Stereogenicity of one stereo atom or stereo bond (derived ground value).
-///
-/// The definitions follow [Mislow and Siegel (1984)](https://doi.org/10.1021/ja00323a043).
-/// A stereogenic center is one that "can have two non-equivalent configurations" (footnote 24).
-/// A prostereogenic one is a center where "replacement of a single ligand leads to a stereogenic
-/// center" (p. 3326 and footnote 74). The IUPAC recommendations of
-/// [1974](https://doi.org/10.1351/pac197645010011), Rule E-4.12, and of
-/// [1996](https://doi.org/10.1351/pac199668122193) call such a center prochiral.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, VariantArray)]
-pub enum Stereogenicity {
-    /// Not stereogenic, and no replacement of a single ligand by a new one makes it stereogenic.
-    Nonstereogenic,
-    /// Not stereogenic, and stereogenic after one ligand is replaced by a new one.
-    Prostereogenic,
-    /// Another coset of its kind gives a different molecule.
-    Stereogenic,
-}
-
-/// Kind of stereogenic site for one stereo atom or stereo bond.
-///
-/// The class is a property of the constitution, decided among the stereo atoms and stereo bonds
-/// the molecule has. It does not depend on the configurations stored in them.
-/// The kinds are computed together by
-/// [Molecule::stereogenic_site_kinds](crate::ir::Molecule::stereogenic_site_kinds).
-///
-/// "Stereogenic unit" is the term of the IUPAC recommendations of
-/// [1996](https://doi.org/10.1351/pac199668122193) for a focus of stereoisomerism. The two kinds
-/// of stereogenic unit are those of
-/// [Razinger et al. (1993)](https://doi.org/10.1021/ci00016a003) and of
-/// [Perdih and Razinger (1994)](https://doi.org/10.1016/S0957-4166(00)86237-0).
-/// [`Self::Prostereogenic`] is the term of
-/// [Mislow and Siegel (1984)](https://doi.org/10.1021/ja00323a043), footnote 74.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum StereogenicSiteKind {
-    /// A stereogenic unit whose ligands are constitutionally different: the "true-stereocenter"
-    /// of Razinger et al. and the "constitutional stereogenic centre" of Perdih and Razinger.
-    Constitutional,
-    /// A stereogenic unit with constitutionally equal ligands, whose configuration changes the
-    /// stereoisomer for some assignment of the other units: the "para-stereocenter" of Razinger
-    /// et al. and the "configurational stereogenic centre" of Perdih and Razinger.
-    Configurational,
-    /// Not a stereogenic unit, and one after a single ligand is replaced by a new one.
-    Prostereogenic,
-    /// None of the other three.
-    Nonstereogenic,
-}
-
-/// Element-side stereo configuration: either undetermined (geometry not yet
-/// known, so no coset) or `Kinded` — a concrete geometry bound to a coset that
-/// may still be open. `*` (`Undetermined`) and `Th*` (`Kinded(Tetrahedral,
-/// Undetermined)`) are distinct. `normalize` folds the coset under the kind.
-/// Consumers check the configuration prerequisites their operations require.
-/// Neither aggregate construction nor normalization validates coset ranges.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum StereoConfigurationForm {
-    #[default]
-    Undetermined,
-    Kinded(StereoKind, StereoCoset),
-}
-
-impl StereoConfigurationForm {
-    pub fn undetermined() -> Self {
-        Self::Undetermined
-    }
-
-    pub fn kinded(kind: StereoKind, coset: impl Into<StereoCoset>) -> Self {
-        Self::Kinded(kind, coset.into())
-    }
-
-    /// The coordination-geometry kind, or `None` when undetermined.
-    pub fn kind(&self) -> Option<StereoKind> {
-        match self {
-            Self::Kinded(kind, _) => Some(*kind),
-            Self::Undetermined => None,
-        }
-    }
-
-    /// The coset, or `None` when undetermined.
-    pub fn coset(&self) -> Option<&StereoCoset> {
-        match self {
-            Self::Kinded(_, coset) => Some(coset),
-            Self::Undetermined => None,
-        }
-    }
-
-    /// Mutable access to the coset, or `None` when undetermined.
-    pub fn coset_mut(&mut self) -> Option<&mut StereoCoset> {
-        match self {
-            Self::Kinded(_, coset) => Some(coset),
-            Self::Undetermined => None,
-        }
-    }
-
-    /// Relabel the ligand positions (`^`); `Undetermined` is fixed.
-    /// Returns `None` for an action incompatible with the known kind or an out-of-range literal index.
-    pub fn apply(&self, permutation: Permutation) -> Option<Self> {
-        self.map_kinded(|kind, coset| coset.apply(kind, permutation))
-    }
-
-    /// The kind involution (`~`).
-    pub fn swap(&self) -> Option<Self> {
-        self.map_kinded(|kind, coset| coset.swap(kind))
-    }
-
-    /// The enantiomer / mirror (`'`).
-    pub fn mirror(&self) -> Option<Self> {
-        self.map_kinded(|kind, coset| coset.mirror(kind))
-    }
-
-    fn map_kinded(
-        &self,
-        f: impl FnOnce(StereoKind, &StereoCoset) -> Option<StereoCoset>,
-    ) -> Option<Self> {
-        Some(match self {
-            Self::Undetermined => Self::Undetermined,
-            Self::Kinded(kind, coset) => Self::Kinded(*kind, f(*kind, coset)?),
-        })
-    }
-
-    /// Overwrite with `other`, field-wise: an `Undetermined` `other` keeps `self`; a same-kind
-    /// `other` with an `Undetermined` coset keeps `self`'s coset (a partial that fixes only the
-    /// kind); a differing kind or a determined coset overrides wholesale.
-    pub fn update(&self, other: &Self) -> Self {
-        match (self, other) {
-            (_, Self::Undetermined) => self.clone(),
-            (Self::Kinded(ks, cs), Self::Kinded(ko, StereoCoset::Undetermined)) if ks == ko => {
-                Self::Kinded(*ks, cs.clone())
-            }
-            (_, Self::Kinded(..)) => other.clone(),
-        }
-    }
-}
-
-impl From<(StereoKind, u32)> for StereoConfigurationForm {
-    fn from((kind, coset): (StereoKind, u32)) -> Self {
-        Self::Kinded(kind, StereoCoset::Lit(coset))
-    }
-}
-
-/// Encodes Ccw/Cw as tetrahedral cosets 0/1.
-impl From<TetrahedralConfiguration> for StereoConfigurationForm {
-    fn from(configuration: TetrahedralConfiguration) -> Self {
-        let coset = match configuration {
-            TetrahedralConfiguration::Ccw => 0,
-            TetrahedralConfiguration::Cw => 1,
-        };
-        Self::Kinded(StereoKind::Tetrahedral, StereoCoset::Lit(coset))
-    }
-}
-
-/// Encodes Z/E as cis/trans cosets 0/1.
-impl From<CisTransConfiguration> for StereoConfigurationForm {
-    fn from(configuration: CisTransConfiguration) -> Self {
-        let coset = match configuration {
-            CisTransConfiguration::Z => 0,
-            CisTransConfiguration::E => 1,
-        };
-        Self::Kinded(StereoKind::CisTrans, StereoCoset::Lit(coset))
-    }
-}
-
-impl Normalize for StereoConfigurationForm {
-    fn normalize(self) -> Result<Self, Contradiction> {
-        Ok(match self {
-            Self::Kinded(kind, coset) => Self::Kinded(kind, canon_coset(coset, kind)?),
-            Self::Undetermined => Self::Undetermined,
-        })
-    }
-
-    /// Delegates to the coset comparison under a shared kind; values of different kinds are
-    /// equal only when both are unsatisfiable.
-    fn normalized_eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Kinded(kind, a), Self::Kinded(other_kind, b)) if kind == other_kind => {
-                coset_normalized_eq(a, b, *kind)
-            }
-            (Self::Kinded(kind, a), Self::Kinded(other_kind, b)) => {
-                canon_coset(a.clone(), *kind).is_err()
-                    && canon_coset(b.clone(), *other_kind).is_err()
-            }
-            _ => self == other,
-        }
-    }
-}
-
-impl AsLit for StereoConfigurationForm {
-    type Lit = StereoConfiguration;
-
-    fn as_lit(&self) -> Option<StereoConfiguration> {
-        match self {
-            Self::Kinded(kind, coset) => coset
-                .as_lit()
-                .map(|coset| StereoConfiguration { kind: *kind, coset }),
-            Self::Undetermined => None,
-        }
-    }
-}
-
-impl FrameTransport for StereoConfigurationForm {
-    type Action = Permutation;
-
-    /// The coset under the kind's action; an undetermined configuration has no kind and carries
-    /// unchanged. `None` when the permutation is not an action of the configured kind.
-    fn reframe_by(self, action: &Self::Action) -> Option<Self> {
-        if self.kind().is_some_and(|kind| {
-            kind.degree() != action.degree() || !kind.class_key().space().allows(*action)
-        }) {
-            return None;
-        }
-        self.apply(*action)
-    }
-}
-
-impl Lattice for StereoConfigurationForm {
-    fn is_undetermined(&self) -> bool {
-        matches!(self, Self::Undetermined)
-    }
-
-    fn is_ground(&self) -> bool {
-        matches!(self, Self::Kinded(_, StereoCoset::Lit(_)))
-    }
-
-    fn is_compatible(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Undetermined, Self::Undetermined) => true,
-            (Self::Undetermined, Self::Kinded(kind, coset))
-            | (Self::Kinded(kind, coset), Self::Undetermined) => {
-                coset_is_compatible(coset, &StereoCoset::Undetermined, *kind)
-            }
-            (Self::Kinded(ka, a), Self::Kinded(kb, b)) => {
-                ka == kb && coset_is_compatible(a, b, *ka)
-            }
-        }
-    }
-
-    fn meet(&self, other: &Self) -> Option<Self> {
-        let a = self.clone().normalize().ok()?;
-        let b = other.clone().normalize().ok()?;
-        match (&a, &b) {
-            (Self::Undetermined, x) | (x, Self::Undetermined) => Some(x.clone()),
-            (Self::Kinded(k1, ca), Self::Kinded(k2, cb)) => {
-                if k1 != k2 {
-                    return None;
-                }
-                Some(Self::Kinded(*k1, coset_meet(ca, cb, *k1)?))
-            }
-        }
-    }
-
-    fn join(&self, other: &Self) -> Result<Self, NoJoinError> {
-        let a = self.clone().normalize().unwrap_or(Self::Undetermined);
-        let b = other.clone().normalize().unwrap_or(Self::Undetermined);
-        Ok(match (&a, &b) {
-            (Self::Undetermined, _) | (_, Self::Undetermined) => Self::Undetermined,
-            (Self::Kinded(k1, ca), Self::Kinded(k2, cb)) => {
-                if k1 != k2 {
-                    Self::Undetermined
-                } else {
-                    Self::Kinded(*k1, coset_join(ca, cb, *k1))
-                }
-            }
-        })
-    }
-}
-
-/// Named tetrahedral configurations and their canonical coset indices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TetrahedralConfiguration {
-    Ccw,
-    Cw,
-}
-
-/// Named cis/trans configurations and their canonical coset indices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CisTransConfiguration {
-    Z,
-    E,
-}
-
-macro_rules! stereo_site {
-    ($name:ident) => {
-        /// A frame-independent stereo constraint for a fixed kind.
-        #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum $name {
-            #[default]
-            Undetermined,
-            NotStereo,
-            Stereo,
-        }
-
-        impl $name {
-            pub fn undetermined() -> Self {
-                Self::Undetermined
-            }
-
-            pub fn not_stereo() -> Self {
-                Self::NotStereo
-            }
-
-            pub fn stereo() -> Self {
-                Self::Stereo
-            }
-
-            pub fn is_stereo(&self) -> bool {
-                matches!(self, Self::Stereo)
-            }
-        }
-
-        impl From<bool> for $name {
-            fn from(stereo: bool) -> Self {
-                if stereo {
-                    Self::Stereo
-                } else {
-                    Self::NotStereo
-                }
-            }
-        }
-
-        impl Normalize for $name {
-            fn normalize(self) -> Result<Self, Contradiction> {
-                Ok(self)
-            }
-
-            fn normalized_eq(&self, other: &Self) -> bool {
-                self == other
-            }
-        }
-
-        impl AsLit for $name {
-            type Lit = bool;
-
-            fn as_lit(&self) -> Option<bool> {
-                match self {
-                    Self::Undetermined => None,
-                    Self::NotStereo => Some(false),
-                    Self::Stereo => Some(true),
-                }
-            }
-        }
-
-        impl Lattice for $name {
-            fn is_undetermined(&self) -> bool {
-                matches!(self, Self::Undetermined)
-            }
-
-            fn is_ground(&self) -> bool {
-                !self.is_undetermined()
-            }
-
-            fn is_compatible(&self, other: &Self) -> bool {
-                self.is_undetermined() || other.is_undetermined() || self == other
-            }
-
-            fn meet(&self, other: &Self) -> Option<Self> {
-                match (self, other) {
-                    (Self::Undetermined, value) | (value, Self::Undetermined) => {
-                        Some(value.clone())
-                    }
-                    _ => (self == other).then(|| self.clone()),
-                }
-            }
-
-            fn join(&self, other: &Self) -> Result<Self, NoJoinError> {
-                Ok(if self == other {
-                    self.clone()
-                } else {
-                    Self::Undetermined
-                })
-            }
-        }
-    };
-}
-
-stereo_site! { TetrahedralStereoForm }
-stereo_site! { CisTransStereoForm }
-
-/// Operator-expression term: a `Var` (with optional finite domain), a literal
-/// `Lit`/`LitSet` base, or one of these under the permutation-action operators
-/// `~` (swap), `'` (mirror), `^` (apply). Kind-relative — **no
-/// `Lattice`/`Normalize`** (structural `Eq` only); the owning configuration
-/// normalizes it under its concrete kind. For compatible actions, normalization composes the
-/// operator word into one net permutation: over a literal base it folds to a concrete
-/// coset; over a `Var` it leaves at most one operator layer.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum StereoTerm {
-    Var(Box<(String, Option<BTreeSet<u32>>)>),
-    Lit(u32),
-    LitSet(BTreeSet<u32>),
-    Swap(Box<StereoTerm>),
-    Mirror(Box<StereoTerm>),
-    Apply(Box<StereoTerm>, Permutation),
-}
-
-impl StereoTerm {
-    /// A free coset variable `?name`.
-    pub fn var(name: impl Into<String>) -> Self {
-        Self::Var(Box::new((name.into(), None)))
-    }
-
-    /// A variable restricted to a finite coset domain `?name :: {…}`.
-    pub fn var_in(name: impl Into<String>, domain: impl IntoIterator<Item = u32>) -> Self {
-        Self::Var(Box::new((name.into(), Some(domain.into_iter().collect()))))
-    }
-
-    /// A finite literal-set base `{…}` (folds under the owner's kind).
-    pub fn lit_set(values: impl IntoIterator<Item = u32>) -> Self {
-        Self::LitSet(values.into_iter().collect())
-    }
-
-    /// `~inner` — the kind involution applied to `inner`.
-    pub fn swap(inner: Self) -> Self {
-        Self::Swap(Box::new(inner))
-    }
-
-    /// `'inner` — the enantiomer (mirror) of `inner`.
-    pub fn mirror(inner: Self) -> Self {
-        Self::Mirror(Box::new(inner))
-    }
-
-    /// `inner ^ permutation` — the group action of `permutation` on `inner`.
-    pub fn apply(inner: Self, permutation: Permutation) -> Self {
-        Self::Apply(Box::new(inner), permutation)
-    }
-}
-
-/// Dense coset-index expression (0-indexed per stereo kind): undetermined, a
-/// single index, a finite set, or an operator `Term` over a variable.
-/// Kind-relative — no `Lattice` or `Normalize`; the owning configuration
-/// normalizes it under its kind.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum StereoCoset {
-    #[default]
-    Undetermined,
-    Lit(u32),
-    LitSet(BTreeSet<u32>),
-    Term(Box<StereoTerm>),
-}
-
-impl StereoCoset {
-    pub fn lit_set(values: impl IntoIterator<Item = u32>) -> Self {
-        Self::LitSet(values.into_iter().collect())
-    }
-
-    pub fn term(term: StereoTerm) -> Self {
-        Self::Term(Box::new(term))
-    }
-
-    /// Relabel the ligand positions (the `^` op): move each literal coset index through the kind's
-    /// coset algebra, eager on `Lit`/`LitSet`; an open `Term` keeps the operator layer.
-    fn apply(&self, kind: StereoKind, permutation: Permutation) -> Option<Self> {
-        if !kind.class_key().space().allows(permutation) {
-            return None;
-        }
-        self.map_index(
-            |c| kind.act(c, permutation),
-            |t| StereoTerm::apply(t, permutation),
-        )
-    }
-
-    /// The kind involution (the `~` op).
-    fn swap(&self, kind: StereoKind) -> Option<Self> {
-        self.map_index(|c| kind.act(c, kind.involution()), StereoTerm::swap)
-    }
-
-    /// The enantiomer / mirror (the `'` op).
-    fn mirror(&self, kind: StereoKind) -> Option<Self> {
-        self.map_index(
-            |c| kind.act(c, kind.mirror_permutation()),
-            StereoTerm::mirror,
-        )
-    }
-
-    /// Map each literal index by `lit`; an open `Term` is wrapped by `term` (the only case that keeps
-    /// an operator layer — a bare variable cannot be evaluated). `Undetermined` is fixed.
-    fn map_index(
-        &self,
-        lit: impl Fn(u32) -> Option<u32>,
-        term: impl FnOnce(StereoTerm) -> StereoTerm,
-    ) -> Option<Self> {
-        Some(match self {
-            Self::Undetermined => Self::Undetermined,
-            Self::Lit(c) => Self::Lit(lit(*c)?),
-            Self::LitSet(s) => Self::LitSet(s.iter().map(|&c| lit(c)).collect::<Option<_>>()?),
-            Self::Term(t) => Self::term(term((**t).clone())),
-        })
-    }
-}
-
-impl From<u32> for StereoCoset {
-    fn from(index: u32) -> Self {
-        Self::Lit(index)
-    }
-}
-
-impl AsLit for StereoCoset {
-    type Lit = u32;
-
-    /// The single coset index, only when literal. Kind-independent — so it lives on
-    /// the bare coset, unlike the kind-aware folding ops.
-    #[inline]
-    fn as_lit(&self) -> Option<u32> {
-        match self {
-            Self::Lit(i) => Some(*i),
-            _ => None,
-        }
-    }
-}
-
-/// A ground stereo configuration: a concrete geometry plus its coset index. The
-/// `AsLit` target of `StereoConfigurationForm` and the per-kind site types.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct StereoConfiguration {
-    pub kind: StereoKind,
-    pub coset: u32,
-}
-
-/// The literal coset-index set a positive coset denotes; `None` for the wildcard
-/// `Undetermined` and the symbolic `Term`. Used by `coset_meet`/`coset_join`
-/// after those two cases are handled.
-fn coset_to_set(coset: &StereoCoset) -> Option<BTreeSet<u32>> {
-    match coset {
-        StereoCoset::Lit(i) => Some(BTreeSet::from([*i])),
-        StereoCoset::LitSet(s) => Some(s.clone()),
-        StereoCoset::Undetermined | StereoCoset::Term(_) => None,
-    }
-}
-
-/// Walk a term's operator word into one net coset permutation (composed inner →
-/// outer), returning the base leaf (`Var`/`Lit`/`LitSet`) and that permutation.
-/// Returns `None` when an explicit action is incompatible with the kind.
-fn compose_term(term: &StereoTerm, kind: StereoKind) -> Option<(&StereoTerm, Permutation)> {
-    let output = match term {
-        StereoTerm::Swap(inner) => {
-            let (base, g) = compose_term(inner, kind)?;
-            (base, g.compose(kind.involution()))
-        }
-        StereoTerm::Mirror(inner) => {
-            let (base, g) = compose_term(inner, kind)?;
-            (base, g.compose(kind.mirror_permutation()))
-        }
-        StereoTerm::Apply(inner, p) => {
-            if !kind.class_key().space().allows(*p) {
-                return None;
-            }
-            let (base, g) = compose_term(inner, kind)?;
-            (base, g.compose(*p))
-        }
-        base => (base, Permutation::identity(kind.degree())),
-    };
-    Some(output)
-}
-
-/// Normalize a coset under `kind`. A `Term` over a `Var` renders by priority
-/// Mirror > Swap > Apply (canonicalizing the domain); every other form reduces to
-/// a literal index set that folds: ∅ → `Err` (the bottom `meet` uses to signal
-/// incompatible cosets), singleton → `Lit`, else `LitSet`. No universe folding
-/// (`full → Undetermined`). Plain literal indices are not range-checked.
-/// An incompatible action leaves the original term unchanged.
-pub(crate) fn canon_coset(
-    coset: StereoCoset,
-    kind: StereoKind,
-) -> Result<StereoCoset, Contradiction> {
-    let s = kind.class_key().space();
-    let set: BTreeSet<u32> = match &coset {
-        StereoCoset::Undetermined | StereoCoset::Lit(_) => return Ok(coset),
-        StereoCoset::LitSet(values) => values.clone(),
-        StereoCoset::Term(t) => {
-            let Some((base, g)) = compose_term(t, kind) else {
-                return Ok(coset);
-            };
-            match base {
-                StereoTerm::Var(v) => {
-                    let n = kind.count() as u32;
-                    let domain = match &v.1 {
-                        Some(set) if set.is_empty() => return Err(Contradiction),
-                        Some(set)
-                            if set.len() == n as usize
-                                && set.last().is_some_and(|&index| index < n) =>
-                        {
-                            None
-                        }
-                        Some(set) => Some(set.clone()),
-                        None => None,
-                    };
-                    let var = StereoTerm::Var(Box::new((v.0.clone(), domain)));
-                    let term = match kind.canonicalize_permutation(g) {
-                        None => var,
-                        Some(CosetOp::Mirror) => StereoTerm::Mirror(Box::new(var)),
-                        Some(CosetOp::Swap) => StereoTerm::Swap(Box::new(var)),
-                        Some(CosetOp::Apply(g)) => StereoTerm::Apply(Box::new(var), g),
-                    };
-                    return Ok(StereoCoset::term(term));
-                }
-                StereoTerm::Lit(i) => BTreeSet::from([s.reindex(*i, g).ok_or(Contradiction)?]),
-                StereoTerm::LitSet(values) => values
-                    .iter()
-                    .map(|i| s.reindex(*i, g).ok_or(Contradiction))
-                    .collect::<Result<_, _>>()?,
-                StereoTerm::Swap(_) | StereoTerm::Mirror(_) | StereoTerm::Apply(..) => {
-                    unreachable!("compose_term returns a base leaf")
-                }
-            }
-        }
-    };
-    if set.is_empty() {
-        Err(Contradiction)
-    } else if set.len() == 1 {
-        Ok(StereoCoset::Lit(set.into_iter().next().unwrap()))
-    } else {
-        Ok(StereoCoset::LitSet(set))
-    }
-}
-
-/// Equal normal forms under `kind`, or both unsatisfiable. `Undetermined` and `Lit` are normal
-/// under every kind and compare structurally.
-pub(crate) fn coset_normalized_eq(a: &StereoCoset, b: &StereoCoset, kind: StereoKind) -> bool {
-    match (a, b) {
-        (
-            StereoCoset::Undetermined | StereoCoset::Lit(_),
-            StereoCoset::Undetermined | StereoCoset::Lit(_),
-        ) => a == b,
-        _ => a == b || canon_coset(a.clone(), kind) == canon_coset(b.clone(), kind),
-    }
-}
-
-/// Greatest lower bound of two cosets under `kind` (canonicalizing operands);
-/// `Term` meets only an equal normalized `Term`.
-pub(crate) fn coset_meet(
-    a: &StereoCoset,
-    b: &StereoCoset,
-    kind: StereoKind,
-) -> Option<StereoCoset> {
-    let ca = canon_coset(a.clone(), kind).ok()?;
-    let cb = canon_coset(b.clone(), kind).ok()?;
-    use StereoCoset::{Lit, Term, Undetermined};
-    match (&ca, &cb) {
-        (Undetermined, _) => Some(cb),
-        (_, Undetermined) => Some(ca),
-        (Lit(a), Lit(b)) => (a == b).then_some(ca),
-        (Term(_), Term(_)) => (ca == cb).then_some(ca),
-        (Term(_), _) | (_, Term(_)) => None,
-        _ => {
-            let sa = coset_to_set(&ca).unwrap();
-            let sb = coset_to_set(&cb).unwrap();
-            canon_coset(
-                StereoCoset::LitSet(sa.intersection(&sb).copied().collect()),
-                kind,
-            )
-            .ok()
-        }
-    }
-}
-
-fn coset_is_compatible(a: &StereoCoset, b: &StereoCoset, kind: StereoKind) -> bool {
-    match (a, b) {
-        (StereoCoset::Undetermined, StereoCoset::Undetermined | StereoCoset::Lit(_))
-        | (StereoCoset::Lit(_), StereoCoset::Undetermined) => true,
-        (StereoCoset::Undetermined, StereoCoset::LitSet(s))
-        | (StereoCoset::LitSet(s), StereoCoset::Undetermined) => !s.is_empty(),
-        (StereoCoset::Lit(a), StereoCoset::Lit(b)) => a == b,
-        (StereoCoset::Lit(value), StereoCoset::LitSet(s))
-        | (StereoCoset::LitSet(s), StereoCoset::Lit(value)) => s.contains(value),
-        (StereoCoset::LitSet(a), StereoCoset::LitSet(b)) => !a.is_disjoint(b),
-        _ => coset_meet(a, b, kind).is_some(),
-    }
-}
-
-/// Least upper bound of two cosets under `kind`.
-pub(crate) fn coset_join(a: &StereoCoset, b: &StereoCoset, kind: StereoKind) -> StereoCoset {
-    let ca = canon_coset(a.clone(), kind).unwrap_or(StereoCoset::Undetermined);
-    let cb = canon_coset(b.clone(), kind).unwrap_or(StereoCoset::Undetermined);
-    use StereoCoset::{Term, Undetermined};
-    match (&ca, &cb) {
-        (Undetermined, _) | (_, Undetermined) => StereoCoset::Undetermined,
-        (Term(_), Term(_)) if ca == cb => ca,
-        (Term(_), _) | (_, Term(_)) => StereoCoset::Undetermined,
-        _ => {
-            let sa = coset_to_set(&ca).unwrap();
-            let sb = coset_to_set(&cb).unwrap();
-            canon_coset(StereoCoset::LitSet(sa.union(&sb).copied().collect()), kind)
-                .unwrap_or(StereoCoset::Undetermined)
-        }
-    }
-}
-
-/// Apply a ligand-order permutation to the outer coset form under `kind`.
-///
-/// Literals and set members are carried directly, preserving the set variant. A term is kept
-/// unchanged when the action fixes every coset; otherwise `Apply` wraps the whole supplied term.
-/// No existing operator or variable domain is normalized. Returns `None` for an incompatible
-/// action or an out-of-range literal or set member.
-pub(crate) fn coset_apply_permutation(
-    coset: &StereoCoset,
-    permutation: Permutation,
-    kind: StereoKind,
-) -> Option<StereoCoset> {
-    let s = kind.class_key().space();
-    if !s.allows(permutation) {
-        return None;
-    }
-    match coset {
-        StereoCoset::Undetermined => Some(StereoCoset::Undetermined),
-        StereoCoset::Lit(i) if permutation == Permutation::identity(kind.degree()) => {
-            s.unindex(*i)?;
-            Some(StereoCoset::Lit(*i))
-        }
-        StereoCoset::Lit(i) => Some(StereoCoset::Lit(s.reindex(*i, permutation)?)),
-        StereoCoset::LitSet(set) => Some(StereoCoset::LitSet(
-            set.iter()
-                .map(|i| s.reindex(*i, permutation))
-                .collect::<Option<_>>()?,
-        )),
-        StereoCoset::Term(t) => {
-            let identity = Permutation::identity(kind.degree());
-            Some(
-                if permutation == identity || kind.coset_action_eq(permutation, identity) {
-                    coset.clone()
-                } else {
-                    StereoCoset::term(StereoTerm::apply((**t).clone(), permutation))
-                },
-            )
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     mod stereo_atom;
@@ -2662,6 +2705,8 @@ mod tests {
     use super::super::constraint::{StereogenicityForm, TopicityRelationForm};
     use super::super::id::{AtomId, StereoLigandPosition};
     use super::super::ligand::StereoLigandKind;
+    use super::super::num::{ArithExpr, PredExpr};
+    use super::super::operators::RelOp;
     use super::*;
 
     #[rstest]
@@ -6149,5 +6194,321 @@ mod tests {
             StereoBondForm::new(StereoKind::CisTrans, 0u32),
         )]);
         assert!(!stored.framed_eq(&other_coset));
+    }
+
+    #[rstest]
+    #[case::no_virtual_ligands(
+        vec![
+            StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+            StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+        ],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(2),
+        true,
+    )]
+    #[case::virtual_on_other_atom_ignored(
+        vec![
+            StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(1), StereoLigandKind::LonePair),
+        ],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_lit_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(2),
+        true,
+    )]
+    #[case::implicit_h_lit_zero(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_lit_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Lit(2),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_lit_negative(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Lit(-1),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_singleton_set_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([1]),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_singleton_set_zero(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([0]),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_empty_set(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([]),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_set_with_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([0, 1]),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_set_without_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::lit_set([0, 2]),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_range_from_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::RangeFrom(1),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_range_from_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::RangeFrom(2),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_range_to_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::RangeTo(2),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_range_to_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::RangeTo(1),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_undetermined(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::Undetermined,
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_arith_folds_to_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::arith_expr(ArithExpr::Sum(vec![ArithExpr::Lit(1), ArithExpr::Lit(0)])),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::implicit_h_arith_folds_to_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::arith_expr(ArithExpr::Sum(vec![ArithExpr::Lit(1), ArithExpr::Lit(1)])),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_pred_unsatisfiable(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::pred_expr(PredExpr::Rel(ArithExpr::Lit(0), RelOp::Eq, ArithExpr::Lit(1))),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::implicit_h_pred_tautology(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+        AtomId(0),
+        NumForm::pred_expr(PredExpr::Rel(ArithExpr::Lit(1), RelOp::Eq, ArithExpr::Lit(1))),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::lone_pair_lit_one(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::LonePair)],
+        AtomId(0),
+        NumForm::Lit(2),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::lone_pair_lit_zero(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::LonePair)],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::lone_pair_lit_two(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::LonePair)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(2),
+        false,
+    )]
+    #[case::lone_pair_undetermined(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::LonePair)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Undetermined,
+        true,
+    )]
+    #[case::both_h_and_lp_compatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::both_h_and_lp_one_incompatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+        ],
+        AtomId(0),
+        NumForm::Undetermined,
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::both_h_and_lp_open(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Undetermined,
+        true,
+    )]
+    #[case::virtual_alone_backed_by_h(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(0),
+        true,
+    )]
+    #[case::virtual_alone_backed_by_lp(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::virtual_alone_backed_by_both(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::virtual_alone_both_incompatible(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Lit(2),
+        false,
+    )]
+    #[case::virtual_alone_one_open(
+        vec![StereoLigand::new(AtomId(0), StereoLigandKind::Virtual)],
+        AtomId(0),
+        NumForm::Lit(0),
+        NumForm::Undetermined,
+        true,
+    )]
+    #[case::virtual_with_h_compatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::virtual_with_h_lp_incompatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(0),
+        false,
+    )]
+    #[case::virtual_with_h_lp_open(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Undetermined,
+        true,
+    )]
+    #[case::virtual_with_lp_h_incompatible(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(2),
+        NumForm::Lit(1),
+        false,
+    )]
+    #[case::virtual_with_lp_h_open(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::lit_set([0, 1]),
+        NumForm::Lit(1),
+        true,
+    )]
+    #[case::all_three_virtual_kinds(
+        vec![
+            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+            StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+            StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+        ],
+        AtomId(0),
+        NumForm::Lit(1),
+        NumForm::Lit(1),
+        false,
+    )]
+    fn test_check_stereo_virtual_ligands(
+        #[case] ligands: Vec<StereoLigand>,
+        #[case] atom: AtomId,
+        #[case] implicit_hydrogens: NumForm,
+        #[case] lone_pairs: NumForm,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            check_stereo_virtual_ligands(&ligands, atom, &implicit_hydrogens, &lone_pairs),
+            expected,
+        );
     }
 }

@@ -18,6 +18,8 @@ from umol import (
     BondForm,
     ChemistryModel,
     CommonSubgraphEnumerationAlgorithm,
+    Constraint,
+    ConstraintDelta,
     Correspondence,
     ContradictionError,
     Edits,
@@ -31,8 +33,10 @@ from umol import (
     ModelConversionError,
     IsotopePolicy,
     Molecule,
+    MoleculeConstraint,
     MoleculeCorrespondence,
     ParseError,
+    PathExpr,
     PreparedReaction,
     PreparedSubstructureHost,
     ReactionApplicationConfig,
@@ -481,7 +485,7 @@ def test_reactiondefaults_value(value, expected, expected_repr):
             id="stereo-modify",
         ),
         pytest.param(
-            '{:lhs {:atoms ["C"]} :deltas [{:constraint {:add {:connected {}}}}]}',
+            '{:lhs {:atoms ["C"]} :deltas [{:constraint {:add :connected}}]}',
             id="molecule-constraint",
         ),
     ],
@@ -1783,6 +1787,150 @@ def test_reaction_apply_aromatic_bond(method, algorithm):
     assert list(getattr(reaction, method)(host, config=config)) == []
 
 
+@pytest.mark.parametrize(
+    "method", ["apply", "tracked_apply", "apply_to_reaction", "apply_to_reaction_span"],
+)
+@pytest.mark.parametrize(
+    "reaction_dsl, host_dsl, expected_dsl",
+    [
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "O#h1"] :bonds [[0 1 "1"]]} '
+            ':deltas [{:atom {:modify [0 "#h0"]}} '
+            '{:atom {:modify [1 "#h0"]}} '
+            '{:bond {:modify [0 "2"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "O#h1" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [3 4 "1"]] '
+            ':stereo-atoms [{:site 1 :ligands [0 [:h 1] 2 3] :attrs :ccw}]}',
+            None,
+            id="chiral-alcohol-oxidation-rejected",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "O#h1"] :bonds [[0 1 "1"]]} '
+            ':deltas [{:atom {:modify [0 "#h0"]}} '
+            '{:atom {:modify [1 "#h0"]}} '
+            '{:bond {:modify [0 "2"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "O#h1" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [3 4 "1"]]}',
+            '{:atoms ["C#h3" "C#h0" "O#h0" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [1 3 "1"] [3 4 "1"]]}',
+            id="achiral-alcohol-oxidation-applicable",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "O#h1" "C" "C"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th*"}]} '
+            ':deltas [{:stereo-atom {:remove 0}} '
+            '{:atom {:modify [0 "#h0"]}} '
+            '{:atom {:modify [1 "#h0"]}} '
+            '{:bond {:modify [0 "2"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "O#h1" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [3 4 "1"]] '
+            ':stereo-atoms [{:site 1 :ligands [0 [:h 1] 2 3] :attrs :ccw}]}',
+            '{:atoms ["C#h3" "C#h0" "O#h0" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [1 3 "1"] [3 4 "1"]]}',
+            id="chiral-alcohol-explicit-stereo-removal",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "C#h1"] :bonds [[0 1 "2"]]} '
+            ':deltas [{:atom {:modify [0 "#h2"]}} '
+            '{:atom {:modify [1 "#h2"]}} '
+            '{:bond {:modify [0 "1"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "C#h1" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]] '
+            ':stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 [:h 2]] :attrs :e}]}',
+            None,
+            id="e-but-2-ene-reduction-rejected",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "C#h1"] :bonds [[0 1 "2"]]} '
+            ':deltas [{:atom {:modify [0 "#h2"]}} '
+            '{:atom {:modify [1 "#h2"]}} '
+            '{:bond {:modify [0 "1"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "C#h1" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}',
+            '{:atoms ["C#h3" "C#h2" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}',
+            id="achiral-but-2-ene-reduction-applicable",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "C#h1" "C" "C"] '
+            ':bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"]] '
+            ':stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct*"}]} '
+            ':deltas [{:stereo-bond {:remove 0}} '
+            '{:atom {:modify [0 "#h2"]}} '
+            '{:atom {:modify [1 "#h2"]}} '
+            '{:bond {:modify [0 "1"]}}]}',
+            '{:atoms ["C#h3" "C#h1" "C#h1" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]] '
+            ':stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 [:h 2]] :attrs :e}]}',
+            '{:atoms ["C#h3" "C#h2" "C#h2" "C#h3"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}',
+            id="e-but-2-ene-explicit-stereo-removal",
+        ),
+    ],
+)
+def test_reaction_apply_stereo_virtual_ligands(method, reaction_dsl, host_dsl, expected_dsl):
+    reaction = Reaction.parse(reaction_dsl)
+    host = Molecule.parse(host_dsl)
+    config = ReactionApplicationConfig(reduce_pattern_symmetry=True)
+    expected = [] if expected_dsl is None else [Molecule.parse(expected_dsl)]
+
+    for runner in (reaction, PreparedReaction(reaction, config=config)):
+        results = (
+            list(getattr(runner, method)(host, config=config))
+            if runner is reaction
+            else list(getattr(runner, method)(host))
+        )
+        if method == "tracked_apply":
+            assert [product for product, _ in results] == expected
+        elif method == "apply_to_reaction":
+            assert [result.to_reaction_span().rhs() for result in results] == expected
+        elif method == "apply_to_reaction_span":
+            assert [result.rhs() for result in results] == expected
+        else:
+            assert results == expected
+
+
+@pytest.mark.parametrize(
+    "method", ["apply", "tracked_apply", "apply_to_reaction", "apply_to_reaction_span"],
+)
+@pytest.mark.parametrize(
+    "reaction_dsl, message",
+    [
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]} '
+            ':deltas [{:atom {:modify [0 "#h0"]}}]}',
+            r"^invalid reaction: modified atom 0 contradicts virtual ligands of stereo atom 0$",
+            id="stereo-atom-virtual-ligand",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "C#h1" "F" "Cl"] '
+            ':bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"]] '
+            ':stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct0"}]} '
+            ':deltas [{:atom {:modify [0 "#h2"]}}]}',
+            r"^invalid reaction: modified atom 0 contradicts virtual ligands of stereo bond 0$",
+            id="stereo-bond-virtual-ligand",
+        ),
+        pytest.param(
+            '{:lhs {:atoms ["C#h1" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]} '
+            ':deltas [{:bond {:remove 0}}]}',
+            r"^invalid reaction: deleted bond 0 leaves dangling stereo atom 0$",
+            id="stereo-atom-dangling-bond",
+        ),
+    ],
+)
+def test_reaction_apply_stereo_dpo_error(method, reaction_dsl, message):
+    reaction = Reaction.parse(reaction_dsl)
+    with pytest.raises(InvalidStructureError, match=message):
+        getattr(reaction, method)(reaction.lhs)
+    with pytest.raises(InvalidStructureError, match=message):
+        PreparedReaction(reaction)
+
+
 def test_reaction_tracked_apply_composition():
     first_step = Reaction.parse(
         '{:lhs {:atoms ["C#c0"]} :deltas [{:atom {:modify [0 "#c+"]}}]}'
@@ -1852,7 +2000,7 @@ def test_reaction_apply_precondition_error(method):
     )
     with pytest.raises(
         InvalidStructureError,
-        match=r"^invalid reaction: deleted atom AtomId\(0\) leaves dangling bond BondId\(0\)$",
+        match=r"^invalid reaction: deleted atom 0 leaves dangling bond 0$",
     ):
         getattr(reaction, method)(Molecule())
 
@@ -1979,7 +2127,7 @@ def test_molecule_react_precondition_error():
 
     with pytest.raises(
         InvalidStructureError,
-        match=r"^invalid reaction: deleted atom AtomId\(0\) leaves dangling bond BondId\(0\)$",
+        match=r"^invalid reaction: deleted atom 0 leaves dangling bond 0$",
     ):
         Molecule().react(reaction)
 
@@ -2030,14 +2178,14 @@ def test_reaction_workflow():
         '{:lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
         ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]] '
         ':stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}] '
-        ":constraints [{:connected {}}]} :deltas []}"
+        ":constraints [:connected]} :deltas []}"
     ).lhs
     lhs_snapshot = Reaction(lhs).lhs
     rhs_snapshot = Reaction(rhs).lhs
     expected_forward = Reaction.parse(
         "{:deltas ["
         "{:stereo-atom {:add {:ligands [1 2 3 4] :site 0 :attrs :ccw}}} "
-        "{:constraint {:add {:connected {}}}}] "
+        "{:constraint {:add :connected}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
         "[0 4 :single]]}}"
@@ -2072,7 +2220,7 @@ def test_reaction_workflow():
 
     assert rendered == (
         "{:deltas [{:stereo-atom {:add {:attrs :ccw :ligands [1 2 3 4] "
-        ":site 0}}} {:constraint {:add {:connected {}}}}] "
+        ":site 0}}} {:constraint {:add :connected}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
         "[0 4 :single]]}}"
@@ -2096,10 +2244,10 @@ def test_reaction_workflow():
     expected_reverse = Reaction.parse(
         "{:deltas ["
         "{:stereo-atom {:remove 0}} "
-        "{:constraint {:remove {:connected {}}}}] "
+        "{:constraint {:remove :connected}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
-        "[0 4 :single]] :constraints [{:connected {}}] "
+        "[0 4 :single]] :constraints [:connected] "
         ":stereo-atoms [{:ligands [1 2 3 4] :site 0 :attrs :ccw}]}}"
     )
     reversed_reaction = parsed.reverse()
@@ -2118,29 +2266,45 @@ def test_reaction_workflow():
         '{:lhs {:atoms ["Xe#c0"]} :deltas [{:atom {:modify [0 "#c+"]}}]}'
     )
     second_snapshot = Reaction(second.lhs, second.deltas)
+    with pytest.raises(
+        BaseException,
+        match="Reaction::compose does not support reactions with molecule-level lhs constraints",
+    ) as exc_info:
+        reversed_reaction.compose(second)
+    assert type(exc_info.value).__name__ == "PanicException"
+    assert reversed_reaction == expected_reverse
+    assert second == second_snapshot
+
+    composable = Reaction.parse(
+        "{:deltas [{:stereo-atom {:remove 0}}] "
+        ':lhs {:atoms ["C" "F" "Cl" "Br" "I"] '
+        ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
+        "[0 4 :single]] "
+        ":stereo-atoms [{:ligands [1 2 3 4] :site 0 :attrs :ccw}]}}"
+    )
+    composable_snapshot = Reaction(composable.lhs, composable.deltas)
     expected_composite = Reaction.parse(
         "{:deltas ["
         '{:atom {:modify [5 "#c+"]}} '
-        "{:stereo-atom {:remove 0}} "
-        "{:constraint {:remove {:connected {}}}}] "
+        "{:stereo-atom {:remove 0}}] "
         ':lhs {:atoms ["C" "F" "Cl" "Br" "I" "Xe#c0"] '
         ":bonds [[0 1 :single] [0 2 :single] [0 3 :single] "
-        "[0 4 :single]] :constraints [{:connected {}}] "
+        "[0 4 :single]] "
         ":stereo-atoms [{:ligands [1 2 3 4] :site 0 :attrs :ccw}]}}"
     )
 
-    composites = reversed_reaction.compose(second)
+    composites = composable.compose(second)
 
     assert composites == [expected_composite]
-    assert reversed_reaction == expected_reverse
+    assert composable == composable_snapshot
     assert second == second_snapshot
-    assert composites[0].lhs is not reversed_reaction.lhs
+    assert composites[0].lhs is not composable.lhs
     assert composites[0].lhs is not second.lhs
-    assert composites[0].deltas is not reversed_reaction.deltas
+    assert composites[0].deltas is not composable.deltas
     assert composites[0].deltas is not second.deltas
 
-    reversed_reaction.lhs.atoms[0].charge = 4
-    reversed_reaction.deltas.append(
+    composable.lhs.atoms[0].charge = 4
+    composable.deltas.append(
         Delta.Atom(AtomDelta.Add(id=5, attributes=AtomForm(Element("Kr"))))
     )
 
@@ -2264,7 +2428,7 @@ def test_prepared_reaction_contract_and_errors():
     )
     with pytest.raises(
         InvalidStructureError,
-        match=r"^invalid reaction: deleted atom AtomId\(0\) leaves dangling bond BondId\(0\)$",
+        match=r"^invalid reaction: deleted atom 0 leaves dangling bond 0$",
     ):
         PreparedReaction(invalid_dpo)
 
@@ -2320,3 +2484,240 @@ def test_react_prepared_and_prepared_host_react():
         Molecule.react_all_prepared([Molecule(), "not a molecule"], prepared_reaction)
     with pytest.raises(TypeError):
         prepared_host.react(coupling, ReactionApplicationConfig())
+
+
+@pytest.mark.parametrize(
+    ("reaction", "host", "expected_products"),
+    [
+        pytest.param(
+            Reaction(
+                Molecule.parse(
+                    '{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}'
+                ),
+                Deltas([
+                    Delta.Bond(
+                        BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single())
+                    )
+                ]),
+            ),
+            Molecule.parse(
+                '{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}'
+            ),
+            [
+                Molecule.parse(
+                    '{:atoms ["C" "N" "O" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [0 2 "1"]]}'
+                )
+            ],
+            id="intramolecular-cyclization",
+        ),
+        pytest.param(
+            Reaction(
+                Molecule.parse(
+                    '{:atoms ["C" "O"] :bonds [] '
+                    ':constraints [{:not {:intramolecular [0 1]}}]}'
+                ),
+                Deltas([
+                    Delta.Bond(
+                        BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single())
+                    )
+                ]),
+            ),
+            Molecule.parse(
+                '{:atoms ["C" "N" "O" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}'
+            ),
+            [
+                Molecule.parse(
+                    '{:atoms ["C" "N" "O" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [0 4 "1"]]}'
+                ),
+                Molecule.parse(
+                    '{:atoms ["C" "N" "O" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}'
+                ),
+                Molecule.parse(
+                    '{:atoms ["C" "N" "O" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"]]}'
+                ),
+            ],
+            id="intermolecular-coupling",
+        ),
+        pytest.param(
+            Reaction(
+                Molecule.from_entries(
+                    [AtomForm(Element("C")), AtomForm(Element("O"))],
+                    constraints=[
+                        Constraint.Molecule(
+                            MoleculeConstraint.Path(
+                                0,
+                                1,
+                                PathExpr.Repeat(
+                                    PathExpr.Bond(BondForm.single()),
+                                    NumForm.Lit(2),
+                                ),
+                            )
+                        )
+                    ],
+                ),
+                Deltas([
+                    Delta.Bond(
+                        BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single())
+                    )
+                ]),
+            ),
+            Molecule.parse(
+                '{:atoms ["C" "C" "O" "C" "C" "C" "O"] '
+                ':bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"]]}'
+            ),
+            [
+                Molecule.parse(
+                    '{:atoms ["C" "C" "O" "C" "C" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"] [0 2 "1"]]}'
+                ),
+                Molecule.parse(
+                    '{:atoms ["C" "C" "O" "C" "C" "C" "O"] '
+                    ':bonds [[0 1 "1"] [1 2 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"] [4 6 "1"]]}'
+                ),
+            ],
+            id="constructed-exact-length-path",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        SubstructureMatchAlgorithm.GraphAndOverlays(),
+        SubstructureMatchAlgorithm.Incidence(),
+    ],
+)
+@pytest.mark.parametrize(
+    ("reduce_pattern_symmetry", "reduce_host_symmetry"),
+    [(False, False), (True, True)],
+)
+def test_reaction_apply_path_constraint(
+    reaction,
+    host,
+    expected_products,
+    strategy,
+    reduce_pattern_symmetry,
+    reduce_host_symmetry,
+):
+    config = ReactionApplicationConfig(
+        match_algorithm=strategy,
+        reduce_pattern_symmetry=reduce_pattern_symmetry,
+        reduce_host_symmetry=reduce_host_symmetry,
+    )
+    prepared_host = PreparedSubstructureHost(host)
+    prepared_reaction = PreparedReaction(reaction, config=config)
+
+    direct = sorted(list(reaction.apply(host, config=config)), key=repr)
+    via_prepared = sorted(list(prepared_reaction.apply(prepared_host)), key=repr)
+    expected = sorted(expected_products, key=repr)
+
+    assert direct == expected
+    assert via_prepared == expected
+
+
+def test_react_path_constraint():
+    intramolecular = Reaction(
+        Molecule.parse(
+            '{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}'
+        ),
+        Deltas([
+            Delta.Bond(BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single()))
+        ]),
+    )
+    intermolecular = Reaction(
+        Molecule.parse(
+            '{:atoms ["C" "O"] :bonds [] '
+            ':constraints [{:not {:intramolecular [0 1]}}]}'
+        ),
+        Deltas([
+            Delta.Bond(BondDelta.Add(id=0, atoms=(0, 1), attributes=BondForm.single()))
+        ]),
+    )
+    tethered = Molecule.parse('{:atoms ["C" "N" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}')
+    isolated_c = Molecule.parse('{:atoms ["C"] :bonds []}')
+    isolated_o = Molecule.parse('{:atoms ["O"] :bonds []}')
+
+    cyclized = Molecule.parse(
+        '{:atoms ["C" "N" "O"] :bonds [[0 1 "1"] [1 2 "1"] [0 2 "1"]]}'
+    )
+    coupled = Molecule.parse('{:atoms ["C" "O"] :bonds [[0 1 "1"]]}')
+
+    assert list(tethered.react(intramolecular)) == [[cyclized]]
+    assert list(tethered.react(intermolecular)) == []
+    assert list(
+        PreparedSubstructureHost(tethered).react_prepared(
+            PreparedReaction(intramolecular)
+        )
+    ) == [[cyclized]]
+
+    assert list(Molecule.react_all([isolated_c, isolated_o], intramolecular)) == []
+    assert list(Molecule.react_all([isolated_c, isolated_o], intermolecular)) == [
+        [coupled]
+    ]
+    assert list(
+        Molecule.react_all_prepared(
+            [isolated_c, isolated_o], PreparedReaction(intermolecular)
+        )
+    ) == [[coupled]]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected_message"),
+    [
+        pytest.param(
+            Reaction(
+                Molecule.parse(
+                    '{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}'
+                ),
+                Deltas(),
+            ),
+            Reaction(Molecule.parse('{:atoms ["C"] :bonds []}'), Deltas()),
+            "Reaction::compose does not support reactions with molecule-level lhs constraints",
+            id="first-lhs-path",
+        ),
+        pytest.param(
+            Reaction(Molecule.parse('{:atoms ["C"] :bonds []}'), Deltas()),
+            Reaction(
+                Molecule.from_entries(
+                    [AtomForm(Element("C")), AtomForm(Element("O"))],
+                    constraints=[
+                        Constraint.Molecule(
+                            MoleculeConstraint.Path(
+                                0, 1, PathExpr.Bond(BondForm(NumForm.Undetermined()))
+                            )
+                        )
+                    ],
+                ),
+                Deltas(),
+            ),
+            "Reaction::compose does not support reactions with molecule-level lhs constraints",
+            id="second-lhs-path",
+        ),
+        pytest.param(
+            Reaction(
+                Molecule.parse('{:atoms ["C" "O"] :bonds []}'),
+                Deltas([
+                    Delta.Constraint(
+                        ConstraintDelta.Add(
+                            Constraint.Molecule(
+                                MoleculeConstraint.Path(
+                                    0, 1, PathExpr.Bond(BondForm.single())
+                                )
+                            )
+                        )
+                    )
+                ]),
+            ),
+            Reaction(Molecule.parse('{:atoms ["C"] :bonds []}'), Deltas()),
+            "Reaction::compose does not support reactions with ConstraintDelta entries",
+            id="first-path-constraint-delta",
+        ),
+    ],
+)
+def test_reaction_compose_path_constraint_error(first, second, expected_message):
+    with pytest.raises(BaseException, match=expected_message) as exc_info:
+        first.compose(second)
+    assert type(exc_info.value).__name__ == "PanicException"

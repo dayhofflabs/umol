@@ -41,7 +41,7 @@ use crate::{
         },
         molecule::{
             register_constraint, Constraint, Constraints, ConstraintsView, MoleculeConstraint,
-            RelationalConstraint,
+            PathExpr, RelationalConstraint,
         },
         multicenter::{
             MulticenterBondConstraintForm, MulticenterBondConstraintKey,
@@ -395,6 +395,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_class::<PreparedSubstructurePattern>()?;
         module.add_class::<SubstructureSearchConfig>()?;
         module.add_class::<RelationalConstraint>()?;
+        module.add_class::<PathExpr>()?;
         module.add_class::<MoleculeConstraint>()?;
         module.add_class::<Constraint>()?;
         register_constraint(module.py())?;

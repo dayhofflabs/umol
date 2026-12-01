@@ -757,11 +757,13 @@ mod tests {
     use rstest::*;
     use umol_chem::element::Element;
 
-    use super::super::assert_exact_size_by;
+    use super::super::tests::assert_exact_size_by;
     use crate::ir::aromatic::AromaticSystemForm;
     use crate::ir::atom::{AtomForm, ElementForm, IsotopeMassForm};
     use crate::ir::bond::BondForm;
-    use crate::ir::constraint::{AromaticValenceForm, AtomConstraintForm, MulticenterValenceForm};
+    use crate::ir::constraint::{
+        AromaticValenceForm, AtomConstraintForm, AtomConstraintKey, MulticenterValenceForm,
+    };
     use crate::ir::dative::DativeBondForm;
     use crate::ir::electrons::ElectronCountsForm;
     use crate::ir::id::{
@@ -1592,5 +1594,72 @@ mod tests {
             }
         }
         assert_eq!(editor.atom(AtomId(0)).attributes(), &AtomForm::default());
+    }
+
+    #[rstest]
+    #[case::singleton(vec![NumForm::lit_set([2])], Some(NumForm::Lit(2)))]
+    #[case::empty(vec![], Some(NumForm::Lit(0)))]
+    #[case::unknown(vec![NumForm::Undetermined], Some(NumForm::Undetermined))]
+    #[case::bottom(vec![NumForm::lit_set([])], None)]
+    #[case::unknown_then_bottom(vec![NumForm::Undetermined, NumForm::lit_set([])], None)]
+    #[case::bottom_then_unknown(vec![NumForm::lit_set([]), NumForm::Undetermined], None)]
+    fn test_atom_view_valence_normalization(
+        #[case] orders: Vec<NumForm>,
+        #[case] expected: Option<NumForm>,
+    ) {
+        let molecule = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm::from_element(Element::C); orders.len() + 1],
+            bonds: orders
+                .into_iter()
+                .enumerate()
+                .map(|(i, order)| {
+                    (
+                        AtomId(0),
+                        AtomId(i as u32 + 1),
+                        BondForm {
+                            order,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let atom = molecule.atom(AtomId(0));
+        assert_eq!(atom.valence(), expected);
+        assert_eq!(
+            atom.constraints().derived(AtomConstraintKey::Valence),
+            expected.map(AtomConstraintForm::Valence)
+        );
+    }
+
+    #[rstest]
+    #[case::hydrogen(ElementForm::lit_set([Element::H]), Some(NumForm::Lit(0)), Some(NumForm::Lit(1)))]
+    #[case::unknown(
+        ElementForm::Undetermined,
+        Some(NumForm::Lit(1)),
+        Some(NumForm::Undetermined)
+    )]
+    #[case::bottom(ElementForm::lit_set([]), None, None)]
+    fn test_atom_view_heavy_atom_degree_normalization(
+        #[case] neighbor: ElementForm,
+        #[case] heavy: Option<NumForm>,
+        #[case] hydrogens: Option<NumForm>,
+    ) {
+        let molecule = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C).with_implicit_hydrogens(0),
+                AtomForm {
+                    element: neighbor,
+                    ..Default::default()
+                },
+            ],
+            bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
+            ..Default::default()
+        });
+        let atom = molecule.atom(AtomId(0));
+        assert_eq!(atom.heavy_atom_degree(), heavy);
+        assert_eq!(atom.heavy_atom_valence(), heavy);
+        assert_eq!(atom.total_hydrogens(), hydrogens);
     }
 }

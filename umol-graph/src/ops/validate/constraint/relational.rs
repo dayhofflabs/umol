@@ -32,7 +32,7 @@ impl RelationalConstraintInvariantsValidator {
         relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm,
     ) -> Result<Solution<(), RelationalConstraintInvariantsContradiction>, ConstraintInvariantsError>
     {
-        let rings = uses_ring_predicate(constraint).then(|| {
+        let rings = constraint.has_ring_constraints().then(|| {
             molecule.rings(
                 RingModel::default(),
                 RingConfig {
@@ -43,14 +43,14 @@ impl RelationalConstraintInvariantsValidator {
         });
         let rings = rings.as_ref();
 
-        let truth = match constraint {
+        let satisfied = match constraint {
             RelationalConstraint::DativeBondDonors { bond, atoms } => {
                 let view = molecule
                     .dative_bonds()
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::DativeBond(*bond)))?;
                 require_atoms(molecule, atoms.iter().copied())?;
-                Truth::from_bool(atom_set(view.donor_ids()) == atom_set(atoms.iter().copied()))
+                Some(atom_set(view.donor_ids()) == atom_set(atoms.iter().copied()))
             }
             RelationalConstraint::DativeBondDonor { bond, atom } => {
                 let view = molecule
@@ -58,7 +58,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::DativeBond(*bond)))?;
                 require_entity(molecule, Entity::Atom(*atom))?;
-                Truth::from_bool(view.donor_ids().any(|candidate| candidate == *atom))
+                Some(view.donor_ids().any(|candidate| candidate == *atom))
             }
             RelationalConstraint::DativeBondContainsAllDonors { bond, atoms } => {
                 let view = molecule
@@ -66,9 +66,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::DativeBond(*bond)))?;
                 require_atoms(molecule, atoms.iter().copied())?;
-                Truth::from_bool(
-                    atom_set(view.donor_ids()).is_superset(&atom_set(atoms.iter().copied())),
-                )
+                Some(atom_set(view.donor_ids()).is_superset(&atom_set(atoms.iter().copied())))
             }
             RelationalConstraint::DativeBondAllDonors { bond, predicate } => {
                 let view = molecule
@@ -90,7 +88,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::DativeBond(*bond)))?;
                 require_entity(molecule, Entity::Atom(*atom))?;
-                Truth::from_bool(view.acceptor_id() == *atom)
+                Some(view.acceptor_id() == *atom)
             }
             RelationalConstraint::DativeBondAcceptorSatisfies { bond, predicate } => {
                 let view = molecule
@@ -109,7 +107,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*parallel)
                     .ok_or_else(|| invalid_reference(Entity::Bond(*parallel)))?;
                 let parallel_atoms = unordered_pair(parallel_view.atom_ids());
-                Truth::from_bool(dative_view.donor_ids().any(|donor| {
+                Some(dative_view.donor_ids().any(|donor| {
                     unordered_pair([donor, dative_view.acceptor_id()]) == parallel_atoms
                 }))
             }
@@ -119,7 +117,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*system)
                     .ok_or_else(|| invalid_reference(Entity::AromaticSystem(*system)))?;
                 require_atoms(molecule, atoms.iter().copied())?;
-                Truth::from_bool(atom_set(view.atom_ids()) == atom_set(atoms.iter().copied()))
+                Some(atom_set(view.atom_ids()) == atom_set(atoms.iter().copied()))
             }
             RelationalConstraint::AromaticSystemContains { system, atom } => {
                 let view = molecule
@@ -127,7 +125,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*system)
                     .ok_or_else(|| invalid_reference(Entity::AromaticSystem(*system)))?;
                 require_entity(molecule, Entity::Atom(*atom))?;
-                Truth::from_bool(view.atom_ids().any(|candidate| candidate == *atom))
+                Some(view.atom_ids().any(|candidate| candidate == *atom))
             }
             RelationalConstraint::AromaticSystemContainsAll { system, atoms } => {
                 let view = molecule
@@ -135,9 +133,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*system)
                     .ok_or_else(|| invalid_reference(Entity::AromaticSystem(*system)))?;
                 require_atoms(molecule, atoms.iter().copied())?;
-                Truth::from_bool(
-                    atom_set(view.atom_ids()).is_superset(&atom_set(atoms.iter().copied())),
-                )
+                Some(atom_set(view.atom_ids()).is_superset(&atom_set(atoms.iter().copied())))
             }
             RelationalConstraint::AromaticSystemAllAtoms { system, predicate } => {
                 let view = molecule
@@ -159,7 +155,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::MulticenterBond(*bond)))?;
                 require_atoms(molecule, atoms.iter().copied())?;
-                Truth::from_bool(atom_set(view.atom_ids()) == atom_set(atoms.iter().copied()))
+                Some(atom_set(view.atom_ids()) == atom_set(atoms.iter().copied()))
             }
             RelationalConstraint::MulticenterBondContains { bond, atom } => {
                 let view = molecule
@@ -167,7 +163,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::MulticenterBond(*bond)))?;
                 require_entity(molecule, Entity::Atom(*atom))?;
-                Truth::from_bool(view.atom_ids().any(|candidate| candidate == *atom))
+                Some(view.atom_ids().any(|candidate| candidate == *atom))
             }
             RelationalConstraint::MulticenterBondContainsAll { bond, atoms } => {
                 let view = molecule
@@ -175,9 +171,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::MulticenterBond(*bond)))?;
                 require_atoms(molecule, atoms.iter().copied())?;
-                Truth::from_bool(
-                    atom_set(view.atom_ids()).is_superset(&atom_set(atoms.iter().copied())),
-                )
+                Some(atom_set(view.atom_ids()).is_superset(&atom_set(atoms.iter().copied())))
             }
             RelationalConstraint::MulticenterBondAllAtoms { bond, predicate } => {
                 let view = molecule
@@ -199,7 +193,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::NoncovalentBond(*bond)))?;
                 require_atoms(molecule, *atoms)?;
-                Truth::from_bool(unordered_pair(view.atom_ids()) == unordered_pair(*atoms))
+                Some(unordered_pair(view.atom_ids()) == unordered_pair(*atoms))
             }
             RelationalConstraint::NoncovalentBondContains { bond, atom } => {
                 let view = molecule
@@ -207,7 +201,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::NoncovalentBond(*bond)))?;
                 require_entity(molecule, Entity::Atom(*atom))?;
-                Truth::from_bool(view.atom_ids().contains(atom))
+                Some(view.atom_ids().contains(atom))
             }
             RelationalConstraint::NoncovalentBondEndsSatisfy { bond, predicates } => {
                 let view = molecule
@@ -215,7 +209,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*bond)
                     .ok_or_else(|| invalid_reference(Entity::NoncovalentBond(*bond)))?;
                 let [first, second] = view.atom_ids();
-                all_truth([
+                all_satisfied([
                     evaluate_atom(molecule, first, &predicates[0], rings),
                     evaluate_atom(molecule, second, &predicates[1], rings),
                 ])
@@ -226,7 +220,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*stereo_atom)
                     .ok_or_else(|| invalid_reference(Entity::StereoAtom(*stereo_atom)))?;
                 require_entity(molecule, Entity::Atom(*atom))?;
-                Truth::from_bool(view.site_id() == *atom)
+                Some(view.site_id() == *atom)
             }
             RelationalConstraint::StereoAtomContains { stereo_atom, atom } => {
                 let view = molecule
@@ -234,7 +228,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*stereo_atom)
                     .ok_or_else(|| invalid_reference(Entity::StereoAtom(*stereo_atom)))?;
                 require_entity(molecule, Entity::Atom(*atom))?;
-                Truth::from_bool(view.atom_ligand_ids().any(|candidate| candidate == *atom))
+                Some(view.atom_ligand_ids().any(|candidate| candidate == *atom))
             }
             RelationalConstraint::StereoAtomLigands { stereo_atom, atoms } => {
                 let view = molecule
@@ -242,9 +236,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*stereo_atom)
                     .ok_or_else(|| invalid_reference(Entity::StereoAtom(*stereo_atom)))?;
                 require_atoms(molecule, atoms.iter().copied())?;
-                Truth::from_bool(
-                    atom_set(view.atom_ligand_ids()) == atom_set(atoms.iter().copied()),
-                )
+                Some(atom_set(view.atom_ligand_ids()) == atom_set(atoms.iter().copied()))
             }
             RelationalConstraint::StereoAtomAllLigands {
                 stereo_atom,
@@ -272,7 +264,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*stereo_bond)
                     .ok_or_else(|| invalid_reference(Entity::StereoBond(*stereo_bond)))?;
                 require_entity(molecule, Entity::Bond(*bond))?;
-                Truth::from_bool(view.site_id() == *bond)
+                Some(view.site_id() == *bond)
             }
             RelationalConstraint::StereoBondContains { stereo_bond, atom } => {
                 let view = molecule
@@ -280,7 +272,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*stereo_bond)
                     .ok_or_else(|| invalid_reference(Entity::StereoBond(*stereo_bond)))?;
                 require_entity(molecule, Entity::Atom(*atom))?;
-                Truth::from_bool(view.atom_ligand_ids().any(|candidate| candidate == *atom))
+                Some(view.atom_ligand_ids().any(|candidate| candidate == *atom))
             }
             RelationalConstraint::StereoBondLigands { stereo_bond, atoms } => {
                 let view = molecule
@@ -288,9 +280,7 @@ impl RelationalConstraintInvariantsValidator {
                     .get(*stereo_bond)
                     .ok_or_else(|| invalid_reference(Entity::StereoBond(*stereo_bond)))?;
                 require_atoms(molecule, atoms.iter().copied())?;
-                Truth::from_bool(
-                    atom_set(view.atom_ligand_ids()) == atom_set(atoms.iter().copied()),
-                )
+                Some(atom_set(view.atom_ligand_ids()) == atom_set(atoms.iter().copied()))
             }
             RelationalConstraint::StereoBondAllLigands {
                 stereo_bond,
@@ -314,30 +304,13 @@ impl RelationalConstraintInvariantsValidator {
             }
         };
 
-        Ok(match truth {
-            Truth::True => Solution::Determined(()),
-            Truth::Underdetermined => Solution::Underdetermined(()),
-            Truth::False => Solution::Contradictory(RelationalConstraintInvariantsContradiction {
+        Ok(match satisfied {
+            Some(true) => Solution::Determined(()),
+            None => Solution::Underdetermined(()),
+            Some(false) => Solution::Contradictory(RelationalConstraintInvariantsContradiction {
                 constraint: constraint.clone(),
             }),
         })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Truth {
-    True,
-    False,
-    Underdetermined,
-}
-
-impl Truth {
-    fn from_bool(value: bool) -> Self {
-        if value {
-            Self::True
-        } else {
-            Self::False
-        }
     }
 }
 
@@ -346,11 +319,9 @@ fn evaluate_atom(
     atom_id: AtomId,
     predicate: &AtomConstraintForm,
     rings: Option<&RingViews<'_>>,
-) -> Truth {
-    if is_ring_predicate(predicate) {
-        let Some(rings) = rings else {
-            return Truth::Underdetermined;
-        };
+) -> Option<bool> {
+    if predicate.key().is_ring() {
+        let rings = rings?;
         let ring_atom = rings.atom(atom_id);
         let (asserted, derived) = match predicate {
             AtomConstraintForm::RingDegree(asserted) => (asserted, Some(ring_atom.ring_degree())),
@@ -362,32 +333,21 @@ fn evaluate_atom(
             _ => unreachable!("ring predicate classified above"),
         };
         let Some(derived) = derived else {
-            return Truth::False;
+            return Some(false);
         };
         if asserted.is_undetermined() {
-            Truth::True
+            Some(true)
         } else if !derived.is_ground() {
-            Truth::Underdetermined
-        } else if asserted.matches(&derived) {
-            Truth::True
+            None
         } else {
-            Truth::False
+            Some(asserted.matches(&derived))
         }
     } else {
-        truth_from_solution(validate_atom_constraint(
-            molecule,
-            atom_id,
-            predicate,
-            DerivedKind::DerivedComplete,
-        ))
-    }
-}
-
-fn truth_from_solution<C>(outcome: Solution<(), C>) -> Truth {
-    match outcome {
-        Solution::Determined(()) => Truth::True,
-        Solution::Underdetermined(()) => Truth::Underdetermined,
-        Solution::Contradictory(_) => Truth::False,
+        match validate_atom_constraint(molecule, atom_id, predicate, DerivedKind::DerivedComplete) {
+            Solution::Determined(()) => Some(true),
+            Solution::Underdetermined(()) => None,
+            Solution::Contradictory(_) => Some(false),
+        }
     }
 }
 
@@ -396,8 +356,8 @@ fn all_atoms<'a>(
     atoms: impl IntoIterator<Item = AtomId>,
     predicate: &AtomConstraintForm,
     rings: Option<&RingViews<'a>>,
-) -> Truth {
-    all_truth(
+) -> Option<bool> {
+    all_satisfied(
         atoms
             .into_iter()
             .map(|atom| evaluate_atom(molecule, atom, predicate, rings)),
@@ -409,70 +369,39 @@ fn any_atom<'a>(
     atoms: impl IntoIterator<Item = AtomId>,
     predicate: &AtomConstraintForm,
     rings: Option<&RingViews<'a>>,
-) -> Truth {
+) -> Option<bool> {
     let mut any_underdetermined = false;
-    for truth in atoms
+    for satisfied in atoms
         .into_iter()
         .map(|atom| evaluate_atom(molecule, atom, predicate, rings))
     {
-        match truth {
-            Truth::True => return Truth::True,
-            Truth::False => {}
-            Truth::Underdetermined => any_underdetermined = true,
+        match satisfied {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => any_underdetermined = true,
         }
     }
     if any_underdetermined {
-        Truth::Underdetermined
+        None
     } else {
-        Truth::False
+        Some(false)
     }
 }
 
-fn all_truth(truths: impl IntoIterator<Item = Truth>) -> Truth {
+fn all_satisfied(outcomes: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
     let mut any_underdetermined = false;
-    for truth in truths {
-        match truth {
-            Truth::True => {}
-            Truth::False => return Truth::False,
-            Truth::Underdetermined => any_underdetermined = true,
+    for satisfied in outcomes {
+        match satisfied {
+            Some(true) => {}
+            Some(false) => return Some(false),
+            None => any_underdetermined = true,
         }
     }
     if any_underdetermined {
-        Truth::Underdetermined
+        None
     } else {
-        Truth::True
+        Some(true)
     }
-}
-
-fn uses_ring_predicate(constraint: &RelationalConstraint) -> bool {
-    match constraint {
-        RelationalConstraint::DativeBondAllDonors { predicate, .. }
-        | RelationalConstraint::DativeBondAnyDonor { predicate, .. }
-        | RelationalConstraint::DativeBondAcceptorSatisfies { predicate, .. }
-        | RelationalConstraint::AromaticSystemAllAtoms { predicate, .. }
-        | RelationalConstraint::AromaticSystemAnyAtom { predicate, .. }
-        | RelationalConstraint::MulticenterBondAllAtoms { predicate, .. }
-        | RelationalConstraint::MulticenterBondAnyAtom { predicate, .. }
-        | RelationalConstraint::StereoAtomAllLigands { predicate, .. }
-        | RelationalConstraint::StereoAtomAnyLigand { predicate, .. }
-        | RelationalConstraint::StereoBondAllLigands { predicate, .. }
-        | RelationalConstraint::StereoBondAnyLigand { predicate, .. } => {
-            is_ring_predicate(predicate)
-        }
-        RelationalConstraint::NoncovalentBondEndsSatisfy { predicates, .. } => predicates
-            .iter()
-            .any(|predicate| is_ring_predicate(predicate)),
-        _ => false,
-    }
-}
-
-fn is_ring_predicate(predicate: &AtomConstraintForm) -> bool {
-    matches!(
-        predicate,
-        AtomConstraintForm::RingDegree(_)
-            | AtomConstraintForm::RingValence(_)
-            | AtomConstraintForm::RingMembership(_)
-    )
 }
 
 fn require_entity(molecule: &Molecule, entity: Entity) -> Result<(), ConstraintInvariantsError> {

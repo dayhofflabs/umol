@@ -427,7 +427,7 @@ mod tests {
     use rstest::*;
     use umol_chem::element::Element;
 
-    use super::super::assert_exact_size_by;
+    use super::super::tests::assert_exact_size_by;
     use crate::ir::aromatic::AromaticSystemForm;
     use crate::ir::atom::AtomForm;
     use crate::ir::bond::BondForm;

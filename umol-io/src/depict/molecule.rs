@@ -1814,7 +1814,7 @@ mod tests {
     )]
     #[case::constraint(
         r#"{:atoms ["C" "C"] :bonds []}"#,
-        r#"{:atoms ["C" "C"] :bonds [] :constraints [{:connected {:atoms [0 1]}}]}"#,
+        r#"{:atoms ["C" "C"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#,
         vec![[0.0, 0.0], [1.0, 0.0]]
     )]
     fn test_depict_out_of_projection_difference_is_omitted(

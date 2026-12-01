@@ -9,8 +9,9 @@ use umol_graph_core::{
     SubgraphIsomorphismAlgorithm,
 };
 use umol_graph_ir::ir::{
-    ApplyError, AtomForm, AtomId, BondDelta, BondForm, BondId, Canonicalize, CanonicalizeContext,
-    Delta, Deltas, Entity, Molecule, MoleculeCorrespondence, MoleculeEntries, React, Reaction,
+    ApplyError, AtomDelta, AtomFieldChange, AtomForm, AtomId, BondDelta, BondForm, BondId,
+    Canonicalize, CanonicalizeContext, Delta, Deltas, Entity, Lattice, Molecule,
+    MoleculeCorrespondence, MoleculeEntries, Normalize, NumForm, PreparedReaction, React, Reaction,
     StereoAtomDelta, StereoAtomFieldChange, StereoAtomForm, StereoAtomId, StereoBondDelta,
     StereoBondFieldChange, StereoBondForm, StereoBondId, StereoKind, StereoLigand,
     StereoLigandKind, SubstructureMatchAlgorithm, SubstructureMatchConfig,
@@ -30,6 +31,52 @@ const MATCH_CONFIG: SubstructureMatchConfig = SubstructureMatchConfig {
     reduce_pattern_symmetry: false,
     reduce_host_symmetry: false,
 };
+
+fn virtual_count_form_strategy() -> impl Strategy<Value = NumForm> {
+    prop_oneof![
+        2 => Just(NumForm::Undetermined),
+        4 => (0_i64..=2).prop_map(NumForm::Lit),
+        2 => prop::collection::vec(0_i64..=2, 2..=3).prop_map(NumForm::lit_set),
+        1 => (0_i64..=2).prop_map(NumForm::range_from),
+        1 => (0_i64..=3).prop_map(NumForm::range_to),
+    ]
+    .prop_map(|form| form.normalize().unwrap_or(NumForm::Undetermined))
+}
+
+fn virtual_ligand_subset_from_mask(mask: u8) -> Vec<StereoLigandKind> {
+    let mut kinds = Vec::new();
+    if mask & 1 != 0 {
+        kinds.push(StereoLigandKind::ImplicitHydrogen);
+    }
+    if mask & 2 != 0 {
+        kinds.push(StereoLigandKind::LonePair);
+    }
+    if mask & 4 != 0 {
+        kinds.push(StereoLigandKind::Virtual);
+    }
+    kinds
+}
+
+fn virtual_ligands_compatible_with_counts(
+    kinds: &[StereoLigandKind],
+    post_h: &NumForm,
+    post_n: &NumForm,
+) -> bool {
+    let has_h = kinds.contains(&StereoLigandKind::ImplicitHydrogen);
+    let has_n = kinds.contains(&StereoLigandKind::LonePair);
+    let has_v = kinds.contains(&StereoLigandKind::Virtual);
+    let one = NumForm::Lit(1);
+    let h_ok = post_h.is_compatible(&one);
+    let n_ok = post_n.is_compatible(&one);
+    match (has_h, has_n, has_v) {
+        (false, false, false) => true,
+        (true, false, false) => h_ok,
+        (false, true, false) => n_ok,
+        (false, false, true) => h_ok || n_ok,
+        (true, true, false) | (true, false, true) | (false, true, true) => h_ok && n_ok,
+        (true, true, true) => false,
+    }
+}
 
 proptest! {
     #![proptest_config(Config {
@@ -1080,5 +1127,350 @@ proptest! {
             .map_err(|error| TestCaseError::fail(format!("application failed: {error:?}")))?;
 
         prop_assert_eq!(products, vec![expected]);
+    }
+
+    /// Stage 2 virtual-ligand `#h`/`#n` compatibility on a retained `StereoAtom` is invariant
+    /// under arbitrary stereo-frame permutations and agrees across all supplied-match, iterator,
+    /// prepared-reaction, and `React` entry points.
+    #[test]
+    fn test_reaction_apply_stereo_atom_virtual_ligands_frame_invariance(
+        host_h in 0_i64..=2,
+        host_n in 0_i64..=2,
+        mask in 1_u8..=7,
+        new_h in prop::option::of(virtual_count_form_strategy()),
+        new_n in prop::option::of(virtual_count_form_strategy()),
+        coset in 0..StereoKind::Tetrahedral.count() as u32,
+        permutation in stereo_frame_permutation_strategy(StereoKind::Tetrahedral),
+    ) {
+        let virtual_kinds = virtual_ligand_subset_from_mask(mask);
+        let mut base_ligands: Vec<StereoLigand> = (1..=(4 - virtual_kinds.len() as u32))
+            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+            .collect();
+        base_ligands.extend(
+            virtual_kinds
+                .iter()
+                .map(|&kind| StereoLigand::new(AtomId(0), kind)),
+        );
+        let host_frame = permutation.act(&base_ligands);
+        let host_stereo = StereoAtomForm::new(StereoKind::Tetrahedral, coset)
+            .apply(permutation)
+            .expect("tetrahedral frame permutation is valid");
+        let mut host_entries = MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C)
+                    .with_implicit_hydrogens(host_h)
+                    .with_lone_pairs(host_n),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::Cl),
+                AtomForm::from_element(Element::Br),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                (AtomId(0), AtomId(3), BondForm::from_order(1)),
+            ],
+            stereo_atoms: vec![(AtomId(0), host_frame, host_stereo)],
+            ..Default::default()
+        };
+        let host = Molecule::from_entries(host_entries.clone());
+
+        let mut rule_atom = AtomForm::from_element(Element::C);
+        let mut deltas = Vec::new();
+        if let Some(ref target_h) = new_h {
+            let old_h = if matches!(target_h, NumForm::Undetermined) {
+                NumForm::Lit(host_h)
+            } else {
+                NumForm::Undetermined
+            };
+            rule_atom.implicit_hydrogens = old_h.clone();
+            deltas.push(Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: old_h,
+                    new: target_h.clone(),
+                },
+            }));
+        }
+        if let Some(ref target_n) = new_n {
+            let old_n = if matches!(target_n, NumForm::Undetermined) {
+                NumForm::Lit(host_n)
+            } else {
+                NumForm::Undetermined
+            };
+            rule_atom.lone_pairs = old_n.clone();
+            deltas.push(Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::LonePairs {
+                    old: old_n,
+                    new: target_n.clone(),
+                },
+            }));
+        }
+        let reaction = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![rule_atom],
+                ..Default::default()
+            }),
+            Deltas::from_iter(deltas),
+        );
+        let occurrence = MoleculeCorrespondence::new(
+            Correspondence::from_images(&[AtomId(0)], 4),
+            Correspondence::new(vec![], 0, 3).unwrap(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::new(vec![], 0, 1).unwrap(),
+            Correspondence::empty(),
+        );
+
+        let host_h_form = NumForm::Lit(host_h);
+        let host_n_form = NumForm::Lit(host_n);
+        let h_changed = new_h.as_ref().is_some_and(|new| !host_h_form.normalized_eq(new));
+        let n_changed = new_n.as_ref().is_some_and(|new| !host_n_form.normalized_eq(new));
+        let post_h = new_h.as_ref().unwrap_or(&host_h_form);
+        let post_n = new_n.as_ref().unwrap_or(&host_n_form);
+        let expected_applicable = (!h_changed && !n_changed)
+            || virtual_ligands_compatible_with_counts(&virtual_kinds, post_h, post_n);
+        let expected = expected_applicable.then(|| {
+            if let Some(ref target_h) = new_h {
+                host_entries.atoms[0].implicit_hydrogens = target_h.clone();
+            }
+            if let Some(ref target_n) = new_n {
+                host_entries.atoms[0].lone_pairs = target_n.clone();
+            }
+            Molecule::from_entries(host_entries)
+        });
+
+        prop_assert_eq!(reaction.apply_at(&host, &occurrence), Ok(expected.clone()));
+        prop_assert_eq!(
+            reaction
+                .tracked_apply_at(&host, &occurrence)
+                .map(|applied| applied.map(|(product, _)| product)),
+            Ok(expected.clone())
+        );
+        prop_assert_eq!(
+            reaction
+                .apply_at_to_reaction(&host, &occurrence)
+                .map(|applied| applied.map(|r| r.to_reaction_span().unwrap().rhs())),
+            Ok(expected.clone())
+        );
+        prop_assert_eq!(
+            reaction
+                .apply_at_to_reaction_span(&host, &occurrence)
+                .map(|applied| applied.map(|span| span.rhs())),
+            Ok(expected.clone())
+        );
+
+        let expected_products: Vec<Molecule> = expected.into_iter().collect();
+        let applied: Vec<Molecule> = reaction
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let tracked: Vec<Molecule> = reaction
+            .tracked_apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(|item| item.map(|(product, _)| product))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let realized: Vec<Molecule> = reaction
+            .apply_to_reaction(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(|item| item.map(|r| r.to_reaction_span().unwrap().rhs()))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let spans: Vec<Molecule> = reaction
+            .apply_to_reaction_span(&host, MATCH_CONFIG)
+            .unwrap()
+            .map(|item| item.map(|span| span.rhs()))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let prepared: Vec<Molecule> = PreparedReaction::new(&reaction, MATCH_CONFIG)
+            .unwrap()
+            .apply(&host)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let reacted: Vec<Vec<Molecule>> = host
+            .react(&reaction, MATCH_CONFIG)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+
+        prop_assert_eq!(&applied, &expected_products);
+        prop_assert_eq!(&tracked, &expected_products);
+        prop_assert_eq!(&realized, &expected_products);
+        prop_assert_eq!(&spans, &expected_products);
+        prop_assert_eq!(&prepared, &expected_products);
+        prop_assert_eq!(
+            reacted,
+            expected_products
+                .into_iter()
+                .map(|product| product.split())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Stage 2 virtual-ligand `#h`/`#n` compatibility on a retained `StereoBond` is invariant
+    /// under arbitrary stereo-bond frame permutations (including whole-block swaps) and agrees
+    /// across all application entry points.
+    #[test]
+    fn test_reaction_apply_stereo_bond_virtual_ligands_frame_invariance(
+        host_h in 0_i64..=2,
+        host_n in 0_i64..=2,
+        mask in 1_u8..=6,
+        new_h in prop::option::of(virtual_count_form_strategy()),
+        new_n in prop::option::of(virtual_count_form_strategy()),
+        coset in 0..StereoKind::CisTrans.count() as u32,
+        permutation in stereo_frame_permutation_strategy(StereoKind::CisTrans),
+    ) {
+        let virtual_kinds = virtual_ligand_subset_from_mask(mask);
+        let mut block_a: Vec<StereoLigand> = virtual_kinds
+            .iter()
+            .map(|&kind| StereoLigand::new(AtomId(0), kind))
+            .collect();
+        if block_a.len() == 1 {
+            block_a.push(StereoLigand::new(AtomId(2), StereoLigandKind::Atom));
+        }
+        let mut base_ligands = block_a;
+        base_ligands.push(StereoLigand::new(AtomId(3), StereoLigandKind::Atom));
+        base_ligands.push(StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen));
+        let host_frame = permutation.act(&base_ligands);
+        let host_stereo = StereoBondForm::new(StereoKind::CisTrans, coset)
+            .apply(permutation)
+            .expect("cis-trans frame permutation is valid");
+        let mut host_entries = MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C)
+                    .with_implicit_hydrogens(host_h)
+                    .with_lone_pairs(host_n),
+                AtomForm::from_element(Element::N).with_implicit_hydrogens(1),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::Cl),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(2)),
+                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                (AtomId(1), AtomId(3), BondForm::from_order(1)),
+            ],
+            stereo_bonds: vec![(BondId(0), host_frame, host_stereo)],
+            ..Default::default()
+        };
+        let host = Molecule::from_entries(host_entries.clone());
+
+        let mut rule_atom = AtomForm::from_element(Element::C);
+        let mut deltas = Vec::new();
+        if let Some(ref target_h) = new_h {
+            let old_h = if matches!(target_h, NumForm::Undetermined) {
+                NumForm::Lit(host_h)
+            } else {
+                NumForm::Undetermined
+            };
+            rule_atom.implicit_hydrogens = old_h.clone();
+            deltas.push(Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::ImplicitHydrogens {
+                    old: old_h,
+                    new: target_h.clone(),
+                },
+            }));
+        }
+        if let Some(ref target_n) = new_n {
+            let old_n = if matches!(target_n, NumForm::Undetermined) {
+                NumForm::Lit(host_n)
+            } else {
+                NumForm::Undetermined
+            };
+            rule_atom.lone_pairs = old_n.clone();
+            deltas.push(Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(0),
+                change: AtomFieldChange::LonePairs {
+                    old: old_n,
+                    new: target_n.clone(),
+                },
+            }));
+        }
+        let reaction = Reaction::new(
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![rule_atom],
+                ..Default::default()
+            }),
+            Deltas::from_iter(deltas),
+        );
+        let occurrence = MoleculeCorrespondence::new(
+            Correspondence::from_images(&[AtomId(0)], 4),
+            Correspondence::new(vec![], 0, 3).unwrap(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::new(vec![], 0, 1).unwrap(),
+        );
+
+        let host_h_form = NumForm::Lit(host_h);
+        let host_n_form = NumForm::Lit(host_n);
+        let h_changed = new_h.as_ref().is_some_and(|new| !host_h_form.normalized_eq(new));
+        let n_changed = new_n.as_ref().is_some_and(|new| !host_n_form.normalized_eq(new));
+        let post_h = new_h.as_ref().unwrap_or(&host_h_form);
+        let post_n = new_n.as_ref().unwrap_or(&host_n_form);
+        let expected_applicable = (!h_changed && !n_changed)
+            || virtual_ligands_compatible_with_counts(&virtual_kinds, post_h, post_n);
+        let expected = expected_applicable.then(|| {
+            if let Some(ref target_h) = new_h {
+                host_entries.atoms[0].implicit_hydrogens = target_h.clone();
+            }
+            if let Some(ref target_n) = new_n {
+                host_entries.atoms[0].lone_pairs = target_n.clone();
+            }
+            Molecule::from_entries(host_entries)
+        });
+
+        prop_assert_eq!(reaction.apply_at(&host, &occurrence), Ok(expected.clone()));
+        prop_assert_eq!(
+            reaction
+                .tracked_apply_at(&host, &occurrence)
+                .map(|applied| applied.map(|(product, _)| product)),
+            Ok(expected.clone())
+        );
+        prop_assert_eq!(
+            reaction
+                .apply_at_to_reaction(&host, &occurrence)
+                .map(|applied| applied.map(|r| r.to_reaction_span().unwrap().rhs())),
+            Ok(expected.clone())
+        );
+        prop_assert_eq!(
+            reaction
+                .apply_at_to_reaction_span(&host, &occurrence)
+                .map(|applied| applied.map(|span| span.rhs())),
+            Ok(expected.clone())
+        );
+
+        let expected_products: Vec<Molecule> = expected.into_iter().collect();
+        let applied: Vec<Molecule> = reaction
+            .apply(&host, MATCH_CONFIG)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let prepared: Vec<Molecule> = PreparedReaction::new(&reaction, MATCH_CONFIG)
+            .unwrap()
+            .apply(&host)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let reacted: Vec<Vec<Molecule>> = host
+            .react(&reaction, MATCH_CONFIG)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+
+        prop_assert_eq!(&applied, &expected_products);
+        prop_assert_eq!(&prepared, &expected_products);
+        prop_assert_eq!(
+            reacted,
+            expected_products
+                .into_iter()
+                .map(|product| product.split())
+                .collect::<Vec<_>>()
+        );
     }
 }

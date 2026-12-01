@@ -6,6 +6,7 @@ Relates: [115](115-variable-facility-2026-06-16.md),
 [163](163-release-preparation-2026-07-26.md),
 [164](164-dsl-edn-worklist-2026-07-27.md),
 [195](195-molecule-constraint-matching-2026-08-12.md),
+[219](219-path-constraints-2026-09-01.md),
 [DSL specification](../umol-graph-ir/spec/umol-dsl-spec.md),
 [223](223-pattern-semantics-spike-2026-09-05.md)
 
@@ -92,10 +93,14 @@ others.
 
 ### Molecule-scope constraints in matching
 
-Evaluation of entity leaves lifted to molecule scope, relational constraints,
-molecule-wide constraints, and boolean combinators during substructure matching
-is deferred to doc 195. The current matcher rejects patterns carrying such
-constraints rather than weakening them silently.
+Molecule-scope `:path` constraints (including `:intramolecular` sugar) combined
+under `:and`, `:or`, and `:not` are admitted to the normative specification and
+substructure matching ([219](219-path-constraints-2026-09-01.md)). Evaluation of
+entity leaves lifted to molecule scope, relational constraints, and the
+remaining molecule-wide constraints (`:connected`, `:charge-sum`,
+`:bond-order-sum`, `:unpaired-electron-coupling`) during substructure matching
+remains deferred to doc 195. The current matcher rejects patterns carrying those
+non-admitted constraints rather than weakening them silently.
 
 ### Molecule-wide unpaired-electron coupling
 

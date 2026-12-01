@@ -33,26 +33,28 @@ impl UnpairedElectronsForm {
         }
     }
 
+    /// Fill in undetermined values based on high-spin model, default to closed shell.
+    pub fn into_high_spin(self) -> Self {
+        match (&self.count, &self.multiplicity) {
+            (NumForm::Undetermined, NumForm::Undetermined) => Self::closed_shell(),
+            (NumForm::Undetermined, NumForm::Lit(m)) => Self {
+                count: NumForm::Lit(*m - 1),
+                multiplicity: NumForm::Lit(*m),
+            },
+            (NumForm::Lit(u), NumForm::Undetermined) => Self {
+                count: NumForm::Lit(*u),
+                multiplicity: NumForm::Lit(*u + 1),
+            },
+            _ => self,
+        }
+    }
+
     /// Derive the minimal normalized component update carrying `self` to `other`.
     pub fn difference_to(&self, other: &Self) -> UnpairedElectronsUpdate {
         UnpairedElectronsUpdate {
             count: (!self.count.normalized_eq(&other.count)).then(|| other.count.clone()),
             multiplicity: (!self.multiplicity.normalized_eq(&other.multiplicity))
                 .then(|| other.multiplicity.clone()),
-        }
-    }
-
-    pub fn high_spin_complete(&mut self) {
-        match (&self.count, &self.multiplicity) {
-            (NumForm::Undetermined, NumForm::Lit(m)) => {
-                let unpaired_electrons = *m - 1;
-                self.count = NumForm::Lit(unpaired_electrons);
-            }
-            (NumForm::Lit(u), NumForm::Undetermined) => {
-                let multiplicity = u + 1;
-                self.multiplicity = NumForm::Lit(multiplicity);
-            }
-            _ => {}
         }
     }
 }
@@ -190,15 +192,15 @@ mod tests {
     }
 
     #[rstest]
+    #[case::both_literal(UnpairedElectronsForm { count: NumForm::Lit(1), multiplicity: NumForm::Lit(2) }, UnpairedElectronsForm { count: NumForm::Lit(1), multiplicity: NumForm::Lit(2) })]
     #[case::count_undetermined(UnpairedElectronsForm { count: NumForm::Undetermined, multiplicity: NumForm::Lit(3) }, UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Lit(3) })]
     #[case::multiplicity_undetermined(UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Undetermined }, UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Lit(3) })]
     #[case::both_determined(UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Lit(3) }, UnpairedElectronsForm { count: NumForm::Lit(2), multiplicity: NumForm::Lit(3) })]
-    fn test_unpaired_electrons_form_high_spin_complete(
+    fn test_unpaired_electrons_form_into_high_spin(
         #[case] input: UnpairedElectronsForm,
         #[case] expected: UnpairedElectronsForm,
     ) {
-        let mut form = input.clone();
-        form.high_spin_complete();
+        let form = input.into_high_spin();
         assert_eq!(form, expected);
     }
 
