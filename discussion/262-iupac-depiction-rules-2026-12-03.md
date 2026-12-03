@@ -384,7 +384,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
     unlabeled.
   - Add `#[rstest]` cases covering internal/terminal allene, butatriene, ketene, isocyanate,
     carbodiimide, CO₂, alkyne, collinear single-bond carbon, and bent skeleton carbon.
-- **S1b** (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: S0c, S1a]`
+- **S1b** *(done)* (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: S0c, S1a]`
   - Implement `molecule::atom_label_alignment` using `complementary_direction_2d` with
     `LABEL_VERTICAL_EPSILON`, degree-2 vertical `Above`/`Below` stacking (`GR-2.1.7`, never for
     `degree < 2`), and `GR-2.1.1` isolated group 16–17 hydride ordering (`H₂O`, `H₂S`, `HCl`,

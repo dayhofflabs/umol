@@ -7,7 +7,8 @@ use std::fmt::Write;
 use thiserror::Error;
 use umol_chem::element::Element;
 use umol_geometric_core::{
-    complementary_direction, polygon, signed_volume, Bounds2D, Point2D, Segment2D, Vector2D,
+    complementary_direction, complementary_direction_2d, polygon, signed_volume, Bounds2D, Point2D,
+    Segment2D, Vector2D,
 };
 use umol_graph_ir::ir::{
     AromaticSystemView, AsLit, AtomId, BondId, CisTransConfiguration, Entity, GraphSymmetry,
@@ -33,6 +34,7 @@ const AROMATIC_ANNOTATION_STEP: f64 = 0.35;
 const AROMATIC_ANNOTATION_EXTERIOR_OFFSET: f64 = 0.35;
 const GEOMETRY_EPSILON: f64 = 1.0e-9;
 const COLLINEAR_BOND_ANGLE_MIN: f64 = 170.0 * PI / 180.0;
+const LABEL_VERTICAL_EPSILON: f64 = 0.05;
 const MAX_CONTOUR_MITER: f64 = 4.0;
 
 /// Lowers `molecule` in a `layout` that [`verify_molecule_layout`] has accepted.
@@ -107,10 +109,11 @@ pub(crate) fn depict(
         let Some(label) = atom_label(molecule, layout, atom.id()) else {
             continue;
         };
+        let alignment = atom_label_alignment(molecule, layout, atom.id(), &label);
         items.push(DepictionItem::Atom(AtomItem {
             position: position(layout, atom.id()),
             label,
-            alignment: LabelAlignment::Left,
+            alignment,
             references: vec![DepictionReference::Molecule(Entity::Atom(atom.id()))],
         }));
     }
@@ -470,6 +473,72 @@ fn is_labeled_degree_two_carbon(
     first_vec
         .angle_between(second_vec)
         .is_some_and(|angle| angle >= COLLINEAR_BOND_ANGLE_MIN - GEOMETRY_EPSILON)
+}
+
+fn atom_label_alignment(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    atom_id: AtomId,
+    label: &AtomLabel,
+) -> LabelAlignment {
+    let origin = position(layout, atom_id);
+    let neighbor_directions = molecule
+        .neighbors(atom_id)
+        .map(|neighbor| position(layout, neighbor.atom_id()) - origin)
+        .collect::<Vec<_>>();
+    let degree = neighbor_directions.len();
+    if degree == 0 {
+        return if is_isolated_chalcogen_or_halogen_hydride(molecule, atom_id, label) {
+            LabelAlignment::Right
+        } else {
+            LabelAlignment::Left
+        };
+    }
+
+    let open = complementary_direction_2d(&neighbor_directions);
+    if open.length() <= GEOMETRY_EPSILON {
+        return LabelAlignment::Left;
+    }
+    let Some(open) = open.normalize() else {
+        return LabelAlignment::Left;
+    };
+
+    if open.x < -LABEL_VERTICAL_EPSILON {
+        LabelAlignment::Right
+    } else if degree == 2 && open.x.abs() <= LABEL_VERTICAL_EPSILON && label.hydrogen_count > 0 {
+        if open.y > LABEL_VERTICAL_EPSILON {
+            LabelAlignment::Above
+        } else if open.y < -LABEL_VERTICAL_EPSILON {
+            LabelAlignment::Below
+        } else {
+            LabelAlignment::Left
+        }
+    } else {
+        LabelAlignment::Left
+    }
+}
+
+fn is_isolated_chalcogen_or_halogen_hydride(
+    molecule: &Molecule,
+    atom_id: AtomId,
+    label: &AtomLabel,
+) -> bool {
+    if label.hydrogen_count == 0 || label.isotope.is_some() || label.charge_and_unpaired.is_some() {
+        return false;
+    }
+    matches!(
+        molecule.atom(atom_id).element().as_lit(),
+        Some(
+            Element::O
+                | Element::S
+                | Element::Se
+                | Element::Te
+                | Element::F
+                | Element::Cl
+                | Element::Br
+                | Element::I
+        )
+    )
 }
 
 fn position(layout: &MoleculeLayout, atom: AtomId) -> Point2D {
@@ -880,7 +949,7 @@ mod tests {
                         hydrogen_count: 2,
                         charge_and_unpaired: Some("+••".to_owned()),
                     },
-                    alignment: LabelAlignment::Left,
+                    alignment: LabelAlignment::Right,
                     references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(0)))],
                 }),
                 DepictionItem::Atom(AtomItem {
@@ -1097,6 +1166,148 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(actual, expected);
+    }
+
+    #[rstest]
+    #[case::deg_0(0.0, LabelAlignment::Right)]
+    #[case::deg_60(60.0, LabelAlignment::Right)]
+    #[case::deg_85(85.0, LabelAlignment::Right)]
+    #[case::deg_89(89.0, LabelAlignment::Left)]
+    #[case::deg_90(90.0, LabelAlignment::Left)]
+    #[case::deg_91(91.0, LabelAlignment::Left)]
+    #[case::deg_120(120.0, LabelAlignment::Left)]
+    #[case::deg_180(180.0, LabelAlignment::Left)]
+    #[case::deg_240(240.0, LabelAlignment::Left)]
+    #[case::deg_269(269.0, LabelAlignment::Left)]
+    #[case::deg_270(270.0, LabelAlignment::Left)]
+    #[case::deg_271(271.0, LabelAlignment::Left)]
+    #[case::deg_275(275.0, LabelAlignment::Right)]
+    #[case::deg_300(300.0, LabelAlignment::Right)]
+    fn test_atom_label_alignment_degree_one(
+        #[case] bond_angle_degrees: f64,
+        #[case] expected: LabelAlignment,
+    ) {
+        let molecule = mol_dsl!(r#"{:atoms ["O#h" "C#h3"] :bonds [[0 1 "1"]]}"#);
+        let radians = bond_angle_degrees.to_radians();
+        let layout = layout(&[[0.0, 0.0], [radians.cos(), radians.sin()]]);
+        let label = atom_label(&molecule, &layout, AtomId(0)).unwrap();
+
+        assert_eq!(
+            atom_label_alignment(&molecule, &layout, AtomId(0), &label),
+            expected
+        );
+    }
+
+    #[rstest]
+    #[case::open_0("N#h", 0.0, 120.0, LabelAlignment::Left)]
+    #[case::open_30("N#h", 30.0, 120.0, LabelAlignment::Left)]
+    #[case::open_60("N#h", 60.0, 120.0, LabelAlignment::Left)]
+    #[case::open_85("N#h", 85.0, 120.0, LabelAlignment::Left)]
+    #[case::open_88("N#h", 88.0, 120.0, LabelAlignment::Above)]
+    #[case::open_90("N#h", 90.0, 120.0, LabelAlignment::Above)]
+    #[case::open_92("N#h", 92.0, 120.0, LabelAlignment::Above)]
+    #[case::open_95("N#h", 95.0, 120.0, LabelAlignment::Right)]
+    #[case::open_120("N#h", 120.0, 120.0, LabelAlignment::Right)]
+    #[case::open_150("N#h", 150.0, 120.0, LabelAlignment::Right)]
+    #[case::open_180("N#h", 180.0, 120.0, LabelAlignment::Right)]
+    #[case::open_210("N#h", 210.0, 120.0, LabelAlignment::Right)]
+    #[case::open_240("N#h", 240.0, 120.0, LabelAlignment::Right)]
+    #[case::open_270("N#h", 270.0, 120.0, LabelAlignment::Below)]
+    #[case::open_300("N#h", 300.0, 120.0, LabelAlignment::Left)]
+    #[case::open_330("N#h", 330.0, 120.0, LabelAlignment::Left)]
+    #[case::open_90_tight_ring_tilted("N#h", 92.0, 60.0, LabelAlignment::Above)]
+    #[case::open_90_no_hydrogens("O", 90.0, 120.0, LabelAlignment::Left)]
+    #[case::collinear_180("N#h", 90.0, 180.0, LabelAlignment::Left)]
+    fn test_atom_label_alignment_degree_two(
+        #[case] center_atom: &str,
+        #[case] open_angle_degrees: f64,
+        #[case] bond_span_degrees: f64,
+        #[case] expected: LabelAlignment,
+    ) {
+        let input =
+            format!(r#"{{:atoms ["{center_atom}" "C#h3" "C#h3"] :bonds [[0 1 "1"] [0 2 "1"]]}}"#);
+        let molecule = mol_dsl!(&input);
+        let opposite = open_angle_degrees + 180.0;
+        let first = (opposite - bond_span_degrees / 2.0).to_radians();
+        let second = (opposite + bond_span_degrees / 2.0).to_radians();
+        let layout = layout(&[
+            [0.0, 0.0],
+            [first.cos(), first.sin()],
+            [second.cos(), second.sin()],
+        ]);
+        let label = atom_label(&molecule, &layout, AtomId(0)).unwrap();
+
+        assert_eq!(
+            atom_label_alignment(&molecule, &layout, AtomId(0), &label),
+            expected
+        );
+    }
+
+    #[rstest]
+    #[case::tshape_open_0(0.0, [90.0, 180.0, 270.0], LabelAlignment::Left)]
+    #[case::tshape_open_60(60.0, [90.0, 180.0, 270.0], LabelAlignment::Left)]
+    #[case::tshape_open_90(90.0, [90.0, 180.0, 270.0], LabelAlignment::Left)]
+    #[case::tshape_open_120(120.0, [90.0, 180.0, 270.0], LabelAlignment::Right)]
+    #[case::tshape_open_180(180.0, [90.0, 180.0, 270.0], LabelAlignment::Right)]
+    #[case::tshape_open_240(240.0, [90.0, 180.0, 270.0], LabelAlignment::Right)]
+    #[case::tshape_open_270(270.0, [90.0, 180.0, 270.0], LabelAlignment::Left)]
+    #[case::tshape_open_300(300.0, [90.0, 180.0, 270.0], LabelAlignment::Left)]
+    #[case::sym120_rot_0(0.0, [0.0, 120.0, 240.0], LabelAlignment::Left)]
+    #[case::sym120_rot_30(30.0, [0.0, 120.0, 240.0], LabelAlignment::Left)]
+    #[case::sym120_rot_60(60.0, [0.0, 120.0, 240.0], LabelAlignment::Left)]
+    #[case::sym120_rot_120(120.0, [0.0, 120.0, 240.0], LabelAlignment::Left)]
+    #[case::sym120_rot_180(180.0, [0.0, 120.0, 240.0], LabelAlignment::Left)]
+    #[case::sym120_rot_240(240.0, [0.0, 120.0, 240.0], LabelAlignment::Left)]
+    fn test_atom_label_alignment_degree_three(
+        #[case] base_degrees: f64,
+        #[case] offsets: [f64; 3],
+        #[case] expected: LabelAlignment,
+    ) {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["N#c+#h" "C#h3" "C#h3" "C#h3"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]}"#
+        );
+        let mut positions = vec![[0.0, 0.0]];
+        for offset in offsets {
+            let angle = (base_degrees + offset).to_radians();
+            positions.push([angle.cos(), angle.sin()]);
+        }
+        let layout = layout(&positions);
+        let label = atom_label(&molecule, &layout, AtomId(0)).unwrap();
+
+        assert_eq!(
+            atom_label_alignment(&molecule, &layout, AtomId(0), &label),
+            expected
+        );
+    }
+
+    #[rstest]
+    #[case::water(r#"{:atoms ["O#h2"] :bonds []}"#, LabelAlignment::Right)]
+    #[case::hydrogen_sulfide(r#"{:atoms ["S#h2"] :bonds []}"#, LabelAlignment::Right)]
+    #[case::hydrogen_selenide(r#"{:atoms ["Se#h2"] :bonds []}"#, LabelAlignment::Right)]
+    #[case::hydrogen_telluride(r#"{:atoms ["Te#h2"] :bonds []}"#, LabelAlignment::Right)]
+    #[case::hydrogen_fluoride(r#"{:atoms ["F#h"] :bonds []}"#, LabelAlignment::Right)]
+    #[case::hydrogen_chloride(r#"{:atoms ["Cl#h"] :bonds []}"#, LabelAlignment::Right)]
+    #[case::hydrogen_bromide(r#"{:atoms ["Br#h"] :bonds []}"#, LabelAlignment::Right)]
+    #[case::hydrogen_iodide(r#"{:atoms ["I#h"] :bonds []}"#, LabelAlignment::Right)]
+    #[case::ammonia(r#"{:atoms ["N#h3"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::ammonium(r#"{:atoms ["N#c+#h4"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::methane(r#"{:atoms ["C#h4"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::isotopic_methane(r#"{:atoms ["C#i13#h4"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::hydroxide(r#"{:atoms ["O#c-#h"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::hydronium(r#"{:atoms ["O#c+#h3"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::isotopic_water(r#"{:atoms ["O#i18#h2"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::hydroxyl_radical(r#"{:atoms ["O#h#u1"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::oxygen_atom(r#"{:atoms ["O"] :bonds []}"#, LabelAlignment::Left)]
+    #[case::phosphine(r#"{:atoms ["P#h3"] :bonds []}"#, LabelAlignment::Left)]
+    fn test_atom_label_alignment_isolated(#[case] input: &str, #[case] expected: LabelAlignment) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(&[[0.0, 0.0]]);
+        let label = atom_label(&molecule, &layout, AtomId(0)).unwrap();
+
+        assert_eq!(
+            atom_label_alignment(&molecule, &layout, AtomId(0), &label),
+            expected
+        );
     }
 
     #[test]

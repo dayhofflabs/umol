@@ -204,7 +204,6 @@ impl DepictionItem {
 
 /// Directional alignment of a positioned atom label relative to its attachment vertex.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[allow(dead_code)]
 pub(crate) enum LabelAlignment {
     /// Attachment element at the vertex, with hydrogens and scripts extending to the right.
     #[default]
