@@ -1,6 +1,7 @@
 //! Depiction construction from graph-IR molecules and supplied layouts.
 
 use std::any::Any;
+use std::f64::consts::PI;
 use std::fmt::Write;
 
 use thiserror::Error;
@@ -9,9 +10,9 @@ use umol_geometric_core::{
     complementary_direction, polygon, signed_volume, Bounds2D, Point2D, Segment2D, Vector2D,
 };
 use umol_graph_ir::ir::{
-    AromaticSystemView, AsLit, AtomId, AtomView, BondId, CisTransConfiguration, Entity,
-    GraphSymmetry, IsotopeMass, Molecule, StereoAtomId, StereoCoset, StereoKind, StereoLigand,
-    StereoLigandKind, Stereogenicity,
+    AromaticSystemView, AsLit, AtomId, BondId, CisTransConfiguration, Entity, GraphSymmetry,
+    IsotopeMass, Molecule, StereoAtomId, StereoCoset, StereoKind, StereoLigand, StereoLigandKind,
+    Stereogenicity,
 };
 use umol_utils::error::UmolError;
 
@@ -31,6 +32,7 @@ const AROMATIC_ANNOTATION_CLEARANCE: f64 = 0.28;
 const AROMATIC_ANNOTATION_STEP: f64 = 0.35;
 const AROMATIC_ANNOTATION_EXTERIOR_OFFSET: f64 = 0.35;
 const GEOMETRY_EPSILON: f64 = 1.0e-9;
+const COLLINEAR_BOND_ANGLE_MIN: f64 = 170.0 * PI / 180.0;
 const MAX_CONTOUR_MITER: f64 = 4.0;
 
 /// Lowers `molecule` in a `layout` that [`verify_molecule_layout`] has accepted.
@@ -38,7 +40,9 @@ const MAX_CONTOUR_MITER: f64 = 4.0;
 /// Localized bonds and selected stereogenic tetrahedral wedges are followed by visible atom
 /// labels, then one trustworthy outer contour and any literal system annotation for each explicit
 /// aromatic system; each group is ordered by graph-IR id. Carbon labels are omitted at
-/// non-isolated skeleton vertices unless an isotope, charge, or radical count decorates the atom.
+/// non-isolated skeleton vertices unless an isotope, charge, or radical count decorates the atom,
+/// or the carbon has degree 2 with two equal-order literal bonds that are double bonds or
+/// collinear within 10 degrees.
 /// Definite stereogenic cis/trans stereo is carried by the supplied coordinates. Prostereogenic
 /// and nonstereogenic stereo entities are omitted; stereogenicity is determined with
 /// `AutomorphismAlgorithm::TrailIr`. Nonliteral projected fields and unsupported overlays, stereo
@@ -100,7 +104,7 @@ pub(crate) fn depict(
     }
 
     for atom in molecule.atoms().iter() {
-        let Some(label) = atom_label(atom) else {
+        let Some(label) = atom_label(molecule, layout, atom.id()) else {
             continue;
         };
         items.push(DepictionItem::Atom(AtomItem {
@@ -394,7 +398,8 @@ fn wedge_coset(
     Some(u32::from(volume >= 0.0))
 }
 
-fn atom_label(atom: AtomView<'_>) -> Option<AtomLabel> {
+fn atom_label(molecule: &Molecule, layout: &MoleculeLayout, atom_id: AtomId) -> Option<AtomLabel> {
+    let atom = molecule.atom(atom_id);
     let element = atom.element().as_lit()?;
     let isotope = match atom.isotope_mass().as_lit() {
         Some(IsotopeMass::MassNumber(mass)) => Some(mass),
@@ -408,7 +413,11 @@ fn atom_label(atom: AtomView<'_>) -> Option<AtomLabel> {
         .filter(|&count| count > 0);
     let isolated_carbon = element == Element::C && atom.neighbors().len() == 0;
     let decorated = isotope.is_some() || charge.is_some() || unpaired_electrons.is_some();
-    if element == Element::C && !isolated_carbon && !decorated {
+    if element == Element::C
+        && !isolated_carbon
+        && !decorated
+        && !is_labeled_degree_two_carbon(molecule, layout, atom_id)
+    {
         return None;
     }
 
@@ -431,6 +440,36 @@ fn atom_label(atom: AtomView<'_>) -> Option<AtomLabel> {
         hydrogen_count,
         charge_and_unpaired: (!charge_and_unpaired.is_empty()).then_some(charge_and_unpaired),
     })
+}
+
+fn is_labeled_degree_two_carbon(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    atom_id: AtomId,
+) -> bool {
+    let mut neighbors = molecule.neighbors(atom_id);
+    let (Some(first), Some(second), None) = (neighbors.next(), neighbors.next(), neighbors.next())
+    else {
+        return false;
+    };
+    let (Some(first_order), Some(second_order)) = (
+        first.bond().order().as_lit(),
+        second.bond().order().as_lit(),
+    ) else {
+        return false;
+    };
+    if first_order != second_order || first_order == 0 {
+        return false;
+    }
+    if first_order == 2 {
+        return true;
+    }
+    let origin = position(layout, atom_id);
+    let first_vec = position(layout, first.atom_id()) - origin;
+    let second_vec = position(layout, second.atom_id()) - origin;
+    first_vec
+        .angle_between(second_vec)
+        .is_some_and(|angle| angle >= COLLINEAR_BOND_ANGLE_MIN - GEOMETRY_EPSILON)
 }
 
 fn position(layout: &MoleculeLayout, atom: AtomId) -> Point2D {
@@ -943,8 +982,121 @@ mod tests {
     )]
     fn test_atom_label(#[case] input: &str, #[case] expected: Option<AtomLabel>) {
         let molecule = mol_dsl!(input);
+        let positions = (0..molecule.atoms().count())
+            .map(|index| [index as f64, 0.0])
+            .collect::<Vec<_>>();
+        let layout = layout(&positions);
 
-        assert_eq!(atom_label(molecule.atom(AtomId(0))), expected);
+        assert_eq!(atom_label(&molecule, &layout, AtomId(0)), expected);
+    }
+
+    #[rstest]
+    #[case::terminal_allene(
+        r#"{:atoms ["C#h2" "C" "C#h2"] :bonds [[0 1 "2"] [1 2 "2"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        &[None, Some(("C", 0)), None]
+    )]
+    #[case::bent_allene(
+        r#"{:atoms ["C#h2" "C" "C#h2"] :bonds [[0 1 "2"] [1 2 "2"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [0.5, 0.8660254037844386]],
+        &[None, Some(("C", 0)), None]
+    )]
+    #[case::internal_allene(
+        r#"{:atoms ["C#h3" "C#h" "C" "C#h" "C#h3"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "2"] [3 4 "1"]]}"#,
+        &[[-2.0, -0.5], [-1.0, 0.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.5]],
+        &[None, None, Some(("C", 0)), None, None]
+    )]
+    #[case::butatriene(
+        r#"{:atoms ["C#h2" "C" "C" "C#h2"] :bonds [[0 1 "2"] [1 2 "2"] [2 3 "2"]]}"#,
+        &[[-1.5, 0.0], [-0.5, 0.0], [0.5, 0.0], [1.5, 0.0]],
+        &[None, Some(("C", 0)), Some(("C", 0)), None]
+    )]
+    #[case::ketene(
+        r#"{:atoms ["C#h2" "C" "O"] :bonds [[0 1 "2"] [1 2 "2"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        &[None, Some(("C", 0)), Some(("O", 0))]
+    )]
+    #[case::isocyanate(
+        r#"{:atoms ["C#h3" "N" "C" "O"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "2"]]}"#,
+        &[[-1.5, -0.8], [-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        &[None, Some(("N", 0)), Some(("C", 0)), Some(("O", 0))]
+    )]
+    #[case::carbodiimide(
+        r#"{:atoms ["C#h3" "N" "C" "N" "C#h3"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "2"] [3 4 "1"]]}"#,
+        &[[-1.5, -0.8], [-1.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.5, 0.8]],
+        &[None, Some(("N", 0)), Some(("C", 0)), Some(("N", 0)), None]
+    )]
+    #[case::carbon_dioxide(
+        r#"{:atoms ["O" "C" "O"] :bonds [[0 1 "2"] [1 2 "2"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        &[Some(("O", 0)), Some(("C", 0)), Some(("O", 0))]
+    )]
+    #[case::internal_alkyne(
+        r#"{:atoms ["C#h3" "C" "C" "C#h3"] :bonds [[0 1 "1"] [1 2 "3"] [2 3 "1"]]}"#,
+        &[[-1.5, 0.0], [-0.5, 0.0], [0.5, 0.0], [1.5, 0.0]],
+        &[None, None, None, None]
+    )]
+    #[case::terminal_alkyne(
+        r#"{:atoms ["C#h3" "C" "C#h"] :bonds [[0 1 "1"] [1 2 "3"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        &[None, None, None]
+    )]
+    #[case::collinear_single_bond_carbon_180(
+        r#"{:atoms ["C#h3" "C#h2" "C#h3"] :bonds [[0 1 "1"] [1 2 "1"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        &[None, Some(("C", 2)), None]
+    )]
+    #[case::collinear_single_bond_carbon_170(
+        r#"{:atoms ["C#h3" "C#h2" "C#h3"] :bonds [[0 1 "1"] [1 2 "1"]]}"#,
+        &[[1.0, 0.0], [0.0, 0.0], [170.0_f64.to_radians().cos(), 170.0_f64.to_radians().sin()]],
+        &[None, Some(("C", 2)), None]
+    )]
+    #[case::bent_single_bond_carbon_169(
+        r#"{:atoms ["C#h3" "C#h2" "C#h3"] :bonds [[0 1 "1"] [1 2 "1"]]}"#,
+        &[[1.0, 0.0], [0.0, 0.0], [169.0_f64.to_radians().cos(), 169.0_f64.to_radians().sin()]],
+        &[None, None, None]
+    )]
+    #[case::bent_single_bond_carbon_120(
+        r#"{:atoms ["C#h3" "C#h2" "C#h3"] :bonds [[0 1 "1"] [1 2 "1"]]}"#,
+        &[[1.0, 0.0], [0.0, 0.0], [-0.5, 0.8660254037844386]],
+        &[None, None, None]
+    )]
+    #[case::collinear_unequal_single_double_carbon(
+        r#"{:atoms ["C#h3" "C#h" "C#h2"] :bonds [[0 1 "1"] [1 2 "2"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        &[None, None, None]
+    )]
+    #[case::collinear_nonliteral_bond_order_carbon(
+        r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "*"] [1 2 "*"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        &[None, None, None]
+    )]
+    #[case::degree_three_carbon_with_collinear_pair(
+        r#"{:atoms ["C#h3" "C#h" "C#h3" "C#h3"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        &[None, None, None, None]
+    )]
+    fn test_atom_label_collinear_carbon(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] expected: &[Option<(&str, u64)>],
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(positions);
+        let actual = molecule
+            .atoms()
+            .ids()
+            .map(|id| {
+                atom_label(&molecule, &layout, id)
+                    .map(|label| (label.element, label.hydrogen_count))
+            })
+            .collect::<Vec<_>>();
+        let expected = expected
+            .iter()
+            .map(|entry| entry.map(|(element, hydrogens)| (element.to_owned(), hydrogens)))
+            .collect::<Vec<_>>();
+
+        assert_eq!(actual, expected);
     }
 
     #[test]

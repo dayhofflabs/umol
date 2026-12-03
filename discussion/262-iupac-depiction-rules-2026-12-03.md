@@ -377,7 +377,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
 
 ### Stage S1 — Carbon visibility and directional label lowering
 
-- **S1a** (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: S0b]`
+- **S1a** *(done)* (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: S0b]`
   - Update `molecule::atom_label` to take layout context and emit `C` for degree-2 carbons with two
     identical collinear literal bonds (`GR-2.1.2` + `ST-0.1` `±10°`: all `=C=` cumulenes and
     `≥ 170°` collinear `C–C–C` single bonds), keeping alkynes (`1 + 3`) and terminal `=C` (`1 + 2`)
