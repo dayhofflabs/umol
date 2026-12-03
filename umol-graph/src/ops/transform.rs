@@ -10,7 +10,10 @@ pub use aromaticity::{
     AromatizeError, Aromatizer, ChargeDelocalizer, KekulizeConfig, KekulizeError, Kekulizer,
     MaximumMatchingAlgorithm,
 };
-pub use hydrogens::{FoldHydrogensError, HydrogenFolder, HydrogenUnfolder, UnfoldHydrogensError};
+pub use hydrogens::{
+    FoldHydrogensError, FoldHydrogensSelection, HydrogenFolder, HydrogenUnfolder,
+    UnfoldHydrogensError, UnfoldHydrogensSelection,
+};
 pub use stereo::{
     AddStereoConfig, AddStereoError, EnumerateStereoConfig, EnumerateStereoError,
     EnumerateStereoIter, RemoveStereoConfig, RemoveStereoError, RemoveStereoMode, StereoAdder,

@@ -6,6 +6,7 @@ Relates: [220](220-readable-depiction-2026-09-02.md),
 [225](225-depiction-problems-2026-09-09.md),
 [228](228-svg-render-configuration-2026-09-15.md),
 [230](230-label-mask-extents-2026-09-29.md),
+[263](263-selective-hydrogen-transforms-2026-12-03.md),
 [operations](../docs/development/operations.md)
 
 ## 1. Scope and provenance

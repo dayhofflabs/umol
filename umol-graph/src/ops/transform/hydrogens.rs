@@ -1,5 +1,6 @@
 //! Transformations between explicit and implicit hydrogen representations.
 
+use std::collections::BTreeSet;
 use std::iter;
 
 use thiserror::Error;
@@ -12,6 +13,34 @@ use umol_graph_ir::ir::{
 };
 
 use crate::ops::transform::Transformer;
+
+/// Explicit hydrogen-atom filter for hydrogen folding.
+///
+/// `None` is unrestricted; an empty set selects nothing. Sets do not specify
+/// processing order.
+///
+/// This is an open selection value. Construction does not check atom ids against
+/// a molecule. The executing transformer checks them before indexing or mutation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoldHydrogensSelection {
+    pub hydrogens: Option<BTreeSet<AtomId>>,
+}
+
+impl FoldHydrogensSelection {
+    /// Whether the supplied atom id satisfies this selection.
+    ///
+    /// This predicate does not look up ids in a molecule or check hydrogen
+    /// eligibility.
+    ///
+    /// # Semantic properties
+    ///
+    /// `None` accepts every atom id. An empty set rejects every atom id.
+    pub fn matches(&self, atom: AtomId) -> bool {
+        self.hydrogens
+            .as_ref()
+            .is_none_or(|hydrogens| hydrogens.contains(&atom))
+    }
+}
 
 /// A hydrogen collapse that cannot preserve its affected count or stereo frame.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -354,6 +383,33 @@ fn collect_topology_references(
         | Constraint::NoncovalentBond(..)
         | Constraint::StereoAtom(..)
         | Constraint::StereoBond(..) => {}
+    }
+}
+
+/// Partner-atom filter for hydrogen unfolding.
+///
+/// `None` is unrestricted; an empty set selects nothing. Sets do not specify
+/// processing order.
+///
+/// This is an open selection value. Construction does not check atom ids against
+/// a molecule. The executing transformer checks them before indexing or mutation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnfoldHydrogensSelection {
+    pub partners: Option<BTreeSet<AtomId>>,
+}
+
+impl UnfoldHydrogensSelection {
+    /// Whether the supplied partner atom id satisfies this selection.
+    ///
+    /// This predicate does not look up ids in a molecule or read hydrogen counts.
+    ///
+    /// # Semantic properties
+    ///
+    /// `None` accepts every atom id. An empty set rejects every atom id.
+    pub fn matches(&self, atom: AtomId) -> bool {
+        self.partners
+            .as_ref()
+            .is_none_or(|partners| partners.contains(&atom))
     }
 }
 

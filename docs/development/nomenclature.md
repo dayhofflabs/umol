@@ -275,6 +275,7 @@ spelling.
 | `CanonicalizeLevel`, `CanonicalizationLevel` | private `DescriptionLevel` | the internal hierarchy describes represented prefixes; public canonicalization is complete-only |
 | `ground` for a molecule's or entity's chemistry-level determinedness | `concrete` | ground is the lattice term (constraint coordinates included) and risks the ground-state reading |
 | `uses_*` for boolean structural presence | `has_*` | `has_*` is the repository prefix for structural presence (`has_wildcards`, `has_ring_constraints`) |
+| `bearer` for an atom holding implicit hydrogens or attached to an explicit hydrogen | `partner` | `partner` applies broadly across folding, unfolding, and bonded-atom relationships without introducing a narrower noun |
 
 ## Open issues
 
@@ -1440,6 +1441,18 @@ or bond an overlay refers to. The lower layer is the mechanism for the upper one
 
 **Not:** member, constituent, or argument.
 **In code:** `ParticipantPosition`, `RelationParticipant`.
+
+### Partner
+
+A **partner** is the atom bonded to an explicit substituent (such as a foldable hydrogen) or
+carrying implicit hydrogens to be unfolded into explicit hydrogen neighbors.
+
+Use `partner` / `partners` across hydrogen folding, unfolding, and similar atom-to-substituent
+relationships rather than separate nouns for each direction.
+
+**Not:** *bearer*, which is narrower and not part of the public vocabulary; *site*, which names
+the focal atom or bond of a stereo entity.
+**In code:** `UnfoldHydrogensSelection::partners`, `FoldHydrogensError::NonConcretePartnerHydrogenCount`.
 
 ### Path constraint
 

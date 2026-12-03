@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use pretty_assertions::assert_eq;
 use rstest::{fixture, rstest};
 use umol_graph_ir::ir::{
@@ -9,7 +11,9 @@ use umol_graph_ir::ir::{
 use umol_graph_ir::{mol_dsl, mol_dsl_concrete};
 use umol_perm::{Orientation, Permutation};
 
-use crate::ops::transform::{HydrogenUnfolder, Transformer, UnfoldHydrogensError};
+use crate::ops::transform::{
+    HydrogenUnfolder, Transformer, UnfoldHydrogensError, UnfoldHydrogensSelection,
+};
 
 #[fixture]
 fn methyl() -> Molecule {
@@ -417,4 +421,44 @@ fn test_hydrogen_unfolder_transform_iter(methyl: Molecule) {
     assert_eq!(results.next(), None);
     product.atom_mut(AtomId(1)).attributes_mut().charge = 1.into();
     assert_eq!(methyl, before);
+}
+
+#[rstest]
+fn test_unfold_hydrogens_selection_default_and_equality() {
+    let unrestricted = UnfoldHydrogensSelection::default();
+    let empty = UnfoldHydrogensSelection {
+        partners: Some(BTreeSet::new()),
+    };
+    let subset = UnfoldHydrogensSelection {
+        partners: Some(BTreeSet::from([AtomId(0), AtomId(2)])),
+    };
+
+    assert_eq!(unrestricted, UnfoldHydrogensSelection { partners: None });
+    assert_ne!(unrestricted, empty);
+    assert_ne!(empty, subset);
+    assert_eq!(
+        subset,
+        UnfoldHydrogensSelection {
+            partners: Some(BTreeSet::from([AtomId(2), AtomId(0)])),
+        }
+    );
+}
+
+#[rstest]
+#[case::unrestricted(UnfoldHydrogensSelection::default(), vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3)])]
+#[case::empty(UnfoldHydrogensSelection { partners: Some(BTreeSet::new()) }, vec![])]
+#[case::subset(
+    UnfoldHydrogensSelection { partners: Some(BTreeSet::from([AtomId(0), AtomId(2)])) },
+    vec![AtomId(0), AtomId(2)],
+)]
+fn test_unfold_hydrogens_selection_matches(
+    #[case] selection: UnfoldHydrogensSelection,
+    #[case] expected: Vec<AtomId>,
+) {
+    let candidates = [AtomId(0), AtomId(1), AtomId(2), AtomId(3)];
+    let selected: Vec<_> = candidates
+        .into_iter()
+        .filter(|&atom| selection.matches(atom))
+        .collect();
+    assert_eq!(selected, expected);
 }

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use pretty_assertions::assert_eq;
 use rstest::{fixture, rstest};
 use umol_chem::element::Element;
@@ -11,7 +13,9 @@ use umol_graph_ir::ir::{
 use umol_graph_ir::mol_dsl_concrete;
 use umol_perm::{Orientation, Permutation};
 
-use crate::ops::transform::{FoldHydrogensError, HydrogenFolder, Transformer};
+use crate::ops::transform::{
+    FoldHydrogensError, FoldHydrogensSelection, HydrogenFolder, Transformer,
+};
 
 #[fixture]
 fn methyl() -> Molecule {
@@ -488,4 +492,44 @@ fn test_hydrogen_folder_transform_iter(methyl: Molecule) {
     assert_eq!(results.next(), None);
     product.atom_mut(AtomId(0)).attributes_mut().charge = 1.into();
     assert_eq!(methyl, before);
+}
+
+#[rstest]
+fn test_fold_hydrogens_selection_default_and_equality() {
+    let unrestricted = FoldHydrogensSelection::default();
+    let empty = FoldHydrogensSelection {
+        hydrogens: Some(BTreeSet::new()),
+    };
+    let subset = FoldHydrogensSelection {
+        hydrogens: Some(BTreeSet::from([AtomId(1), AtomId(3)])),
+    };
+
+    assert_eq!(unrestricted, FoldHydrogensSelection { hydrogens: None });
+    assert_ne!(unrestricted, empty);
+    assert_ne!(empty, subset);
+    assert_eq!(
+        subset,
+        FoldHydrogensSelection {
+            hydrogens: Some(BTreeSet::from([AtomId(3), AtomId(1)])),
+        }
+    );
+}
+
+#[rstest]
+#[case::unrestricted(FoldHydrogensSelection::default(), vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3)])]
+#[case::empty(FoldHydrogensSelection { hydrogens: Some(BTreeSet::new()) }, vec![])]
+#[case::subset(
+    FoldHydrogensSelection { hydrogens: Some(BTreeSet::from([AtomId(1), AtomId(3)])) },
+    vec![AtomId(1), AtomId(3)],
+)]
+fn test_fold_hydrogens_selection_matches(
+    #[case] selection: FoldHydrogensSelection,
+    #[case] expected: Vec<AtomId>,
+) {
+    let candidates = [AtomId(0), AtomId(1), AtomId(2), AtomId(3)];
+    let selected: Vec<_> = candidates
+        .into_iter()
+        .filter(|&atom| selection.matches(atom))
+        .collect();
+    assert_eq!(selected, expected);
 }
