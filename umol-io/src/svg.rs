@@ -2,11 +2,11 @@
 
 use std::fmt::Write;
 
-use umol_geometric_core::Point2D;
+use umol_geometric_core::{Bounds2D, Point2D, Segment2D, Vector2D};
 use umol_graph_ir::ir::Entity;
 
 use crate::depict::{
-    ArrowItem, AtomItem, AtomLabel, BondItem, Bounds, DashedContourItem, Depiction, DepictionItem,
+    ArrowItem, AtomItem, AtomLabel, BondItem, DashedContourItem, Depiction, DepictionItem,
     DepictionReference, SvgConfig, TextItem, WedgeItem, WedgeKind,
 };
 
@@ -95,20 +95,29 @@ struct SvgViewBox {
 
 impl SvgViewBox {
     fn from_depiction(depiction: &Depiction) -> Self {
-        let mut extents = depiction.bounds().map(SvgExtents::from_depiction_bounds);
+        let mut extents = depiction.bounds().and_then(|bounds| {
+            Bounds2D::new(
+                Point2D::new(bounds.min().x, -bounds.max().y),
+                Point2D::new(bounds.max().x, -bounds.min().y),
+            )
+        });
         for item in depiction.items() {
             if let DepictionItem::Atom(atom) = item {
-                let label_box = atom_label_box(atom);
-                include_svg_box(&mut extents, label_box);
+                if let Some(label_bounds) = atom_label_box(atom).to_bounds() {
+                    extents = Some(match extents {
+                        Some(existing) => existing.union(label_bounds),
+                        None => label_bounds,
+                    });
+                }
             }
         }
 
-        match extents {
-            Some(extents) => Self {
-                x: extents.min_x - VIEW_MARGIN,
-                y: extents.min_y - VIEW_MARGIN,
-                width: extents.max_x - extents.min_x + 2.0 * VIEW_MARGIN,
-                height: extents.max_y - extents.min_y + 2.0 * VIEW_MARGIN,
+        match extents.and_then(|bounds| bounds.expand(VIEW_MARGIN)) {
+            Some(expanded) => Self {
+                x: expanded.min().x,
+                y: expanded.min().y,
+                width: expanded.width(),
+                height: expanded.height(),
             },
             None => Self {
                 x: -VIEW_MARGIN,
@@ -121,32 +130,6 @@ impl SvgViewBox {
 }
 
 #[derive(Clone, Copy)]
-struct SvgExtents {
-    min_x: f64,
-    min_y: f64,
-    max_x: f64,
-    max_y: f64,
-}
-
-impl SvgExtents {
-    fn from_depiction_bounds(bounds: &Bounds) -> Self {
-        Self {
-            min_x: bounds.min.x,
-            min_y: -bounds.max.y,
-            max_x: bounds.max.x,
-            max_y: -bounds.min.y,
-        }
-    }
-
-    fn include_box(&mut self, label_box: SvgBox) {
-        self.min_x = self.min_x.min(label_box.x);
-        self.min_y = self.min_y.min(label_box.y);
-        self.max_x = self.max_x.max(label_box.x + label_box.width);
-        self.max_y = self.max_y.max(label_box.y + label_box.height);
-    }
-}
-
-#[derive(Clone, Copy)]
 struct SvgBox {
     x: f64,
     y: f64,
@@ -154,17 +137,12 @@ struct SvgBox {
     height: f64,
 }
 
-fn include_svg_box(extents: &mut Option<SvgExtents>, label_box: SvgBox) {
-    match extents {
-        Some(extents) => extents.include_box(label_box),
-        None => {
-            *extents = Some(SvgExtents {
-                min_x: label_box.x,
-                min_y: label_box.y,
-                max_x: label_box.x + label_box.width,
-                max_y: label_box.y + label_box.height,
-            });
-        }
+impl SvgBox {
+    fn to_bounds(self) -> Option<Bounds2D> {
+        Bounds2D::new(
+            Point2D::new(self.x, self.y),
+            Point2D::new(self.x + self.width, self.y + self.height),
+        )
     }
 }
 
@@ -389,56 +367,26 @@ fn render_atom_script(output: &mut String, class: &str, baseline_shift: &str, te
 }
 
 fn render_bond(output: &mut String, bond: &BondItem) {
-    let dx = bond.end.x - bond.start.x;
-    let dy = bond.end.y - bond.start.y;
-    let length = dx.hypot(dy);
-    let perpendicular = if length == 0.0 {
-        Point2D::new(0.0, 0.0)
-    } else {
-        Point2D::new(-dy / length, dx / length)
-    };
+    let segment = Segment2D::new(bond.start, bond.end);
     let center = (f64::from(bond.line_count) - 1.0) / 2.0;
 
     for index in 0..bond.line_count {
         let distance = (f64::from(index) - center) * BOND_GAP;
-        let offset = Point2D::new(perpendicular.x * distance, perpendicular.y * distance);
-        render_line(
-            output,
-            "umol-bond",
-            Point2D::new(bond.start.x + offset.x, bond.start.y + offset.y),
-            Point2D::new(bond.end.x + offset.x, bond.end.y + offset.y),
-        );
+        let line = segment.offset(distance).unwrap_or(segment);
+        render_line(output, "umol-bond", line.start, line.end);
     }
 }
 
 fn render_wedge(output: &mut String, wedge: &WedgeItem) {
-    let dx = wedge.base.x - wedge.tip.x;
-    let dy = wedge.base.y - wedge.tip.y;
-    let length = dx.hypot(dy);
-    let perpendicular = if length == 0.0 {
-        Point2D::new(0.0, 0.0)
-    } else {
-        Point2D::new(-dy / length, dx / length)
-    };
+    let segment = Segment2D::new(wedge.tip, wedge.base);
+    let perpendicular = segment.unit_left_normal().unwrap_or(Vector2D::zero());
 
     match wedge.kind {
         WedgeKind::Solid => {
-            let tip_first = Point2D::new(
-                wedge.tip.x + WEDGE_TIP_HALF_WIDTH * perpendicular.x,
-                wedge.tip.y + WEDGE_TIP_HALF_WIDTH * perpendicular.y,
-            );
-            let base_first = Point2D::new(
-                wedge.base.x + WEDGE_BASE_HALF_WIDTH * perpendicular.x,
-                wedge.base.y + WEDGE_BASE_HALF_WIDTH * perpendicular.y,
-            );
-            let base_second = Point2D::new(
-                wedge.base.x - WEDGE_BASE_HALF_WIDTH * perpendicular.x,
-                wedge.base.y - WEDGE_BASE_HALF_WIDTH * perpendicular.y,
-            );
-            let tip_second = Point2D::new(
-                wedge.tip.x - WEDGE_TIP_HALF_WIDTH * perpendicular.x,
-                wedge.tip.y - WEDGE_TIP_HALF_WIDTH * perpendicular.y,
-            );
+            let tip_first = wedge.tip + perpendicular * WEDGE_TIP_HALF_WIDTH;
+            let base_first = wedge.base + perpendicular * WEDGE_BASE_HALF_WIDTH;
+            let base_second = wedge.base - perpendicular * WEDGE_BASE_HALF_WIDTH;
+            let tip_second = wedge.tip - perpendicular * WEDGE_TIP_HALF_WIDTH;
             output.push_str(r#"<polygon class="umol-wedge-solid" points=""#);
             write_svg_point(output, tip_first);
             output.push(' ');
@@ -450,24 +398,14 @@ fn render_wedge(output: &mut String, wedge: &WedgeItem) {
             output.push_str(r#"" fill="currentColor"/>"#);
         }
         WedgeKind::Hashed => {
+            let denominator = (WEDGE_HASH_COUNT - 1) as f64;
             for index in 0..WEDGE_HASH_COUNT {
-                let numerator = index as f64;
-                let denominator = (WEDGE_HASH_COUNT - 1) as f64;
-                let center = Point2D::new(
-                    wedge.tip.x + dx * numerator / denominator,
-                    wedge.tip.y + dy * numerator / denominator,
-                );
+                let fraction = index as f64 / denominator;
+                let center = segment.point_at(fraction);
                 let half_width = WEDGE_TIP_HALF_WIDTH
-                    + (WEDGE_BASE_HALF_WIDTH - WEDGE_TIP_HALF_WIDTH) * numerator / denominator;
-                let first = Point2D::new(
-                    center.x + half_width * perpendicular.x,
-                    center.y + half_width * perpendicular.y,
-                );
-                let second = Point2D::new(
-                    center.x - half_width * perpendicular.x,
-                    center.y - half_width * perpendicular.y,
-                );
-                render_line(output, "umol-wedge-hash", first, second);
+                    + (WEDGE_BASE_HALF_WIDTH - WEDGE_TIP_HALF_WIDTH) * fraction;
+                let offset = perpendicular * half_width;
+                render_line(output, "umol-wedge-hash", center + offset, center - offset);
             }
         }
     }
@@ -515,28 +453,17 @@ fn render_text(output: &mut String, text: &TextItem, mapping_index_text_size: f6
 }
 
 fn render_arrow(output: &mut String, arrow: &ArrowItem) {
-    let dx = arrow.end.x - arrow.start.x;
-    let dy = arrow.end.y - arrow.start.y;
-    let length = dx.hypot(dy);
-    if length == 0.0 {
+    let segment = Segment2D::new(arrow.start, arrow.end);
+    let Some(along) = segment.direction() else {
         render_line(output, "umol-arrow-shaft", arrow.start, arrow.end);
         return;
-    }
-    let along = Point2D::new(dx / length, dy / length);
-    let perpendicular = Point2D::new(-along.y, along.x);
-    let base = Point2D::new(
-        arrow.end.x - ARROW_HEAD_LENGTH * along.x,
-        arrow.end.y - ARROW_HEAD_LENGTH * along.y,
-    );
+    };
+    let perpendicular = along.left_normal();
+    let base = arrow.end - along * ARROW_HEAD_LENGTH;
     render_line(output, "umol-arrow-shaft", arrow.start, base);
-    let first = Point2D::new(
-        base.x + ARROW_HEAD_HALF_WIDTH * perpendicular.x,
-        base.y + ARROW_HEAD_HALF_WIDTH * perpendicular.y,
-    );
-    let second = Point2D::new(
-        base.x - ARROW_HEAD_HALF_WIDTH * perpendicular.x,
-        base.y - ARROW_HEAD_HALF_WIDTH * perpendicular.y,
-    );
+    let half_head = perpendicular * ARROW_HEAD_HALF_WIDTH;
+    let first = base + half_head;
+    let second = base - half_head;
 
     output.push_str(r#"<polygon class="umol-arrow-head" points=""#);
     write_svg_point(output, arrow.end);

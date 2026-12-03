@@ -96,13 +96,7 @@ pub(super) fn coset_from_wedge_winding(
         .collect();
     let scale = neighbor_positions
         .iter()
-        .map(|position| {
-            let (dx, dy) = (
-                position.x - center_position.x,
-                position.y - center_position.y,
-            );
-            (dx * dx + dy * dy).sqrt()
-        })
+        .map(|position| (position.xy() - center_position.xy()).length())
         .fold(0.0, f64::max);
     let volume = signed_volume(points[0], points[1], points[2], points[3]);
     if scale == 0.0 || volume.abs() <= AXIS_SIDE_TOLERANCE * scale * scale {
