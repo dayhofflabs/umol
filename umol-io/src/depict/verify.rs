@@ -1,24 +1,39 @@
 //! Verification of a supplied molecule layout against the molecule it depicts.
 
 use umol_geometric_core::{same_side_of_axis, Point2D, Point3D};
-use umol_graph_ir::ir::{AtomId, CisTransConfiguration, Molecule};
+use umol_graph_ir::ir::{AtomId, CisTransConfiguration, Molecule, StereoKind};
 
-use super::molecule::{tetrahedral_wedges, MoleculeDepictionError};
-use crate::layout::stereo::{cis_trans_site, CisTransSite};
+use super::molecule::{has_literal_tetrahedral, tetrahedral_wedges, MoleculeDepictionError};
+use crate::layout::stereo::{cis_trans_site, graph_symmetry, CisTransSite};
 use crate::layout::MoleculeLayout;
 
-/// Checks frame agreement, definite cis/trans agreement, and tetrahedral wedge selection, in order.
+/// Checks frame agreement, stereogenic definite cis/trans agreement, and stereogenic tetrahedral
+/// wedge selection, in order. Stereogenicity is determined with `AutomorphismAlgorithm::TrailIr`.
 pub(crate) fn verify_molecule_layout(
     molecule: &Molecule,
     layout: &MoleculeLayout,
 ) -> Result<(), MoleculeDepictionError> {
     layout.check_frame(molecule)?;
-    for stereo in molecule.stereo_bonds().iter() {
-        if let Some(site) = cis_trans_site(molecule, stereo) {
-            check_cis_trans(layout, site)?;
+    let has_cis_trans = molecule
+        .stereo_bonds()
+        .iter()
+        .any(|stereo| stereo.attributes().configuration.kind() == Some(StereoKind::CisTrans));
+    let has_tetrahedral = has_literal_tetrahedral(molecule);
+    if !has_cis_trans && !has_tetrahedral {
+        return Ok(());
+    }
+    let symmetry = graph_symmetry(molecule);
+    if has_cis_trans {
+        for stereo_id in molecule.stereo_bonds().ids() {
+            if let Some(site) = cis_trans_site(molecule, stereo_id, &symmetry) {
+                check_cis_trans(layout, site)?;
+            }
         }
     }
-    tetrahedral_wedges(molecule, layout).map(drop)
+    if has_tetrahedral {
+        tetrahedral_wedges(molecule, layout, &symmetry).map(drop)?;
+    }
+    Ok(())
 }
 
 fn check_cis_trans(
@@ -188,5 +203,27 @@ mod tests {
                 stereo_atom: StereoAtomId(0),
             })
         );
+    }
+
+    #[rstest]
+    #[case::prostereogenic_cis_trans(
+        r#"{:atoms ["C" "C" "C" "C" "C"]
+            :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [2 4 "1"]]
+            :stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 4] :attrs "Ct0"}]}"#,
+        vec![[0.0, 1.0], [1.0, 0.0], [2.0, 0.0], [3.0, -1.0], [3.0, 1.0]]
+    )]
+    #[case::prostereogenic_tetrahedral(
+        r#"{:atoms ["C" "C#h3" "C#h3" "F" "Cl"]
+            :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#,
+        vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
+    )]
+    fn test_verify_ignores_nonstereogenic_stereo(
+        #[case] input: &str,
+        #[case] positions: Vec<[f64; 2]>,
+    ) {
+        let molecule = mol_dsl!(input);
+
+        assert_eq!(molecule.verify_layout(&layout(&positions)), Ok(()));
     }
 }

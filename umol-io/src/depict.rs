@@ -43,7 +43,9 @@ impl Default for DepictConfig {
 ///
 /// Generated-layout depiction is `layout_with` followed by `depict_layout`; no other lowering
 /// exists, so a supplied layout equal to the generated one depicts identically. `depict_layout`
-/// verifies the supplied layout before lowering it and repairs nothing.
+/// verifies the supplied layout before lowering it and repairs nothing. Only stereogenic literal
+/// tetrahedral atoms and cis/trans bonds are constrained, verified, and depicted; stereogenicity
+/// is determined internally with `AutomorphismAlgorithm::TrailIr`.
 ///
 /// Graph-IR molecules return [`MoleculeDepictionError`]. Graph-IR reactions return
 /// [`ReactionDepictionError`] and are materialized into their two sides before either side is laid
