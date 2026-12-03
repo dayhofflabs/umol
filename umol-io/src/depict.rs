@@ -9,7 +9,6 @@
 
 pub(crate) mod molecule;
 mod reaction;
-mod verify;
 
 pub use molecule::MoleculeDepictionError;
 pub use reaction::ReactionDepictionError;
@@ -202,29 +201,69 @@ impl DepictionItem {
     }
 }
 
+/// Directional alignment of a positioned atom label relative to its attachment vertex.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum LabelAlignment {
+    /// Attachment element at the vertex, with hydrogens and scripts extending to the right.
+    #[default]
+    Left,
+    /// Attachment element at the vertex, with hydrogens and scripts extending to the left.
+    Right,
+    /// Attachment element at the vertex, with hydrogens stacked directly above it.
+    Above,
+    /// Attachment element at the vertex, with hydrogens stacked directly below it.
+    Below,
+}
+
+/// Side of a directed bond segment (`start -> end`) receiving an offset double-bond line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DoubleBondSide {
+    /// Left side of the directed segment `start -> end`.
+    Left,
+    /// Right side of the directed segment `start -> end`.
+    Right,
+}
+
+/// Placement of parallel segments for a localized double bond.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum DoubleBondAlignment {
+    /// Two equal-length lines straddling the bond axis symmetrically.
+    #[default]
+    Centered,
+    /// Primary line on the bond axis and secondary line offset to `side`, shortened at each end by
+    /// a non-negative cotangent half-angle miter factor (`0.0` leaves that end unshortened).
+    Offset {
+        side: DoubleBondSide,
+        trim_start: f64,
+        trim_end: f64,
+    },
+}
+
 /// Typographic content of an atom label.
 ///
-/// Each optional script is positioned relative to `base`. The carrier describes presentation
-/// structure only; it does not require nonempty text or assign chemical meaning to a field.
+/// The carrier separates element, isotope, implicit-hydrogen count, and charge/radical text so
+/// renderers can orient and anchor each chemical group without reparsing strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AtomLabel {
-    /// Text on the ordinary baseline.
-    pub(crate) base: String,
-    /// Optional superscript preceding the base.
-    pub(crate) left_superscript: Option<String>,
-    /// Optional subscript following the base.
-    pub(crate) right_subscript: Option<String>,
-    /// Optional superscript following the base and any subscript.
-    pub(crate) right_superscript: Option<String>,
+    /// Element symbol of the attachment atom.
+    pub(crate) element: String,
+    /// Optional isotopic mass number.
+    pub(crate) isotope: Option<String>,
+    /// Number of implicit hydrogens displayed with the label (`0` omits `H`).
+    pub(crate) hydrogen_count: u64,
+    /// Optional formatted charge and unpaired-electron annotation.
+    pub(crate) charge_and_unpaired: Option<String>,
 }
 
 /// A positioned atom label.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AtomItem {
-    /// Center of the atom label.
+    /// Attachment vertex of the atom label.
     pub(crate) position: Point2D,
     /// Structured display text selected by depiction construction.
     pub(crate) label: AtomLabel,
+    /// Directional alignment relative to `position`.
+    pub(crate) alignment: LabelAlignment,
     /// Structured source references carried into rendered output.
     pub(crate) references: Vec<DepictionReference>,
 }
@@ -238,6 +277,8 @@ pub(crate) struct BondItem {
     pub(crate) end: Point2D,
     /// Number of parallel lines selected by depiction construction.
     pub(crate) line_count: u8,
+    /// Double-bond line placement (`Centered` for non-double bonds).
+    pub(crate) double_alignment: DoubleBondAlignment,
     /// Structured source references carried into rendered output.
     pub(crate) references: Vec<DepictionReference>,
 }
@@ -360,23 +401,73 @@ mod tests {
     use crate::svg::render;
 
     #[rstest]
+    fn test_depiction_alignment_defaults() {
+        assert_eq!(LabelAlignment::default(), LabelAlignment::Left);
+        assert_eq!(
+            DoubleBondAlignment::default(),
+            DoubleBondAlignment::Centered
+        );
+    }
+
+    #[rstest]
+    #[case::left_right(LabelAlignment::Left, LabelAlignment::Right)]
+    #[case::above_below(LabelAlignment::Above, LabelAlignment::Below)]
+    #[case::left_above(LabelAlignment::Left, LabelAlignment::Above)]
+    fn test_label_alignment_variants(
+        #[case] first: LabelAlignment,
+        #[case] second: LabelAlignment,
+    ) {
+        let copied = first;
+
+        assert_eq!(copied, first);
+        assert_ne!(first, second);
+    }
+
+    #[rstest]
+    #[case::left(DoubleBondSide::Left, 0.5, 0.0)]
+    #[case::right(DoubleBondSide::Right, 0.0, 0.75)]
+    fn test_double_bond_alignment_offset(
+        #[case] side: DoubleBondSide,
+        #[case] trim_start: f64,
+        #[case] trim_end: f64,
+    ) {
+        let offset = DoubleBondAlignment::Offset {
+            side,
+            trim_start,
+            trim_end,
+        };
+
+        assert_ne!(offset, DoubleBondAlignment::Centered);
+        assert_eq!(
+            offset,
+            DoubleBondAlignment::Offset {
+                side,
+                trim_start,
+                trim_end,
+            }
+        );
+    }
+
+    #[rstest]
     #[case::empty(Vec::new(), None)]
     #[case::all_item_kinds(
         vec![
             DepictionItem::Atom(AtomItem {
                 position: Point2D::new(2.0, 3.0),
                 label: AtomLabel {
-                    base: "C".to_owned(),
-                    left_superscript: None,
-                    right_subscript: None,
-                    right_superscript: None,
+                    element: "C".to_owned(),
+                    isotope: None,
+                    hydrogen_count: 0,
+                    charge_and_unpaired: None,
                 },
+                alignment: LabelAlignment::Left,
                 references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(0)))],
             }),
             DepictionItem::Bond(BondItem {
                 start: Point2D::new(-1.0, 1.0),
                 end: Point2D::new(4.0, -2.0),
                 line_count: 2,
+                double_alignment: DoubleBondAlignment::Centered,
                 references: vec![DepictionReference::Molecule(Entity::Bond(BondId(0)))],
             }),
             DepictionItem::Wedge(WedgeItem {
@@ -443,11 +534,12 @@ mod tests {
         vec![DepictionItem::Atom(AtomItem {
             position: Point2D::new(-1.0, 2.0),
             label: AtomLabel {
-                base: "N".to_owned(),
-                left_superscript: None,
-                right_subscript: None,
-                right_superscript: None,
+                element: "N".to_owned(),
+                isotope: None,
+                hydrogen_count: 0,
+                charge_and_unpaired: None,
             },
+            alignment: LabelAlignment::Left,
             references: Vec::new(),
         })],
         Bounds2D::new(Point2D::new(-1.0, 2.0), Point2D::new(-1.0, 2.0))
@@ -466,11 +558,12 @@ mod tests {
         DepictionItem::Atom(AtomItem {
             position: Point2D::new(0.0, 0.0),
             label: AtomLabel {
-                base: "C".to_owned(),
-                left_superscript: None,
-                right_subscript: None,
-                right_superscript: None,
+                element: "C".to_owned(),
+                isotope: None,
+                hydrogen_count: 0,
+                charge_and_unpaired: None,
             },
+            alignment: LabelAlignment::Left,
             references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(1)))],
         }),
         vec![DepictionReference::Molecule(Entity::Atom(AtomId(1)))]
@@ -480,6 +573,7 @@ mod tests {
             start: Point2D::new(0.0, 0.0),
             end: Point2D::new(1.0, 0.0),
             line_count: 1,
+            double_alignment: DoubleBondAlignment::Centered,
             references: vec![DepictionReference::ReactionLhs(Entity::Bond(BondId(2)))],
         }),
         vec![DepictionReference::ReactionLhs(Entity::Bond(BondId(2)))]
@@ -541,11 +635,12 @@ mod tests {
             DepictionItem::Atom(AtomItem {
                 position: Point2D::new(1.0, 2.0),
                 label: AtomLabel {
-                    base: text.to_owned(),
-                    left_superscript: None,
-                    right_subscript: None,
-                    right_superscript: None,
+                    element: text.to_owned(),
+                    isotope: None,
+                    hydrogen_count: 0,
+                    charge_and_unpaired: None,
                 },
+                alignment: LabelAlignment::Left,
                 references: vec![
                     DepictionReference::Molecule(Entity::Atom(AtomId(0))),
                     DepictionReference::ReactionLhs(Entity::Bond(BondId(1))),
@@ -562,6 +657,7 @@ mod tests {
                 start: Point2D::new(-2.0, -1.0),
                 end: Point2D::new(2.0, -1.0),
                 line_count: 2,
+                double_alignment: DoubleBondAlignment::Centered,
                 references: Vec::new(),
             }),
             DepictionItem::Text(TextItem {
@@ -643,5 +739,60 @@ mod tests {
         );
         assert_eq!(groups[3].attribute("data-umol-references"), None);
         assert_eq!(svg.matches("C&lt;&amp;&gt;&quot;&apos;").count(), 2);
+    }
+
+    #[rstest]
+    fn test_depiction_render_svg_aligned_atoms() {
+        let depiction = Depiction::from_items(vec![
+            DepictionItem::Atom(AtomItem {
+                position: Point2D::new(0.0, 0.0),
+                label: AtomLabel {
+                    element: "N".to_owned(),
+                    isotope: None,
+                    hydrogen_count: 2,
+                    charge_and_unpaired: None,
+                },
+                alignment: LabelAlignment::Right,
+                references: Vec::new(),
+            }),
+            DepictionItem::Atom(AtomItem {
+                position: Point2D::new(2.0, 0.0),
+                label: AtomLabel {
+                    element: "N".to_owned(),
+                    isotope: None,
+                    hydrogen_count: 1,
+                    charge_and_unpaired: None,
+                },
+                alignment: LabelAlignment::Above,
+                references: Vec::new(),
+            }),
+        ]);
+
+        let svg = depiction.render_svg();
+        let document = Document::parse(&svg).unwrap();
+        let root = document.root_element();
+        let view_box = root
+            .attribute("viewBox")
+            .unwrap()
+            .split_whitespace()
+            .map(|part| part.parse::<f64>().unwrap())
+            .collect::<Vec<_>>();
+        let mask_boxes = root
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("umol-atom-mask"))
+            .collect::<Vec<_>>();
+        let right_mask_x: f64 = mask_boxes[0].attribute("x").unwrap().parse().unwrap();
+        let above_mask_x: f64 = mask_boxes[1].attribute("x").unwrap().parse().unwrap();
+        let above_mask_y: f64 = mask_boxes[1].attribute("y").unwrap().parse().unwrap();
+        let above_mask_w: f64 = mask_boxes[1].attribute("width").unwrap().parse().unwrap();
+
+        assert_eq!(mask_boxes.len(), 2);
+        assert!(right_mask_x < -0.75);
+        assert!(above_mask_y < -0.75);
+        assert!((view_box[0] - (right_mask_x - 0.5)).abs() < 1.0e-12);
+        assert!((view_box[1] - (above_mask_y - 0.5)).abs() < 1.0e-12);
+        assert!(
+            ((view_box[0] + view_box[2]) - (above_mask_x + above_mask_w + 0.5)).abs() < 1.0e-12
+        );
     }
 }
