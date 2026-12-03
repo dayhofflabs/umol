@@ -11,7 +11,7 @@ use umol_graph_ir::ir::{AtomId, Entity, Molecule};
 use umol_graph_ir::ir::{Contradiction, Reaction};
 use umol_utils::error::UmolError;
 
-use super::{molecule, ArrowItem, Depiction, DepictionItem, DepictionReference, TextItem};
+use super::{ArrowItem, Depiction, DepictionItem, DepictionReference, TextItem};
 #[cfg(feature = "coordgen")]
 use super::{Depict, DepictConfig};
 use crate::depict::molecule::MoleculeDepictionError;
@@ -97,7 +97,14 @@ impl Depict for Reaction {
         let span = self
             .to_reaction_span()
             .map_err(ReactionDepictionError::Materialization)?;
-        verify_sides(&span.lhs(), &span.rhs(), layout)
+        span.lhs()
+            .verify_layout(layout.lhs())
+            .map_err(ReactionDepictionError::LhsDepiction)?;
+        span.rhs()
+            .verify_layout(layout.rhs())
+            .map_err(ReactionDepictionError::RhsDepiction)?;
+        check_arrow(layout.arrow_start(), layout.arrow_end())
+            .map_err(ReactionDepictionError::Layout)
     }
 
     fn depict_layout(&self, layout: &Self::Layout) -> Result<Depiction, Self::Error> {
@@ -106,11 +113,14 @@ impl Depict for Reaction {
             .map_err(ReactionDepictionError::Materialization)?;
         let lhs = span.lhs();
         let rhs = span.rhs();
-        verify_sides(&lhs, &rhs, layout)?;
-        let lhs_depiction =
-            molecule::depict(&lhs, layout.lhs()).map_err(ReactionDepictionError::LhsDepiction)?;
-        let rhs_depiction =
-            molecule::depict(&rhs, layout.rhs()).map_err(ReactionDepictionError::RhsDepiction)?;
+        let lhs_depiction = lhs
+            .depict_layout(layout.lhs())
+            .map_err(ReactionDepictionError::LhsDepiction)?;
+        let rhs_depiction = rhs
+            .depict_layout(layout.rhs())
+            .map_err(ReactionDepictionError::RhsDepiction)?;
+        check_arrow(layout.arrow_start(), layout.arrow_end())
+            .map_err(ReactionDepictionError::Layout)?;
 
         Ok(compose_sides(
             &lhs,
@@ -121,19 +131,6 @@ impl Depict for Reaction {
             span.correspondence().atoms(),
         ))
     }
-}
-
-#[cfg(feature = "coordgen")]
-fn verify_sides(
-    lhs: &Molecule,
-    rhs: &Molecule,
-    layout: &ReactionLayout,
-) -> Result<(), ReactionDepictionError> {
-    lhs.verify_layout(layout.lhs())
-        .map_err(ReactionDepictionError::LhsDepiction)?;
-    rhs.verify_layout(layout.rhs())
-        .map_err(ReactionDepictionError::RhsDepiction)?;
-    check_arrow(layout.arrow_start(), layout.arrow_end()).map_err(ReactionDepictionError::Layout)
 }
 
 /// Failures while laying out, verifying, or depicting a [`Reaction`].

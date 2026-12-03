@@ -9,7 +9,6 @@
 
 pub(crate) mod molecule;
 mod reaction;
-mod verify;
 
 pub use molecule::MoleculeDepictionError;
 pub use reaction::ReactionDepictionError;

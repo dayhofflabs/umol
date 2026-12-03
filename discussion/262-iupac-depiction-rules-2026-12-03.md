@@ -324,8 +324,9 @@ for `umol-io`.
   - **Bond-contention fallback:** if claiming both bonds of an `ST-1.1.1` pair conflicts with
     another stereocenter's mandatory wedge, fall back to a distinct valid 1-wedge assignment before
     returning `MoleculeDepictionError::TetrahedralGeometry`.
-- **Verification synchronization:** `verify::verify_molecule_layout` continues to delegate directly
-  to `molecule::tetrahedral_wedges`, keeping verification and lowering identical.
+- **Verification synchronization:** molecule layout verification lives in `depict/molecule.rs` and
+  shares candidate generation and `assign_tetrahedral_bonds` directly with `molecule::depict`,
+  keeping verification and lowering identical in a single pass.
 
 ## 4. Open / non-blocking style questions
 
@@ -411,7 +412,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
 
 ### Stage S3 — IUPAC tetrahedral wedge selection
 
-- **S3a** (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: S2a]`
+- **S3a** *(done)* (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: S2a]`
   - Replace `(is_stereo_neighbor, bond.index())` ranking with `ST-0.5` / `ST-1.2.1` / `ST-1.2.3` /
     `ST-1.3.1`–`ST-1.3.3` scored candidate ordering (stereo-neighbor avoidance + `Solid` preference
     when unavoidable, `±10°` non-collinear plain-bond preference, topological priority placing
@@ -421,13 +422,13 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
   - Add `#[rstest]` tests covering acyclic chains, simple rings, adjacent stereocenters
     (`2R,3R`-dichlorobutane, pyranose, ascorbic acid), explicit-`H` vs. implicit-`H` fused ring
     junctions, bridged norbornanol/camphor (`ST-1.3.3`), and atom/bond-relabeling invariance.
-- **S3b** (`umol-io/src/depict/molecule.rs`, `umol-io/src/depict/verify.rs`) — **breaking (red→green)** `[dep: S3a]`
-  - Extend `tetrahedral_wedges` from single-wedge-per-center to 1-wedge (`ST-1.1.2` / `ST-1.2.1` /
-    `ST-1.3.3`) or 2-opposing-wedge (`ST-1.1.1` / `ST-1.3.1` / `ST-1.3.4`) assignment for
-    4-heavy-atom centers (geminal ring vertices, spiro fusions preferring the smaller/non-fused
+- **S3b** (`umol-io/src/depict/molecule.rs`) — **breaking (red→green)** `[dep: S3a]`
+  - Extend tetrahedral wedge assignment from single-wedge-per-center to 1-wedge (`ST-1.1.2` /
+    `ST-1.2.1` / `ST-1.3.3`) or 2-opposing-wedge (`ST-1.1.1` / `ST-1.3.1` / `ST-1.3.4`) assignment
+    for 4-heavy-atom centers (geminal ring vertices, spiro fusions preferring the smaller/non-fused
     ring, and collinear-pair crosses, with bond-contention fallback to 1 wedge), ensuring every
-    emitted wedge independently satisfies `wedge_coset == Some(coset)` and
-    `verify::verify_molecule_layout` stays synchronized.
+    emitted wedge independently satisfies `wedge_coset == Some(coset)` and `verify_layout` stays
+    synchronized.
   - Update existing 4-ligand cross fixture tests in `depict/molecule.rs` and add `#[rstest]` tests
     for 1-wedge (angular methyl on fused ring, camphor bridgehead, phosphonium) vs. 2-wedge
     (geminal ring `C[C@]1(O)CCCCO1`, spiro bicycle, 90° cross) centers, contention fallback, and

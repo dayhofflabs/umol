@@ -2,29 +2,31 @@
 
 use std::any::Any;
 use std::cmp::Ordering;
+use std::collections::{HashSet, VecDeque};
 use std::f64::consts::PI;
 use std::fmt::Write;
 
 use thiserror::Error;
 use umol_chem::element::Element;
 use umol_geometric_core::{
-    complementary_direction, complementary_direction_2d, orientation_2d, polygon, signed_volume,
-    Bounds2D, Point2D, Segment2D, Vector2D, AXIS_SIDE_TOLERANCE,
+    complementary_direction, complementary_direction_2d, orientation_2d, polygon,
+    same_side_of_axis, signed_volume, Bounds2D, Point2D, Point3D, Segment2D, Vector2D,
+    AXIS_SIDE_TOLERANCE,
 };
 use umol_graph_ir::ir::{
     AromaticSystemView, AsLit, AtomId, BondId, CisTransConfiguration, Entity, GraphSymmetry,
-    IsotopeMass, Molecule, RingConfig, RingModel, RingSet, StereoAtomId, StereoCoset, StereoKind,
-    StereoLigand, StereoLigandKind, Stereogenicity,
+    IsotopeMass, Molecule, RingConfig, RingModel, RingRelation, RingSet, StereoAtomId, StereoCoset,
+    StereoKind, StereoLigand, StereoLigandKind, Stereogenicity,
 };
 use umol_utils::error::UmolError;
 
-#[cfg(feature = "coordgen")]
-use super::{verify::verify_molecule_layout, Depict, DepictConfig};
 use super::{
     AtomItem, AtomLabel, BondItem, DashedContourItem, Depiction, DepictionItem, DepictionReference,
     DoubleBondAlignment, DoubleBondSide, LabelAlignment, TextItem, WedgeItem, WedgeKind,
 };
-use crate::layout::stereo::graph_symmetry;
+#[cfg(feature = "coordgen")]
+use super::{Depict, DepictConfig};
+use crate::layout::stereo::{cis_trans_site, graph_symmetry, CisTransSite};
 #[cfg(feature = "coordgen")]
 use crate::layout::{layout_molecule, LayoutError};
 use crate::layout::{MoleculeLayout, MoleculeLayoutError};
@@ -38,26 +40,31 @@ const COLLINEAR_BOND_ANGLE_MIN: f64 = 170.0 * PI / 180.0;
 const LABEL_VERTICAL_EPSILON: f64 = 0.05;
 const MAX_CONTOUR_MITER: f64 = 4.0;
 
-/// Lowers `molecule` in a `layout` that [`verify_molecule_layout`] has accepted.
+/// Verifies `layout` against `molecule` and lowers it in one pass.
 ///
-/// Localized bonds and selected stereogenic tetrahedral wedges are followed by visible atom
-/// labels, then one trustworthy outer contour and any literal system annotation for each explicit
-/// aromatic system; each group is ordered by graph-IR id. Carbon labels are omitted at
-/// non-isolated skeleton vertices unless an isotope, charge, or radical count decorates the atom,
-/// or the carbon has degree 2 with two equal-order literal bonds that are double bonds or
-/// collinear within 10 degrees.
-/// Definite stereogenic cis/trans stereo is carried by the supplied coordinates. Prostereogenic
-/// and nonstereogenic stereo entities are omitted; stereogenicity is determined with
-/// `AutomorphismAlgorithm::TrailIr`. Nonliteral projected fields and unsupported overlays, stereo
-/// kinds, local aromatic assertions, or constraints are omitted. The projection does not represent
-/// dative, multicenter, or noncovalent bonds, unprojected inherent fields, or unsupported
-/// constraints. Crossed, degenerate, self-intersecting, and cage-like aromatic projections receive
-/// no contour or system annotation.
+/// Checks frame agreement, stereogenic definite cis/trans agreement, and stereogenic tetrahedral
+/// wedge selection, in order, before lowering. Localized bonds and selected stereogenic
+/// tetrahedral wedges are followed by visible atom labels, then one trustworthy outer contour and
+/// any literal system annotation for each explicit aromatic system; each group is ordered by
+/// graph-IR id. Carbon labels are omitted at non-isolated skeleton vertices unless an isotope,
+/// charge, or radical count decorates the atom, or the carbon has degree 2 with two equal-order
+/// literal bonds that are double bonds or collinear within 10 degrees. Definite stereogenic
+/// cis/trans stereo is carried by the supplied coordinates. Prostereogenic and nonstereogenic
+/// stereo entities are omitted; stereogenicity is determined with `AutomorphismAlgorithm::TrailIr`.
+/// Nonliteral projected fields and unsupported overlays, stereo kinds, local aromatic assertions,
+/// or constraints are omitted. The projection does not represent dative, multicenter, or
+/// noncovalent bonds, unprojected inherent fields, or unsupported constraints. Crossed,
+/// degenerate, self-intersecting, and cage-like aromatic projections receive no contour or system
+/// annotation.
 ///
 /// # Errors
 ///
-/// Returns [`MoleculeDepictionError::TetrahedralGeometry`] if a stereogenic definite tetrahedral
-/// stereo atom cannot be represented by a distinct, geometrically valid display wedge.
+/// Returns [`MoleculeDepictionError::LayoutFrame`] if `layout` does not match `molecule`'s atom
+/// frame, [`MoleculeDepictionError::CisTransMismatch`] or
+/// [`MoleculeDepictionError::CisTransDegenerate`] if a stereogenic definite cis/trans bond
+/// disagrees with or degenerates in `layout`, or [`MoleculeDepictionError::TetrahedralGeometry`] if
+/// a stereogenic definite tetrahedral stereo atom cannot be represented by a distinct,
+/// geometrically valid display wedge.
 ///
 /// # Semantic properties
 ///
@@ -68,14 +75,23 @@ pub(crate) fn depict(
     layout: &MoleculeLayout,
 ) -> Result<Depiction, MoleculeDepictionError> {
     let has_tetrahedral = has_literal_tetrahedral(molecule);
+    let symmetry = check_frame_and_cis_trans(molecule, layout, has_tetrahedral)?;
     let rings = (has_literal_double_bond(molecule) || has_tetrahedral).then(|| {
         molecule
             .rings(RingModel::default(), RingConfig::default())
             .into_ring_set()
     });
     let wedges = if has_tetrahedral {
-        let symmetry = graph_symmetry(molecule);
-        tetrahedral_wedges(molecule, layout, &symmetry)?
+        let symmetry = symmetry
+            .as_ref()
+            .expect("graph symmetry is computed when a literal tetrahedral stereo atom exists");
+        let rings = rings
+            .as_ref()
+            .expect("ring set is computed when a literal tetrahedral stereo atom exists");
+        let candidates = build_tetrahedral_candidates(molecule, layout, symmetry, rings);
+        let mut bond_owners = vec![None; molecule.bonds().count()];
+        assign_tetrahedral_bonds(&candidates, &mut bond_owners)?;
+        selected_wedges(&candidates, &bond_owners)
     } else {
         vec![None; molecule.bonds().count()]
     };
@@ -163,13 +179,95 @@ impl Depict for Molecule {
     }
 
     fn verify_layout(&self, layout: &Self::Layout) -> Result<(), Self::Error> {
-        verify_molecule_layout(self, layout)
+        verify_layout(self, layout)
     }
 
     fn depict_layout(&self, layout: &Self::Layout) -> Result<Depiction, Self::Error> {
-        self.verify_layout(layout)?;
         depict(self, layout)
     }
+}
+
+fn verify_layout(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+) -> Result<(), MoleculeDepictionError> {
+    let has_tetrahedral = has_literal_tetrahedral(molecule);
+    let symmetry = check_frame_and_cis_trans(molecule, layout, has_tetrahedral)?;
+    if has_tetrahedral {
+        let symmetry = symmetry
+            .as_ref()
+            .expect("graph symmetry is computed when a literal tetrahedral stereo atom exists");
+        let rings = molecule
+            .rings(RingModel::default(), RingConfig::default())
+            .into_ring_set();
+        let candidates = build_tetrahedral_candidates(molecule, layout, symmetry, &rings);
+        let mut bond_owners = vec![None; molecule.bonds().count()];
+        assign_tetrahedral_bonds(&candidates, &mut bond_owners)?;
+    }
+    Ok(())
+}
+
+fn check_frame_and_cis_trans(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    need_symmetry: bool,
+) -> Result<Option<GraphSymmetry>, MoleculeDepictionError> {
+    layout.check_frame(molecule)?;
+    let has_cis_trans = molecule
+        .stereo_bonds()
+        .iter()
+        .any(|stereo| stereo.attributes().configuration.kind() == Some(StereoKind::CisTrans));
+    if !has_cis_trans && !need_symmetry {
+        return Ok(None);
+    }
+    let symmetry = graph_symmetry(molecule);
+    if has_cis_trans {
+        for stereo_id in molecule.stereo_bonds().ids() {
+            if let Some(site) = cis_trans_site(molecule, stereo_id, &symmetry) {
+                check_cis_trans(layout, site)?;
+            }
+        }
+    }
+    Ok(need_symmetry.then_some(symmetry))
+}
+
+fn check_cis_trans(
+    layout: &MoleculeLayout,
+    site: CisTransSite,
+) -> Result<(), MoleculeDepictionError> {
+    let [site_0, site_1] = site.site.map(|atom| position(layout, atom).with_z(0.0));
+    let ligands = site.ligands.map(|atom| position(layout, atom).with_z(0.0));
+    let found = match same_side_of_axis(site_0, site_1, ligands[0], ligands[1]) {
+        Some(true) => CisTransConfiguration::Z,
+        Some(false) => CisTransConfiguration::E,
+        None => {
+            return Err(MoleculeDepictionError::CisTransDegenerate {
+                bond: site.bond,
+                ligand: degenerate_ligand(site_0, site_1, site.ligands, ligands),
+            })
+        }
+    };
+    if found != site.configuration {
+        return Err(MoleculeDepictionError::CisTransMismatch {
+            bond: site.bond,
+            expected: site.configuration,
+            found,
+        });
+    }
+    Ok(())
+}
+
+fn degenerate_ligand(
+    site_0: Point3D,
+    site_1: Point3D,
+    ligands: [AtomId; 2],
+    points: [Point3D; 2],
+) -> AtomId {
+    ligands
+        .into_iter()
+        .zip(points)
+        .find(|&(_, point)| same_side_of_axis(site_0, site_1, point, point).is_none())
+        .map_or(ligands[0], |(ligand, _)| ligand)
 }
 
 /// Failures while laying out, verifying, or depicting a graph-IR [`Molecule`].
@@ -204,7 +302,7 @@ impl UmolError for MoleculeDepictionError {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct SelectedWedge {
+struct SelectedWedge {
     stereo_atom: StereoAtomId,
     tip: AtomId,
     base: AtomId,
@@ -216,6 +314,30 @@ struct WedgeCandidate {
     bond: BondId,
     base: AtomId,
     kind: WedgeKind,
+    priority: WedgePriority,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WedgePriority {
+    collinear_plain: bool,
+    stereo_neighbor: bool,
+    reentrant_wedge: bool,
+    stereo_neighbor_hashed: bool,
+    topological_role: u8,
+    branch_size: usize,
+    base_degree: usize,
+    base_atomic_number: u16,
+    bisector_deviation: u32,
+    direction_rank: (i32, i32),
+    bond_index: usize,
+}
+
+struct WedgeContext<'a> {
+    molecule: &'a Molecule,
+    layout: &'a MoleculeLayout,
+    rings: &'a RingSet,
+    tetrahedral_sites: &'a [bool],
+    shortest_bridge_bonds: &'a HashSet<(AtomId, BondId)>,
 }
 
 struct TetrahedralCandidates {
@@ -224,7 +346,7 @@ struct TetrahedralCandidates {
     wedges: Vec<WedgeCandidate>,
 }
 
-pub(super) fn has_literal_tetrahedral(molecule: &Molecule) -> bool {
+fn has_literal_tetrahedral(molecule: &Molecule) -> bool {
     molecule.stereo_atoms().iter().any(|stereo| {
         stereo
             .attributes()
@@ -234,11 +356,12 @@ pub(super) fn has_literal_tetrahedral(molecule: &Molecule) -> bool {
     })
 }
 
-pub(super) fn tetrahedral_wedges(
+fn build_tetrahedral_candidates(
     molecule: &Molecule,
     layout: &MoleculeLayout,
     symmetry: &GraphSymmetry,
-) -> Result<Vec<Option<SelectedWedge>>, MoleculeDepictionError> {
+    rings: &RingSet,
+) -> Vec<TetrahedralCandidates> {
     let stereo_ids = molecule
         .stereo_atoms()
         .iter()
@@ -256,54 +379,67 @@ pub(super) fn tetrahedral_wedges(
     for &stereo_id in &stereo_ids {
         tetrahedral_sites[molecule.stereo_atom(stereo_id).site_id().index()] = true;
     }
+    let shortest_bridge_bonds = shortest_bridgehead_bonds(molecule, rings);
+    let context = WedgeContext {
+        molecule,
+        layout,
+        rings,
+        tetrahedral_sites: &tetrahedral_sites,
+        shortest_bridge_bonds: &shortest_bridge_bonds,
+    };
 
-    let candidates = stereo_ids
+    stereo_ids
         .into_iter()
-        .map(|stereo_id| tetrahedral_candidates(molecule, layout, stereo_id, &tetrahedral_sites))
-        .collect::<Vec<_>>();
-    let mut bond_owners = vec![None; molecule.bonds().count()];
+        .map(|stereo_id| tetrahedral_candidates(&context, stereo_id))
+        .collect()
+}
+
+fn assign_tetrahedral_bonds(
+    candidates: &[TetrahedralCandidates],
+    bond_owners: &mut [Option<usize>],
+) -> Result<(), MoleculeDepictionError> {
     for stereo_index in 0..candidates.len() {
-        let mut visited_bonds = vec![false; molecule.bonds().count()];
-        if !assign_distinct_wedge(
-            stereo_index,
-            &candidates,
-            &mut bond_owners,
-            &mut visited_bonds,
-        ) {
+        let mut visited_bonds = vec![false; bond_owners.len()];
+        if !assign_distinct_wedge(stereo_index, candidates, bond_owners, &mut visited_bonds) {
             return Err(MoleculeDepictionError::TetrahedralGeometry {
                 stereo_atom: candidates[stereo_index].stereo_atom,
             });
         }
     }
+    Ok(())
+}
 
-    let mut selected = vec![None; molecule.bonds().count()];
-    for (bond_index, owner) in bond_owners.into_iter().enumerate() {
-        let Some(stereo_index) = owner else {
-            continue;
-        };
-        let stereo = &candidates[stereo_index];
-        let wedge = stereo
-            .wedges
-            .iter()
-            .find(|wedge| wedge.bond.index() == bond_index)
-            .expect("wedge assignment retains one candidate for its owning stereo atom");
-        selected[bond_index] = Some(SelectedWedge {
-            stereo_atom: stereo.stereo_atom,
-            tip: stereo.site,
-            base: wedge.base,
-            kind: wedge.kind,
-        });
-    }
-    Ok(selected)
+fn selected_wedges(
+    candidates: &[TetrahedralCandidates],
+    bond_owners: &[Option<usize>],
+) -> Vec<Option<SelectedWedge>> {
+    bond_owners
+        .iter()
+        .enumerate()
+        .map(|(bond_index, owner)| {
+            let stereo_index = (*owner)?;
+            let stereo = &candidates[stereo_index];
+            let wedge = stereo
+                .wedges
+                .iter()
+                .find(|wedge| wedge.bond.index() == bond_index)
+                .expect("wedge assignment retains one candidate for its owning stereo atom");
+            Some(SelectedWedge {
+                stereo_atom: stereo.stereo_atom,
+                tip: stereo.site,
+                base: wedge.base,
+                kind: wedge.kind,
+            })
+        })
+        .collect()
 }
 
 fn tetrahedral_candidates(
-    molecule: &Molecule,
-    layout: &MoleculeLayout,
+    context: &WedgeContext<'_>,
     stereo_id: StereoAtomId,
-    tetrahedral_sites: &[bool],
 ) -> TetrahedralCandidates {
-    let stereo = molecule.stereo_atom(stereo_id);
+    let stereo = context.molecule.stereo_atom(stereo_id);
+    let site = stereo.site_id();
     let mut ligands = stereo
         .ligands()
         .map(|ligand| StereoLigand::new(ligand.atom_id(), ligand.kind()))
@@ -321,30 +457,265 @@ fn tetrahedral_candidates(
     else {
         unreachable!("literal stereo configuration remains literal after reframing")
     };
+    let explicit_atoms = ligands
+        .iter()
+        .filter(|ligand| ligand.kind == StereoLigandKind::Atom)
+        .map(|ligand| ligand.atom_id)
+        .collect::<Vec<_>>();
 
     let mut wedges = ligands
         .iter()
         .filter(|ligand| ligand.kind == StereoLigandKind::Atom)
         .filter_map(|ligand| {
-            let bond = molecule.bonds().of(stereo.site_id(), ligand.atom_id)?;
+            let bond = context.molecule.bonds().of(site, ligand.atom_id)?;
             if bond.order().as_lit() != Some(1) {
                 return None;
             }
-            let kind = wedge_kind(layout, stereo.site_id(), &ligands, *ligand, coset)?;
+            let kind = wedge_kind(context.layout, site, &ligands, *ligand, coset)?;
+            let priority = wedge_priority(
+                context,
+                site,
+                bond.id(),
+                ligand.atom_id,
+                kind,
+                &explicit_atoms,
+            );
             Some(WedgeCandidate {
                 bond: bond.id(),
                 base: ligand.atom_id,
                 kind,
+                priority,
             })
         })
         .collect::<Vec<_>>();
-    wedges.sort_by_key(|wedge| (tetrahedral_sites[wedge.base.index()], wedge.bond.index()));
+    wedges.sort_by_key(|wedge| wedge.priority);
 
     TetrahedralCandidates {
         stereo_atom: stereo.id(),
-        site: stereo.site_id(),
+        site,
         wedges,
     }
+}
+
+fn wedge_priority(
+    context: &WedgeContext<'_>,
+    site: AtomId,
+    bond_id: BondId,
+    base: AtomId,
+    kind: WedgeKind,
+    explicit_atoms: &[AtomId],
+) -> WedgePriority {
+    let is_shortest_bridge = context.shortest_bridge_bonds.contains(&(site, bond_id));
+    let (collinear_plain, reentrant_wedge, bisector_deviation) = single_wedge_geometry(
+        context.layout,
+        site,
+        base,
+        explicit_atoms,
+        is_shortest_bridge,
+    );
+    let stereo_neighbor = context.tetrahedral_sites[base.index()];
+    let stereo_neighbor_hashed = stereo_neighbor && kind == WedgeKind::Hashed;
+    let base_degree = context.molecule.neighbors(base).len();
+    let base_element = context.molecule.atom(base).element().as_lit();
+    let topological_role = wedge_topological_role(
+        context.rings,
+        bond_id,
+        is_shortest_bridge,
+        base_degree,
+        base_element,
+    );
+    let branch_size = if topological_role == 4 {
+        acyclic_branch_size(context.molecule, site, bond_id, base)
+    } else {
+        0
+    };
+    let base_atomic_number =
+        base_element.map_or(u16::MAX, |element| u16::from(element.atomic_number()));
+    let direction_rank = (position(context.layout, base) - position(context.layout, site))
+        .normalize()
+        .map_or((i32::MAX, i32::MAX), |unit| {
+            (
+                (unit.x * 10_000.0).round() as i32,
+                (-unit.y * 10_000.0).round() as i32,
+            )
+        });
+
+    WedgePriority {
+        collinear_plain,
+        stereo_neighbor,
+        reentrant_wedge,
+        stereo_neighbor_hashed,
+        topological_role,
+        branch_size,
+        base_degree,
+        base_atomic_number,
+        bisector_deviation,
+        direction_rank,
+        bond_index: bond_id.index(),
+    }
+}
+
+fn single_wedge_geometry(
+    layout: &MoleculeLayout,
+    site: AtomId,
+    base: AtomId,
+    explicit_atoms: &[AtomId],
+    is_shortest_bridge: bool,
+) -> (bool, bool, u32) {
+    let origin = position(layout, site);
+    let candidate_vec = position(layout, base) - origin;
+    let other_vecs = explicit_atoms
+        .iter()
+        .copied()
+        .filter(|&atom| atom != base)
+        .map(|atom| position(layout, atom) - origin)
+        .collect::<Vec<_>>();
+
+    let mut collinear_plain = false;
+    for first_index in 0..other_vecs.len() {
+        for second_index in (first_index + 1)..other_vecs.len() {
+            if other_vecs[first_index]
+                .angle_between(other_vecs[second_index])
+                .is_some_and(|angle| angle >= COLLINEAR_BOND_ANGLE_MIN - GEOMETRY_EPSILON)
+            {
+                collinear_plain = true;
+            }
+        }
+    }
+
+    let [first_vec, second_vec] = other_vecs.as_slice() else {
+        return (collinear_plain, false, 0);
+    };
+
+    let reentrant_wedge = if collinear_plain || is_shortest_bridge {
+        false
+    } else {
+        match (
+            first_vec.normalize(),
+            second_vec.normalize(),
+            candidate_vec.normalize(),
+        ) {
+            (Some(u_a), Some(u_b), Some(u_c)) => {
+                let ab = u_a.cross(u_b);
+                let ac = u_a.cross(u_c);
+                let cb = u_c.cross(u_b);
+                (ab > GEOMETRY_EPSILON && ac > GEOMETRY_EPSILON && cb > GEOMETRY_EPSILON)
+                    || (ab < -GEOMETRY_EPSILON && ac < -GEOMETRY_EPSILON && cb < -GEOMETRY_EPSILON)
+            }
+            _ => false,
+        }
+    };
+
+    let bisector_deviation = match (
+        candidate_vec.angle_between(*first_vec),
+        candidate_vec.angle_between(*second_vec),
+    ) {
+        (Some(first_angle), Some(second_angle)) => {
+            ((first_angle - second_angle).abs() * 100.0).round() as u32
+        }
+        _ => u32::MAX,
+    };
+
+    (collinear_plain, reentrant_wedge, bisector_deviation)
+}
+
+fn wedge_topological_role(
+    rings: &RingSet,
+    bond_id: BondId,
+    is_shortest_bridge: bool,
+    base_degree: usize,
+    base_element: Option<Element>,
+) -> u8 {
+    if is_shortest_bridge {
+        return 0;
+    }
+    if !rings.contains_bond(bond_id) {
+        return if base_degree == 1 {
+            match base_element {
+                Some(Element::H) => 1,
+                Some(Element::C) => 3,
+                _ => 2,
+            }
+        } else {
+            4
+        };
+    }
+    let bond_ring_count = rings
+        .iter()
+        .filter(|ring| ring.bonds().contains(&bond_id))
+        .count();
+    if bond_ring_count >= 2 {
+        6
+    } else {
+        5
+    }
+}
+
+fn acyclic_branch_size(
+    molecule: &Molecule,
+    site: AtomId,
+    blocked_bond: BondId,
+    start: AtomId,
+) -> usize {
+    let mut visited = vec![false; molecule.atoms().count()];
+    visited[site.index()] = true;
+    visited[start.index()] = true;
+    let mut queue = VecDeque::from([start]);
+    let mut count = 0usize;
+
+    while let Some(atom_id) = queue.pop_front() {
+        count += 1;
+        for neighbor in molecule.neighbors(atom_id) {
+            if neighbor.bond_id() == blocked_bond {
+                continue;
+            }
+            let next = neighbor.atom_id();
+            if !visited[next.index()] {
+                visited[next.index()] = true;
+                queue.push_back(next);
+            }
+        }
+    }
+
+    count
+}
+
+fn shortest_bridgehead_bonds(molecule: &Molecule, rings: &RingSet) -> HashSet<(AtomId, BondId)> {
+    let mut result = HashSet::new();
+    for edge in rings.graph().edges() {
+        if edge.relation != RingRelation::Bridged {
+            continue;
+        }
+        let (Some(first_ring), Some(second_ring)) = (rings.get(edge.first), rings.get(edge.second))
+        else {
+            continue;
+        };
+        let shared = rings.shared_bonds(edge.first, edge.second);
+        let shared_len = shared.len();
+        if shared_len < 2 {
+            continue;
+        }
+        let first_other = first_ring.len().saturating_sub(shared_len);
+        let second_other = second_ring.len().saturating_sub(shared_len);
+        if shared_len > first_other
+            || shared_len > second_other
+            || (shared_len == first_other && shared_len == second_other)
+        {
+            continue;
+        }
+        for &bond_id in &shared {
+            for atom_id in molecule.bond(bond_id).atom_ids() {
+                let incident_shared = shared
+                    .iter()
+                    .filter(|&&other| molecule.bond(other).atom_ids().contains(&atom_id))
+                    .count();
+                if incident_shared == 1 {
+                    result.insert((atom_id, bond_id));
+                }
+            }
+        }
+    }
+    result
 }
 
 fn assign_distinct_wedge(
@@ -2372,6 +2743,269 @@ mod tests {
         assert_eq!(bond_line_counts(&depiction), [1, 1, 1, 1, 1]);
     }
 
+    fn wedged_bond_ids(depiction: &Depiction) -> Vec<BondId> {
+        wedges(depiction)
+            .into_iter()
+            .filter_map(|wedge| {
+                wedge
+                    .references
+                    .iter()
+                    .find_map(|reference| match reference {
+                        DepictionReference::Molecule(Entity::Bond(id)) => Some(*id),
+                        _ => None,
+                    })
+            })
+            .collect()
+    }
+
+    #[rstest]
+    #[case::acyclic_two_butanol(
+        r#"{:atoms ["C#h3" "C#h" "O#h" "C#h2" "C#h3"]
+            :bonds [[0 1 "1"] [1 3 "1"] [3 4 "1"] [1 2 "1"]]
+            :stereo-atoms [{:site 1 :ligands [0 2 3 [:h 1]] :attrs "Th0"}]}"#,
+        &[[-0.866, -0.5], [0.0, 0.0], [0.0, 1.0], [0.866, -0.5], [1.732, 0.0]],
+        &[BondId(3)]
+    )]
+    #[case::acyclic_smaller_branch(
+        r#"{:atoms ["C#h3" "C#h2" "C#h2" "C#h2" "C#h" "C#h2" "C#h3" "C#h2" "C#h2" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]
+                    [4 7 "1"] [7 8 "1"] [8 9 "1"] [4 5 "1"] [5 6 "1"]]
+            :stereo-atoms [{:site 4 :ligands [3 5 7 [:h 4]] :attrs "Th0"}]}"#,
+        &[
+            [-3.464, 0.0], [-2.598, -0.5], [-1.732, 0.0], [-0.866, -0.5], [0.0, 0.0],
+            [0.0, 1.0], [0.866, 1.5], [0.866, -0.5], [1.732, 0.0], [2.598, -0.5],
+        ],
+        &[BondId(7)]
+    )]
+    #[case::simple_ring_chloro_methyl(
+        r#"{:atoms ["C#h" "C#h" "C#h2" "C#h2" "C#h2" "C#h2" "Cl" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "1"] [1 7 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 6 [:h 0]] :attrs "Th0"}
+                {:site 1 :ligands [0 2 7 [:h 1]] :attrs "Th0"}]}"#,
+        &[
+            [1.0, 0.0], [0.5, 0.866], [-0.5, 0.866], [-1.0, 0.0], [-0.5, -0.866], [0.5, -0.866],
+            [2.0, 0.0], [1.0, 1.732],
+        ],
+        &[BondId(6), BondId(7)]
+    )]
+    #[case::adjacent_dichlorobutane(
+        r#"{:atoms ["C#h3" "C#h" "Cl" "C#h" "Cl" "C#h3"]
+            :bonds [[0 1 "1"] [1 3 "1"] [3 5 "1"] [1 2 "1"] [3 4 "1"]]
+            :stereo-atoms [
+                {:site 1 :ligands [0 2 3 [:h 1]] :attrs "Th0"}
+                {:site 3 :ligands [1 4 5 [:h 3]] :attrs "Th0"}]}"#,
+        &[[-1.366, -0.5], [-0.5, 0.0], [-0.5, 1.0], [0.5, 0.0], [0.5, -1.0], [1.366, 0.5]],
+        &[BondId(3), BondId(4)]
+    )]
+    #[case::pyranose(
+        r#"{:atoms ["O" "C#h" "C#h" "C#h" "C#h" "C#h" "O#h" "O#h" "O#h" "O#h" "C#h2" "O#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [1 6 "1"] [2 7 "1"] [3 8 "1"] [4 9 "1"] [5 10 "1"] [10 11 "1"]]
+            :stereo-atoms [
+                {:site 1 :ligands [0 2 6 [:h 1]] :attrs "Th0"}
+                {:site 2 :ligands [1 3 7 [:h 2]] :attrs "Th1"}
+                {:site 3 :ligands [2 4 8 [:h 3]] :attrs "Th0"}
+                {:site 4 :ligands [3 5 9 [:h 4]] :attrs "Th1"}
+                {:site 5 :ligands [0 4 10 [:h 5]] :attrs "Th0"}]}"#,
+        &[
+            [0.5, 0.866], [1.0, 0.0], [0.5, -0.866], [-0.5, -0.866], [-1.0, 0.0], [-0.5, 0.866],
+            [2.0, 0.0], [1.0, -1.732], [-1.0, -1.732], [-2.0, 0.0], [-1.0, 1.732], [-2.0, 1.732],
+        ],
+        &[BondId(6), BondId(7), BondId(8), BondId(9), BondId(10)]
+    )]
+    #[case::ascorbic_acid(
+        r#"{:atoms ["C" "O" "C#h" "C" "C" "O" "O#h" "O#h" "C#h" "O#h" "C#h2" "O#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "2"] [4 0 "1"]
+                    [0 5 "2"] [3 6 "1"] [4 7 "1"] [2 8 "1"] [8 9 "1"] [8 10 "1"] [10 11 "1"]]
+            :stereo-atoms [
+                {:site 2 :ligands [1 3 8 [:h 2]] :attrs "Th0"}
+                {:site 8 :ligands [2 9 10 [:h 8]] :attrs "Th1"}]}"#,
+        &[
+            [0.0, 1.0], [0.951, 0.309], [0.588, -0.809], [-0.588, -0.809], [-0.951, 0.309],
+            [0.0, 2.0], [-1.176, -1.618], [-1.902, 0.618],
+            [1.3, -1.5], [0.9, -2.4], [2.3, -1.5], [2.8, -2.3],
+        ],
+        &[BondId(1), BondId(9)]
+    )]
+    #[case::fused_junction_explicit_hydrogen(
+        r#"{:atoms ["C" "C#h" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "H"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [1 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"] [0 10 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 9 10] :attrs "Th0"}
+                {:site 1 :ligands [0 2 6 [:h 1]] :attrs "Th0"}]}"#,
+        &[
+            [0.0, -0.5], [0.0, 0.5], [-0.866, 1.0], [-1.732, 0.5], [-1.732, -0.5], [-0.866, -1.0],
+            [0.866, 1.0], [1.732, 0.5], [1.732, -0.5], [0.866, -1.0], [0.0, -1.4],
+        ],
+        &[BondId(1), BondId(11)]
+    )]
+    #[case::fused_junction_implicit_hydrogen(
+        r#"{:atoms ["C#h" "C#h" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [1 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 9 [:h 0]] :attrs "Th0"}
+                {:site 1 :ligands [0 2 6 [:h 1]] :attrs "Th0"}]}"#,
+        &[
+            [0.0, -0.5], [0.0, 0.5], [-0.866, 1.0], [-1.732, 0.5], [-1.732, -0.5], [-0.866, -1.0],
+            [0.866, 1.0], [1.732, 0.5], [1.732, -0.5], [0.866, -1.0],
+        ],
+        &[BondId(1), BondId(5)]
+    )]
+    #[case::norbornanol_bridgeheads(
+        r#"{:atoms ["C#h" "C#h" "C#h2" "C#h" "C#h2" "C#h2" "C#h2" "O#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [0 6 "1"] [3 6 "1"] [1 7 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 6 [:h 0]] :attrs "Th0"}
+                {:site 1 :ligands [0 2 7 [:h 1]] :attrs "Th0"}
+                {:site 3 :ligands [2 4 6 [:h 3]] :attrs "Th1"}]}"#,
+        &[
+            [-1.0, 0.0], [-0.5, -0.866], [0.5, -0.866], [1.0, 0.0], [0.5, 0.866], [-0.5, 0.866],
+            [0.0, 0.25], [-1.0, -1.732],
+        ],
+        &[BondId(6), BondId(7), BondId(8)]
+    )]
+    #[case::camphor_bridgeheads(
+        r#"{:atoms ["C" "C" "C#h2" "C#h" "C#h2" "C#h2" "C" "O" "C#h3" "C#h3" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [0 6 "1"] [3 6 "1"] [1 7 "2"] [0 8 "1"] [6 9 "1"] [6 10 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 6 8] :attrs "Th0"}
+                {:site 3 :ligands [2 4 6 [:h 3]] :attrs "Th1"}]}"#,
+        &[
+            [-1.0, 0.0], [-0.5, -0.866], [0.5, -0.866], [1.0, 0.0], [0.5, 0.866], [-0.5, 0.866],
+            [0.0, 0.25], [-1.0, -1.732], [-2.0, 0.0], [-0.4, 0.8], [0.4, 0.8],
+        ],
+        &[BondId(6), BondId(7)]
+    )]
+    #[case::reentrant_exocyclic(
+        r#"{:atoms ["C#h" "C#h2" "O" "Cl"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#,
+        &[[0.0, 0.0], [-0.866, 0.5], [0.866, 0.5], [0.0, 1.0]],
+        &[BondId(0)]
+    )]
+    fn test_depict_tetrahedral_wedge_priority(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] expected_bonds: &[BondId],
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(positions);
+
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        assert_eq!(wedged_bond_ids(&depiction), expected_bonds);
+    }
+
+    #[rstest]
+    #[case::coset_zero("Th0")]
+    #[case::coset_one("Th1")]
+    fn test_depict_tetrahedral_stereo_neighbor_kind(#[case] center_attrs: &str) {
+        let molecule = mol_dsl!(&format!(
+            r#"{{:atoms ["C" "C#h" "C#h" "C#h" "C#h" "F" "Cl" "F" "Br" "Cl" "Br" "F" "I"]
+                :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]
+                        [1 5 "1"] [1 6 "1"]
+                        [2 7 "1"] [2 8 "1"]
+                        [3 9 "1"] [3 10 "1"]
+                        [4 11 "1"] [4 12 "1"]]
+                :stereo-atoms [
+                    {{:site 0 :ligands [1 2 3 4] :attrs "{center_attrs}"}}
+                    {{:site 1 :ligands [0 5 6 [:h 1]] :attrs "Th0"}}
+                    {{:site 2 :ligands [0 7 8 [:h 2]] :attrs "Th0"}}
+                    {{:site 3 :ligands [0 9 10 [:h 3]] :attrs "Th0"}}
+                    {{:site 4 :ligands [0 11 12 [:h 4]] :attrs "Th0"}}]}}"#
+        ));
+        let layout = layout(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, -1.0],
+            [1.8, 0.5],
+            [1.8, -0.5],
+            [-0.5, 1.8],
+            [0.5, 1.8],
+            [-1.8, 0.5],
+            [-1.8, -0.5],
+            [-0.5, -1.8],
+            [0.5, -1.8],
+        ]);
+        let depiction = depict(&molecule, &layout).unwrap();
+        let center_wedge = wedges(&depiction)
+            .into_iter()
+            .find(|wedge| {
+                wedge
+                    .references
+                    .contains(&DepictionReference::Molecule(Entity::StereoAtom(
+                        StereoAtomId(0),
+                    )))
+            })
+            .unwrap();
+
+        assert_eq!(center_wedge.kind, WedgeKind::Solid);
+    }
+
+    #[rstest]
+    fn test_depict_tetrahedral_wedge_relabeling_invariance() {
+        let base_positions = [
+            [0.0, -0.5],
+            [0.0, 0.5],
+            [-0.866, 1.0],
+            [-1.732, 0.5],
+            [-1.732, -0.5],
+            [-0.866, -1.0],
+            [0.866, 1.0],
+            [1.732, 0.5],
+            [1.732, -0.5],
+            [0.866, -1.0],
+        ];
+        let forward = mol_dsl!(
+            r#"{:atoms ["C#h" "C#h" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                        [1 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"]]
+                :stereo-atoms [
+                    {:site 0 :ligands [1 5 9 [:h 0]] :attrs "Th0"}
+                    {:site 1 :ligands [0 2 6 [:h 1]] :attrs "Th0"}]}"#
+        );
+        let reversed_positions = base_positions.iter().copied().rev().collect::<Vec<_>>();
+        let reversed = mol_dsl!(
+            r#"{:atoms ["C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h" "C#h"]
+                :bonds [[0 9 "1"] [1 0 "1"] [2 1 "1"] [3 2 "1"] [8 3 "1"]
+                        [4 9 "1"] [5 4 "1"] [6 5 "1"] [7 6 "1"] [8 7 "1"] [9 8 "1"]]
+                :stereo-atoms [
+                    {:site 8 :ligands [9 7 3 [:h 8]] :attrs "Th0"}
+                    {:site 9 :ligands [8 4 0 [:h 9]] :attrs "Th0"}]}"#
+        );
+
+        let geometry_signature = |molecule: &Molecule, positions: &[[f64; 2]]| {
+            let depiction = depict(molecule, &layout(positions)).unwrap();
+            let mut segments = wedges(&depiction)
+                .into_iter()
+                .map(|wedge| {
+                    (
+                        (wedge.tip.x * 1000.0).round() as i64,
+                        (wedge.tip.y * 1000.0).round() as i64,
+                        (wedge.base.x * 1000.0).round() as i64,
+                        (wedge.base.y * 1000.0).round() as i64,
+                        wedge.kind,
+                    )
+                })
+                .collect::<Vec<_>>();
+            segments
+                .sort_by_key(|&(tx, ty, bx, by, kind)| (tx, ty, bx, by, kind == WedgeKind::Hashed));
+            segments
+        };
+
+        assert_eq!(
+            geometry_signature(&forward, &base_positions),
+            geometry_signature(&reversed, &reversed_positions),
+        );
+    }
+
     #[rstest]
     fn test_depict_omits_nonliteral_projection_states() {
         let molecule = mol_dsl!(r#"{:atoms ["*#i13#c+#h2" "N#i*#c*#h*"] :bonds [[0 1 "*"]]}"#);
@@ -3000,5 +3634,139 @@ mod tests {
     fn assert_point_close(actual: Point2D, expected: Point2D) {
         assert!((actual.x - expected.x).abs() < 1.0e-12);
         assert!((actual.y - expected.y).abs() < 1.0e-12);
+    }
+
+    const TRANS_BUTENE: &str = r#"{:atoms ["C" "C" "C" "C"]
+        :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]
+        :stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 [:h 2]] :attrs "Ct1"}]}"#;
+    const CIS_BUTENE: &str = r#"{:atoms ["C" "C" "C" "C"]
+        :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]
+        :stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 [:h 2]] :attrs "Ct0"}]}"#;
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    #[case::trans(TRANS_BUTENE)]
+    #[case::cis(CIS_BUTENE)]
+    fn test_verify_generated_layout(#[case] input: &str) {
+        let molecule = mol_dsl!(input);
+        let generated = molecule.layout().unwrap();
+
+        assert_eq!(molecule.verify_layout(&generated), Ok(()));
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    #[case::trans_drawn_as_cis(
+        TRANS_BUTENE,
+        [[0.0, 1.0], [1.0, 0.0], [2.0, 0.0], [3.0, 1.0]],
+        CisTransConfiguration::E,
+        CisTransConfiguration::Z
+    )]
+    #[case::cis_drawn_as_trans(
+        CIS_BUTENE,
+        [[0.0, 1.0], [1.0, 0.0], [2.0, 0.0], [3.0, -1.0]],
+        CisTransConfiguration::Z,
+        CisTransConfiguration::E
+    )]
+    fn test_verify_cis_trans_mismatch(
+        #[case] input: &str,
+        #[case] positions: [[f64; 2]; 4],
+        #[case] expected: CisTransConfiguration,
+        #[case] found: CisTransConfiguration,
+    ) {
+        let molecule = mol_dsl!(input);
+
+        assert_eq!(
+            molecule.verify_layout(&layout(&positions)),
+            Err(MoleculeDepictionError::CisTransMismatch {
+                bond: BondId(1),
+                expected,
+                found,
+            })
+        );
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    #[case::trans_matches(TRANS_BUTENE, [[0.0, 1.0], [1.0, 0.0], [2.0, 0.0], [3.0, -1.0]])]
+    #[case::cis_matches(CIS_BUTENE, [[0.0, 1.0], [1.0, 0.0], [2.0, 0.0], [3.0, 1.0]])]
+    fn test_verify_cis_trans_agreement(#[case] input: &str, #[case] positions: [[f64; 2]; 4]) {
+        let molecule = mol_dsl!(input);
+
+        assert_eq!(molecule.verify_layout(&layout(&positions)), Ok(()));
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    #[case::first_ligand_on_axis([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 1.0]], AtomId(0))]
+    #[case::second_ligand_on_axis([[0.0, 1.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]], AtomId(3))]
+    #[case::zero_length_site_bond([[0.0, 1.0], [1.0, 0.0], [1.0, 0.0], [3.0, -1.0]], AtomId(0))]
+    fn test_verify_cis_trans_degenerate(#[case] positions: [[f64; 2]; 4], #[case] ligand: AtomId) {
+        let molecule = mol_dsl!(TRANS_BUTENE);
+
+        assert_eq!(
+            molecule.verify_layout(&layout(&positions)),
+            Err(MoleculeDepictionError::CisTransDegenerate {
+                bond: BondId(1),
+                ligand,
+            })
+        );
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    fn test_verify_layout_frame() {
+        let molecule = mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "2"]]}"#);
+
+        assert_eq!(
+            molecule.verify_layout(&layout(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])),
+            Err(MoleculeDepictionError::LayoutFrame(
+                MoleculeLayoutError::FrameSizeMismatch {
+                    molecule_atom_count: 2,
+                    layout_atom_count: 3,
+                }
+            ))
+        );
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    fn test_verify_tetrahedral_geometry() {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["C" "F" "Cl" "Br" "I"]
+                :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+                :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#
+        );
+        let collinear = layout(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]);
+
+        assert_eq!(
+            molecule.verify_layout(&collinear),
+            Err(MoleculeDepictionError::TetrahedralGeometry {
+                stereo_atom: StereoAtomId(0),
+            })
+        );
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    #[case::prostereogenic_cis_trans(
+        r#"{:atoms ["C" "C" "C" "C" "C"]
+            :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [2 4 "1"]]
+            :stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 4] :attrs "Ct0"}]}"#,
+        vec![[0.0, 1.0], [1.0, 0.0], [2.0, 0.0], [3.0, -1.0], [3.0, 1.0]]
+    )]
+    #[case::prostereogenic_tetrahedral(
+        r#"{:atoms ["C" "C#h3" "C#h3" "F" "Cl"]
+            :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#,
+        vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
+    )]
+    fn test_verify_ignores_nonstereogenic_stereo(
+        #[case] input: &str,
+        #[case] positions: Vec<[f64; 2]>,
+    ) {
+        let molecule = mol_dsl!(input);
+
+        assert_eq!(molecule.verify_layout(&layout(&positions)), Ok(()));
     }
 }
