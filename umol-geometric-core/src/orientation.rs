@@ -1,6 +1,7 @@
 //! Orientation (handedness) of ordered point tuples.
 
 use crate::point::{Point2D, Point3D};
+use crate::vector::Vector3D;
 
 /// Twice the signed area of triangle `(a, b, c)`, i.e. `(b - a) × (c - a)`.
 ///
@@ -32,25 +33,50 @@ pub fn same_side_of_axis(
     first: Point3D,
     second: Point3D,
 ) -> Option<bool> {
-    let axis = axis_end - axis_start;
-    let axis_norm_sq = axis.length_squared();
-    if axis_norm_sq == 0.0 || !axis_norm_sq.is_finite() {
-        return None;
-    }
-    let perpendicular = |point: Point3D| {
-        let relative = point - axis_start;
-        relative - axis * (relative.dot(axis) / axis_norm_sq)
-    };
-    let p = perpendicular(first);
-    let q = perpendicular(second);
-    let limit = AXIS_SIDE_TOLERANCE * AXIS_SIDE_TOLERANCE * axis_norm_sq;
-    if !p.is_finite()
-        || !q.is_finite()
-        || p.length_squared() <= limit
-        || q.length_squared() <= limit
+    if !axis_start.is_finite() || !axis_end.is_finite() || !first.is_finite() || !second.is_finite()
     {
         return None;
     }
+    let mut axis = axis_end - axis_start;
+    let mut rel_first = first - axis_start;
+    let mut rel_second = second - axis_start;
+    if !axis.is_finite() || !rel_first.is_finite() || !rel_second.is_finite() {
+        let scale = [axis_start, axis_end, first, second]
+            .into_iter()
+            .flat_map(|point| [point.x.abs(), point.y.abs(), point.z.abs()])
+            .fold(0.0, f64::max);
+        if scale == 0.0 || !scale.is_finite() {
+            return None;
+        }
+        let scaled =
+            |point: Point3D| Point3D::new(point.x / scale, point.y / scale, point.z / scale);
+        let origin = scaled(axis_start);
+        axis = scaled(axis_end) - origin;
+        rel_first = scaled(first) - origin;
+        rel_second = scaled(second) - origin;
+    }
+    let unit_axis = axis.normalize()?;
+    let axis_length = axis.length();
+    let perpendicular_unit = |relative: Vector3D| {
+        let scale = relative.x.abs().max(relative.y.abs()).max(relative.z.abs());
+        if scale == 0.0 {
+            return None;
+        }
+        let scaled = relative / scale;
+        let perpendicular = scaled - unit_axis * scaled.dot(unit_axis);
+        let perp_length = perpendicular.length();
+        let within_tolerance = if scale <= axis_length {
+            perp_length * (scale / axis_length) <= AXIS_SIDE_TOLERANCE
+        } else {
+            perp_length <= AXIS_SIDE_TOLERANCE * (axis_length / scale)
+        };
+        if within_tolerance {
+            return None;
+        }
+        perpendicular.normalize()
+    };
+    let p = perpendicular_unit(rel_first)?;
+    let q = perpendicular_unit(rel_second)?;
     Some(p.dot(q) > 0.0)
 }
 
@@ -119,6 +145,41 @@ mod tests {
     ) {
         assert_eq!(
             same_side_of_axis(Point3D::zero(), Point3D::new(1.0, 0.0, 0.0), first, second),
+            expected
+        );
+    }
+
+    #[rstest]
+    #[case::large_scale(
+        Point3D::zero(),
+        Point3D::new(2e300, 0.0, 0.0),
+        Point3D::new(0.0, 1e300, 0.0),
+        Point3D::new(2e300, -1e300, 0.0),
+        Some(false)
+    )]
+    #[case::tiny_scale(
+        Point3D::zero(),
+        Point3D::new(2e-200, 0.0, 0.0),
+        Point3D::new(0.0, 1e-200, 0.0),
+        Point3D::new(2e-200, 1e-200, 0.0),
+        Some(true)
+    )]
+    #[case::spanning_f64_max(
+        Point3D::new(-1e308, 0.0, 0.0),
+        Point3D::new(1e308, 0.0, 0.0),
+        Point3D::new(0.0, 1e308, 0.0),
+        Point3D::new(0.0, -1e308, 0.0),
+        Some(false)
+    )]
+    fn test_same_side_of_axis_extreme_scale(
+        #[case] axis_start: Point3D,
+        #[case] axis_end: Point3D,
+        #[case] first: Point3D,
+        #[case] second: Point3D,
+        #[case] expected: Option<bool>,
+    ) {
+        assert_eq!(
+            same_side_of_axis(axis_start, axis_end, first, second),
             expected
         );
     }

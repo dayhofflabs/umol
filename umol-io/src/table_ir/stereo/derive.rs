@@ -235,21 +235,6 @@ fn relation_from_positions(
                 .get(atom as usize)
                 .ok_or(StereoDerivationError::MissingPosition { atom })?;
         }
-        if points
-            .iter()
-            .any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite())
-        {
-            return Ok(None);
-        }
-        // Uniform scaling bounds intermediate products without changing the relative tolerance.
-        let scale = points
-            .iter()
-            .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
-            .fold(0.0, f64::max);
-        if scale == 0.0 {
-            return Ok(None);
-        }
-        let points = points.map(|p| Point3D::new(p.x / scale, p.y / scale, p.z / scale));
         Ok(same_side_of_axis(
             points[0], points[1], points[2], points[3],
         ))
