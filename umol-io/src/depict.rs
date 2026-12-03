@@ -744,4 +744,59 @@ mod tests {
         assert_eq!(groups[3].attribute("data-umol-references"), None);
         assert_eq!(svg.matches("C&lt;&amp;&gt;&quot;&apos;").count(), 2);
     }
+
+    #[rstest]
+    fn test_depiction_render_svg_aligned_atoms() {
+        let depiction = Depiction::from_items(vec![
+            DepictionItem::Atom(AtomItem {
+                position: Point2D::new(0.0, 0.0),
+                label: AtomLabel {
+                    element: "N".to_owned(),
+                    isotope: None,
+                    hydrogen_count: 2,
+                    charge_and_unpaired: None,
+                },
+                alignment: LabelAlignment::Right,
+                references: Vec::new(),
+            }),
+            DepictionItem::Atom(AtomItem {
+                position: Point2D::new(2.0, 0.0),
+                label: AtomLabel {
+                    element: "N".to_owned(),
+                    isotope: None,
+                    hydrogen_count: 1,
+                    charge_and_unpaired: None,
+                },
+                alignment: LabelAlignment::Above,
+                references: Vec::new(),
+            }),
+        ]);
+
+        let svg = depiction.render_svg();
+        let document = Document::parse(&svg).unwrap();
+        let root = document.root_element();
+        let view_box = root
+            .attribute("viewBox")
+            .unwrap()
+            .split_whitespace()
+            .map(|part| part.parse::<f64>().unwrap())
+            .collect::<Vec<_>>();
+        let mask_boxes = root
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("umol-atom-mask"))
+            .collect::<Vec<_>>();
+        let right_mask_x: f64 = mask_boxes[0].attribute("x").unwrap().parse().unwrap();
+        let above_mask_x: f64 = mask_boxes[1].attribute("x").unwrap().parse().unwrap();
+        let above_mask_y: f64 = mask_boxes[1].attribute("y").unwrap().parse().unwrap();
+        let above_mask_w: f64 = mask_boxes[1].attribute("width").unwrap().parse().unwrap();
+
+        assert_eq!(mask_boxes.len(), 2);
+        assert!(right_mask_x < -0.75);
+        assert!(above_mask_y < -0.75);
+        assert!((view_box[0] - (right_mask_x - 0.5)).abs() < 1.0e-12);
+        assert!((view_box[1] - (above_mask_y - 0.5)).abs() < 1.0e-12);
+        assert!(
+            ((view_box[0] + view_box[2]) - (above_mask_x + above_mask_w + 0.5)).abs() < 1.0e-12
+        );
+    }
 }

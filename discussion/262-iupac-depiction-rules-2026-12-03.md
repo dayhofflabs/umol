@@ -358,7 +358,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
     `double_alignment: DoubleBondAlignment` to `BondItem`.
   - Migrate all in-crate constructors and tests to `LabelAlignment::Left` and
     `DoubleBondAlignment::Centered` with unchanged rendered output.
-- **S0c** (`umol-io/src/svg.rs`) — **additive (green)** `[dep: S0b]`
+- **S0c** *(done)* (`umol-io/src/svg.rs`) — **additive (green)** `[dep: S0b]`
   - Implement attachment-anchored `svg::render_atom` and asymmetric `svg::atom_label_box` for
     `LabelAlignment::{Left, Right, Above, Below}` (`GR-2.1.5`–`GR-2.1.7`, `GR-5.1`: element
     centered at `atom.position.x`, mirrored group order for `Right`, vertical `H` row for
