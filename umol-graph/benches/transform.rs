@@ -304,17 +304,25 @@ fn bench_unfold_hydrogens(c: &mut Criterion) {
         ),
     ] {
         assert_eq!(
-            HydrogenUnfolder.transform(input.clone()).unwrap(),
+            HydrogenUnfolder::default()
+                .transform(input.clone())
+                .unwrap(),
             expected,
             "{name}"
         );
         let mut in_place = input.clone();
-        HydrogenUnfolder.transform_into(&mut in_place).unwrap();
+        HydrogenUnfolder::default()
+            .transform_into(&mut in_place)
+            .unwrap();
         assert_eq!(in_place, expected, "{name}");
         group.bench_function(BenchmarkId::new("transform", name), |b| {
             b.iter_batched(
                 || input.clone(),
-                |molecule| HydrogenUnfolder.transform(black_box(molecule)).unwrap(),
+                |molecule| {
+                    HydrogenUnfolder::default()
+                        .transform(black_box(molecule))
+                        .unwrap()
+                },
                 BatchSize::SmallInput,
             );
         });
@@ -322,7 +330,7 @@ fn bench_unfold_hydrogens(c: &mut Criterion) {
             b.iter_batched_ref(
                 || input.clone(),
                 |molecule| {
-                    HydrogenUnfolder
+                    HydrogenUnfolder::default()
                         .transform_into(black_box(molecule))
                         .unwrap()
                 },
@@ -333,7 +341,11 @@ fn bench_unfold_hydrogens(c: &mut Criterion) {
             group.bench_function(BenchmarkId::new("transform_unique", name), |b| {
                 b.iter_batched(
                     || mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
-                    |molecule| HydrogenUnfolder.transform(black_box(molecule)).unwrap(),
+                    |molecule| {
+                        HydrogenUnfolder::default()
+                            .transform(black_box(molecule))
+                            .unwrap()
+                    },
                     BatchSize::SmallInput,
                 );
             });
@@ -341,7 +353,7 @@ fn bench_unfold_hydrogens(c: &mut Criterion) {
                 b.iter_batched_ref(
                     || mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
                     |molecule| {
-                        HydrogenUnfolder
+                        HydrogenUnfolder::default()
                             .transform_into(black_box(molecule))
                             .unwrap()
                     },
@@ -401,7 +413,9 @@ fn bench_hydrogens_scaling(c: &mut Criterion) {
             implicit
         );
         assert_eq!(
-            HydrogenUnfolder.transform(implicit.clone()).unwrap(),
+            HydrogenUnfolder::default()
+                .transform(implicit.clone())
+                .unwrap(),
             explicit
         );
         let mut folded = explicit.clone();
@@ -410,7 +424,9 @@ fn bench_hydrogens_scaling(c: &mut Criterion) {
             .unwrap();
         assert_eq!(folded, implicit);
         let mut unfolded = implicit.clone();
-        HydrogenUnfolder.transform_into(&mut unfolded).unwrap();
+        HydrogenUnfolder::default()
+            .transform_into(&mut unfolded)
+            .unwrap();
         assert_eq!(unfolded, explicit);
 
         group.bench_function(BenchmarkId::new("fold", size), |b| {
@@ -438,7 +454,11 @@ fn bench_hydrogens_scaling(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("unfold", size), |b| {
             b.iter_batched(
                 || implicit.clone(),
-                |molecule| HydrogenUnfolder.transform(black_box(molecule)).unwrap(),
+                |molecule| {
+                    HydrogenUnfolder::default()
+                        .transform(black_box(molecule))
+                        .unwrap()
+                },
                 BatchSize::LargeInput,
             );
         });
@@ -446,7 +466,7 @@ fn bench_hydrogens_scaling(c: &mut Criterion) {
             b.iter_batched_ref(
                 || implicit.clone(),
                 |molecule| {
-                    HydrogenUnfolder
+                    HydrogenUnfolder::default()
                         .transform_into(black_box(molecule))
                         .unwrap()
                 },

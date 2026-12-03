@@ -273,7 +273,7 @@ subitems carrying their own `#[rstest]` tests.
     explicit hydrogens on one partner (ordinary and stereo), empty selection no-op, `InvalidAtom`,
     every `IneligibleHydrogen` condition, `NonConcretePartnerHydrogenCount`, error precedence, and
     in-place preservation on rejection.
-- **S1b** (`umol-graph/src/ops/transform/hydrogens.rs`,
+- **S1b** *(done)* (`umol-graph/src/ops/transform/hydrogens.rs`,
   `umol-graph/src/ops/transform/hydrogens/tests/hydrogen_unfolder.rs`,
   `umol-graph/src/ops/transform.rs`, `umol-graph/benches/transform.rs`,
   `umol-graph/tests/property/transform/hydrogens.rs`) — **breaking (red→green)** `[dep: S0b]`

@@ -287,11 +287,11 @@ impl Transform for Molecule {
     }
 
     fn unfold_hydrogens(self) -> Result<Self, UnfoldHydrogensError> {
-        HydrogenUnfolder.transform(self)
+        HydrogenUnfolder::default().transform(self)
     }
 
     fn unfold_hydrogens_into(&mut self) -> Result<(), UnfoldHydrogensError> {
-        HydrogenUnfolder.transform_into(self)
+        HydrogenUnfolder::default().transform_into(self)
     }
 
     fn add_stereo(

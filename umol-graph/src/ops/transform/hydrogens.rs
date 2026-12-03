@@ -538,23 +538,29 @@ pub enum UnfoldHydrogensError {
 
 /// Expands literal implicit-hydrogen counts into ordinary hydrogen atoms and single bonds.
 ///
-/// Each positive count produces that many concrete default hydrogens and bonds,
-/// appended in bearer-atom order, and becomes literal zero. Non-literal counts
-/// remain unchanged unless they back a virtual hydrogen in a stereo frame.
+/// Each selected partner with a positive literal count produces that many concrete
+/// default hydrogens and bonds, appended in partner-atom order, and becomes literal zero.
+/// Selected partners with literal count zero remain unchanged. With an unrestricted
+/// selection, non-literal counts remain unchanged unless they back a virtual hydrogen
+/// in a stereo frame. With an explicit partner set, every named atom id must exist and
+/// have a concrete literal count.
 /// All existing entities retain their identities; unrelated fields are unchanged.
 ///
 /// Localized valence and degree assertions increase with the added bonds, using
 /// the existing numeric-form arithmetic. Total and ring assertions are unchanged.
-/// Virtual hydrogen ligands become actual ligands in the same stored positions;
-/// configurations and frame-relative constraints are preserved. Scalar stereo
-/// assertions and molecule-level predicates are unchanged.
+/// Virtual hydrogen ligands on selected partners become actual ligands in the same
+/// stored positions; configurations and frame-relative constraints are preserved.
+/// Unselected endpoints of a stereo bond retain their virtual hydrogen ligands.
+/// Scalar stereo assertions and molecule-level predicates are unchanged.
 ///
 /// # Errors
 ///
-/// Reports any negative literal implicit-hydrogen count, a non-literal count
-/// backing a virtual hydrogen, or a disagreement between a stereo bearer's
-/// literal count and the number of virtual hydrogen ligands at that stereo-atom
-/// site or stereo-bond endpoint.
+/// With an explicit selection, reports out-of-range atom ids and explicitly named
+/// partners with non-literal counts. Within the selected partners, reports any
+/// negative literal implicit-hydrogen count, a non-literal count backing a virtual
+/// hydrogen, or a disagreement between a selected stereo partner's literal count
+/// and the number of virtual hydrogen ligands at that stereo-atom site or
+/// stereo-bond endpoint.
 /// All rejections precede mutation. Consuming failure drops the input; in-place
 /// failure leaves it unchanged. Iteration lazily yields one independent result
 /// on success and no result on rejection.
@@ -562,22 +568,44 @@ pub enum UnfoldHydrogensError {
 /// # Semantic properties
 ///
 /// Every successful result preserves molecule representation integrity and is
-/// unchanged by another application under exact representation equality.
+/// unchanged by another application with the same selection under exact
+/// representation equality.
 /// With literal elements and hydrogen counts, the number of hydrogen atoms plus
 /// the sum of implicit-hydrogen counts is conserved. Existing atoms preserve their
 /// total valence, degree, and hydrogen readings at their original ids.
 ///
 /// Unfolding followed by folding restores the exact stored representation when
 /// no explicit hydrogen is initially eligible for folding, all hydrogen counts
-/// are nonnegative literals, positive counts belong to known non-hydrogen atoms,
+/// are nonnegative literals, positive counts belong to known non-hydrogen partners,
 /// affected localized valence/degree assertions are literal or absent, and stereo
 /// frames and assertions are compatible with the hydrogen counts.
 /// No general inverse or lossless roundtrip with hydrogen folding is promised.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HydrogenUnfolder;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HydrogenUnfolder {
+    selection: UnfoldHydrogensSelection,
+}
 
 impl HydrogenUnfolder {
+    /// Store an explicit partner selection for unfolding.
+    ///
+    /// Atom ids are checked against each input molecule during transformation.
+    pub fn new(selection: UnfoldHydrogensSelection) -> Self {
+        Self { selection }
+    }
+
     fn plan_transform(&self, molecule: &Molecule) -> Result<Edits, UnfoldHydrogensError> {
+        if let Some(selected) = &self.selection.partners {
+            let atom_count = molecule.atoms().count();
+            for &atom in selected {
+                if atom.index() >= atom_count {
+                    return Err(UnfoldHydrogensError::InvalidAtom { atom });
+                }
+            }
+            if selected.is_empty() {
+                return Ok(Edits::new());
+            }
+        }
+
         let ordinary_hydrogen = AtomForm::from_element(Element::H).into_concrete();
         let ordinary_bond = BondForm::from_order(1).into_concrete();
         let has_stereo = molecule.has_stereo_atoms() || molecule.has_stereo_bonds();
@@ -587,8 +615,15 @@ impl HydrogenUnfolder {
         let mut counts = Vec::new();
         let mut valences = Vec::new();
         let mut degrees = Vec::new();
+        let mut first_non_concrete: Option<(AtomId, NumForm)> = None;
         for atom in molecule.atoms().iter() {
+            if !self.selection.matches(atom.id()) {
+                continue;
+            }
             let NumForm::Lit(count) = atom.implicit_hydrogens() else {
+                if self.selection.partners.is_some() && first_non_concrete.is_none() {
+                    first_non_concrete = Some((atom.id(), atom.implicit_hydrogens().clone()));
+                }
                 continue;
             };
             if *count < 0 {
@@ -655,6 +690,7 @@ impl HydrogenUnfolder {
                 Entity::StereoAtom(stereo.id()),
                 &[stereo.site_id()],
                 stereo.ligand_ids(),
+                &self.selection,
                 &hydrogens,
             )? {
                 edits.push(Edit::ReplaceStereoAtomLigands {
@@ -674,6 +710,7 @@ impl HydrogenUnfolder {
                 Entity::StereoBond(stereo.id()),
                 &stereo.site().atom_ids(),
                 stereo.ligand_ids(),
+                &self.selection,
                 &hydrogens,
             )? {
                 edits.push(Edit::ReplaceStereoBondLigands {
@@ -686,6 +723,9 @@ impl HydrogenUnfolder {
                     new,
                 });
             }
+        }
+        if let Some((atom, value)) = first_non_concrete {
+            return Err(UnfoldHydrogensError::NonConcreteHydrogenCount { atom, value });
         }
         Ok(edits)
     }
@@ -722,10 +762,14 @@ fn unfold_ligands(
     entity: Entity,
     sites: &[AtomId],
     ligands: &[StereoLigand],
+    selection: &UnfoldHydrogensSelection,
     hydrogens: &[(AtomId, usize)],
 ) -> Result<Option<Vec<(AtomHandle, StereoLigandKind)>>, UnfoldHydrogensError> {
     let mut changed = false;
     for &atom in sites {
+        if !selection.matches(atom) {
+            continue;
+        }
         let virtual_hydrogens = ligands
             .iter()
             .filter(|l| l.atom_id == atom && l.kind == StereoLigandKind::ImplicitHydrogen)
@@ -759,10 +803,12 @@ fn unfold_ligands(
         ligands
             .iter()
             .map(|ligand| {
-                if ligand.kind == StereoLigandKind::ImplicitHydrogen {
+                if ligand.kind == StereoLigandKind::ImplicitHydrogen
+                    && selection.matches(ligand.atom_id)
+                {
                     let index = hydrogens
                         .binary_search_by_key(&ligand.atom_id, |&(atom, _)| atom)
-                        .expect("each virtual hydrogen has a planned replacement");
+                        .expect("each selected virtual hydrogen has a planned replacement");
                     (AtomHandle::New(hydrogens[index].1), StereoLigandKind::Atom)
                 } else {
                     (AtomHandle::Id(ligand.atom_id), ligand.kind)
