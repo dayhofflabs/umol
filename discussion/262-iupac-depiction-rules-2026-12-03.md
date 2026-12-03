@@ -1,6 +1,6 @@
 # 262 — IUPAC depiction rules and lowering plan
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-03
 Relates: [220](220-readable-depiction-2026-09-02.md),
 [225](225-depiction-problems-2026-09-09.md),
@@ -199,10 +199,11 @@ for `umol-io`.
     - `charge_and_unpaired: Option<String>`
   - Add `LabelAlignment { Left, Right, Above, Below }` on `AtomItem`.
 - **Orientation selection (`molecule::atom_label_alignment`):**
-  - Compute `open = complementary_direction_2d(neighbor_directions)` with vertical dead-zone
-    `LABEL_VERTICAL_EPSILON = 0.05` (`~2.9°`, matching the `sweep_deg1_oh` empirical boundary:
-    `85°` → `Right`, `89°–91°` → `Left`, `269°–271°` → `Left`, `275°` → `Right`, and `168/168`
-    bonded ChemDraw probes):
+  - Compute `open = complementary_direction_2d(neighbor_directions)` with vertical dead-zone and
+    symmetry-cancellation threshold `LABEL_VERTICAL_EPSILON = 0.05` (`~2.9°`, handling 4-decimal
+    coordinate rounding on symmetric degree-3 centers and matching the `sweep_deg1_oh` empirical
+    boundary: `85°` → `Right`, `89°–91°` → `Left`, `269°–271°` → `Left`, `275°` → `Right`, and
+    `168/168` bonded ChemDraw probes):
     - **Isolated (`degree == 0`):** `Right` for neutral, unadorned, non-isotopic group 16–17
       hydrides (`O`, `S`, `Se`, `Te`, `F`, `Cl`, `Br`, `I` with `hydrogen_count > 0`, yielding
       `H₂O`, `H₂S`, `HCl`, `HF` per `GR-2.1.1`); `Left` otherwise (keeping doc 220's isolated
@@ -436,7 +437,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
 
 ### Stage S4 — Verification gate and offline oracle check
 
-- **S4a** (`umol-io`, `umol-py` read-only test check) — **verification (green)** `[dep: S1b, S2a, S3b]`
+- **S4a** *(done)* (`umol-io`, `umol-py` read-only test check) — **verification (green)** `[dep: S1b, S2a, S3b]`
   - Run `cargo +nightly fmt --all`, `cargo test -p umol-geometric-core -p umol-io` (default,
     `depiction`, and `proptest` features), `cargo clippy --workspace --all-targets -- -D warnings`,
     and Python `pytest -q umol-py/tests/test_depiction.py` (with `umol-py/.venv` activated).
@@ -451,3 +452,27 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
   labeling, `2•` / `•+` radical formatting, ACS 1996 stroke/font calibration), `ST-0.4` / `ST-4.4`
   wavy bonds for undetermined stereo, `GR-1.7`–`GR-1.9` overlay bond rendering, `GR-2.2`–`GR-2.3`
   abbreviations/contracted labels, and `ST-6` enhanced stereo annotations.
+
+## 6. Verification and closeout
+
+All planned stages (`S0a`–`S4a`) completed and verified on 2026-12-03:
+
+- `cargo +nightly fmt --all -- --check`: clean.
+- `cargo test -p umol-geometric-core`: 181 passed.
+- `cargo test -p umol-io` (default): 4198 unit + 16 integration passed.
+- `cargo test -p umol-io --features "depiction proptest"`: 4531 unit + 27 layout + 28 property tests
+  passed.
+- `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo clippy -p umol-py --features depiction --all-targets -- -D warnings`: 0 warnings.
+- `cargo test -p umol-py --features depiction --lib`: 1847 passed (2 ignored).
+- Python wheel built with `maturin build` (`depiction` feature) and tested via `pytest`: 70/70
+  `umol-py/tests/test_depiction.py` and 3797/3797 full `umol-py/tests` (2 skipped).
+- Offline ChemDraw probe comparison (`scratch/chemdraw-probe/`):
+  - **37 base motifs (245 atoms):** 0 label visibility diffs, 0 SVG label orientation diffs.
+  - **178 label-sweep probes:** 177/178 matched (`168/168` bonded probes + `9/9` settled isolated
+    probes; the single diff is isolated `CH₄` → `C` per doc 220 and §3.1).
+  - **24 SMILES-imported wedge fragments:** 22/24 exact wedge count and role match; the 2 layout/model
+    differences are `w_acyclic_3centers` (central atom is non-stereogenic `(2R,4R)`, omitted by
+    exact stereogenicity) and `w_special_phosphonium` (CoordGen lays out `P+` as a `90°` cross,
+    requiring 2 opposing wedges under `ST-1.1.1`, whereas ChemDraw uses a Y-junction under
+    `ST-1.1.2`).

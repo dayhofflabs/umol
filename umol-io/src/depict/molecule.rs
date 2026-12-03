@@ -1250,7 +1250,7 @@ fn atom_label_alignment(
     }
 
     let open = complementary_direction_2d(&neighbor_directions);
-    if open.length() <= GEOMETRY_EPSILON {
+    if open.length() <= LABEL_VERTICAL_EPSILON {
         return LabelAlignment::Left;
     }
     let Some(open) = open.normalize() else {
@@ -2276,6 +2276,20 @@ mod tests {
         assert_eq!(
             atom_label_alignment(&molecule, &layout, AtomId(0), &label),
             expected
+        );
+    }
+
+    #[rstest]
+    fn test_atom_label_alignment_degree_three_rounded_symmetric() {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["N#c+#h" "C#h3" "C#h3" "C#h3"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]}"#
+        );
+        let layout = layout(&[[0.0, 0.0], [1.0, 0.0], [-0.5, 0.866], [-0.5, -0.866]]);
+        let label = atom_label(&molecule, &layout, AtomId(0)).unwrap();
+
+        assert_eq!(
+            atom_label_alignment(&molecule, &layout, AtomId(0), &label),
+            LabelAlignment::Left
         );
     }
 
