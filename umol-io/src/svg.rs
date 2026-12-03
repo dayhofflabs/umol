@@ -7,12 +7,13 @@ use umol_graph_ir::ir::Entity;
 
 use crate::depict::{
     ArrowItem, AtomItem, BondItem, DashedContourItem, Depiction, DepictionItem, DepictionReference,
-    LabelAlignment, SvgConfig, TextItem, WedgeItem, WedgeKind,
+    DoubleBondAlignment, DoubleBondSide, LabelAlignment, SvgConfig, TextItem, WedgeItem, WedgeKind,
 };
 
 const VIEW_MARGIN: f64 = 0.5;
 const BOND_GAP: f64 = 0.12;
 const BOND_WIDTH: f64 = 0.06;
+const DOUBLE_BOND_MAX_TRIM_FRACTION: f64 = 0.4;
 const WEDGE_TIP_HALF_WIDTH: f64 = 0.03;
 const WEDGE_BASE_HALF_WIDTH: f64 = 0.1;
 const WEDGE_HASH_COUNT: usize = 8;
@@ -564,6 +565,29 @@ fn render_atom_script(output: &mut String, class: &str, baseline_shift: &str, te
 
 fn render_bond(output: &mut String, bond: &BondItem) {
     let segment = Segment2D::new(bond.start, bond.end);
+    if let (
+        2,
+        DoubleBondAlignment::Offset {
+            side,
+            trim_start,
+            trim_end,
+        },
+    ) = (bond.line_count, bond.double_alignment)
+    {
+        render_line(output, "umol-bond", segment.start, segment.end);
+        let distance = match side {
+            DoubleBondSide::Left => BOND_GAP,
+            DoubleBondSide::Right => -BOND_GAP,
+        };
+        let shifted = segment.offset(distance).unwrap_or(segment);
+        let max_trim = shifted.length() * DOUBLE_BOND_MAX_TRIM_FRACTION;
+        let start_trim = (trim_start.max(0.0) * BOND_GAP).min(max_trim);
+        let end_trim = (trim_end.max(0.0) * BOND_GAP).min(max_trim);
+        let secondary = shifted.trim(start_trim, end_trim).unwrap_or(shifted);
+        render_line(output, "umol-bond", secondary.start, secondary.end);
+        return;
+    }
+
     let center = (f64::from(bond.line_count) - 1.0) / 2.0;
 
     for index in 0..bond.line_count {
@@ -1354,6 +1378,252 @@ mod tests {
         render_atom(&mut output, &atom);
 
         assert_eq!(output, expected);
+    }
+
+    #[rstest]
+    #[case::single(
+        1,
+        DoubleBondAlignment::Centered,
+        r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#
+    )]
+    #[case::double_centered(
+        2,
+        DoubleBondAlignment::Centered,
+        concat!(
+            r#"<line class="umol-bond" x1="0" y1="0.06" x2="1" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="-0.06" x2="1" y2="-0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+        )
+    )]
+    #[case::double_offset_left_untrimmed(
+        2,
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 0.0,
+            trim_end: 0.0,
+        },
+        concat!(
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="-0.12" x2="1" y2="-0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+        )
+    )]
+    #[case::double_offset_right_untrimmed(
+        2,
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Right,
+            trim_start: 0.0,
+            trim_end: 0.0,
+        },
+        concat!(
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0.12" x2="1" y2="0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+        )
+    )]
+    #[case::double_offset_left_start_trim(
+        2,
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 1.0,
+            trim_end: 0.0,
+        },
+        concat!(
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0.12" y1="-0.12" x2="1" y2="-0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+        )
+    )]
+    #[case::double_offset_right_end_trim(
+        2,
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Right,
+            trim_start: 0.0,
+            trim_end: 1.0,
+        },
+        concat!(
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0.12" x2="0.88" y2="0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+        )
+    )]
+    #[case::triple_ignores_offset(
+        3,
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 1.0,
+            trim_end: 1.0,
+        },
+        concat!(
+            r#"<line class="umol-bond" x1="0" y1="0.12" x2="1" y2="0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="-0.12" x2="1" y2="-0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+        )
+    )]
+    fn test_render_bond(
+        #[case] line_count: u8,
+        #[case] double_alignment: DoubleBondAlignment,
+        #[case] expected: &str,
+    ) {
+        let bond = BondItem {
+            start: Point2D::new(0.0, 0.0),
+            end: Point2D::new(1.0, 0.0),
+            line_count,
+            double_alignment,
+            references: Vec::new(),
+        };
+        let mut output = String::new();
+
+        render_bond(&mut output, &bond);
+
+        assert_eq!(output, expected);
+    }
+
+    fn parse_rendered_bond_lines(bond: &BondItem) -> Vec<(f64, f64, f64, f64)> {
+        let mut output = String::from("<g>");
+        render_bond(&mut output, bond);
+        output.push_str("</g>");
+        let document = Document::parse(&output).unwrap();
+        document
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name("line"))
+            .map(|line| {
+                (
+                    line.attribute("x1").unwrap().parse::<f64>().unwrap(),
+                    line.attribute("y1").unwrap().parse::<f64>().unwrap(),
+                    line.attribute("x2").unwrap().parse::<f64>().unwrap(),
+                    line.attribute("y2").unwrap().parse::<f64>().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[rstest]
+    #[case::angle_60(60.0_f64, DoubleBondSide::Left)]
+    #[case::angle_108(108.0_f64, DoubleBondSide::Left)]
+    #[case::angle_120(120.0_f64, DoubleBondSide::Right)]
+    fn test_render_bond_offset_miter_angle(
+        #[case] angle_degrees: f64,
+        #[case] side: DoubleBondSide,
+    ) {
+        let trim = 1.0 / (angle_degrees.to_radians() / 2.0).tan();
+        let bond = BondItem {
+            start: Point2D::new(0.0, 0.0),
+            end: Point2D::new(1.0, 0.0),
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Offset {
+                side,
+                trim_start: trim,
+                trim_end: trim,
+            },
+            references: Vec::new(),
+        };
+
+        let lines = parse_rendered_bond_lines(&bond);
+        let expected_y = match side {
+            DoubleBondSide::Left => -BOND_GAP,
+            DoubleBondSide::Right => BOND_GAP,
+        };
+        let expected_trim = trim * BOND_GAP;
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], (0.0, 0.0, 1.0, 0.0));
+        assert!((lines[1].0 - expected_trim).abs() < 1.0e-12);
+        assert!((lines[1].1 - expected_y).abs() < 1.0e-12);
+        assert!((lines[1].2 - (1.0 - expected_trim)).abs() < 1.0e-12);
+        assert!((lines[1].3 - expected_y).abs() < 1.0e-12);
+
+        let start_bisector = lines[1].1.abs().atan2(lines[1].0).to_degrees();
+        let end_bisector = lines[1].3.abs().atan2(1.0 - lines[1].2).to_degrees();
+        assert!((start_bisector - angle_degrees / 2.0).abs() < 1.0e-11);
+        assert!((end_bisector - angle_degrees / 2.0).abs() < 1.0e-11);
+    }
+
+    #[rstest]
+    #[case::short_bond_acute_miter(0.3, 1.0 / 30.0_f64.to_radians().tan(), 1.0 / 30.0_f64.to_radians().tan(), 0.12, 0.18)]
+    #[case::infinite_miter(1.0, f64::INFINITY, f64::INFINITY, 0.4, 0.6)]
+    #[case::negative_and_nan_miter(1.0, -2.0, f64::NAN, 0.0, 1.0)]
+    fn test_render_bond_offset_trim_clamp(
+        #[case] length: f64,
+        #[case] trim_start: f64,
+        #[case] trim_end: f64,
+        #[case] expected_x1: f64,
+        #[case] expected_x2: f64,
+    ) {
+        let bond = BondItem {
+            start: Point2D::new(0.0, 0.0),
+            end: Point2D::new(length, 0.0),
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Offset {
+                side: DoubleBondSide::Left,
+                trim_start,
+                trim_end,
+            },
+            references: Vec::new(),
+        };
+
+        let lines = parse_rendered_bond_lines(&bond);
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], (0.0, 0.0, length, 0.0));
+        assert!((lines[1].0 - expected_x1).abs() < 1.0e-12);
+        assert!((lines[1].1 - (-BOND_GAP)).abs() < 1.0e-12);
+        assert!((lines[1].2 - expected_x2).abs() < 1.0e-12);
+        assert!((lines[1].3 - (-BOND_GAP)).abs() < 1.0e-12);
+        assert!(lines[1].2 > lines[1].0);
+    }
+
+    #[rstest]
+    fn test_render_bond_offset_zero_length() {
+        let bond = BondItem {
+            start: Point2D::new(1.5, -2.5),
+            end: Point2D::new(1.5, -2.5),
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Offset {
+                side: DoubleBondSide::Left,
+                trim_start: 1.0,
+                trim_end: 1.0,
+            },
+            references: Vec::new(),
+        };
+
+        let lines = parse_rendered_bond_lines(&bond);
+
+        assert_eq!(lines, vec![(1.5, 2.5, 1.5, 2.5), (1.5, 2.5, 1.5, 2.5)]);
+    }
+
+    #[rstest]
+    fn test_render_bond_offset_reversal() {
+        let forward = BondItem {
+            start: Point2D::new(1.0, 2.0),
+            end: Point2D::new(4.0, 6.0),
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Offset {
+                side: DoubleBondSide::Left,
+                trim_start: 0.6,
+                trim_end: 0.0,
+            },
+            references: Vec::new(),
+        };
+        let reversed = BondItem {
+            start: forward.end,
+            end: forward.start,
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Offset {
+                side: DoubleBondSide::Right,
+                trim_start: 0.0,
+                trim_end: 0.6,
+            },
+            references: Vec::new(),
+        };
+
+        let forward_lines = parse_rendered_bond_lines(&forward);
+        let reversed_lines = parse_rendered_bond_lines(&reversed);
+
+        assert_eq!(forward_lines.len(), 2);
+        assert_eq!(reversed_lines.len(), 2);
+        for (fwd, rev) in forward_lines.iter().zip(reversed_lines.iter()) {
+            assert!((fwd.0 - rev.2).abs() < 1.0e-12);
+            assert!((fwd.1 - rev.3).abs() < 1.0e-12);
+            assert!((fwd.2 - rev.0).abs() < 1.0e-12);
+            assert!((fwd.3 - rev.1).abs() < 1.0e-12);
+        }
     }
 
     #[rstest]

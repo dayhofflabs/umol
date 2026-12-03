@@ -367,7 +367,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
   - Add `#[rstest]` cases for single-element anchors, `Left`/`Right` multiatom labels (`OH`/`HO`,
     `NH₂`/`H₂N`, `¹³CH₃`/`H₃¹³C`, `¹⁵NH₃⁺`/`⁺H₃¹⁵N`, `CH₂•`/`•H₂C`, `O⁻`/`⁻O`, `SiH₃`/`H₃Si`),
     vertical `Above`/`Below` stacking (`NH`, `NH₂⁺`, `¹³CH₂`), mask bounds, and viewBox inclusion.
-- **S0d** (`umol-io/src/svg.rs`) — **additive (green)** `[dep: S0b]`
+- **S0d** *(done)* (`umol-io/src/svg.rs`) — **additive (green)** `[dep: S0b]`
   - Implement `DoubleBondAlignment::Offset { side, trim_start, trim_end }` in `svg::render_bond`
     (`GR-1.10`: primary line on `(start, end)`, secondary parallel line offset by `±BOND_GAP` along
     `unit_left_normal` with angle-bisector endpoint trimming clamped against inversion; `Centered`
