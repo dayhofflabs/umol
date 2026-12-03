@@ -45,6 +45,16 @@ impl FoldHydrogensSelection {
 /// A hydrogen collapse that cannot preserve its affected count or stereo frame.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum FoldHydrogensError {
+    #[error("hydrogen selection references unavailable atom {atom}")]
+    InvalidAtom { atom: AtomId },
+    #[error("atom {atom} is not an eligible ordinary hydrogen to fold")]
+    IneligibleHydrogen { atom: AtomId },
+    #[error("partner {partner} of hydrogen {hydrogen} has a non-concrete implicit-hydrogen count")]
+    NonConcretePartnerHydrogenCount {
+        hydrogen: AtomId,
+        partner: AtomId,
+        value: NumForm,
+    },
     #[error("atom {atom} has negative implicit-hydrogen count {count}")]
     NegativeImplicitHydrogenCount { atom: AtomId, count: i64 },
     #[error("folding hydrogen {hydrogen} would repeat an implicit-hydrogen ligand in {entity}")]
@@ -416,6 +426,10 @@ impl UnfoldHydrogensSelection {
 /// A hydrogen expansion that cannot preserve its affected count or stereo frame.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum UnfoldHydrogensError {
+    #[error("hydrogen selection references unavailable atom {atom}")]
+    InvalidAtom { atom: AtomId },
+    #[error("atom {atom} has a non-concrete implicit-hydrogen count")]
+    NonConcreteHydrogenCount { atom: AtomId, value: NumForm },
     #[error("atom {atom} has negative implicit-hydrogen count {count}")]
     NegativeImplicitHydrogenCount { atom: AtomId, count: i64 },
     #[error("implicit-hydrogen ligand on atom {atom} in {entity} has a non-concrete count")]

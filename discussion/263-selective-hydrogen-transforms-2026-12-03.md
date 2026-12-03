@@ -250,7 +250,7 @@ subitems carrying their own `#[rstest]` tests.
     re-export them from `ops::transform`.
   - Add `#[rstest]` unit tests for default values, equality, and `matches` (`None`, empty,
     non-empty).
-- **S0b** (`umol-graph/src/ops/transform/hydrogens.rs`, `umol-py/src/error.rs`) —
+- **S0b** *(done)* (`umol-graph/src/ops/transform/hydrogens.rs`, `umol-py/src/error.rs`) —
   **breaking (red→green)** `[dep: S0a]`
   - Add `InvalidAtom`, `IneligibleHydrogen`, and `NonConcretePartnerHydrogenCount` to
     `FoldHydrogensError`, and `InvalidAtom` and `NonConcreteHydrogenCount` to
