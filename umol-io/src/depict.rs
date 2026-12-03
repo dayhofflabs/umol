@@ -245,27 +245,29 @@ pub(crate) enum DoubleBondAlignment {
 
 /// Typographic content of an atom label.
 ///
-/// Each optional script is positioned relative to `base`. The carrier describes presentation
-/// structure only; it does not require nonempty text or assign chemical meaning to a field.
+/// The carrier separates element, isotope, implicit-hydrogen count, and charge/radical text so
+/// renderers can orient and anchor each chemical group without reparsing strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AtomLabel {
-    /// Text on the ordinary baseline.
-    pub(crate) base: String,
-    /// Optional superscript preceding the base.
-    pub(crate) left_superscript: Option<String>,
-    /// Optional subscript following the base.
-    pub(crate) right_subscript: Option<String>,
-    /// Optional superscript following the base and any subscript.
-    pub(crate) right_superscript: Option<String>,
+    /// Element symbol of the attachment atom.
+    pub(crate) element: String,
+    /// Optional isotopic mass number.
+    pub(crate) isotope: Option<String>,
+    /// Number of implicit hydrogens displayed with the label (`0` omits `H`).
+    pub(crate) hydrogen_count: u64,
+    /// Optional formatted charge and unpaired-electron annotation.
+    pub(crate) charge_and_unpaired: Option<String>,
 }
 
 /// A positioned atom label.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AtomItem {
-    /// Center of the atom label.
+    /// Attachment vertex of the atom label.
     pub(crate) position: Point2D,
     /// Structured display text selected by depiction construction.
     pub(crate) label: AtomLabel,
+    /// Directional alignment relative to `position`.
+    pub(crate) alignment: LabelAlignment,
     /// Structured source references carried into rendered output.
     pub(crate) references: Vec<DepictionReference>,
 }
@@ -279,6 +281,8 @@ pub(crate) struct BondItem {
     pub(crate) end: Point2D,
     /// Number of parallel lines selected by depiction construction.
     pub(crate) line_count: u8,
+    /// Double-bond line placement (`Centered` for non-double bonds).
+    pub(crate) double_alignment: DoubleBondAlignment,
     /// Structured source references carried into rendered output.
     pub(crate) references: Vec<DepictionReference>,
 }
@@ -455,17 +459,19 @@ mod tests {
             DepictionItem::Atom(AtomItem {
                 position: Point2D::new(2.0, 3.0),
                 label: AtomLabel {
-                    base: "C".to_owned(),
-                    left_superscript: None,
-                    right_subscript: None,
-                    right_superscript: None,
+                    element: "C".to_owned(),
+                    isotope: None,
+                    hydrogen_count: 0,
+                    charge_and_unpaired: None,
                 },
+                alignment: LabelAlignment::Left,
                 references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(0)))],
             }),
             DepictionItem::Bond(BondItem {
                 start: Point2D::new(-1.0, 1.0),
                 end: Point2D::new(4.0, -2.0),
                 line_count: 2,
+                double_alignment: DoubleBondAlignment::Centered,
                 references: vec![DepictionReference::Molecule(Entity::Bond(BondId(0)))],
             }),
             DepictionItem::Wedge(WedgeItem {
@@ -532,11 +538,12 @@ mod tests {
         vec![DepictionItem::Atom(AtomItem {
             position: Point2D::new(-1.0, 2.0),
             label: AtomLabel {
-                base: "N".to_owned(),
-                left_superscript: None,
-                right_subscript: None,
-                right_superscript: None,
+                element: "N".to_owned(),
+                isotope: None,
+                hydrogen_count: 0,
+                charge_and_unpaired: None,
             },
+            alignment: LabelAlignment::Left,
             references: Vec::new(),
         })],
         Bounds2D::new(Point2D::new(-1.0, 2.0), Point2D::new(-1.0, 2.0))
@@ -555,11 +562,12 @@ mod tests {
         DepictionItem::Atom(AtomItem {
             position: Point2D::new(0.0, 0.0),
             label: AtomLabel {
-                base: "C".to_owned(),
-                left_superscript: None,
-                right_subscript: None,
-                right_superscript: None,
+                element: "C".to_owned(),
+                isotope: None,
+                hydrogen_count: 0,
+                charge_and_unpaired: None,
             },
+            alignment: LabelAlignment::Left,
             references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(1)))],
         }),
         vec![DepictionReference::Molecule(Entity::Atom(AtomId(1)))]
@@ -569,6 +577,7 @@ mod tests {
             start: Point2D::new(0.0, 0.0),
             end: Point2D::new(1.0, 0.0),
             line_count: 1,
+            double_alignment: DoubleBondAlignment::Centered,
             references: vec![DepictionReference::ReactionLhs(Entity::Bond(BondId(2)))],
         }),
         vec![DepictionReference::ReactionLhs(Entity::Bond(BondId(2)))]
@@ -630,11 +639,12 @@ mod tests {
             DepictionItem::Atom(AtomItem {
                 position: Point2D::new(1.0, 2.0),
                 label: AtomLabel {
-                    base: text.to_owned(),
-                    left_superscript: None,
-                    right_subscript: None,
-                    right_superscript: None,
+                    element: text.to_owned(),
+                    isotope: None,
+                    hydrogen_count: 0,
+                    charge_and_unpaired: None,
                 },
+                alignment: LabelAlignment::Left,
                 references: vec![
                     DepictionReference::Molecule(Entity::Atom(AtomId(0))),
                     DepictionReference::ReactionLhs(Entity::Bond(BondId(1))),
@@ -651,6 +661,7 @@ mod tests {
                 start: Point2D::new(-2.0, -1.0),
                 end: Point2D::new(2.0, -1.0),
                 line_count: 2,
+                double_alignment: DoubleBondAlignment::Centered,
                 references: Vec::new(),
             }),
             DepictionItem::Text(TextItem {

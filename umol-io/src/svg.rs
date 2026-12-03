@@ -148,29 +148,36 @@ impl SvgBox {
 
 fn atom_label_box(atom: &AtomItem) -> SvgBox {
     let label = &atom.label;
-    let base_width = atom_label_advance(&label.base, TEXT_SIZE);
+    let base_units = label.element.chars().map(character_advance).sum::<u32>()
+        + if label.hydrogen_count > 0 {
+            character_advance('H')
+        } else {
+            0
+        };
+    let base_width = f64::from(base_units) / ATOM_LABEL_FONT_UNITS_PER_EM * TEXT_SIZE;
+    let hydrogen_subscript = (label.hydrogen_count > 1).then(|| label.hydrogen_count.to_string());
     let script_width = [
-        &label.left_superscript,
-        &label.right_subscript,
-        &label.right_superscript,
+        label.isotope.as_deref(),
+        hydrogen_subscript.as_deref(),
+        label.charge_and_unpaired.as_deref(),
     ]
     .into_iter()
     .flatten()
     .map(|text| atom_label_advance(text, SCRIPT_TEXT_SIZE))
     .sum::<f64>();
     let width = base_width + script_width + 2.0 * ATOM_LABEL_HORIZONTAL_CLEARANCE;
-    let has_superscript = label.left_superscript.is_some() || label.right_superscript.is_some();
+    let has_superscript = label.isotope.is_some() || label.charge_and_unpaired.is_some();
     let top = if has_superscript {
         (ATOM_LABEL_SCRIPT_SHIFT + ATOM_LABEL_SCRIPT_ASCENT).max(ATOM_LABEL_BASE_ASCENT)
     } else {
         ATOM_LABEL_BASE_ASCENT
     } + ATOM_LABEL_VERTICAL_CLEARANCE;
-    let base_depth = if label.base.chars().any(has_descender) {
+    let base_depth = if label.element.chars().any(has_descender) {
         ATOM_LABEL_BASE_DESCENDER_DEPTH
     } else {
         ATOM_LABEL_BASE_DEPTH
     };
-    let bottom = if label.right_subscript.is_some() {
+    let bottom = if hydrogen_subscript.is_some() {
         (ATOM_LABEL_SCRIPT_SHIFT + ATOM_LABEL_SCRIPT_DEPTH).max(base_depth)
     } else {
         base_depth
@@ -336,21 +343,25 @@ fn render_atom(output: &mut String, atom: &AtomItem) {
     .expect("writing to a String cannot fail");
 
     let AtomLabel {
-        base,
-        left_superscript,
-        right_subscript,
-        right_superscript,
+        element,
+        isotope,
+        hydrogen_count,
+        charge_and_unpaired,
     } = &atom.label;
-    if let Some(text) = left_superscript {
+    if let Some(text) = isotope {
         render_atom_script(output, "umol-atom-left-superscript", "super", text);
     }
     output.push_str(r#"<tspan class="umol-atom-base">"#);
-    write_escaped_text(output, base);
-    output.push_str("</tspan>");
-    if let Some(text) = right_subscript {
-        render_atom_script(output, "umol-atom-right-subscript", "sub", text);
+    write_escaped_text(output, element);
+    if *hydrogen_count > 0 {
+        output.push('H');
     }
-    if let Some(text) = right_superscript {
+    output.push_str("</tspan>");
+    if *hydrogen_count > 1 {
+        let count = hydrogen_count.to_string();
+        render_atom_script(output, "umol-atom-right-subscript", "sub", &count);
+    }
+    if let Some(text) = charge_and_unpaired {
         render_atom_script(output, "umol-atom-right-superscript", "super", text);
     }
     output.push_str("</text>");
@@ -597,49 +608,51 @@ mod tests {
     use crate::depict::molecule::depict;
     #[cfg(feature = "coordgen")]
     use crate::depict::Depict;
+    use crate::depict::LabelAlignment;
     use crate::layout::MoleculeLayout;
 
     #[rstest]
     #[case::oxygen(
-        AtomLabel { base: "O".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         ["0.742900390625", "1.7338916015625", "0.51419921875", "0.5109033203125"]
     )]
     #[case::amine(
-        AtomLabel { base: "NH".to_owned(), left_superscript: None, right_subscript: Some("2".to_owned()), right_superscript: None },
+        AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 2, charge_and_unpaired: None },
         ["0.482293701171875", "1.7338916015625", "1.03541259765625", "0.6448046875"]
     )]
     #[case::chlorine(
-        AtomLabel { base: "Cl".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "Cl".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         ["0.6950000000000001", "1.7338916015625", "0.61", "0.5109033203125"]
     )]
     #[case::fluorine(
-        AtomLabel { base: "F".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "F".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         ["0.78256103515625", "1.7338916015625", "0.43487792968750005", "0.5109033203125"]
     )]
     #[case::descender(
-        AtomLabel { base: "Mg".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "Mg".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         ["0.58304931640625", "1.7338916015625", "0.8339013671875001", "0.6009912109375"]
     )]
     #[case::isotope(
-        AtomLabel { base: "C".to_owned(), left_superscript: Some("13".to_owned()), right_subscript: None, right_superscript: None },
+        AtomLabel { element: "C".to_owned(), isotope: Some("13".to_owned()), hydrogen_count: 0, charge_and_unpaired: None },
         ["0.557099609375", "1.61192138671875", "0.8858007812500001", "0.63287353515625"]
     )]
     #[case::ammonium(
-        AtomLabel { base: "NH".to_owned(), left_superscript: None, right_subscript: Some("4".to_owned()), right_superscript: Some("+".to_owned()) },
+        AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 4, charge_and_unpaired: Some("+".to_owned()) },
         ["0.350325927734375", "1.61192138671875", "1.29934814453125", "0.76677490234375"]
     )]
     #[case::anion(
-        AtomLabel { base: "O".to_owned(), left_superscript: None, right_subscript: None, right_superscript: Some("−".to_owned()) },
+        AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) },
         ["0.6109326171875", "1.61192138671875", "0.7781347656250001", "0.63287353515625"]
     )]
     #[case::outside_alphabet_as_widest(
-        AtomLabel { base: "&".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "&".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         ["0.6975268554687499", "1.7338916015625", "0.6049462890625", "0.5109033203125"]
     )]
     fn test_atom_label_box(#[case] label: AtomLabel, #[case] expected: [&str; 4]) {
         let atom = AtomItem {
             position: Point2D::new(1.0, -2.0),
             label,
+            alignment: LabelAlignment::Left,
             references: Vec::new(),
         };
 
@@ -657,39 +670,39 @@ mod tests {
 
     #[rstest]
     #[case::oxygen(
-        AtomLabel { base: "O".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         0.35419921875, 0.3500244140625, None
     )]
     #[case::amine(
-        AtomLabel { base: "NH".to_owned(), left_superscript: None, right_subscript: Some("2".to_owned()), right_superscript: None },
+        AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 2, charge_and_unpaired: None },
         0.87541259765625, 0.8251391601562501, Some(1.132)
     )]
     #[case::chlorine(
-        AtomLabel { base: "Cl".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "Cl".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         0.43923339843750003, 0.42495117187500003, Some(0.88)
     )]
     #[case::fluorine(
-        AtomLabel { base: "F".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "F".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         0.258837890625, 0.2748779296875, Some(0.52)
     )]
     #[case::descender(
-        AtomLabel { base: "Mg".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "Mg".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         0.6739013671875, 0.6251220703125, Some(0.88)
     )]
     #[case::isotope(
-        AtomLabel { base: "C".to_owned(), left_superscript: Some("13".to_owned()), right_subscript: None, right_superscript: None },
+        AtomLabel { element: "C".to_owned(), isotope: Some("13".to_owned()), hydrogen_count: 0, charge_and_unpaired: None },
         0.7150341796874999, 0.6753515625000001, Some(1.024)
     )]
     #[case::ammonium(
-        AtomLabel { base: "NH".to_owned(), left_superscript: None, right_subscript: Some("4".to_owned()), right_superscript: Some("+".to_owned()) },
+        AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 4, charge_and_unpaired: Some("+".to_owned()) },
         1.13934814453125, 1.00909423828125, Some(1.384)
     )]
     #[case::anion(
-        AtomLabel { base: "O".to_owned(), left_superscript: None, right_subscript: None, right_superscript: Some("−".to_owned()) },
+        AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) },
         0.618134765625, 0.5339794921875001, None
     )]
     #[case::widest_character(
-        AtomLabel { base: "W".to_owned(), left_superscript: None, right_subscript: None, right_superscript: None },
+        AtomLabel { element: "W".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         0.4449462890625, 0.4247314453125, None
     )]
     fn test_atom_label_box_reference_fonts(
@@ -701,6 +714,7 @@ mod tests {
         let atom = AtomItem {
             position: Point2D::new(0.0, 0.0),
             label,
+            alignment: LabelAlignment::Left,
             references: Vec::new(),
         };
 
@@ -795,19 +809,19 @@ mod tests {
     #[rstest]
     #[case::base(
         AtomLabel {
-            base: "<&>\"'".to_owned(),
-            left_superscript: None,
-            right_subscript: None,
-            right_superscript: None,
+            element: "<&>\"'".to_owned(),
+            isotope: None,
+            hydrogen_count: 0,
+            charge_and_unpaired: None,
         },
         r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor"><tspan class="umol-atom-base">&lt;&amp;&gt;&quot;&apos;</tspan></text>"#
     )]
     #[case::structured(
         AtomLabel {
-            base: "CH".to_owned(),
-            left_superscript: Some("13".to_owned()),
-            right_subscript: Some("2".to_owned()),
-            right_superscript: Some("+••".to_owned()),
+            element: "C".to_owned(),
+            isotope: Some("13".to_owned()),
+            hydrogen_count: 2,
+            charge_and_unpaired: Some("+••".to_owned()),
         },
         concat!(
             r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
@@ -822,6 +836,7 @@ mod tests {
         let atom = AtomItem {
             position: Point2D::new(1.0, -2.0),
             label,
+            alignment: LabelAlignment::Left,
             references: Vec::new(),
         };
         let mut output = String::new();

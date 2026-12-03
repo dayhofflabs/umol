@@ -352,7 +352,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
 - **S0a** *(done)* (`umol-io/src/depict.rs`) — **additive (green)** `[dep: none]`
   - Add `pub(crate)` enums `LabelAlignment`, `DoubleBondSide`, and `DoubleBondAlignment`.
   - Unit tests covering derives, equality, and defaults.
-- **S0b** (`umol-io/src/depict.rs`, `umol-io/src/depict/molecule.rs`, `umol-io/src/svg.rs`) — **breaking (red→green)** `[dep: S0a]`
+- **S0b** *(done)* (`umol-io/src/depict.rs`, `umol-io/src/depict/molecule.rs`, `umol-io/src/svg.rs`) — **breaking (red→green)** `[dep: S0a]`
   - Update `AtomLabel` to structured fields (`element`, `isotope`, `hydrogen_count`,
     `charge_and_unpaired`), add `alignment: LabelAlignment` to `AtomItem`, and add
     `double_alignment: DoubleBondAlignment` to `BondItem`.

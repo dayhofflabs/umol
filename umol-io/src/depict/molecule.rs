@@ -19,7 +19,7 @@ use umol_utils::error::UmolError;
 use super::{verify::verify_molecule_layout, Depict, DepictConfig};
 use super::{
     AtomItem, AtomLabel, BondItem, DashedContourItem, Depiction, DepictionItem, DepictionReference,
-    TextItem, WedgeItem, WedgeKind,
+    DoubleBondAlignment, LabelAlignment, TextItem, WedgeItem, WedgeKind,
 };
 use crate::layout::stereo::graph_symmetry;
 #[cfg(feature = "coordgen")]
@@ -93,6 +93,7 @@ pub(crate) fn depict(
                 start: position(layout, first),
                 end: position(layout, second),
                 line_count,
+                double_alignment: DoubleBondAlignment::Centered,
                 references: vec![bond_reference],
             }));
         }
@@ -105,6 +106,7 @@ pub(crate) fn depict(
         items.push(DepictionItem::Atom(AtomItem {
             position: position(layout, atom.id()),
             label,
+            alignment: LabelAlignment::Left,
             references: vec![DepictionReference::Molecule(Entity::Atom(atom.id()))],
         }));
     }
@@ -410,30 +412,24 @@ fn atom_label(atom: AtomView<'_>) -> Option<AtomLabel> {
         return None;
     }
 
-    let mut base = element.symbol().to_owned();
-    let mut right_subscript = None;
-
-    if !isolated_carbon || decorated {
-        if let Some(hydrogens) = atom
-            .implicit_hydrogens()
+    let hydrogen_count = if !isolated_carbon || decorated {
+        atom.implicit_hydrogens()
             .as_lit()
-            .filter(|&count| count != 0)
-        {
-            base.push('H');
-            if hydrogens != 1 {
-                right_subscript = Some(hydrogens.to_string());
-            }
-        }
-    }
+            .filter(|&count| count > 0)
+            .and_then(|count| u64::try_from(count).ok())
+            .unwrap_or(0)
+    } else {
+        0
+    };
 
-    let mut right_superscript = String::new();
-    append_charge_and_unpaired(&mut right_superscript, charge, unpaired_electrons);
+    let mut charge_and_unpaired = String::new();
+    append_charge_and_unpaired(&mut charge_and_unpaired, charge, unpaired_electrons);
 
     Some(AtomLabel {
-        base,
-        left_superscript: isotope.map(|mass| mass.to_string()),
-        right_subscript,
-        right_superscript: (!right_superscript.is_empty()).then_some(right_superscript),
+        element: element.symbol().to_owned(),
+        isotope: isotope.map(|mass| mass.to_string()),
+        hydrogen_count,
+        charge_and_unpaired: (!charge_and_unpaired.is_empty()).then_some(charge_and_unpaired),
     })
 }
 
@@ -834,26 +830,29 @@ mod tests {
                     start: Point2D::new(0.0, 1.0),
                     end: Point2D::new(2.0, -1.0),
                     line_count: 2,
+                    double_alignment: DoubleBondAlignment::Centered,
                     references: vec![DepictionReference::Molecule(Entity::Bond(BondId(0)))],
                 }),
                 DepictionItem::Atom(AtomItem {
                     position: Point2D::new(0.0, 1.0),
                     label: AtomLabel {
-                        base: "CH".to_owned(),
-                        left_superscript: Some("13".to_owned()),
-                        right_subscript: Some("2".to_owned()),
-                        right_superscript: Some("+••".to_owned()),
+                        element: "C".to_owned(),
+                        isotope: Some("13".to_owned()),
+                        hydrogen_count: 2,
+                        charge_and_unpaired: Some("+••".to_owned()),
                     },
+                    alignment: LabelAlignment::Left,
                     references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(0)))],
                 }),
                 DepictionItem::Atom(AtomItem {
                     position: Point2D::new(2.0, -1.0),
                     label: AtomLabel {
-                        base: "O".to_owned(),
-                        left_superscript: None,
-                        right_subscript: None,
-                        right_superscript: Some("−".to_owned()),
+                        element: "O".to_owned(),
+                        isotope: None,
+                        hydrogen_count: 0,
+                        charge_and_unpaired: Some("−".to_owned()),
                     },
+                    alignment: LabelAlignment::Left,
                     references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(1)))],
                 }),
             ]
@@ -868,28 +867,28 @@ mod tests {
     #[case::heteroatom(
         r#"{:atoms ["N#h2"] :bonds []}"#,
         Some(AtomLabel {
-            base: "NH".to_owned(),
-            left_superscript: None,
-            right_subscript: Some("2".to_owned()),
-            right_superscript: None,
+            element: "N".to_owned(),
+            isotope: None,
+            hydrogen_count: 2,
+            charge_and_unpaired: None,
         })
     )]
     #[case::isolated_carbon(
         r#"{:atoms ["C#h4"] :bonds []}"#,
         Some(AtomLabel {
-            base: "C".to_owned(),
-            left_superscript: None,
-            right_subscript: None,
-            right_superscript: None,
+            element: "C".to_owned(),
+            isotope: None,
+            hydrogen_count: 0,
+            charge_and_unpaired: None,
         })
     )]
     #[case::isolated_charged_carbon(
         r#"{:atoms ["C#c+#h4"] :bonds []}"#,
         Some(AtomLabel {
-            base: "CH".to_owned(),
-            left_superscript: None,
-            right_subscript: Some("4".to_owned()),
-            right_superscript: Some("+".to_owned()),
+            element: "C".to_owned(),
+            isotope: None,
+            hydrogen_count: 4,
+            charge_and_unpaired: Some("+".to_owned()),
         })
     )]
     #[case::skeleton_carbon(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#, None)]
@@ -900,46 +899,46 @@ mod tests {
     #[case::isotopic_carbon(
         r#"{:atoms ["C#i13#h2" "C"] :bonds [[0 1 "1"]]}"#,
         Some(AtomLabel {
-            base: "CH".to_owned(),
-            left_superscript: Some("13".to_owned()),
-            right_subscript: Some("2".to_owned()),
-            right_superscript: None,
+            element: "C".to_owned(),
+            isotope: Some("13".to_owned()),
+            hydrogen_count: 2,
+            charge_and_unpaired: None,
         })
     )]
     #[case::charged_carbon(
         r#"{:atoms ["C#c+" "C"] :bonds [[0 1 "1"]]}"#,
         Some(AtomLabel {
-            base: "C".to_owned(),
-            left_superscript: None,
-            right_subscript: None,
-            right_superscript: Some("+".to_owned()),
+            element: "C".to_owned(),
+            isotope: None,
+            hydrogen_count: 0,
+            charge_and_unpaired: Some("+".to_owned()),
         })
     )]
     #[case::radical_carbon(
         r#"{:atoms ["C#u2" "C"] :bonds [[0 1 "1"]]}"#,
         Some(AtomLabel {
-            base: "C".to_owned(),
-            left_superscript: None,
-            right_subscript: None,
-            right_superscript: Some("••".to_owned()),
+            element: "C".to_owned(),
+            isotope: None,
+            hydrogen_count: 0,
+            charge_and_unpaired: Some("••".to_owned()),
         })
     )]
     #[case::multi_digit_fields(
         r#"{:atoms ["N#i15#c-12#h12#u2"] :bonds []}"#,
         Some(AtomLabel {
-            base: "NH".to_owned(),
-            left_superscript: Some("15".to_owned()),
-            right_subscript: Some("12".to_owned()),
-            right_superscript: Some("12−••".to_owned()),
+            element: "N".to_owned(),
+            isotope: Some("15".to_owned()),
+            hydrogen_count: 12,
+            charge_and_unpaired: Some("12−••".to_owned()),
         })
     )]
     #[case::independently_nonliteral_fields(
         r#"{:atoms ["N#i*#c*#h*#u*#s3"] :bonds []}"#,
         Some(AtomLabel {
-            base: "N".to_owned(),
-            left_superscript: None,
-            right_subscript: None,
-            right_superscript: None,
+            element: "N".to_owned(),
+            isotope: None,
+            hydrogen_count: 0,
+            charge_and_unpaired: None,
         })
     )]
     fn test_atom_label(#[case] input: &str, #[case] expected: Option<AtomLabel>) {
@@ -1258,11 +1257,12 @@ mod tests {
             [DepictionItem::Atom(AtomItem {
                 position: Point2D::new(1.0, 0.0),
                 label: AtomLabel {
-                    base: "N".to_owned(),
-                    left_superscript: None,
-                    right_subscript: None,
-                    right_superscript: None,
+                    element: "N".to_owned(),
+                    isotope: None,
+                    hydrogen_count: 0,
+                    charge_and_unpaired: None,
                 },
+                alignment: LabelAlignment::Left,
                 references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(1)))],
             })]
         );
