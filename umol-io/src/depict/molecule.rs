@@ -8,8 +8,8 @@ use umol_chem::element::Element;
 use umol_geometric_core::{complementary_direction, signed_volume, Point2D, Point3D};
 use umol_graph_ir::ir::{
     AromaticSystemView, AsLit, AtomId, AtomView, BondId, CisTransConfiguration, Entity,
-    IsotopeMass, Molecule, StereoAtomId, StereoAtomView, StereoCoset, StereoKind, StereoLigand,
-    StereoLigandKind,
+    GraphSymmetry, IsotopeMass, Molecule, StereoAtomId, StereoCoset, StereoKind, StereoLigand,
+    StereoLigandKind, Stereogenicity,
 };
 use umol_utils::error::UmolError;
 
@@ -19,6 +19,7 @@ use super::{
     AtomItem, AtomLabel, BondItem, DashedContourItem, Depiction, DepictionItem, DepictionReference,
     TextItem, WedgeItem, WedgeKind,
 };
+use crate::layout::stereo::graph_symmetry;
 #[cfg(feature = "coordgen")]
 use crate::layout::{layout_molecule, LayoutError};
 use crate::layout::{MoleculeLayout, MoleculeLayoutError};
@@ -32,20 +33,22 @@ const MAX_CONTOUR_MITER: f64 = 4.0;
 
 /// Lowers `molecule` in a `layout` that [`verify_molecule_layout`] has accepted.
 ///
-/// Localized bonds and selected tetrahedral wedges are followed by visible atom labels, then one
-/// trustworthy outer contour and any literal system annotation for each explicit aromatic system;
-/// each group is ordered by graph-IR id. Carbon labels are omitted at non-isolated skeleton
-/// vertices unless an isotope, charge, or radical count decorates the atom. Definite cis/trans
-/// stereo is carried by the supplied coordinates. Nonliteral projected fields and unsupported
-/// overlays, stereo kinds, local aromatic assertions, or constraints are omitted. The projection
-/// does not represent dative, multicenter, or noncovalent bonds, unprojected inherent fields, or
-/// unsupported constraints. Crossed, degenerate, self-intersecting, and cage-like aromatic
-/// projections receive no contour or system annotation.
+/// Localized bonds and selected stereogenic tetrahedral wedges are followed by visible atom
+/// labels, then one trustworthy outer contour and any literal system annotation for each explicit
+/// aromatic system; each group is ordered by graph-IR id. Carbon labels are omitted at
+/// non-isolated skeleton vertices unless an isotope, charge, or radical count decorates the atom.
+/// Definite stereogenic cis/trans stereo is carried by the supplied coordinates. Prostereogenic
+/// and nonstereogenic stereo entities are omitted; stereogenicity is determined with
+/// `AutomorphismAlgorithm::TrailIr`. Nonliteral projected fields and unsupported overlays, stereo
+/// kinds, local aromatic assertions, or constraints are omitted. The projection does not represent
+/// dative, multicenter, or noncovalent bonds, unprojected inherent fields, or unsupported
+/// constraints. Crossed, degenerate, self-intersecting, and cage-like aromatic projections receive
+/// no contour or system annotation.
 ///
 /// # Errors
 ///
-/// Returns [`MoleculeDepictionError::TetrahedralGeometry`] if a definite tetrahedral stereo atom
-/// cannot be represented by a distinct, geometrically valid display wedge.
+/// Returns [`MoleculeDepictionError::TetrahedralGeometry`] if a stereogenic definite tetrahedral
+/// stereo atom cannot be represented by a distinct, geometrically valid display wedge.
 ///
 /// # Semantic properties
 ///
@@ -55,7 +58,12 @@ pub(crate) fn depict(
     molecule: &Molecule,
     layout: &MoleculeLayout,
 ) -> Result<Depiction, MoleculeDepictionError> {
-    let wedges = tetrahedral_wedges(molecule, layout)?;
+    let wedges = if has_literal_tetrahedral(molecule) {
+        let symmetry = graph_symmetry(molecule);
+        tetrahedral_wedges(molecule, layout, &symmetry)?
+    } else {
+        vec![None; molecule.bonds().count()]
+    };
     let mut items = Vec::new();
 
     for bond in molecule.bonds().iter() {
@@ -184,11 +192,22 @@ struct TetrahedralCandidates {
     wedges: Vec<WedgeCandidate>,
 }
 
+pub(super) fn has_literal_tetrahedral(molecule: &Molecule) -> bool {
+    molecule.stereo_atoms().iter().any(|stereo| {
+        stereo
+            .attributes()
+            .configuration
+            .as_lit()
+            .is_some_and(|configuration| configuration.kind == StereoKind::Tetrahedral)
+    })
+}
+
 pub(super) fn tetrahedral_wedges(
     molecule: &Molecule,
     layout: &MoleculeLayout,
+    symmetry: &GraphSymmetry,
 ) -> Result<Vec<Option<SelectedWedge>>, MoleculeDepictionError> {
-    let stereos = molecule
+    let stereo_ids = molecule
         .stereo_atoms()
         .iter()
         .filter(|stereo| {
@@ -197,16 +216,18 @@ pub(super) fn tetrahedral_wedges(
                 .configuration
                 .as_lit()
                 .is_some_and(|configuration| configuration.kind == StereoKind::Tetrahedral)
+                && stereo.with_symmetry(symmetry).stereogenicity() == Stereogenicity::Stereogenic
         })
+        .map(|stereo| stereo.id())
         .collect::<Vec<_>>();
     let mut tetrahedral_sites = vec![false; molecule.atoms().count()];
-    for stereo in &stereos {
-        tetrahedral_sites[stereo.site_id().index()] = true;
+    for &stereo_id in &stereo_ids {
+        tetrahedral_sites[molecule.stereo_atom(stereo_id).site_id().index()] = true;
     }
 
-    let candidates = stereos
+    let candidates = stereo_ids
         .into_iter()
-        .map(|stereo| tetrahedral_candidates(molecule, layout, stereo, &tetrahedral_sites))
+        .map(|stereo_id| tetrahedral_candidates(molecule, layout, stereo_id, &tetrahedral_sites))
         .collect::<Vec<_>>();
     let mut bond_owners = vec![None; molecule.bonds().count()];
     for stereo_index in 0..candidates.len() {
@@ -247,9 +268,10 @@ pub(super) fn tetrahedral_wedges(
 fn tetrahedral_candidates(
     molecule: &Molecule,
     layout: &MoleculeLayout,
-    stereo: StereoAtomView<'_>,
+    stereo_id: StereoAtomId,
     tetrahedral_sites: &[bool],
 ) -> TetrahedralCandidates {
+    let stereo = molecule.stereo_atom(stereo_id);
     let mut ligands = stereo
         .ligands()
         .map(|ligand| StereoLigand::new(ligand.atom_id(), ligand.kind()))
@@ -1337,7 +1359,7 @@ mod tests {
     #[rstest]
     fn test_depict_tetrahedral_ring_site() {
         let molecule = mol_dsl!(
-            r#"{:atoms ["C" "C" "C" "F" "Cl"]
+            r#"{:atoms ["C" "C" "N" "F" "Cl"]
                 :bonds [[0 3 "1"] [0 1 "1"] [1 2 "1"] [2 0 "1"] [0 4 "1"]]
                 :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#
         );
@@ -1848,6 +1870,73 @@ mod tests {
                 stereo_atom: StereoAtomId(0),
             })
         );
+    }
+
+    #[rstest]
+    #[case::prostereogenic_gem_dimethyl(
+        r#"{:atoms ["C" "C#h3" "C#h3" "F" "Cl"]
+            :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#,
+        vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+    )]
+    #[case::prostereogenic_collinear(
+        r#"{:atoms ["C" "C#h3" "C#h3" "F" "Cl"]
+            :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#,
+        vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
+    )]
+    #[case::prostereogenic_symmetric_ring(
+        r#"{:atoms ["C" "C" "C" "F" "Cl"]
+            :bonds [[0 3 "1"] [0 1 "1"] [1 2 "1"] [2 0 "1"] [0 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#,
+        vec![[0.0, 0.0], [1.0, 0.0], [0.5, 0.866], [-1.0, 0.0], [0.0, -1.0]]
+    )]
+    #[case::nonstereogenic_three_equal_ligands(
+        r#"{:atoms ["C" "F" "F" "F" "Cl"]
+            :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#,
+        vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+    )]
+    fn test_depict_omits_nonstereogenic_tetrahedral_sites(
+        #[case] input: &str,
+        #[case] positions: Vec<[f64; 2]>,
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(&positions);
+
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        assert!(wedges(&depiction).is_empty());
+        assert_eq!(bond_line_counts(&depiction).len(), molecule.bonds().count());
+    }
+
+    #[rstest]
+    fn test_depict_retains_pseudoasymmetric_stereogenic_site() {
+        // Meso 2,3,4-trichloropentane: C1 and C3 are enantiomorphic, so C2 is pseudoasymmetric
+        // (Stereogenic) and must retain its display wedge alongside C1 and C3.
+        let molecule = mol_dsl!(
+            r#"{:atoms ["C#h3" "C#h1" "C#h1" "C#h1" "C#h3" "Cl" "Cl" "Cl"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]
+                        [1 5 "1"] [2 6 "1"] [3 7 "1"]]
+                :stereo-atoms [
+                    {:site 1 :ligands [0 2 5 [:h 1]] :attrs "Th0"}
+                    {:site 2 :ligands [1 3 6 [:h 2]] :attrs "Th0"}
+                    {:site 3 :ligands [4 2 7 [:h 3]] :attrs "Th1"}]}"#
+        );
+        let layout = layout(&[
+            [-2.0, 0.0],
+            [-1.0, 0.5],
+            [0.0, 0.0],
+            [1.0, 0.5],
+            [2.0, 0.0],
+            [-1.0, 1.5],
+            [0.0, -1.0],
+            [1.0, 1.5],
+        ]);
+
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        assert_eq!(wedges(&depiction).len(), 3);
     }
 
     #[cfg(feature = "coordgen")]

@@ -1,14 +1,18 @@
 //! Graph-IR projection for the CoordGen molecule-layout backend.
 
 use umol_coordgen_sys::{generate_coordinates, Bond, CisTransBond, CoordgenError, SideRelation};
-use umol_graph_ir::ir::{AsLit, CisTransConfiguration, Molecule, StereoBondView};
+use umol_graph_ir::ir::{
+    AsLit, CisTransConfiguration, GraphSymmetry, Molecule, StereoBondId, StereoKind,
+};
 
-use super::stereo::cis_trans_site;
+use super::stereo::{cis_trans_site, graph_symmetry};
 use super::{MoleculeLayout, Point2D};
 
 // CoordGen's fixed working scale is defined by BONDLENGTH in sketcherMinimizerMaths.h.
 const COORDGEN_BOND_LENGTH: f64 = 50.0;
 
+/// Lays out `molecule` with CoordGen, passing only stereogenic literal cis/trans bonds
+/// (determined via `AutomorphismAlgorithm::TrailIr`).
 pub(crate) fn layout(molecule: &Molecule) -> Result<MoleculeLayout, CoordgenError> {
     let atomic_numbers = molecule
         .atoms()
@@ -35,11 +39,20 @@ pub(crate) fn layout(molecule: &Molecule) -> Result<MoleculeLayout, CoordgenErro
             }
         })
         .collect::<Vec<_>>();
-    let cis_trans_bonds = molecule
+    let cis_trans_bonds = if molecule
         .stereo_bonds()
         .iter()
-        .filter_map(|stereo| cis_trans_bond(molecule, stereo))
-        .collect::<Vec<_>>();
+        .any(|stereo| stereo.attributes().configuration.kind() == Some(StereoKind::CisTrans))
+    {
+        let symmetry = graph_symmetry(molecule);
+        molecule
+            .stereo_bonds()
+            .ids()
+            .filter_map(|stereo_id| cis_trans_bond(molecule, stereo_id, &symmetry))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
 
     let positions = generate_coordinates(&atomic_numbers, &bonds, &cis_trans_bonds)?
         .into_iter()
@@ -55,8 +68,12 @@ pub(crate) fn layout(molecule: &Molecule) -> Result<MoleculeLayout, CoordgenErro
         .expect("scaling finite CoordGen points by its finite bond length preserves finiteness"))
 }
 
-fn cis_trans_bond(molecule: &Molecule, stereo: StereoBondView<'_>) -> Option<CisTransBond> {
-    let site = cis_trans_site(molecule, stereo)?;
+fn cis_trans_bond(
+    molecule: &Molecule,
+    stereo_id: StereoBondId,
+    symmetry: &GraphSymmetry,
+) -> Option<CisTransBond> {
+    let site = cis_trans_site(molecule, stereo_id, symmetry)?;
     Some(CisTransBond {
         bond: site.bond.index(),
         first_ligand: site.ligands[0].index(),
@@ -173,10 +190,11 @@ mod tests {
     }
 
     fn projected_cis_trans_bonds(molecule: &Molecule) -> Vec<CisTransBond> {
+        let symmetry = graph_symmetry(molecule);
         molecule
             .stereo_bonds()
-            .iter()
-            .filter_map(|stereo| cis_trans_bond(molecule, stereo))
+            .ids()
+            .filter_map(|stereo_id| cis_trans_bond(molecule, stereo_id, &symmetry))
             .collect()
     }
 

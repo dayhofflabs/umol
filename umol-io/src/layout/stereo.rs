@@ -1,11 +1,22 @@
-//! Selection of definite cis/trans sites and their displayed ligands.
+//! Selection of stereogenic definite cis/trans sites and their displayed ligands.
 
+use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::{
-    AtomId, BondId, CisTransConfiguration, Molecule, StereoBondView, StereoCoset, StereoKind,
-    StereoLigand, StereoLigandKind,
+    AtomId, BondId, CisTransConfiguration, GraphSymmetry, GraphSymmetryConfig, Molecule,
+    StereoBondId, StereoCoset, StereoKind, StereoLigand, StereoLigandKind, Stereogenicity,
 };
 
-/// A stereo bond with a literal cis/trans coset, read over one actual ligand per site atom.
+/// Computes whole-molecule graph symmetry for stereo depiction using [`AutomorphismAlgorithm::TrailIr`].
+pub(crate) fn graph_symmetry(molecule: &Molecule) -> GraphSymmetry {
+    molecule
+        .graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+            ..GraphSymmetryConfig::default()
+        })
+        .into_graph_symmetry()
+}
+
+/// A stereogenic stereo bond with a literal cis/trans coset, read over one actual ligand per site atom.
 ///
 /// `ligands[i]` is bonded to `site[i]`. `configuration` is the stored coset in the frame
 /// `[ligands[0], other_0, ligands[1], other_1]`: `Z` places the two selected ligands on the same
@@ -20,9 +31,14 @@ pub(crate) struct CisTransSite {
 
 pub(crate) fn cis_trans_site(
     molecule: &Molecule,
-    stereo: StereoBondView<'_>,
+    stereo_id: StereoBondId,
+    symmetry: &GraphSymmetry,
 ) -> Option<CisTransSite> {
+    let stereo = molecule.stereo_bond(stereo_id);
     if stereo.attributes().configuration.kind() != Some(StereoKind::CisTrans) {
+        return None;
+    }
+    if stereo.with_symmetry(symmetry).stereogenicity() != Stereogenicity::Stereogenic {
         return None;
     }
     let ligands = stereo
@@ -104,8 +120,9 @@ mod tests {
         let molecule = mol_dsl!(&format!(
             r#"{{:atoms ["C" "C" "F" "Cl"] :bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"]] :stereo-bonds [{{:site 0 :ligands {ligands} :attrs "{attributes}"}}]}}"#
         ));
+        let symmetry = graph_symmetry(&molecule);
         assert_eq!(
-            cis_trans_site(&molecule, molecule.stereo_bond(StereoBondId(0))),
+            cis_trans_site(&molecule, StereoBondId(0), &symmetry),
             Some(CisTransSite {
                 bond: BondId(0),
                 site: [AtomId(0), AtomId(1)],
@@ -113,5 +130,22 @@ mod tests {
                 configuration: CisTransConfiguration::E,
             })
         );
+    }
+
+    #[rstest]
+    #[case::prostereogenic(
+        r#"{:atoms ["C" "C" "C" "C" "C"]
+            :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [2 4 "1"]]
+            :stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 4] :attrs "Ct0"}]}"#
+    )]
+    #[case::nonstereogenic(
+        r#"{:atoms ["C" "C" "F" "F" "F" "F"]
+            :bonds [[0 1 "2"] [0 2 "1"] [0 3 "1"] [1 4 "1"] [1 5 "1"]]
+            :stereo-bonds [{:site 0 :ligands [2 3 4 5] :attrs "Ct0"}]}"#
+    )]
+    fn test_cis_trans_site_omits_nonstereogenic_bonds(#[case] input: &str) {
+        let molecule = mol_dsl!(input);
+        let symmetry = graph_symmetry(&molecule);
+        assert_eq!(cis_trans_site(&molecule, StereoBondId(0), &symmetry), None);
     }
 }
