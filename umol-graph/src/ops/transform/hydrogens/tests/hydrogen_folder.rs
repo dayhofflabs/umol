@@ -10,7 +10,7 @@ use umol_graph_ir::ir::{
     StereoAtomConstraintForm, StereoAtomId, StereoBondConstraintForm, StereoBondId,
     StereoConfigurationForm, StereoCoset, StereoKind, StereoTerm,
 };
-use umol_graph_ir::mol_dsl_concrete;
+use umol_graph_ir::{mol_dsl, mol_dsl_concrete};
 use umol_perm::{Orientation, Permutation};
 
 use crate::ops::transform::{
@@ -153,13 +153,19 @@ fn methyl() -> Molecule {
 )]
 fn test_hydrogen_folder_transform(#[case] input: Molecule, #[case] expected: Molecule) {
     assert_eq!(
-        HydrogenFolder.transform(input.clone()),
+        HydrogenFolder::default().transform(input.clone()),
         Ok(expected.clone())
     );
     let mut in_place = input;
-    assert_eq!(HydrogenFolder.transform_into(&mut in_place), Ok(()));
+    assert_eq!(
+        HydrogenFolder::default().transform_into(&mut in_place),
+        Ok(())
+    );
     assert_eq!(in_place, expected);
-    assert_eq!(HydrogenFolder.transform(in_place), Ok(expected.clone()));
+    assert_eq!(
+        HydrogenFolder::default().transform(in_place),
+        Ok(expected.clone())
+    );
     assert_eq!(expected.clone().edit().finish(), Ok(expected));
 }
 
@@ -203,9 +209,15 @@ fn test_hydrogen_folder_transform(#[case] input: Molecule, #[case] expected: Mol
     :stereo-bonds [{:site 0 :ligands [[:h 0] [:lp 0] 2 [:h 1]] :attrs "Ct0"}]
 }"#))]
 fn test_hydrogen_folder_transform_identity(#[case] input: Molecule) {
-    assert_eq!(HydrogenFolder.transform(input.clone()), Ok(input.clone()));
+    assert_eq!(
+        HydrogenFolder::default().transform(input.clone()),
+        Ok(input.clone())
+    );
     let mut in_place = input.clone();
-    assert_eq!(HydrogenFolder.transform_into(&mut in_place), Ok(()));
+    assert_eq!(
+        HydrogenFolder::default().transform_into(&mut in_place),
+        Ok(())
+    );
     assert_eq!(in_place, input);
 }
 
@@ -223,7 +235,10 @@ fn test_hydrogen_folder_transform_identity(#[case] input: Molecule) {
 #[case::assertion("H#v1")]
 fn test_hydrogen_folder_transform_atom_identity(mut methyl: Molecule, #[case] atom: &str) {
     *methyl.atom_mut(AtomId(0)).attributes_mut() = AtomForm::from(atom).into_concrete();
-    assert_eq!(HydrogenFolder.transform(methyl.clone()), Ok(methyl));
+    assert_eq!(
+        HydrogenFolder::default().transform(methyl.clone()),
+        Ok(methyl)
+    );
 }
 
 #[rstest]
@@ -234,7 +249,10 @@ fn test_hydrogen_folder_transform_atom_identity(mut methyl: Molecule, #[case] at
 #[case::assertion("1#a!")]
 fn test_hydrogen_folder_transform_bond_identity(mut methyl: Molecule, #[case] bond: &str) {
     *methyl.bond_mut(BondId(0)).attributes_mut() = BondForm::from(bond).into_concrete();
-    assert_eq!(HydrogenFolder.transform(methyl.clone()), Ok(methyl));
+    assert_eq!(
+        HydrogenFolder::default().transform(methyl.clone()),
+        Ok(methyl)
+    );
 }
 
 #[rstest]
@@ -246,7 +264,10 @@ fn test_hydrogen_folder_transform_count_identity(mut methyl: Molecule, #[case] c
         .atom_mut(AtomId(1))
         .attributes_mut()
         .implicit_hydrogens = count;
-    assert_eq!(HydrogenFolder.transform(methyl.clone()), Ok(methyl));
+    assert_eq!(
+        HydrogenFolder::default().transform(methyl.clone()),
+        Ok(methyl)
+    );
 }
 
 #[rstest]
@@ -258,7 +279,10 @@ fn test_hydrogen_folder_transform_element_identity(
     #[case] element: ElementForm,
 ) {
     methyl.atom_mut(AtomId(1)).attributes_mut().element = element;
-    assert_eq!(HydrogenFolder.transform(methyl.clone()), Ok(methyl));
+    assert_eq!(
+        HydrogenFolder::default().transform(methyl.clone()),
+        Ok(methyl)
+    );
 }
 
 #[rstest]
@@ -273,7 +297,7 @@ fn test_hydrogen_folder_transform_element(mut methyl: Molecule, #[case] element:
         }],
         ..Default::default()
     });
-    assert_eq!(HydrogenFolder.transform(methyl), Ok(expected));
+    assert_eq!(HydrogenFolder::default().transform(methyl), Ok(expected));
 }
 
 #[rstest]
@@ -291,7 +315,7 @@ fn test_hydrogen_folder_transform_numeric_assertion(mut methyl: Molecule, #[case
         .attributes_mut()
         .constraints
         .set(AtomConstraintForm::Valence(NumForm::Undetermined));
-    assert_eq!(HydrogenFolder.transform(methyl), Ok(expected));
+    assert_eq!(HydrogenFolder::default().transform(methyl), Ok(expected));
 }
 
 #[rstest]
@@ -323,7 +347,10 @@ fn test_hydrogen_folder_transform_constraint_identity(
     let mut editor = methyl.edit();
     editor.constraints_mut().push(constraint);
     let molecule = editor.finish().unwrap();
-    assert_eq!(HydrogenFolder.transform(molecule.clone()), Ok(molecule));
+    assert_eq!(
+        HydrogenFolder::default().transform(molecule.clone()),
+        Ok(molecule)
+    );
 }
 
 #[rstest]
@@ -368,7 +395,7 @@ fn test_hydrogen_folder_transform_constraints(methyl: Molecule) {
         .into(),
         ..Default::default()
     });
-    assert_eq!(HydrogenFolder.transform(molecule), Ok(expected));
+    assert_eq!(HydrogenFolder::default().transform(molecule), Ok(expected));
 }
 
 #[rstest]
@@ -429,7 +456,7 @@ fn test_hydrogen_folder_transform_stereo_attributes(
             .constraints
             .set(StereoBondConstraintForm::LigandSymmetry(ligand_symmetry));
     }
-    assert_eq!(HydrogenFolder.transform(input), Ok(expected));
+    assert_eq!(HydrogenFolder::default().transform(input), Ok(expected));
 }
 
 #[rstest]
@@ -473,20 +500,27 @@ fn test_hydrogen_folder_transform_error(
     #[case] expected: FoldHydrogensError,
 ) {
     assert_eq!(
-        HydrogenFolder.transform(input.clone()),
+        HydrogenFolder::default().transform(input.clone()),
         Err(expected.clone())
     );
     let mut in_place = input.clone();
-    assert_eq!(HydrogenFolder.transform_into(&mut in_place), Err(expected));
+    assert_eq!(
+        HydrogenFolder::default().transform_into(&mut in_place),
+        Err(expected)
+    );
     assert_eq!(in_place, input);
-    assert_eq!(HydrogenFolder.transform_iter(&input).next(), None);
+    assert_eq!(
+        HydrogenFolder::default().transform_iter(&input).next(),
+        None
+    );
 }
 
 #[rstest]
 fn test_hydrogen_folder_transform_iter(methyl: Molecule) {
     let before = methyl.clone();
     let expected = mol_dsl_concrete!(r#"{:atoms ["C#h3"]}"#);
-    let mut results = HydrogenFolder.transform_iter(&methyl);
+    let folder = HydrogenFolder::default();
+    let mut results = folder.transform_iter(&methyl);
     let mut product = results.next().unwrap();
     assert_eq!(product, expected);
     assert_eq!(results.next(), None);
@@ -532,4 +566,234 @@ fn test_fold_hydrogens_selection_matches(
         .filter(|&atom| selection.matches(atom))
         .collect();
     assert_eq!(selected, expected);
+}
+
+#[rstest]
+#[case::empty_selection(
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h2" "H"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+    vec![],
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h2" "H"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+)]
+#[case::one_of_two_on_same_partner(
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h#v3#D3#X4#H3" "H" "F"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"]]}"#),
+    vec![AtomId(0)],
+    mol_dsl_concrete!(r#"{:atoms ["C#h2#v2#D2#X4#H3" "H" "F"] :bonds [[0 1 "1"] [0 2 "1"]]}"#),
+)]
+#[case::subset_across_partners(
+    mol_dsl_concrete!(r#"{
+        :atoms ["H" "C#h" "H" "O" "H" "H"]
+        :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [3 4 "1"] [1 5 "1"]]
+    }"#),
+    vec![AtomId(2), AtomId(4)],
+    mol_dsl_concrete!(r#"{
+        :atoms ["H" "C#h2" "O#h" "H"]
+        :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"]]
+    }"#),
+)]
+#[case::one_of_two_on_tetrahedral_stereo(
+    mol_dsl_concrete!(r#"{
+        :atoms ["C" "H" "H" "F" "Cl"]
+        :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+        :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]
+    }"#),
+    vec![AtomId(1)],
+    mol_dsl_concrete!(r#"{
+        :atoms ["C#h" "H" "F" "Cl"]
+        :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]
+        :stereo-atoms [{:site 0 :ligands [[:h 0] 1 2 3] :attrs "Th0"}]
+    }"#),
+)]
+#[case::one_endpoint_of_stereo_bond(
+    mol_dsl_concrete!(r#"{
+        :atoms ["H" "C" "F" "C" "Cl" "H"]
+        :bonds [[1 3 "2#C+"] [0 1 "1"] [1 2 "1"] [3 4 "1"] [3 5 "1"]]
+        :stereo-bonds [{:site 0 :ligands [5 4 0 2] :attrs "Ct1"}]
+    }"#),
+    vec![AtomId(0)],
+    mol_dsl_concrete!(r#"{
+        :atoms ["C#h" "F" "C" "Cl" "H"]
+        :bonds [[0 2 "2#C+"] [0 1 "1"] [2 3 "1"] [2 4 "1"]]
+        :stereo-bonds [{:site 0 :ligands [4 3 [:h 0] 1] :attrs "Ct1"}]
+    }"#),
+)]
+#[case::unselected_negative_partner(
+    mol_dsl_concrete!(r#"{
+        :atoms ["H" "C#h" "C#h-1" "H"]
+        :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]
+    }"#),
+    vec![AtomId(0)],
+    mol_dsl_concrete!(r#"{
+        :atoms ["C#h2" "C#h-1" "H"]
+        :bonds [[0 1 "1"] [1 2 "1"]]
+    }"#),
+)]
+fn test_hydrogen_folder_selective_transform(
+    #[case] input: Molecule,
+    #[case] hydrogens: Vec<AtomId>,
+    #[case] expected: Molecule,
+) {
+    let folder = HydrogenFolder::new(FoldHydrogensSelection {
+        hydrogens: Some(hydrogens.into_iter().collect()),
+    });
+    assert_eq!(folder.transform(input.clone()), Ok(expected.clone()));
+    let mut in_place = input.clone();
+    assert_eq!(folder.transform_into(&mut in_place), Ok(()));
+    assert_eq!(in_place, expected);
+    assert_eq!(
+        folder.transform_iter(&input).collect::<Vec<_>>(),
+        vec![expected.clone()]
+    );
+    assert_eq!(expected.clone().edit().finish(), Ok(expected));
+}
+
+#[rstest]
+#[case::out_of_range_atom(
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h2"] :bonds [[0 1 "1"]]}"#),
+    vec![AtomId(2)],
+    FoldHydrogensError::InvalidAtom { atom: AtomId(2) },
+)]
+#[case::non_hydrogen_atom(
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h2"] :bonds [[0 1 "1"]]}"#),
+    vec![AtomId(1)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(1) },
+)]
+#[case::isolated_hydrogen(
+    mol_dsl_concrete!(r#"{:atoms ["H"]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::bridging_hydrogen(
+    mol_dsl_concrete!(r#"{:atoms ["C" "H" "C"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+    vec![AtomId(1)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(1) },
+)]
+#[case::isotopic_hydrogen(
+    mol_dsl_concrete!(r#"{:atoms ["H#i2" "C#h2"] :bonds [[0 1 "1"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::charged_hydrogen(
+    mol_dsl_concrete!(r#"{:atoms ["H#c-" "C#h2"] :bonds [[0 1 "1"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::double_bonded_hydrogen(
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h2"] :bonds [[0 1 "2"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::hydrogen_partner(
+    mol_dsl_concrete!(r#"{:atoms ["H" "H"] :bonds [[0 1 "1"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::wildcard_partner(
+    mol_dsl!(r#"{:atoms ["H#i=#c0#h0#n0#u0#s" "*#h0"] :bonds [[0 1 "1#c0#u0#s"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::constraint_referenced_hydrogen(
+    mol_dsl_concrete!(r#"{
+        :atoms ["H" "C#h2"] :bonds [[0 1 "1"]]
+        :constraints [{:intramolecular [0 1]}]
+    }"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::dative_overlay_hydrogen(
+    mol_dsl_concrete!(r#"{
+        :atoms ["H" "C#h2" "B"] :bonds [[0 1 "1"]]
+        :dative-bonds [{:donors [0] :acceptor 2 :attrs "1"}]
+    }"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::stereo_atom_site_hydrogen(
+    mol_dsl_concrete!(r#"{
+        :atoms ["H" "C"] :bonds [[0 1 "1"]]
+        :stereo-atoms [{:site 0 :ligands [1] :attrs "*"}]
+    }"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::stereo_bond_site_hydrogen(
+    mol_dsl_concrete!(r#"{
+        :atoms ["H" "C#h" "F"] :bonds [[0 1 "1"] [1 2 "1"]]
+        :stereo-bonds [{:site 0 :ligands [[:h 0] [:lp 0] 2 [:h 1]] :attrs "Ct0"}]
+    }"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::undetermined_partner_count(
+    mol_dsl!(r#"{:atoms ["H#i=#c0#h0#n0#u0#s" "C#h*"] :bonds [[0 1 "1#c0#u0#s"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::NonConcretePartnerHydrogenCount {
+        hydrogen: AtomId(0),
+        partner: AtomId(1),
+        value: NumForm::Undetermined,
+    },
+)]
+#[case::variable_partner_count(
+    mol_dsl!(r#"{:atoms ["H#i=#c0#h0#n0#u0#s" "C#h?n"] :bonds [[0 1 "1#c0#u0#s"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::NonConcretePartnerHydrogenCount {
+        hydrogen: AtomId(0),
+        partner: AtomId(1),
+        value: NumForm::var("n"),
+    },
+)]
+#[case::set_partner_count(
+    mol_dsl!(r#"{:atoms ["H#i=#c0#h0#n0#u0#s" "C#h{0,1}"] :bonds [[0 1 "1#c0#u0#s"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::NonConcretePartnerHydrogenCount {
+        hydrogen: AtomId(0),
+        partner: AtomId(1),
+        value: NumForm::from(vec![0, 1]),
+    },
+)]
+#[case::negative_selected_partner(
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h-1"] :bonds [[0 1 "1"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::NegativeImplicitHydrogenCount { atom: AtomId(1), count: -1 },
+)]
+#[case::stereo_conflict_selected_pair(
+    mol_dsl_concrete!(r#"{
+        :atoms ["C" "H" "H" "F" "Cl"]
+        :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+        :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]
+    }"#),
+    vec![AtomId(1), AtomId(2)],
+    FoldHydrogensError::StereoHydrogenConflict {
+        entity: Entity::StereoAtom(StereoAtomId(0)),
+        hydrogen: AtomId(1),
+    },
+)]
+#[case::out_of_range_and_non_hydrogen(
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h2"] :bonds [[0 1 "1"]]}"#),
+    vec![AtomId(1), AtomId(5)],
+    FoldHydrogensError::InvalidAtom { atom: AtomId(5) },
+)]
+#[case::isotopic_hydrogen_on_undetermined_partner(
+    mol_dsl!(r#"{:atoms ["H#i2#c0#h0#n0#u0#s" "C#h*"] :bonds [[0 1 "1#c0#u0#s"]]}"#),
+    vec![AtomId(0)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
+)]
+#[case::isotopic_hydrogen_and_negative_partner(
+    mol_dsl_concrete!(r#"{:atoms ["H" "C#h-1" "H#i2"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+    vec![AtomId(0), AtomId(2)],
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(2) },
+)]
+fn test_hydrogen_folder_selective_error(
+    #[case] input: Molecule,
+    #[case] hydrogens: Vec<AtomId>,
+    #[case] expected: FoldHydrogensError,
+) {
+    let folder = HydrogenFolder::new(FoldHydrogensSelection {
+        hydrogens: Some(hydrogens.into_iter().collect()),
+    });
+    assert_eq!(folder.transform(input.clone()), Err(expected.clone()));
+    let mut in_place = input.clone();
+    assert_eq!(folder.transform_into(&mut in_place), Err(expected));
+    assert_eq!(in_place, input);
+    assert_eq!(folder.transform_iter(&input).next(), None);
 }

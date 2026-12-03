@@ -260,7 +260,7 @@ subitems carrying their own `#[rstest]` tests.
 
 ### Stage S1 — Selective transformer engines (`umol-graph`)
 
-- **S1a** (`umol-graph/src/ops/transform/hydrogens.rs`,
+- **S1a** *(done)* (`umol-graph/src/ops/transform/hydrogens.rs`,
   `umol-graph/src/ops/transform/hydrogens/tests/hydrogen_folder.rs`,
   `umol-graph/src/ops/transform.rs`, `umol-graph/benches/transform.rs`,
   `umol-graph/tests/property/transform/hydrogens.rs`) — **breaking (red→green)** `[dep: S0b]`

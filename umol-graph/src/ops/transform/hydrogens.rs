@@ -66,8 +66,10 @@ pub enum FoldHydrogensError {
 /// An eligible hydrogen has concrete default attributes, one ordinary single bond,
 /// a known non-hydrogen partner, and no constraints or non-stereo relation membership.
 /// Isotope labels, non-default atom or bond state, stereo sites, and explicit
-/// molecule-constraint references prevent collapse. Non-literal partner counts
-/// leave their explicit hydrogens unchanged.
+/// molecule-constraint references prevent collapse. With an unrestricted selection,
+/// non-hydrogens, ineligible hydrogens, and hydrogens on partners with non-literal
+/// counts remain unchanged. With an explicit hydrogen set, every named atom id must
+/// exist and be an eligible ordinary hydrogen with a concrete partner count.
 ///
 /// Localized valence and degree assertions decrease with the removed bonds, using
 /// the existing numeric-form arithmetic. Total and ring assertions are unchanged.
@@ -78,27 +80,53 @@ pub enum FoldHydrogensError {
 ///
 /// # Errors
 ///
-/// Reports a negative literal count on an otherwise eligible partner, or a fold
-/// that would require repeated implicit-hydrogen ligands in a stereo frame.
+/// With an explicit selection, reports out-of-range atom ids, explicitly named
+/// atoms that are not eligible ordinary hydrogens, and explicitly named eligible
+/// hydrogens whose partners have non-literal counts. For any affected partner,
+/// reports a negative literal count or a fold that would require repeated
+/// implicit-hydrogen ligands in a stereo frame.
 /// All rejections precede mutation. Consuming failure drops the input; in-place
 /// failure leaves it unchanged. Iteration lazily yields one independent result
 /// on success and no result on rejection.
 ///
 /// # Semantic properties
 ///
-/// Every successful result preserves molecule representation integrity and is
-/// unchanged by another application under exact representation equality.
+/// Every successful result preserves molecule representation integrity. Unrestricted
+/// folding is unchanged by another application under exact representation equality;
+/// explicit selections are not generally idempotent because removing hydrogens
+/// compacts atom ids.
 /// With literal elements and hydrogen counts, the number of hydrogen atoms plus
 /// the sum of implicit-hydrogen counts is conserved. Retained atoms preserve their
 /// total valence, degree, and hydrogen readings under the surviving atom correspondence.
 ///
 /// Atom and bond identities are removed, so no general inverse or lossless
 /// roundtrip with hydrogen unfolding is promised.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HydrogenFolder;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HydrogenFolder {
+    selection: FoldHydrogensSelection,
+}
 
 impl HydrogenFolder {
+    /// Store an explicit hydrogen selection for folding.
+    ///
+    /// Atom ids are checked against each input molecule during transformation.
+    pub fn new(selection: FoldHydrogensSelection) -> Self {
+        Self { selection }
+    }
+
     fn plan_transform(&self, molecule: &Molecule) -> Result<Edits, FoldHydrogensError> {
+        if let Some(selected) = &self.selection.hydrogens {
+            let atom_count = molecule.atoms().count();
+            for &atom in selected {
+                if atom.index() >= atom_count {
+                    return Err(FoldHydrogensError::InvalidAtom { atom });
+                }
+            }
+            if selected.is_empty() {
+                return Ok(Edits::new());
+            }
+        }
+
         let mut protected_atoms = Vec::new();
         let mut protected_bonds = Vec::new();
         for constraint in molecule.constraints().iter() {
@@ -111,17 +139,46 @@ impl HydrogenFolder {
 
         let ordinary_hydrogen = AtomForm::from_element(Element::H).into_concrete();
         let ordinary_bond = BondForm::from_order(1).into_concrete();
+
+        if let Some(selected) = &self.selection.hydrogens {
+            for &hydrogen in selected {
+                let mut neighbors = molecule.atom(hydrogen).neighbors();
+                let (Some(neighbor), None) = (neighbors.next(), neighbors.next()) else {
+                    return Err(FoldHydrogensError::IneligibleHydrogen { atom: hydrogen });
+                };
+                let partner = neighbor.atom_id();
+                let bond = neighbor.bond_id();
+                if !is_eligible_hydrogen(
+                    molecule,
+                    hydrogen,
+                    bond,
+                    &ordinary_hydrogen,
+                    &ordinary_bond,
+                    &protected_atoms,
+                    &protected_bonds,
+                ) || !is_foldable_partner_element(molecule.atom(partner).element())
+                {
+                    return Err(FoldHydrogensError::IneligibleHydrogen { atom: hydrogen });
+                }
+                let partner_hydrogens = molecule.atom(partner).implicit_hydrogens();
+                if !matches!(partner_hydrogens, NumForm::Lit(_)) {
+                    return Err(FoldHydrogensError::NonConcretePartnerHydrogenCount {
+                        hydrogen,
+                        partner,
+                        value: partner_hydrogens.clone(),
+                    });
+                }
+            }
+        }
+
         let mut atoms = Vec::new();
         let mut bonds = Vec::new();
         let mut counts = Vec::new();
         let mut valences = Vec::new();
         let mut degrees = Vec::new();
         for atom in molecule.atoms().iter() {
-            match atom.element() {
-                ElementForm::Undetermined | ElementForm::Lit(Element::H) => continue,
-                ElementForm::Lit(_) => {}
-                element if !ElementForm::not(Element::H).matches(element) => continue,
-                _ => {}
+            if !is_foldable_partner_element(atom.element()) {
+                continue;
             }
             let NumForm::Lit(count) = atom.implicit_hydrogens() else {
                 continue;
@@ -130,17 +187,16 @@ impl HydrogenFolder {
             for neighbor in atom.neighbors() {
                 let hydrogen = neighbor.atom_id();
                 let bond = neighbor.bond_id();
-                if neighbor.atom().attributes() != &ordinary_hydrogen
-                    || neighbor.bond().attributes() != &ordinary_bond
-                    || neighbor.atom().neighbors().len() != 1
-                    || protected_atoms.binary_search(&hydrogen).is_ok()
-                    || protected_bonds.binary_search(&bond).is_ok()
-                    || molecule.dative_bonds().has_incident(hydrogen)
-                    || molecule.aromatic_systems().has_incident(hydrogen)
-                    || molecule.multicenter_bonds().has_incident(hydrogen)
-                    || molecule.noncovalent_bonds().has_incident(hydrogen)
-                    || molecule.stereo_atoms().is_at(hydrogen)
-                    || molecule.stereo_bonds().is_at(bond)
+                if !self.selection.matches(hydrogen)
+                    || !is_eligible_hydrogen(
+                        molecule,
+                        hydrogen,
+                        bond,
+                        &ordinary_hydrogen,
+                        &ordinary_bond,
+                        &protected_atoms,
+                        &protected_bonds,
+                    )
                 {
                     continue;
                 }
@@ -282,6 +338,37 @@ impl Transformer for HydrogenFolder {
     }
 }
 
+fn is_foldable_partner_element(element: &ElementForm) -> bool {
+    match element {
+        ElementForm::Undetermined | ElementForm::Lit(Element::H) => false,
+        ElementForm::Lit(_) => true,
+        element => ElementForm::not(Element::H).matches(element),
+    }
+}
+
+fn is_eligible_hydrogen(
+    molecule: &Molecule,
+    hydrogen: AtomId,
+    bond: BondId,
+    ordinary_hydrogen: &AtomForm,
+    ordinary_bond: &BondForm,
+    protected_atoms: &[AtomId],
+    protected_bonds: &[BondId],
+) -> bool {
+    let atom = molecule.atom(hydrogen);
+    atom.attributes() == ordinary_hydrogen
+        && molecule.bond(bond).attributes() == ordinary_bond
+        && atom.neighbors().len() == 1
+        && protected_atoms.binary_search(&hydrogen).is_err()
+        && protected_bonds.binary_search(&bond).is_err()
+        && !molecule.dative_bonds().has_incident(hydrogen)
+        && !molecule.aromatic_systems().has_incident(hydrogen)
+        && !molecule.multicenter_bonds().has_incident(hydrogen)
+        && !molecule.noncovalent_bonds().has_incident(hydrogen)
+        && !molecule.stereo_atoms().is_at(hydrogen)
+        && !molecule.stereo_bonds().is_at(bond)
+}
+
 fn fold_ligands(
     molecule: &Molecule,
     entity: Entity,
@@ -301,16 +388,16 @@ fn fold_ligands(
             new.push((AtomHandle::Id(ligand.atom_id), ligand.kind));
             continue;
         }
-        let bearer = molecule
+        let partner = molecule
             .atom(ligand.atom_id)
             .neighbors()
             .next()
             .expect("eligible hydrogen has one neighbor")
             .atom_id();
-        let replacement = (AtomHandle::Id(bearer), StereoLigandKind::ImplicitHydrogen);
+        let replacement = (AtomHandle::Id(partner), StereoLigandKind::ImplicitHydrogen);
         if new.contains(&replacement)
             || ligands.contains(&StereoLigand::new(
-                bearer,
+                partner,
                 StereoLigandKind::ImplicitHydrogen,
             ))
         {

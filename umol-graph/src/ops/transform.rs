@@ -279,11 +279,11 @@ impl Transform for Molecule {
     }
 
     fn fold_hydrogens(self) -> Result<Self, FoldHydrogensError> {
-        HydrogenFolder.transform(self)
+        HydrogenFolder::default().transform(self)
     }
 
     fn fold_hydrogens_into(&mut self) -> Result<(), FoldHydrogensError> {
-        HydrogenFolder.transform_into(self)
+        HydrogenFolder::default().transform_into(self)
     }
 
     fn unfold_hydrogens(self) -> Result<Self, UnfoldHydrogensError> {

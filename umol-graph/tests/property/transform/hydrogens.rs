@@ -494,12 +494,12 @@ proptest! {
         partial in hydrogen_cases(true),
     ) {
         for case in [literal, partial] {
-            let result = HydrogenFolder.transform(case.source.clone()).unwrap();
+            let result = HydrogenFolder::default().transform(case.source.clone()).unwrap();
             prop_assert_eq!(&result, &case.folded);
             let mut in_place = case.source.clone();
-            prop_assert_eq!(HydrogenFolder.transform_into(&mut in_place), Ok(()));
+            prop_assert_eq!(HydrogenFolder::default().transform_into(&mut in_place), Ok(()));
             prop_assert_eq!(&in_place, &result);
-            prop_assert_eq!(HydrogenFolder.transform(result.clone()), Ok(result.clone()));
+            prop_assert_eq!(HydrogenFolder::default().transform(result.clone()), Ok(result.clone()));
             prop_assert_eq!(result.clone().edit().finish(), Ok(result.clone()));
             if let Some(count) = hydrogen_count(&case.source) {
                 prop_assert_eq!(hydrogen_count(&result), Some(count));
@@ -525,12 +525,12 @@ proptest! {
 
     #[test]
     fn test_hydrogen_folder_transform_stereo((source, expected, _) in stereo_cases()) {
-        let result = HydrogenFolder.transform(source.clone()).unwrap();
+        let result = HydrogenFolder::default().transform(source.clone()).unwrap();
         prop_assert_eq!(&result, &expected);
         let mut in_place = source;
-        prop_assert_eq!(HydrogenFolder.transform_into(&mut in_place), Ok(()));
+        prop_assert_eq!(HydrogenFolder::default().transform_into(&mut in_place), Ok(()));
         prop_assert_eq!(&in_place, &result);
-        prop_assert_eq!(HydrogenFolder.transform(result.clone()), Ok(result.clone()));
+        prop_assert_eq!(HydrogenFolder::default().transform(result.clone()), Ok(result.clone()));
         prop_assert_eq!(result.clone().edit().finish(), Ok(result));
     }
 
@@ -561,11 +561,11 @@ proptest! {
                 }
             };
             prop_assert_eq!(
-                HydrogenFolder.transform(source.clone()),
+                HydrogenFolder::default().transform(source.clone()),
                 Err(expected.clone())
             );
             let mut in_place = source.clone();
-            prop_assert_eq!(HydrogenFolder.transform_into(&mut in_place), Err(expected));
+            prop_assert_eq!(HydrogenFolder::default().transform_into(&mut in_place), Err(expected));
             prop_assert_eq!(in_place, source);
         }
     }
@@ -685,6 +685,6 @@ proptest! {
         ],
     ) {
         let explicit = HydrogenUnfolder.transform(source.clone()).unwrap();
-        prop_assert_eq!(HydrogenFolder.transform(explicit), Ok(source));
+        prop_assert_eq!(HydrogenFolder::default().transform(explicit), Ok(source));
     }
 }
