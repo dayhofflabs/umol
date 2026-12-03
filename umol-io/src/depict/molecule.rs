@@ -5,7 +5,9 @@ use std::fmt::Write;
 
 use thiserror::Error;
 use umol_chem::element::Element;
-use umol_geometric_core::{complementary_direction, signed_volume, Point2D, Point3D};
+use umol_geometric_core::{
+    complementary_direction, polygon, signed_volume, Bounds2D, Point2D, Segment2D, Vector2D,
+};
 use umol_graph_ir::ir::{
     AromaticSystemView, AsLit, AtomId, AtomView, BondId, CisTransConfiguration, Entity,
     GraphSymmetry, IsotopeMass, Molecule, StereoAtomId, StereoCoset, StereoKind, StereoLigand,
@@ -357,11 +359,11 @@ fn wedge_coset(
     wedged: StereoLigand,
     kind: WedgeKind,
 ) -> Option<u32> {
-    let center = point3(position(layout, site), 0.0);
+    let center = position(layout, site).with_z(0.0);
     let actual_positions = ligands
         .iter()
         .filter(|ligand| ligand.kind == StereoLigandKind::Atom)
-        .map(|ligand| point3(position(layout, ligand.atom_id), 0.0))
+        .map(|ligand| position(layout, ligand.atom_id).with_z(0.0))
         .collect::<Vec<_>>();
     let virtual_position = complementary_direction(center, &actual_positions);
     let wedge_z = match kind {
@@ -372,9 +374,9 @@ fn wedge_coset(
         .iter()
         .map(|ligand| match ligand.kind {
             StereoLigandKind::Atom if *ligand == wedged => {
-                point3(position(layout, ligand.atom_id), wedge_z)
+                position(layout, ligand.atom_id).with_z(wedge_z)
             }
-            StereoLigandKind::Atom => point3(position(layout, ligand.atom_id), 0.0),
+            StereoLigandKind::Atom => position(layout, ligand.atom_id).with_z(0.0),
             StereoLigandKind::ImplicitHydrogen
             | StereoLigandKind::LonePair
             | StereoLigandKind::Virtual => virtual_position,
@@ -388,10 +390,6 @@ fn wedge_coset(
         return None;
     }
     Some(u32::from(volume >= 0.0))
-}
-
-fn point3(point: Point2D, z: f64) -> Point3D {
-    Point3D::new(point.x, point.y, z)
 }
 
 fn atom_label(atom: AtomView<'_>) -> Option<AtomLabel> {
@@ -445,10 +443,6 @@ fn position(layout: &MoleculeLayout, atom: AtomId) -> Point2D {
         .expect("frame agreement establishes every graph-IR atom position")
 }
 
-fn midpoint(first: Point2D, second: Point2D) -> Point2D {
-    Point2D::new((first.x + second.x) / 2.0, (first.y + second.y) / 2.0)
-}
-
 fn aromatic_contour(
     molecule: &Molecule,
     layout: &MoleculeLayout,
@@ -494,8 +488,9 @@ fn aromatic_contour(
     }
     for (site, neighbors) in adjacency.iter_mut().enumerate() {
         neighbors.sort_by(|&first, &second| {
-            direction_angle(positions[site], positions[first])
-                .total_cmp(&direction_angle(positions[site], positions[second]))
+            (positions[first] - positions[site])
+                .angle()
+                .total_cmp(&(positions[second] - positions[site]).angle())
         });
         if degenerate_rotation(site, neighbors, &positions) {
             return None;
@@ -517,7 +512,12 @@ fn aromatic_contour(
         .iter()
         .map(|&member| positions[member])
         .collect::<Vec<_>>();
-    let points = offset_clockwise_boundary(&boundary)?;
+    let points = polygon::offset_inward(
+        &boundary,
+        AROMATIC_CONTOUR_OFFSET,
+        MAX_CONTOUR_MITER,
+        GEOMETRY_EPSILON,
+    )?;
 
     Some(DashedContourItem {
         points,
@@ -548,31 +548,25 @@ fn aromatic_annotation(
         .atom_ids()
         .map(|atom| position(layout, atom))
         .collect::<Vec<_>>();
-    let centroid = scale(
-        member_positions
-            .iter()
-            .copied()
-            .fold(Point2D::new(0.0, 0.0), add),
-        1.0 / member_positions.len() as f64,
-    );
+    let sum = member_positions
+        .iter()
+        .fold(Vector2D::zero(), |sum, &point| {
+            sum + (point - Point2D::zero())
+        });
+    let centroid = Point2D::zero() + sum / member_positions.len() as f64;
     let position = annotation_candidates(centroid)
         .into_iter()
         .find(|&candidate| {
-            point_in_polygon(candidate, contour)
+            polygon::contains_point(contour, candidate, GEOMETRY_EPSILON)
                 && annotation_position_is_clear(candidate, molecule, layout, contour)
         })
         .unwrap_or_else(|| {
-            let max_x = contour
-                .iter()
-                .map(|point| point.x)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let max_y = contour
-                .iter()
-                .map(|point| point.y)
-                .fold(f64::NEG_INFINITY, f64::max);
-            Point2D::new(
-                max_x + AROMATIC_ANNOTATION_EXTERIOR_OFFSET,
-                max_y + AROMATIC_ANNOTATION_EXTERIOR_OFFSET,
+            let max = Bounds2D::from_points(contour.iter().copied())
+                .expect("trusted aromatic contour has finite vertices")
+                .max();
+            max + Vector2D::new(
+                AROMATIC_ANNOTATION_EXTERIOR_OFFSET,
+                AROMATIC_ANNOTATION_EXTERIOR_OFFSET,
             )
         });
 
@@ -644,35 +638,26 @@ fn annotation_position_is_clear(
     contour: &[Point2D],
 ) -> bool {
     let clearance_squared = AROMATIC_ANNOTATION_CLEARANCE.powi(2);
-    if molecule.atoms().iter().any(|atom| {
-        squared_length(difference(candidate, position(layout, atom.id()))) < clearance_squared
-    }) {
+    if molecule
+        .atoms()
+        .iter()
+        .any(|atom| candidate.distance_squared(position(layout, atom.id())) < clearance_squared)
+    {
         return false;
     }
     if molecule.bonds().iter().any(|bond| {
         let [first, second] = bond.atom_ids();
-        squared_distance_to_segment(candidate, position(layout, first), position(layout, second))
+        Segment2D::new(position(layout, first), position(layout, second))
+            .distance_squared_to_point(candidate)
             < clearance_squared
     }) {
         return false;
     }
     !(0..contour.len()).any(|index| {
-        squared_distance_to_segment(
-            candidate,
-            contour[index],
-            contour[(index + 1) % contour.len()],
-        ) < clearance_squared
+        Segment2D::new(contour[index], contour[(index + 1) % contour.len()])
+            .distance_squared_to_point(candidate)
+            < clearance_squared
     })
-}
-
-fn squared_distance_to_segment(point: Point2D, start: Point2D, end: Point2D) -> f64 {
-    let segment = difference(end, start);
-    let length_squared = squared_length(segment);
-    if length_squared <= GEOMETRY_EPSILON {
-        return squared_length(difference(point, start));
-    }
-    let projection = (dot(difference(point, start), segment) / length_squared).clamp(0.0, 1.0);
-    squared_length(difference(point, add(start, scale(segment, projection))))
 }
 
 fn is_connected(adjacency: &[Vec<usize>]) -> bool {
@@ -690,10 +675,6 @@ fn is_connected(adjacency: &[Vec<usize>]) -> bool {
     visited.into_iter().all(|is_visited| is_visited)
 }
 
-fn direction_angle(origin: Point2D, target: Point2D) -> f64 {
-    (target.y - origin.y).atan2(target.x - origin.x)
-}
-
 fn degenerate_rotation(site: usize, neighbors: &[usize], positions: &[Point2D]) -> bool {
     neighbors.iter().enumerate().any(|(index, &first)| {
         let second = neighbors[(index + 1) % neighbors.len()];
@@ -702,55 +683,29 @@ fn degenerate_rotation(site: usize, neighbors: &[usize], positions: &[Point2D]) 
 }
 
 fn same_direction(origin: Point2D, first: Point2D, second: Point2D) -> bool {
-    let first = difference(first, origin);
-    let second = difference(second, origin);
-    let first_length = squared_length(first);
-    let second_length = squared_length(second);
-    if first_length <= GEOMETRY_EPSILON || second_length <= GEOMETRY_EPSILON {
+    let first = first - origin;
+    let second = second - origin;
+    let first_length_squared = first.length_squared();
+    let second_length_squared = second.length_squared();
+    if first_length_squared <= GEOMETRY_EPSILON || second_length_squared <= GEOMETRY_EPSILON {
         return true;
     }
-    cross(first, second).abs() <= GEOMETRY_EPSILON * first_length.sqrt() * second_length.sqrt()
-        && dot(first, second) > 0.0
+    first.cross(second).abs()
+        <= GEOMETRY_EPSILON * first_length_squared.sqrt() * second_length_squared.sqrt()
+        && first.dot(second) > 0.0
 }
 
 fn edges_cross(edges: &[(usize, usize)], positions: &[Point2D]) -> bool {
     edges.iter().enumerate().any(|(index, &(a, b))| {
+        let first = Segment2D::new(positions[a], positions[b]);
         edges[index + 1..].iter().any(|&(c, d)| {
             a != c
                 && a != d
                 && b != c
                 && b != d
-                && segments_intersect(positions[a], positions[b], positions[c], positions[d])
+                && first.intersects(Segment2D::new(positions[c], positions[d]), GEOMETRY_EPSILON)
         })
     })
-}
-
-fn segments_intersect(a: Point2D, b: Point2D, c: Point2D, d: Point2D) -> bool {
-    let ab_c = orientation(a, b, c);
-    let ab_d = orientation(a, b, d);
-    let cd_a = orientation(c, d, a);
-    let cd_b = orientation(c, d, b);
-    (opposite_signs(ab_c, ab_d) && opposite_signs(cd_a, cd_b))
-        || (ab_c.abs() <= GEOMETRY_EPSILON && point_on_segment(c, a, b))
-        || (ab_d.abs() <= GEOMETRY_EPSILON && point_on_segment(d, a, b))
-        || (cd_a.abs() <= GEOMETRY_EPSILON && point_on_segment(a, c, d))
-        || (cd_b.abs() <= GEOMETRY_EPSILON && point_on_segment(b, c, d))
-}
-
-fn opposite_signs(first: f64, second: f64) -> bool {
-    (first > GEOMETRY_EPSILON && second < -GEOMETRY_EPSILON)
-        || (first < -GEOMETRY_EPSILON && second > GEOMETRY_EPSILON)
-}
-
-fn point_on_segment(point: Point2D, start: Point2D, end: Point2D) -> bool {
-    point.x >= start.x.min(end.x) - GEOMETRY_EPSILON
-        && point.x <= start.x.max(end.x) + GEOMETRY_EPSILON
-        && point.y >= start.y.min(end.y) - GEOMETRY_EPSILON
-        && point.y <= start.y.max(end.y) + GEOMETRY_EPSILON
-}
-
-fn orientation(first: Point2D, second: Point2D, third: Point2D) -> f64 {
-    cross(difference(second, first), difference(third, first))
 }
 
 fn walk_faces(adjacency: &[Vec<usize>]) -> Option<Vec<Vec<usize>>> {
@@ -808,7 +763,7 @@ fn signed_area_indices(indices: &[usize], positions: &[Point2D]) -> f64 {
         .iter()
         .map(|&index| positions[index])
         .collect::<Vec<_>>();
-    signed_area(&points)
+    polygon::signed_area(&points)
 }
 
 fn simplify_boundary(mut boundary: Vec<usize>, positions: &[Point2D]) -> Option<Vec<usize>> {
@@ -820,9 +775,9 @@ fn simplify_boundary(mut boundary: Vec<usize>, positions: &[Point2D]) -> Option<
             let previous = positions[boundary[(index + boundary.len() - 1) % boundary.len()]];
             let current = positions[boundary[index]];
             let next = positions[boundary[(index + 1) % boundary.len()]];
-            let incoming = difference(current, previous);
-            let outgoing = difference(next, current);
-            cross(incoming, outgoing).abs() <= GEOMETRY_EPSILON && dot(incoming, outgoing) > 0.0
+            let incoming = current - previous;
+            let outgoing = next - current;
+            incoming.cross(outgoing).abs() <= GEOMETRY_EPSILON && incoming.dot(outgoing) > 0.0
         });
         let Some(index) = removable else {
             break;
@@ -842,139 +797,6 @@ fn simplify_boundary(mut boundary: Vec<usize>, positions: &[Point2D]) -> Option<
     Some(boundary)
 }
 
-fn offset_clockwise_boundary(boundary: &[Point2D]) -> Option<Vec<Point2D>> {
-    let mut points = Vec::with_capacity(boundary.len());
-    for index in 0..boundary.len() {
-        let previous = boundary[(index + boundary.len() - 1) % boundary.len()];
-        let current = boundary[index];
-        let next = boundary[(index + 1) % boundary.len()];
-        let incoming = unit(difference(current, previous))?;
-        let outgoing = unit(difference(next, current))?;
-        let incoming_anchor = add(
-            current,
-            scale(right_normal(incoming), AROMATIC_CONTOUR_OFFSET),
-        );
-        let outgoing_anchor = add(
-            current,
-            scale(right_normal(outgoing), AROMATIC_CONTOUR_OFFSET),
-        );
-        let offset = line_intersection(incoming_anchor, incoming, outgoing_anchor, outgoing)?;
-        if squared_length(difference(offset, current)).sqrt()
-            > MAX_CONTOUR_MITER * AROMATIC_CONTOUR_OFFSET
-        {
-            return None;
-        }
-        points.push(offset);
-    }
-
-    if signed_area(&points) >= -GEOMETRY_EPSILON || polygon_self_intersects(&points) {
-        return None;
-    }
-    for index in 0..points.len() {
-        let midpoint = midpoint(points[index], points[(index + 1) % points.len()]);
-        if !point_in_polygon(points[index], boundary) || !point_in_polygon(midpoint, boundary) {
-            return None;
-        }
-    }
-    Some(points)
-}
-
-fn polygon_self_intersects(points: &[Point2D]) -> bool {
-    (0..points.len()).any(|first| {
-        let first_next = (first + 1) % points.len();
-        ((first + 1)..points.len()).any(|second| {
-            let second_next = (second + 1) % points.len();
-            first != second_next
-                && first_next != second
-                && segments_intersect(
-                    points[first],
-                    points[first_next],
-                    points[second],
-                    points[second_next],
-                )
-        })
-    })
-}
-
-fn point_in_polygon(point: Point2D, polygon: &[Point2D]) -> bool {
-    let mut inside = false;
-    for index in 0..polygon.len() {
-        let first = polygon[index];
-        let second = polygon[(index + 1) % polygon.len()];
-        if orientation(first, second, point).abs() <= GEOMETRY_EPSILON
-            && point_on_segment(point, first, second)
-        {
-            return true;
-        }
-        if (first.y > point.y) != (second.y > point.y) {
-            let x = (second.x - first.x) * (point.y - first.y) / (second.y - first.y) + first.x;
-            if point.x < x {
-                inside = !inside;
-            }
-        }
-    }
-    inside
-}
-
-fn signed_area(points: &[Point2D]) -> f64 {
-    points
-        .iter()
-        .enumerate()
-        .map(|(index, &point)| {
-            let next = points[(index + 1) % points.len()];
-            point.x * next.y - next.x * point.y
-        })
-        .sum::<f64>()
-        / 2.0
-}
-
-fn line_intersection(
-    first: Point2D,
-    first_direction: Point2D,
-    second: Point2D,
-    second_direction: Point2D,
-) -> Option<Point2D> {
-    let denominator = cross(first_direction, second_direction);
-    if denominator.abs() <= GEOMETRY_EPSILON {
-        return None;
-    }
-    let distance = cross(difference(second, first), second_direction) / denominator;
-    Some(add(first, scale(first_direction, distance)))
-}
-
-fn unit(vector: Point2D) -> Option<Point2D> {
-    let length = squared_length(vector).sqrt();
-    (length > GEOMETRY_EPSILON).then(|| scale(vector, 1.0 / length))
-}
-
-fn right_normal(vector: Point2D) -> Point2D {
-    Point2D::new(vector.y, -vector.x)
-}
-
-fn difference(first: Point2D, second: Point2D) -> Point2D {
-    Point2D::new(first.x - second.x, first.y - second.y)
-}
-
-fn add(first: Point2D, second: Point2D) -> Point2D {
-    Point2D::new(first.x + second.x, first.y + second.y)
-}
-
-fn scale(vector: Point2D, factor: f64) -> Point2D {
-    Point2D::new(vector.x * factor, vector.y * factor)
-}
-
-fn dot(first: Point2D, second: Point2D) -> f64 {
-    first.x * second.x + first.y * second.y
-}
-
-fn cross(first: Point2D, second: Point2D) -> f64 {
-    first.x * second.y - first.y * second.x
-}
-
-fn squared_length(vector: Point2D) -> f64 {
-    dot(vector, vector)
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -988,7 +810,6 @@ mod tests {
 
     use super::*;
     use crate::ctfile::parser::parse_mol_to_table_ir;
-    use crate::depict::Bounds;
     #[cfg(feature = "coordgen")]
     use crate::depict::{Depict, DepictConfig};
     #[cfg(feature = "coordgen")]
@@ -1039,10 +860,7 @@ mod tests {
         );
         assert_eq!(
             depiction.bounds(),
-            Some(&Bounds {
-                min: Point2D::new(0.0, -1.0),
-                max: Point2D::new(2.0, 1.0),
-            })
+            Bounds2D::new(Point2D::new(0.0, -1.0), Point2D::new(2.0, 1.0))
         );
     }
 
@@ -1312,7 +1130,7 @@ mod tests {
                             } else {
                                 0.0
                             };
-                            Point3D::new(point.x, point.y, z)
+                            point.with_z(z)
                         })
                         .collect::<Vec<_>>();
                     let [first, second, third, fourth] = points.as_slice() else {

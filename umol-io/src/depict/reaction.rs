@@ -1,10 +1,10 @@
 //! Reaction-owned depiction and indexed-side composition.
 
 use std::any::Any;
-use std::f64::consts::{PI, SQRT_2, TAU};
+use std::f64::consts::SQRT_2;
 
 use thiserror::Error;
-use umol_geometric_core::Point2D;
+use umol_geometric_core::{largest_angular_gap, Vector2D};
 use umol_graph_core::Correspondence;
 use umol_graph_ir::ir::{AtomId, Entity, Molecule};
 #[cfg(feature = "coordgen")]
@@ -21,8 +21,8 @@ use crate::layout::{MoleculeLayout, ReactionLayout};
 
 const MAP_INDEX_COMPONENT_OFFSET: f64 = 0.35;
 const MAP_INDEX_DISTANCE: f64 = MAP_INDEX_COMPONENT_OFFSET * SQRT_2;
-const MAP_INDEX_FALLBACK_OFFSET: Point2D =
-    Point2D::new(MAP_INDEX_COMPONENT_OFFSET, MAP_INDEX_COMPONENT_OFFSET);
+const MAP_INDEX_FALLBACK_OFFSET: Vector2D =
+    Vector2D::new(MAP_INDEX_COMPONENT_OFFSET, MAP_INDEX_COMPONENT_OFFSET);
 
 fn compose_sides(
     lhs: &Molecule,
@@ -197,7 +197,7 @@ fn index_items(
                 .position(atom)
                 .expect("correspondence frame agreement establishes every atom position");
             DepictionItem::Text(TextItem {
-                position: translate(position, mapping_index_offset(molecule, layout, atom)),
+                position: position + mapping_index_offset(molecule, layout, atom),
                 text: index.to_string(),
                 references: vec![
                     reaction_reference(side, Entity::Atom(atom)),
@@ -208,58 +208,36 @@ fn index_items(
         .collect()
 }
 
-fn mapping_index_offset(molecule: &Molecule, layout: &MoleculeLayout, atom: AtomId) -> Point2D {
+fn mapping_index_offset(molecule: &Molecule, layout: &MoleculeLayout, atom: AtomId) -> Vector2D {
     let origin = *layout
         .position(atom)
         .expect("molecule/layout frame agreement establishes the atom position");
-    let mut angles = molecule
+    let directions = molecule
         .neighbors(atom)
         .filter_map(|neighbor| {
             let position = *layout
                 .position(neighbor.atom_id())
                 .expect("molecule/layout frame agreement establishes every neighbor position");
-            let dx = position.x - origin.x;
-            let dy = position.y - origin.y;
-            let length = dx.hypot(dy);
-            (length > f64::EPSILON).then(|| {
-                let angle = dy.atan2(dx);
-                if angle < 0.0 {
-                    angle + TAU
-                } else {
-                    angle
-                }
-            })
+            let offset = position - origin;
+            (offset.length() > f64::EPSILON).then_some(offset)
         })
         .collect::<Vec<_>>();
 
-    let angle = match angles.len() {
-        0 => return MAP_INDEX_FALLBACK_OFFSET,
-        1 => angles[0] + PI,
-        _ => {
-            angles.sort_by(f64::total_cmp);
-            let mut largest_start = angles[0];
-            let mut largest_extent = 0.0;
-            for index in 0..angles.len() {
-                let start = angles[index];
-                let end = if index + 1 == angles.len() {
-                    angles[0] + TAU
-                } else {
-                    angles[index + 1]
-                };
-                let extent = end - start;
-                if extent > largest_extent {
-                    largest_start = start;
-                    largest_extent = extent;
-                }
-            }
-            largest_start + largest_extent / 2.0
-        }
+    let Some(gap) = largest_angular_gap(&directions) else {
+        return MAP_INDEX_FALLBACK_OFFSET;
     };
-    let x = MAP_INDEX_DISTANCE * angle.cos();
-    let y = MAP_INDEX_DISTANCE * angle.sin();
-    Point2D::new(
-        if x.abs() < f64::EPSILON { 0.0 } else { x },
-        if y.abs() < f64::EPSILON { 0.0 } else { y },
+    let offset = gap.bisector() * MAP_INDEX_DISTANCE;
+    Vector2D::new(
+        if offset.x.abs() < f64::EPSILON {
+            0.0
+        } else {
+            offset.x
+        },
+        if offset.y.abs() < f64::EPSILON {
+            0.0
+        } else {
+            offset.y
+        },
     )
 }
 
@@ -270,15 +248,11 @@ fn reaction_reference(side: ReactionSide, entity: Entity) -> DepictionReference 
     }
 }
 
-fn translate(point: Point2D, offset: Point2D) -> Point2D {
-    Point2D::new(point.x + offset.x, point.y + offset.y)
-}
-
 #[cfg(test)]
 mod tests {
     use float_cmp::approx_eq;
     use rstest::rstest;
-    use umol_geometric_core::Point2D;
+    use umol_geometric_core::{Point2D, Vector2D};
     use umol_graph_ir::ir::{AtomId, BondId, Entity, Molecule};
     #[cfg(feature = "coordgen")]
     use umol_graph_ir::ir::{
@@ -345,13 +319,13 @@ mod tests {
         mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
         MoleculeLayout::try_new(vec![Point2D::new(0.0, 0.0)]).unwrap(),
         AtomId(0),
-        Point2D::new(0.35, 0.35)
+        Vector2D::new(0.35, 0.35)
     )]
     #[case::degree_one(
         mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
         MoleculeLayout::try_new(vec![Point2D::new(0.0, 0.0), Point2D::new(1.0, 0.0)]).unwrap(),
         AtomId(0),
-        Point2D::new(-0.4949747468305833, 0.0)
+        Vector2D::new(-0.4949747468305833, 0.0)
     )]
     #[case::degree_two(
         mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [0 2 "1"]]}"#),
@@ -362,7 +336,7 @@ mod tests {
         ])
         .unwrap(),
         AtomId(0),
-        Point2D::new(-0.35, -0.35)
+        Vector2D::new(-0.35, -0.35)
     )]
     #[case::collinear(
         mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [0 2 "1"]]}"#),
@@ -373,7 +347,7 @@ mod tests {
         ])
         .unwrap(),
         AtomId(0),
-        Point2D::new(0.0, 0.4949747468305833)
+        Vector2D::new(0.0, 0.4949747468305833)
     )]
     #[case::tied(
         mol_dsl!(
@@ -389,13 +363,13 @@ mod tests {
         ])
         .unwrap(),
         AtomId(0),
-        Point2D::new(0.35, 0.35)
+        Vector2D::new(0.35, 0.35)
     )]
     fn test_mapping_index_offset(
         #[case] molecule: Molecule,
         #[case] layout: MoleculeLayout,
         #[case] atom: AtomId,
-        #[case] expected: Point2D,
+        #[case] expected: Vector2D,
     ) {
         let actual = mapping_index_offset(&molecule, &layout, atom);
 

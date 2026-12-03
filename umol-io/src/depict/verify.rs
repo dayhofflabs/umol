@@ -40,8 +40,8 @@ fn check_cis_trans(
     layout: &MoleculeLayout,
     site: CisTransSite,
 ) -> Result<(), MoleculeDepictionError> {
-    let [site_0, site_1] = site.site.map(|atom| point3(position(layout, atom)));
-    let ligands = site.ligands.map(|atom| point3(position(layout, atom)));
+    let [site_0, site_1] = site.site.map(|atom| position(layout, atom).with_z(0.0));
+    let ligands = site.ligands.map(|atom| position(layout, atom).with_z(0.0));
     let found = match same_side_of_axis(site_0, site_1, ligands[0], ligands[1]) {
         Some(true) => CisTransConfiguration::Z,
         Some(false) => CisTransConfiguration::E,
@@ -79,10 +79,6 @@ fn position(layout: &MoleculeLayout, atom: AtomId) -> Point2D {
     *layout
         .position(atom)
         .expect("frame agreement establishes every graph-IR atom position")
-}
-
-fn point3(point: Point2D) -> Point3D {
-    Point3D::new(point.x, point.y, 0.0)
 }
 
 #[cfg(test)]

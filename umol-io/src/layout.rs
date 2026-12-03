@@ -3,7 +3,7 @@
 use std::any::Any;
 
 use thiserror::Error;
-use umol_geometric_core::Point2D;
+use umol_geometric_core::{Bounds2D, Point2D, Vector2D};
 use umol_graph_ir::ir::{AtomId, Molecule};
 use umol_utils::error::UmolError;
 
@@ -302,34 +302,26 @@ enum Side {
     Rhs,
 }
 
-fn side_offset(layout: &MoleculeLayout, side: Side) -> Point2D {
-    let Some(first) = layout.positions().first() else {
-        return Point2D::new(0.0, 0.0);
+fn side_offset(layout: &MoleculeLayout, side: Side) -> Vector2D {
+    let Some(bounds) = Bounds2D::from_points(layout.positions().iter().copied()) else {
+        return Vector2D::zero();
     };
-    let mut min = *first;
-    let mut max = *first;
-    for &position in &layout.positions()[1..] {
-        min.x = min.x.min(position.x);
-        min.y = min.y.min(position.y);
-        max.x = max.x.max(position.x);
-        max.y = max.y.max(position.y);
-    }
     let x = match side {
-        Side::Lhs => -ARROW_HALF_LENGTH - SIDE_ARROW_GAP - max.x,
-        Side::Rhs => ARROW_HALF_LENGTH + SIDE_ARROW_GAP - min.x,
+        Side::Lhs => -ARROW_HALF_LENGTH - SIDE_ARROW_GAP - bounds.max().x,
+        Side::Rhs => ARROW_HALF_LENGTH + SIDE_ARROW_GAP - bounds.min().x,
     };
-    Point2D::new(x, -(min.y + max.y) / 2.0)
+    Vector2D::new(x, -bounds.center().y)
 }
 
 fn translate_layout(
     layout: &MoleculeLayout,
-    offset: Point2D,
+    offset: Vector2D,
 ) -> Result<MoleculeLayout, MoleculeLayoutError> {
     MoleculeLayout::try_new(
         layout
             .positions()
             .iter()
-            .map(|position| Point2D::new(position.x + offset.x, position.y + offset.y))
+            .map(|&position| position + offset)
             .collect(),
     )
 }

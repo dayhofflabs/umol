@@ -13,7 +13,7 @@ mod verify;
 
 pub use molecule::MoleculeDepictionError;
 pub use reaction::ReactionDepictionError;
-use umol_geometric_core::Point2D;
+use umol_geometric_core::{Bounds2D, Point2D};
 use umol_graph_ir::ir::Entity;
 
 #[cfg(feature = "coordgen")]
@@ -116,12 +116,12 @@ pub trait Depict {
 /// composition operation rather than assembled through a public aggregate constructor.
 pub struct Depiction {
     items: Vec<DepictionItem>,
-    bounds: Option<Bounds>,
+    bounds: Option<Bounds2D>,
 }
 
 impl Depiction {
     fn from_items(items: Vec<DepictionItem>) -> Self {
-        let bounds = Bounds::from_items(&items);
+        let bounds = bounds_from_items(&items);
         Self { items, bounds }
     }
 
@@ -129,8 +129,8 @@ impl Depiction {
         &self.items
     }
 
-    pub(crate) fn bounds(&self) -> Option<&Bounds> {
-        self.bounds.as_ref()
+    pub(crate) fn bounds(&self) -> Option<Bounds2D> {
+        self.bounds
     }
 
     /// Renders this depiction as a complete SVG document with [`SvgConfig::default`].
@@ -313,62 +313,38 @@ pub(crate) enum DepictionReference {
     CorrespondencePair(u32),
 }
 
-/// Axis-aligned bounds over item anchors and segment endpoints.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Bounds {
-    /// Component-wise minimum anchor coordinates.
-    pub(crate) min: Point2D,
-    /// Component-wise maximum anchor coordinates.
-    pub(crate) max: Point2D,
-}
-
-impl Bounds {
-    fn from_items(items: &[DepictionItem]) -> Option<Self> {
-        let mut bounds = None;
-        for item in items {
-            match item {
-                DepictionItem::Atom(item) => include_point(&mut bounds, item.position),
-                DepictionItem::Bond(item) => {
-                    include_point(&mut bounds, item.start);
-                    include_point(&mut bounds, item.end);
-                }
-                DepictionItem::Wedge(item) => {
-                    include_point(&mut bounds, item.tip);
-                    include_point(&mut bounds, item.base);
-                }
-                DepictionItem::DashedContour(item) => {
-                    for &point in &item.points {
-                        include_point(&mut bounds, point);
-                    }
-                }
-                DepictionItem::Text(item) => include_point(&mut bounds, item.position),
-                DepictionItem::Arrow(item) => {
-                    include_point(&mut bounds, item.start);
-                    include_point(&mut bounds, item.end);
+fn bounds_from_items(items: &[DepictionItem]) -> Option<Bounds2D> {
+    let mut bounds: Option<Bounds2D> = None;
+    let mut include = |point: Point2D| {
+        bounds = match bounds {
+            Some(existing) => existing.include_point(point).or(Some(existing)),
+            None => Bounds2D::from_point(point),
+        };
+    };
+    for item in items {
+        match item {
+            DepictionItem::Atom(item) => include(item.position),
+            DepictionItem::Bond(item) => {
+                include(item.start);
+                include(item.end);
+            }
+            DepictionItem::Wedge(item) => {
+                include(item.tip);
+                include(item.base);
+            }
+            DepictionItem::DashedContour(item) => {
+                for &point in &item.points {
+                    include(point);
                 }
             }
-        }
-        bounds
-    }
-
-    fn include(&mut self, point: Point2D) {
-        self.min.x = self.min.x.min(point.x);
-        self.min.y = self.min.y.min(point.y);
-        self.max.x = self.max.x.max(point.x);
-        self.max.y = self.max.y.max(point.y);
-    }
-}
-
-fn include_point(bounds: &mut Option<Bounds>, point: Point2D) {
-    match bounds {
-        Some(bounds) => bounds.include(point),
-        None => {
-            *bounds = Some(Bounds {
-                min: point,
-                max: point,
-            });
+            DepictionItem::Text(item) => include(item.position),
+            DepictionItem::Arrow(item) => {
+                include(item.start);
+                include(item.end);
+            }
         }
     }
+    bounds
 }
 
 #[cfg(test)]
@@ -429,14 +405,11 @@ mod tests {
                 references: Vec::new(),
             }),
         ],
-        Some(Bounds {
-            min: Point2D::new(-6.0, -5.0),
-            max: Point2D::new(7.0, 8.0),
-        })
+        Bounds2D::new(Point2D::new(-6.0, -5.0), Point2D::new(7.0, 8.0))
     )]
     fn test_depiction_from_items(
         #[case] items: Vec<DepictionItem>,
-        #[case] expected_bounds: Option<Bounds>,
+        #[case] expected_bounds: Option<Bounds2D>,
     ) {
         let depiction = Depiction::from_items(items.clone());
 
@@ -477,15 +450,15 @@ mod tests {
             },
             references: Vec::new(),
         })],
-        Some(Bounds {
-            min: Point2D::new(-1.0, 2.0),
-            max: Point2D::new(-1.0, 2.0),
-        })
+        Bounds2D::new(Point2D::new(-1.0, 2.0), Point2D::new(-1.0, 2.0))
     )]
-    fn test_depiction_bounds(#[case] items: Vec<DepictionItem>, #[case] expected: Option<Bounds>) {
+    fn test_depiction_bounds(
+        #[case] items: Vec<DepictionItem>,
+        #[case] expected: Option<Bounds2D>,
+    ) {
         let depiction = Depiction::from_items(items);
 
-        assert_eq!(depiction.bounds().copied(), expected);
+        assert_eq!(depiction.bounds(), expected);
     }
 
     #[rstest]
