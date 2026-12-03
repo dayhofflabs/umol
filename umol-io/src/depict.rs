@@ -202,6 +202,47 @@ impl DepictionItem {
     }
 }
 
+/// Directional alignment of a positioned atom label relative to its attachment vertex.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub(crate) enum LabelAlignment {
+    /// Attachment element at the vertex, with hydrogens and scripts extending to the right.
+    #[default]
+    Left,
+    /// Attachment element at the vertex, with hydrogens and scripts extending to the left.
+    Right,
+    /// Attachment element at the vertex, with hydrogens stacked directly above it.
+    Above,
+    /// Attachment element at the vertex, with hydrogens stacked directly below it.
+    Below,
+}
+
+/// Side of a directed bond segment (`start -> end`) receiving an offset double-bond line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub(crate) enum DoubleBondSide {
+    /// Left side of the directed segment `start -> end`.
+    Left,
+    /// Right side of the directed segment `start -> end`.
+    Right,
+}
+
+/// Placement of parallel segments for a localized double bond.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[allow(dead_code)]
+pub(crate) enum DoubleBondAlignment {
+    /// Two equal-length lines straddling the bond axis symmetrically.
+    #[default]
+    Centered,
+    /// Primary line on the bond axis and secondary line offset to `side`, shortened at each end by
+    /// a non-negative cotangent half-angle miter factor (`0.0` leaves that end unshortened).
+    Offset {
+        side: DoubleBondSide,
+        trim_start: f64,
+        trim_end: f64,
+    },
+}
+
 /// Typographic content of an atom label.
 ///
 /// Each optional script is positioned relative to `base`. The carrier describes presentation
@@ -358,6 +399,54 @@ mod tests {
 
     use super::*;
     use crate::svg::render;
+
+    #[rstest]
+    fn test_depiction_alignment_defaults() {
+        assert_eq!(LabelAlignment::default(), LabelAlignment::Left);
+        assert_eq!(
+            DoubleBondAlignment::default(),
+            DoubleBondAlignment::Centered
+        );
+    }
+
+    #[rstest]
+    #[case::left_right(LabelAlignment::Left, LabelAlignment::Right)]
+    #[case::above_below(LabelAlignment::Above, LabelAlignment::Below)]
+    #[case::left_above(LabelAlignment::Left, LabelAlignment::Above)]
+    fn test_label_alignment_variants(
+        #[case] first: LabelAlignment,
+        #[case] second: LabelAlignment,
+    ) {
+        let copied = first;
+
+        assert_eq!(copied, first);
+        assert_ne!(first, second);
+    }
+
+    #[rstest]
+    #[case::left(DoubleBondSide::Left, 0.5, 0.0)]
+    #[case::right(DoubleBondSide::Right, 0.0, 0.75)]
+    fn test_double_bond_alignment_offset(
+        #[case] side: DoubleBondSide,
+        #[case] trim_start: f64,
+        #[case] trim_end: f64,
+    ) {
+        let offset = DoubleBondAlignment::Offset {
+            side,
+            trim_start,
+            trim_end,
+        };
+
+        assert_ne!(offset, DoubleBondAlignment::Centered);
+        assert_eq!(
+            offset,
+            DoubleBondAlignment::Offset {
+                side,
+                trim_start,
+                trim_end,
+            }
+        );
+    }
 
     #[rstest]
     #[case::empty(Vec::new(), None)]

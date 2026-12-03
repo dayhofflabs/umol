@@ -5,7 +5,8 @@ Date: 2026-09-09
 Relates: [220](220-readable-depiction-2026-09-02.md),
 [221](221-depiction-api-2026-09-03.md),
 [224](224-smiles-ring-closure-frame-2026-09-08.md),
-[153](153-format-parsing-outstanding-tasks-2026-07-18.md)
+[153](153-format-parsing-outstanding-tasks-2026-07-18.md),
+[262](262-iupac-depiction-rules-2026-12-03.md)
 
 ## Scope
 
