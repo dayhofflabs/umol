@@ -325,8 +325,8 @@ for `umol-io`.
     another stereocenter's mandatory wedge, fall back to a distinct valid 1-wedge assignment before
     returning `MoleculeDepictionError::TetrahedralGeometry`.
 - **Verification synchronization:** molecule layout verification lives in `depict/molecule.rs` and
-  shares candidate generation and `assign_tetrahedral_bonds` directly with `molecule::depict`,
-  keeping verification and lowering identical in a single pass.
+  shares candidate generation and `assign_mandatory_tetrahedral_bonds` directly with
+  `molecule::depict`, keeping verification and lowering identical in a single pass.
 
 ## 4. Open / non-blocking style questions
 
@@ -422,7 +422,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
   - Add `#[rstest]` tests covering acyclic chains, simple rings, adjacent stereocenters
     (`2R,3R`-dichlorobutane, pyranose, ascorbic acid), explicit-`H` vs. implicit-`H` fused ring
     junctions, bridged norbornanol/camphor (`ST-1.3.3`), and atom/bond-relabeling invariance.
-- **S3b** (`umol-io/src/depict/molecule.rs`) — **breaking (red→green)** `[dep: S3a]`
+- **S3b** *(done)* (`umol-io/src/depict/molecule.rs`) — **breaking (red→green)** `[dep: S3a]`
   - Extend tetrahedral wedge assignment from single-wedge-per-center to 1-wedge (`ST-1.1.2` /
     `ST-1.2.1` / `ST-1.3.3`) or 2-opposing-wedge (`ST-1.1.1` / `ST-1.3.1` / `ST-1.3.4`) assignment
     for 4-heavy-atom centers (geminal ring vertices, spiro fusions preferring the smaller/non-fused

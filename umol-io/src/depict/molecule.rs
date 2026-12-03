@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 use std::fmt::Write;
 
 use thiserror::Error;
@@ -90,7 +90,8 @@ pub(crate) fn depict(
             .expect("ring set is computed when a literal tetrahedral stereo atom exists");
         let candidates = build_tetrahedral_candidates(molecule, layout, symmetry, rings);
         let mut bond_owners = vec![None; molecule.bonds().count()];
-        assign_tetrahedral_bonds(&candidates, &mut bond_owners)?;
+        assign_mandatory_tetrahedral_bonds(&candidates, &mut bond_owners)?;
+        upgrade_preferred_wedge_pairs(&candidates, &mut bond_owners);
         selected_wedges(&candidates, &bond_owners)
     } else {
         vec![None; molecule.bonds().count()]
@@ -202,7 +203,7 @@ fn verify_layout(
             .into_ring_set();
         let candidates = build_tetrahedral_candidates(molecule, layout, symmetry, &rings);
         let mut bond_owners = vec![None; molecule.bonds().count()];
-        assign_tetrahedral_bonds(&candidates, &mut bond_owners)?;
+        assign_mandatory_tetrahedral_bonds(&candidates, &mut bond_owners)?;
     }
     Ok(())
 }
@@ -344,6 +345,38 @@ struct TetrahedralCandidates {
     stereo_atom: StereoAtomId,
     site: AtomId,
     wedges: Vec<WedgeCandidate>,
+    preferred_pairs: Vec<[BondId; 2]>,
+}
+
+#[derive(Clone, Copy)]
+struct WedgePairCandidate {
+    first: WedgeCandidate,
+    second: WedgeCandidate,
+    wedge_arc: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WedgePairPriority {
+    reflex_wedge_arc: bool,
+    stereo_neighbor_count: u8,
+    max_role: u8,
+    min_role: u8,
+    branch_size_sum: usize,
+    wedge_arc_quantized: u32,
+    degree_sum: usize,
+    atomic_numbers: (u16, u16),
+    directions: ((i32, i32), (i32, i32)),
+    bond_indices: (usize, usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SpiroPairPriority {
+    stereo_neighbor_count: u8,
+    is_fused_ring: bool,
+    ring_size: usize,
+    wedge_arc_quantized: u32,
+    directions: ((i32, i32), (i32, i32)),
+    bond_indices: (usize, usize),
 }
 
 fn has_literal_tetrahedral(molecule: &Molecule) -> bool {
@@ -394,7 +427,7 @@ fn build_tetrahedral_candidates(
         .collect()
 }
 
-fn assign_tetrahedral_bonds(
+fn assign_mandatory_tetrahedral_bonds(
     candidates: &[TetrahedralCandidates],
     bond_owners: &mut [Option<usize>],
 ) -> Result<(), MoleculeDepictionError> {
@@ -407,6 +440,71 @@ fn assign_tetrahedral_bonds(
         }
     }
     Ok(())
+}
+
+fn upgrade_preferred_wedge_pairs(
+    candidates: &[TetrahedralCandidates],
+    bond_owners: &mut [Option<usize>],
+) {
+    let mut locked_bonds = vec![false; bond_owners.len()];
+    for (stereo_index, stereo) in candidates.iter().enumerate() {
+        if stereo.preferred_pairs.is_empty() {
+            continue;
+        }
+        for &[first_bond, second_bond] in &stereo.preferred_pairs {
+            if locked_bonds[first_bond.index()] || locked_bonds[second_bond.index()] {
+                continue;
+            }
+            if try_assign_wedge_pair(
+                stereo_index,
+                first_bond,
+                second_bond,
+                candidates,
+                bond_owners,
+                &locked_bonds,
+            ) {
+                locked_bonds[first_bond.index()] = true;
+                locked_bonds[second_bond.index()] = true;
+                break;
+            }
+        }
+    }
+}
+
+fn try_assign_wedge_pair(
+    stereo_index: usize,
+    first_bond: BondId,
+    second_bond: BondId,
+    candidates: &[TetrahedralCandidates],
+    bond_owners: &mut [Option<usize>],
+    locked_bonds: &[bool],
+) -> bool {
+    let first_idx = first_bond.index();
+    let second_idx = second_bond.index();
+    let mut trial_owners = bond_owners.to_vec();
+
+    for owner in &mut trial_owners {
+        if *owner == Some(stereo_index) {
+            *owner = None;
+        }
+    }
+
+    let displaced = [trial_owners[first_idx], trial_owners[second_idx]];
+    trial_owners[first_idx] = Some(stereo_index);
+    trial_owners[second_idx] = Some(stereo_index);
+
+    for other in displaced.into_iter().flatten() {
+        debug_assert_ne!(other, stereo_index);
+        let mut visited_bonds = locked_bonds.to_vec();
+        visited_bonds[first_idx] = true;
+        visited_bonds[second_idx] = true;
+        if !assign_distinct_wedge(other, candidates, &mut trial_owners, &mut visited_bonds) {
+            return false;
+        }
+    }
+
+    bond_owners.copy_from_slice(&trial_owners);
+    true
 }
 
 fn selected_wedges(
@@ -489,11 +587,275 @@ fn tetrahedral_candidates(
         })
         .collect::<Vec<_>>();
     wedges.sort_by_key(|wedge| wedge.priority);
+    let preferred_pairs = preferred_wedge_pairs(context, site, &explicit_atoms, &wedges);
 
     TetrahedralCandidates {
         stereo_atom: stereo.id(),
         site,
         wedges,
+        preferred_pairs,
+    }
+}
+
+fn preferred_wedge_pairs(
+    context: &WedgeContext<'_>,
+    site: AtomId,
+    explicit_atoms: &[AtomId],
+    wedges: &[WedgeCandidate],
+) -> Vec<[BondId; 2]> {
+    if explicit_atoms.len() != 4 || wedges.len() < 2 {
+        return Vec::new();
+    }
+    if wedges.iter().any(|wedge| {
+        !wedge.priority.collinear_plain
+            && !wedge.priority.stereo_neighbor
+            && wedge.priority.topological_role == 0
+    }) {
+        return Vec::new();
+    }
+
+    let adjacent_pairs = adjacent_wedge_pairs(context.layout, site, explicit_atoms, wedges);
+    if adjacent_pairs.is_empty() {
+        return Vec::new();
+    }
+
+    let has_non_collinear_single = wedges.iter().any(|wedge| !wedge.priority.collinear_plain);
+
+    let ring_bond_count = explicit_atoms
+        .iter()
+        .filter(|&&neighbor| {
+            context
+                .molecule
+                .bonds()
+                .of(site, neighbor)
+                .is_some_and(|bond| context.rings.contains_bond(bond.id()))
+        })
+        .count();
+    if ring_bond_count == 2 {
+        if let Some(exocyclic_pair) = adjacent_pairs.iter().find(|pair| {
+            is_simple_exocyclic_substituent(context, site, pair.first)
+                && is_simple_exocyclic_substituent(context, site, pair.second)
+        }) {
+            let mut result = vec![[exocyclic_pair.first.bond, exocyclic_pair.second.bond]];
+            if !has_non_collinear_single {
+                for pair in ranked_general_pairs(&adjacent_pairs) {
+                    if pair != result[0] {
+                        result.push(pair);
+                    }
+                }
+            }
+            return result;
+        }
+    }
+
+    if ring_bond_count == 4 {
+        let spiro_pairs = spiro_preferred_pairs(context, site, &adjacent_pairs);
+        if !spiro_pairs.is_empty() {
+            let has_clean_spiro = spiro_pairs
+                .iter()
+                .any(|(priority, _)| priority.stereo_neighbor_count == 0);
+            let has_clean_single = wedges
+                .iter()
+                .any(|wedge| !wedge.priority.collinear_plain && !wedge.priority.stereo_neighbor);
+            if has_clean_spiro || !has_clean_single {
+                let mut result = spiro_pairs
+                    .into_iter()
+                    .map(|(_, pair)| pair)
+                    .collect::<Vec<_>>();
+                if !has_non_collinear_single {
+                    for pair in ranked_general_pairs(&adjacent_pairs) {
+                        if !result.contains(&pair) {
+                            result.push(pair);
+                        }
+                    }
+                }
+                return result;
+            }
+            return Vec::new();
+        }
+    }
+
+    if !has_non_collinear_single {
+        return ranked_general_pairs(&adjacent_pairs);
+    }
+
+    Vec::new()
+}
+
+fn adjacent_wedge_pairs(
+    layout: &MoleculeLayout,
+    site: AtomId,
+    explicit_atoms: &[AtomId],
+    wedges: &[WedgeCandidate],
+) -> Vec<WedgePairCandidate> {
+    let origin = position(layout, site);
+    let mut angled = Vec::with_capacity(explicit_atoms.len());
+    for &atom in explicit_atoms {
+        let Some(unit) = (position(layout, atom) - origin).normalize() else {
+            return Vec::new();
+        };
+        let raw = unit.angle();
+        let angle = if raw < 0.0 { raw + TAU } else { raw };
+        angled.push((angle, atom));
+    }
+    angled.sort_by(|(first, _), (second, _)| first.total_cmp(second));
+
+    let mut gaps = [0.0_f64; 4];
+    for index in 0..4 {
+        let start = angled[index].0;
+        let end = if index + 1 == 4 {
+            angled[0].0 + TAU
+        } else {
+            angled[index + 1].0
+        };
+        gaps[index] = end - start;
+    }
+
+    let mut pairs = Vec::new();
+    for index in 0..4 {
+        let first_atom = angled[index].1;
+        let second_atom = angled[(index + 1) % 4].1;
+        let (Some(&first), Some(&second)) = (
+            wedges.iter().find(|wedge| wedge.base == first_atom),
+            wedges.iter().find(|wedge| wedge.base == second_atom),
+        ) else {
+            continue;
+        };
+        if first.kind == second.kind {
+            continue;
+        }
+        let plain_arc = gaps[(index + 2) % 4];
+        if plain_arc >= COLLINEAR_BOND_ANGLE_MIN - GEOMETRY_EPSILON {
+            continue;
+        }
+        pairs.push(WedgePairCandidate {
+            first,
+            second,
+            wedge_arc: gaps[index],
+        });
+    }
+    pairs
+}
+
+fn is_simple_exocyclic_substituent(
+    context: &WedgeContext<'_>,
+    site: AtomId,
+    candidate: WedgeCandidate,
+) -> bool {
+    if context.rings.contains_bond(candidate.bond)
+        || context.tetrahedral_sites[candidate.base.index()]
+        || context.rings.contains_atom(candidate.base)
+    {
+        return false;
+    }
+    if context.molecule.atom(candidate.base).element().as_lit() == Some(Element::H) {
+        return false;
+    }
+    context.molecule.neighbors(candidate.base).len() == 1
+        || acyclic_branch_size(context.molecule, site, candidate.bond, candidate.base) <= 3
+}
+
+fn spiro_preferred_pairs(
+    context: &WedgeContext<'_>,
+    site: AtomId,
+    adjacent_pairs: &[WedgePairCandidate],
+) -> Vec<(SpiroPairPriority, [BondId; 2])> {
+    let site_rings = context
+        .rings
+        .iter()
+        .filter(|ring| ring.atoms().contains(&site))
+        .map(|ring| ring.id)
+        .collect::<Vec<_>>();
+    let mut spiro_ring_ids = Vec::new();
+    for (index, &first_ring) in site_rings.iter().enumerate() {
+        for &second_ring in &site_rings[(index + 1)..] {
+            if context.rings.relation(first_ring, second_ring) == RingRelation::Spiro {
+                if !spiro_ring_ids.contains(&first_ring) {
+                    spiro_ring_ids.push(first_ring);
+                }
+                if !spiro_ring_ids.contains(&second_ring) {
+                    spiro_ring_ids.push(second_ring);
+                }
+            }
+        }
+    }
+    if spiro_ring_ids.is_empty() {
+        return Vec::new();
+    }
+
+    let mut ranked = Vec::new();
+    for ring_id in spiro_ring_ids {
+        let Some(ring) = context.rings.get(ring_id) else {
+            continue;
+        };
+        let ring_bonds_at_site = ring
+            .bonds()
+            .iter()
+            .copied()
+            .filter(|&bond_id| context.molecule.bond(bond_id).atom_ids().contains(&site))
+            .collect::<Vec<_>>();
+        let [bond_a, bond_b] = ring_bonds_at_site.as_slice() else {
+            continue;
+        };
+        let Some(pair) = adjacent_pairs.iter().find(|pair| {
+            (pair.first.bond == *bond_a && pair.second.bond == *bond_b)
+                || (pair.first.bond == *bond_b && pair.second.bond == *bond_a)
+        }) else {
+            continue;
+        };
+        let stereo_neighbor_count = u8::from(pair.first.priority.stereo_neighbor)
+            + u8::from(pair.second.priority.stereo_neighbor);
+        let is_fused_ring = !context.rings.fused_neighbors(ring_id).is_empty();
+        let directions = ordered_pair(
+            pair.first.priority.direction_rank,
+            pair.second.priority.direction_rank,
+        );
+        let bond_indices = ordered_pair(pair.first.bond.index(), pair.second.bond.index());
+        let priority = SpiroPairPriority {
+            stereo_neighbor_count,
+            is_fused_ring,
+            ring_size: ring.len(),
+            wedge_arc_quantized: (pair.wedge_arc * 100.0).round() as u32,
+            directions,
+            bond_indices,
+        };
+        ranked.push((priority, [pair.first.bond, pair.second.bond]));
+    }
+    ranked.sort_by_key(|(priority, _)| *priority);
+    ranked
+}
+
+fn ranked_general_pairs(adjacent_pairs: &[WedgePairCandidate]) -> Vec<[BondId; 2]> {
+    let mut ranked = adjacent_pairs
+        .iter()
+        .map(|pair| {
+            let first = pair.first.priority;
+            let second = pair.second.priority;
+            let priority = WedgePairPriority {
+                reflex_wedge_arc: pair.wedge_arc >= COLLINEAR_BOND_ANGLE_MIN - GEOMETRY_EPSILON,
+                stereo_neighbor_count: u8::from(first.stereo_neighbor)
+                    + u8::from(second.stereo_neighbor),
+                max_role: first.topological_role.max(second.topological_role),
+                min_role: first.topological_role.min(second.topological_role),
+                branch_size_sum: first.branch_size + second.branch_size,
+                wedge_arc_quantized: (pair.wedge_arc * 100.0).round() as u32,
+                degree_sum: first.base_degree + second.base_degree,
+                atomic_numbers: ordered_pair(first.base_atomic_number, second.base_atomic_number),
+                directions: ordered_pair(first.direction_rank, second.direction_rank),
+                bond_indices: ordered_pair(first.bond_index, second.bond_index),
+            };
+            (priority, [pair.first.bond, pair.second.bond])
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(priority, _)| *priority);
+    ranked.into_iter().map(|(_, pair)| pair).collect()
+}
+
+fn ordered_pair<T: Ord>(first: T, second: T) -> (T, T) {
+    if first <= second {
+        (first, second)
+    } else {
+        (second, first)
     }
 }
 
@@ -1551,6 +1913,10 @@ mod tests {
     use crate::depict::{Depict, DepictConfig};
     #[cfg(feature = "coordgen")]
     use crate::layout::MoleculeLayoutAlgorithm;
+    use crate::table_ir::{
+        Atom as TableAtom, Bond as TableBond, BondOrder as TableBondOrder, BondOrientation,
+        BondTaper, BondWedge, Molecule as TableMolecule,
+    };
 
     fn layout(positions: &[[f64; 2]]) -> MoleculeLayout {
         MoleculeLayout::try_new(positions.iter().map(|&[x, y]| Point2D::new(x, y)).collect())
@@ -2456,9 +2822,13 @@ mod tests {
     }
 
     #[rstest]
-    #[case::solid("Th0", WedgeKind::Solid)]
-    #[case::hashed("Th1", WedgeKind::Hashed)]
-    fn test_depict_tetrahedral_wedge(#[case] attributes: &str, #[case] kind: WedgeKind) {
+    #[case::coset_zero("Th0", WedgeKind::Solid, WedgeKind::Hashed)]
+    #[case::coset_one("Th1", WedgeKind::Hashed, WedgeKind::Solid)]
+    fn test_depict_tetrahedral_wedge(
+        #[case] attributes: &str,
+        #[case] first_kind: WedgeKind,
+        #[case] second_kind: WedgeKind,
+    ) {
         let molecule = mol_dsl!(&format!(
             r#"{{:atoms ["C" "F" "Cl" "Br" "I"]
                 :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
@@ -2478,17 +2848,28 @@ mod tests {
 
         assert_eq!(
             wedges,
-            [WedgeItem {
-                tip: Point2D::new(0.0, 0.0),
-                base: Point2D::new(1.0, 0.0),
-                kind,
-                references: vec![
-                    DepictionReference::Molecule(Entity::Bond(BondId(0))),
-                    DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
-                ],
-            }]
+            [
+                WedgeItem {
+                    tip: Point2D::new(0.0, 0.0),
+                    base: Point2D::new(1.0, 0.0),
+                    kind: first_kind,
+                    references: vec![
+                        DepictionReference::Molecule(Entity::Bond(BondId(0))),
+                        DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
+                    ],
+                },
+                WedgeItem {
+                    tip: Point2D::new(0.0, 0.0),
+                    base: Point2D::new(0.0, 1.0),
+                    kind: second_kind,
+                    references: vec![
+                        DepictionReference::Molecule(Entity::Bond(BondId(1))),
+                        DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
+                    ],
+                },
+            ]
         );
-        assert_eq!(bond_line_counts(&depiction), [1, 1, 1]);
+        assert_eq!(bond_line_counts(&depiction), [1, 1]);
     }
 
     #[rstest]
@@ -2600,43 +2981,46 @@ mod tests {
                     let layout = MoleculeLayout::try_new(positions).unwrap();
                     let depiction = depict(&molecule, &layout).unwrap();
                     let emitted_wedges = wedges(&depiction);
-                    let [wedge] = emitted_wedges.as_slice() else {
-                        panic!("tetrahedral fixture must emit exactly one wedge");
+                    let [first_wedge, second_wedge] = emitted_wedges.as_slice() else {
+                        panic!("cross tetrahedral fixture must emit two opposing wedges");
                     };
-                    let wedged_atom = wedge
-                        .references
-                        .iter()
-                        .find_map(|reference| match reference {
-                            DepictionReference::Molecule(Entity::Bond(bond)) => molecule
-                                .bond(*bond)
-                                .atom_ids()
-                                .into_iter()
-                                .find(|&atom| atom != AtomId(0)),
-                            _ => None,
-                        })
-                        .unwrap();
-                    let points = (1..=4)
-                        .map(|atom| {
-                            let atom = AtomId(atom);
-                            let point = *layout.position(atom).unwrap();
-                            let z = if atom == wedged_atom {
-                                match wedge.kind {
-                                    WedgeKind::Solid => 1.0,
-                                    WedgeKind::Hashed => -1.0,
-                                }
-                            } else {
-                                0.0
-                            };
-                            point.with_z(z)
-                        })
-                        .collect::<Vec<_>>();
-                    let [first, second, third, fourth] = points.as_slice() else {
-                        unreachable!("tetrahedral fixture has four ligands")
-                    };
-                    let volume = signed_volume(*first, *second, *third, *fourth);
+                    assert_ne!(first_wedge.kind, second_wedge.kind);
+                    for wedge in [first_wedge, second_wedge] {
+                        let wedged_atom = wedge
+                            .references
+                            .iter()
+                            .find_map(|reference| match reference {
+                                DepictionReference::Molecule(Entity::Bond(bond)) => molecule
+                                    .bond(*bond)
+                                    .atom_ids()
+                                    .into_iter()
+                                    .find(|&atom| atom != AtomId(0)),
+                                _ => None,
+                            })
+                            .unwrap();
+                        let points = (1..=4)
+                            .map(|atom| {
+                                let atom = AtomId(atom);
+                                let point = *layout.position(atom).unwrap();
+                                let z = if atom == wedged_atom {
+                                    match wedge.kind {
+                                        WedgeKind::Solid => 1.0,
+                                        WedgeKind::Hashed => -1.0,
+                                    }
+                                } else {
+                                    0.0
+                                };
+                                point.with_z(z)
+                            })
+                            .collect::<Vec<_>>();
+                        let [first, second, third, fourth] = points.as_slice() else {
+                            unreachable!("tetrahedral fixture has four ligands")
+                        };
+                        let volume = signed_volume(*first, *second, *third, *fourth);
 
-                    assert!(volume.is_finite() && volume != 0.0);
-                    assert_eq!(u32::from(volume >= 0.0), coset);
+                        assert!(volume.is_finite() && volume != 0.0);
+                        assert_eq!(u32::from(volume >= 0.0), coset);
+                    }
                 }
             }
         }
@@ -2687,16 +3071,27 @@ mod tests {
         ]);
 
         let depiction = depict(&molecule, &layout).unwrap();
+        let emitted = wedges(&depiction);
 
-        assert_eq!(wedges(&depiction).len(), 1);
+        assert_eq!(emitted.len(), 2);
+        assert_ne!(emitted[0].kind, emitted[1].kind);
         assert_eq!(
-            wedges(&depiction)[0].references,
+            emitted
+                .iter()
+                .map(|wedge| wedge.references.clone())
+                .collect::<Vec<_>>(),
             [
-                DepictionReference::Molecule(Entity::Bond(BondId(0))),
-                DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
+                vec![
+                    DepictionReference::Molecule(Entity::Bond(BondId(0))),
+                    DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
+                ],
+                vec![
+                    DepictionReference::Molecule(Entity::Bond(BondId(4))),
+                    DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
+                ],
             ]
         );
-        assert_eq!(bond_line_counts(&depiction), [1, 1, 1, 1]);
+        assert_eq!(bond_line_counts(&depiction), [1, 1, 1]);
     }
 
     #[rstest]
@@ -2735,12 +3130,20 @@ mod tests {
                     DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
                 ],
                 vec![
+                    DepictionReference::Molecule(Entity::Bond(BondId(2))),
+                    DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
+                ],
+                vec![
                     DepictionReference::Molecule(Entity::Bond(BondId(4))),
+                    DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(1))),
+                ],
+                vec![
+                    DepictionReference::Molecule(Entity::Bond(BondId(5))),
                     DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(1))),
                 ],
             ]
         );
-        assert_eq!(bond_line_counts(&depiction), [1, 1, 1, 1, 1]);
+        assert_eq!(bond_line_counts(&depiction), [1, 1, 1]);
     }
 
     fn wedged_bond_ids(depiction: &Depiction) -> Vec<BondId> {
@@ -2921,32 +3324,390 @@ mod tests {
         ));
         let layout = layout(&[
             [0.0, 0.0],
-            [1.0, 0.0],
             [0.0, 1.0],
-            [-1.0, 0.0],
-            [0.0, -1.0],
-            [1.8, 0.5],
-            [1.8, -0.5],
+            [-0.866, -0.5],
+            [0.866, -0.5],
+            [285.0_f64.to_radians().cos(), 285.0_f64.to_radians().sin()],
             [-0.5, 1.8],
             [0.5, 1.8],
-            [-1.8, 0.5],
-            [-1.8, -0.5],
-            [-0.5, -1.8],
-            [0.5, -1.8],
+            [-1.7, -0.2],
+            [-1.3, -1.3],
+            [1.7, -0.2],
+            [1.3, -1.3],
+            [-0.2, -1.8],
+            [0.8, -1.7],
         ]);
         let depiction = depict(&molecule, &layout).unwrap();
-        let center_wedge = wedges(&depiction)
+        let center_wedges = wedges(&depiction)
             .into_iter()
-            .find(|wedge| {
+            .filter(|wedge| {
                 wedge
                     .references
                     .contains(&DepictionReference::Molecule(Entity::StereoAtom(
                         StereoAtomId(0),
                     )))
             })
-            .unwrap();
+            .collect::<Vec<_>>();
 
-        assert_eq!(center_wedge.kind, WedgeKind::Solid);
+        assert_eq!(center_wedges.len(), 1);
+        assert_eq!(center_wedges[0].kind, WedgeKind::Solid);
+    }
+
+    #[rstest]
+    #[case::angular_methyl_fused_ring(
+        r#"{:atoms ["C" "C#h" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [1 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"] [0 10 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 9 10] :attrs "Th0"}
+                {:site 1 :ligands [0 2 6 [:h 1]] :attrs "Th0"}]}"#,
+        &[
+            [0.0, -0.5], [0.0, 0.5], [-0.866, 1.0], [-1.732, 0.5], [-1.732, -0.5], [-0.866, -1.0],
+            [0.866, 1.0], [1.732, 0.5], [1.732, -0.5], [0.866, -1.0], [0.0, -1.4],
+        ],
+        StereoAtomId(0),
+        &[BondId(11)]
+    )]
+    #[case::phosphonium_y_junction(
+        r#"{:atoms ["P#c+" "C#h3" "C#h2" "C#h3" "C#h2" "C#h2" "C#h3" "O#h"]
+            :bonds [[0 1 "1"] [0 2 "1"] [2 3 "1"] [0 4 "1"] [4 5 "1"] [5 6 "1"] [0 7 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 4 7] :attrs "Th0"}]}"#,
+        &[
+            [0.0, 0.0], [0.0, 1.0], [-0.866, -0.5], [-1.732, 0.0],
+            [0.866, -0.5], [1.732, 0.0], [2.598, -0.5], [0.3, -0.95],
+        ],
+        StereoAtomId(0),
+        &[BondId(6)]
+    )]
+    #[case::ring_vertex_explicit_hydrogen(
+        r#"{:atoms ["C" "C#h2" "C#h2" "C#h2" "C#h2" "O" "H" "Cl"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "1"] [0 7 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 5 6 7] :attrs "Th0"}]}"#,
+        &[
+            [1.0, 0.0], [0.5, 0.866], [-0.5, 0.866], [-1.0, 0.0], [-0.5, -0.866], [0.5, -0.866],
+            [1.866, 0.5], [1.866, -0.5],
+        ],
+        StereoAtomId(0),
+        &[BondId(6)]
+    )]
+    #[case::ring_vertex_complex_substituent(
+        r#"{:atoms ["C" "C#h2" "C#h2" "C#h2" "C#h2" "O" "C#h3"
+                    "C" "C#h" "C#h" "C#h" "C#h" "C#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "1"] [0 7 "1"]
+                    [7 8 "2"] [8 9 "1"] [9 10 "2"] [10 11 "1"] [11 12 "2"] [12 7 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 5 6 7] :attrs "Th0"}]}"#,
+        &[
+            [1.0, 0.0], [0.5, 0.866], [-0.5, 0.866], [-1.0, 0.0], [-0.5, -0.866], [0.5, -0.866],
+            [1.866, 0.5], [1.866, -0.5], [2.7, -0.1], [3.5, -0.6], [3.5, -1.5], [2.7, -2.0], [1.9, -1.5],
+        ],
+        StereoAtomId(0),
+        &[BondId(6)]
+    )]
+    #[case::geminal_ring_two_simple_substituents(
+        r#"{:atoms ["C" "C#h2" "C#h2" "C#h2" "C#h2" "O" "C#h3" "O#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "1"] [0 7 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 5 6 7] :attrs "Th0"}]}"#,
+        &[
+            [1.0, 0.0], [0.5, 0.866], [-0.5, 0.866], [-1.0, 0.0], [-0.5, -0.866], [0.5, -0.866],
+            [1.866, 0.5], [1.866, -0.5],
+        ],
+        StereoAtomId(0),
+        &[BondId(6), BondId(7)]
+    )]
+    #[case::spiro_five_and_six_rings(
+        r#"{:atoms ["C" "O" "C#h2" "C#h2" "C#h2" "N#h" "C#h2" "C#h2" "C#h2" "C#h2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]
+                    [0 5 "1"] [5 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 4 5 9] :attrs "Th0"}]}"#,
+        &[
+            [0.0, 0.0],
+            [-0.588, 0.809], [-1.539, 0.5], [-1.539, -0.5], [-0.588, -0.809],
+            [0.5, 0.866], [1.5, 0.866], [2.0, 0.0], [1.5, -0.866], [0.5, -0.866],
+        ],
+        StereoAtomId(0),
+        &[BondId(0), BondId(4)]
+    )]
+    #[case::spiro_fused_and_unfused_rings(
+        r#"{:atoms ["C" "O" "C#h" "C#h" "C#h2" "N#h" "C#h2" "C#h2" "C#h2" "C#h2"
+                    "C#h2" "C#h2" "C#h2" "C#h2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]
+                    [0 5 "1"] [5 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"]
+                    [2 10 "1"] [10 11 "1"] [11 12 "1"] [12 13 "1"] [13 3 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 4 5 9] :attrs "Th0"}]}"#,
+        &[
+            [0.0, 0.0],
+            [-0.588, 0.809], [-1.539, 0.5], [-1.539, -0.5], [-0.588, -0.809],
+            [0.5, 0.866], [1.5, 0.866], [2.0, 0.0], [1.5, -0.866], [0.5, -0.866],
+            [-2.4, 1.0], [-3.2, 0.5], [-3.2, -0.5], [-2.4, -1.0],
+        ],
+        StereoAtomId(0),
+        &[BondId(5), BondId(10)]
+    )]
+    #[case::spiro_adjacent_stereocenter(
+        r#"{:atoms ["C" "O" "C#h2" "C#h2" "C#h" "N#h" "C#h2" "C#h2" "C#h2" "C#h2" "Cl"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]
+                    [0 5 "1"] [5 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"] [4 10 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 4 5 9] :attrs "Th0"}
+                {:site 4 :ligands [0 3 10 [:h 4]] :attrs "Th0"}]}"#,
+        &[
+            [0.0, 0.0],
+            [-0.588, 0.809], [-1.539, 0.5], [-1.539, -0.5], [-0.588, -0.809],
+            [0.5, 0.866], [1.5, 0.866], [2.0, 0.0], [1.5, -0.866], [0.5, -0.866],
+            [-0.6, -1.8],
+        ],
+        StereoAtomId(0),
+        &[BondId(5), BondId(10)]
+    )]
+    #[case::spiro_both_rings_adjacent_stereocenters(
+        r#"{:atoms ["C" "O" "C#h2" "C#h" "C#h" "C#h2" "C#h2" "C#h2" "C#h2" "Cl" "F"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 0 "1"]
+                    [0 4 "1"] [4 5 "1"] [5 6 "1"] [6 7 "1"] [7 8 "1"] [8 0 "1"]
+                    [3 9 "1"] [4 10 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 3 4 8] :attrs "Th0"}
+                {:site 3 :ligands [0 2 9 [:h 3]] :attrs "Th0"}
+                {:site 4 :ligands [0 5 10 [:h 4]] :attrs "Th0"}]}"#,
+        &[
+            [0.0, 0.0],
+            [-0.707, 0.707], [-1.414, 0.0], [-0.707, -0.707],
+            [0.5, 0.866], [1.5, 0.866], [2.0, 0.0], [1.5, -0.866], [0.5, -0.866],
+            [-0.7, -1.7], [0.5, 1.8],
+        ],
+        StereoAtomId(0),
+        &[BondId(9)]
+    )]
+    fn test_depict_tetrahedral_four_ligand_modes(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] target_stereo: StereoAtomId,
+        #[case] expected_bonds: &[BondId],
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(positions);
+        let depiction = depict(&molecule, &layout).unwrap();
+        let target_wedges = wedges(&depiction)
+            .into_iter()
+            .filter(|wedge| {
+                wedge
+                    .references
+                    .contains(&DepictionReference::Molecule(Entity::StereoAtom(
+                        target_stereo,
+                    )))
+            })
+            .collect::<Vec<_>>();
+        let actual_bonds = target_wedges
+            .iter()
+            .filter_map(|wedge| {
+                wedge
+                    .references
+                    .iter()
+                    .find_map(|reference| match reference {
+                        DepictionReference::Molecule(Entity::Bond(id)) => Some(*id),
+                        _ => None,
+                    })
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(actual_bonds, expected_bonds);
+        if target_wedges.len() == 2 {
+            assert_ne!(target_wedges[0].kind, target_wedges[1].kind);
+        }
+    }
+
+    #[rstest]
+    fn test_depict_tetrahedral_pair_contention_fallback() {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["C" "C" "F" "C" "Cl" "O" "S" "Se" "O" "S" "Te"]
+                :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]
+                        [1 5 "2"] [1 6 "2"] [1 7 "2"]
+                        [3 8 "2"] [3 9 "2"] [3 10 "2"]]
+                :stereo-atoms [
+                    {:site 0 :ligands [1 2 3 4] :attrs "Th0"}
+                    {:site 1 :ligands [0 5 6 7] :attrs "Th0"}
+                    {:site 3 :ligands [0 8 9 10] :attrs "Th0"}]}"#
+        );
+        let layout = layout(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, -1.0],
+            [2.0, 0.5],
+            [2.0, -0.5],
+            [1.5, 1.0],
+            [-2.0, 0.5],
+            [-2.0, -0.5],
+            [-1.5, 1.0],
+        ]);
+
+        let depiction = depict(&molecule, &layout).unwrap();
+        let bonds_for = |target: StereoAtomId| {
+            wedges(&depiction)
+                .into_iter()
+                .filter(|wedge| {
+                    wedge
+                        .references
+                        .contains(&DepictionReference::Molecule(Entity::StereoAtom(target)))
+                })
+                .filter_map(|wedge| {
+                    wedge
+                        .references
+                        .iter()
+                        .find_map(|reference| match reference {
+                            DepictionReference::Molecule(Entity::Bond(id)) => Some(*id),
+                            _ => None,
+                        })
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(bonds_for(StereoAtomId(0)), [BondId(1)]);
+        assert_eq!(bonds_for(StereoAtomId(1)), [BondId(0)]);
+        assert_eq!(bonds_for(StereoAtomId(2)), [BondId(2)]);
+    }
+
+    fn raise_depicted_tetrahedral(
+        molecule: &Molecule,
+        layout: &MoleculeLayout,
+        depiction: &Depiction,
+    ) -> Molecule {
+        let mut table = TableMolecule::empty();
+        for atom in molecule.atoms().iter() {
+            let mut entry = TableAtom::from_element(atom.element().as_lit().unwrap());
+            entry.charge = atom.charge().as_lit().map(|c| c as i8);
+            entry.implicit_hydrogens = atom.implicit_hydrogens().as_lit().map(|h| h as u8);
+            table.atoms.push(entry);
+        }
+        table.positions = Some(
+            molecule
+                .atoms()
+                .ids()
+                .map(|id| position(layout, id).with_z(0.0))
+                .collect(),
+        );
+        let mut bond_wedges: Vec<Option<(Point2D, WedgeKind)>> =
+            vec![None; molecule.bonds().count()];
+        for wedge in wedges(depiction) {
+            let bond_id = wedge
+                .references
+                .iter()
+                .find_map(|reference| match reference {
+                    DepictionReference::Molecule(Entity::Bond(id)) => Some(*id),
+                    _ => None,
+                })
+                .unwrap();
+            bond_wedges[bond_id.index()] = Some((wedge.tip, wedge.kind));
+        }
+        for bond in molecule.bonds().iter() {
+            let [first, second] = bond.atom_ids();
+            let order = TableBondOrder::from_value(bond.order().as_lit().unwrap() as u8).unwrap();
+            let mut entry = TableBond::new(first.index() as u32, second.index() as u32, order);
+            if let Some((tip_pos, kind)) = bond_wedges[bond.id().index()] {
+                let first_pos = position(layout, AtomId(entry.start_atom()));
+                let taper = if first_pos.distance_squared(tip_pos) < 1.0e-12 {
+                    BondTaper::Widening
+                } else {
+                    BondTaper::Narrowing
+                };
+                let orientation = match kind {
+                    WedgeKind::Solid => BondOrientation::Up,
+                    WedgeKind::Hashed => BondOrientation::Down,
+                };
+                entry.wedge = Some(BondWedge { orientation, taper });
+            }
+            table.bonds.push(entry);
+        }
+        (&table).try_into_ir(&()).unwrap()
+    }
+
+    #[rstest]
+    #[case::cross_coset_zero(
+        r#"{:atoms ["C" "F" "Cl" "Br" "I"]
+            :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#,
+        &[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+    )]
+    #[case::cross_coset_one(
+        r#"{:atoms ["C" "F" "Cl" "Br" "I"]
+            :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th1"}]}"#,
+        &[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+    )]
+    #[case::geminal_ring(
+        r#"{:atoms ["C" "C#h2" "C#h2" "C#h2" "C#h2" "O" "C#h3" "O#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "1"] [0 7 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 5 6 7] :attrs "Th0"}]}"#,
+        &[
+            [1.0, 0.0], [0.5, 0.866], [-0.5, 0.866], [-1.0, 0.0], [-0.5, -0.866], [0.5, -0.866],
+            [1.866, 0.5], [1.866, -0.5],
+        ]
+    )]
+    #[case::spiro_bicycle(
+        r#"{:atoms ["C" "O" "C#h2" "C#h2" "C#h2" "N#h" "C#h2" "C#h2" "C#h2" "C#h2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]
+                    [0 5 "1"] [5 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 4 5 9] :attrs "Th0"}]}"#,
+        &[
+            [0.0, 0.0],
+            [-0.588, 0.809], [-1.539, 0.5], [-1.539, -0.5], [-0.588, -0.809],
+            [0.5, 0.866], [1.5, 0.866], [2.0, 0.0], [1.5, -0.866], [0.5, -0.866],
+        ]
+    )]
+    #[case::camphor(
+        r#"{:atoms ["C" "C" "C#h2" "C#h" "C#h2" "C#h2" "C" "O" "C#h3" "C#h3" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [0 6 "1"] [3 6 "1"] [1 7 "2"] [0 8 "1"] [6 9 "1"] [6 10 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 6 8] :attrs "Th0"}
+                {:site 3 :ligands [2 4 6 [:h 3]] :attrs "Th1"}]}"#,
+        &[
+            [-1.0, 0.0], [-0.5, -0.866], [0.5, -0.866], [1.0, 0.0], [0.5, 0.866], [-0.5, 0.866],
+            [0.0, 0.25], [-1.0, -1.732], [-2.0, 0.0], [-0.4, 0.8], [0.4, 0.8],
+        ]
+    )]
+    #[case::dichlorobutane(
+        r#"{:atoms ["C#h3" "C#h" "Cl" "C#h" "Cl" "C#h3"]
+            :bonds [[0 1 "1"] [1 3 "1"] [3 5 "1"] [1 2 "1"] [3 4 "1"]]
+            :stereo-atoms [
+                {:site 1 :ligands [0 2 3 [:h 1]] :attrs "Th0"}
+                {:site 3 :ligands [1 4 5 [:h 3]] :attrs "Th1"}]}"#,
+        &[[-1.366, -0.5], [-0.5, 0.0], [-0.5, 1.0], [0.5, 0.0], [0.5, -1.0], [1.366, 0.5]]
+    )]
+    fn test_depict_tetrahedral_table_ir_round_trip(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(positions);
+        let depiction = depict(&molecule, &layout).unwrap();
+        let raised = raise_depicted_tetrahedral(&molecule, &layout, &depiction);
+
+        assert_eq!(
+            raised.stereo_atoms().count(),
+            molecule.stereo_atoms().count()
+        );
+        for original in molecule.stereo_atoms().iter() {
+            let raised_stereo = raised
+                .stereo_atoms()
+                .iter()
+                .find(|stereo| stereo.site_id() == original.site_id())
+                .unwrap();
+            let frame = original
+                .ligands()
+                .map(|ligand| match ligand.kind() {
+                    StereoLigandKind::Atom => {
+                        StereoLigand::new(ligand.atom_id(), StereoLigandKind::Atom)
+                    }
+                    _ => StereoLigand::new(original.site_id(), StereoLigandKind::Virtual),
+                })
+                .collect::<Vec<_>>();
+            let original_coset = original.attributes().configuration.as_lit().unwrap().coset;
+            assert_eq!(
+                raised_stereo.coset_for(frame),
+                Some(StereoCoset::Lit(original_coset))
+            );
+        }
     }
 
     #[rstest]
