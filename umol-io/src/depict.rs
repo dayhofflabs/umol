@@ -218,7 +218,6 @@ pub(crate) enum LabelAlignment {
 
 /// Side of a directed bond segment (`start -> end`) receiving an offset double-bond line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[allow(dead_code)]
 pub(crate) enum DoubleBondSide {
     /// Left side of the directed segment `start -> end`.
     Left,
@@ -228,7 +227,6 @@ pub(crate) enum DoubleBondSide {
 
 /// Placement of parallel segments for a localized double bond.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[allow(dead_code)]
 pub(crate) enum DoubleBondAlignment {
     /// Two equal-length lines straddling the bond axis symmetrically.
     #[default]

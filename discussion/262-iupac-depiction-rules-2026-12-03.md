@@ -252,7 +252,10 @@ for `umol-io`.
     stroke dimensions).
 - **Placement selection (`molecule::double_bond_alignment`):**
   - `Centered` when `line_count != 2`, when either endpoint has another literal double bond
-    (cumulene, `GR-1.6`), or when either endpoint has degree 1 (`=O`, `=CH₂`, `=NH`, `GR-1.10.2`).
+    (cumulene, `GR-1.6`), or when one endpoint has degree 1 and the other has degree ≠ 2 (`=O` in
+    ketones/acids, exocyclic `=CH₂`, unsubstituted `C=C`, `GR-1.10.2`; monosubstituted terminal
+    alkenes `R–CH=CH₂` follow `GR-1.10.1` and leave the unsubstituted degree-1 end unshortened per
+    `GR-1.10`).
   - **Endocyclic double bonds (`GR-1.10.1`, `GR-1.10.3`, `GR-1.10.4`):** compute `RingSet` once via
     `Molecule::rings(RingModel::default(), RingConfig::default())`. Among rings containing the bond
     with non-degenerate 2D orientation (`polygon::signed_area`), rank by `GR-1.10.4`:
@@ -395,7 +398,7 @@ subitems carrying their own `#[rstest]` tests. Every stage ends with `cargo test
 
 ### Stage S2 — Double-bond placement lowering
 
-- **S2a** (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: S0d]`
+- **S2a** *(done)* (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: S0d]`
   - Add shared `RingSet` preparation when double bonds or tetrahedral stereo are present, and
     implement `molecule::double_bond_alignment` using `RingSet`, `polygon::signed_area`, and
     `orientation_2d` (`Centered` for cumulenes and degree-1 endpoints per `GR-1.6` / `GR-1.10.2`;

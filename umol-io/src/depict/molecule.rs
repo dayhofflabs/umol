@@ -1,19 +1,20 @@
 //! Depiction construction from graph-IR molecules and supplied layouts.
 
 use std::any::Any;
+use std::cmp::Ordering;
 use std::f64::consts::PI;
 use std::fmt::Write;
 
 use thiserror::Error;
 use umol_chem::element::Element;
 use umol_geometric_core::{
-    complementary_direction, complementary_direction_2d, polygon, signed_volume, Bounds2D, Point2D,
-    Segment2D, Vector2D,
+    complementary_direction, complementary_direction_2d, orientation_2d, polygon, signed_volume,
+    Bounds2D, Point2D, Segment2D, Vector2D, AXIS_SIDE_TOLERANCE,
 };
 use umol_graph_ir::ir::{
     AromaticSystemView, AsLit, AtomId, BondId, CisTransConfiguration, Entity, GraphSymmetry,
-    IsotopeMass, Molecule, StereoAtomId, StereoCoset, StereoKind, StereoLigand, StereoLigandKind,
-    Stereogenicity,
+    IsotopeMass, Molecule, RingConfig, RingModel, RingSet, StereoAtomId, StereoCoset, StereoKind,
+    StereoLigand, StereoLigandKind, Stereogenicity,
 };
 use umol_utils::error::UmolError;
 
@@ -21,7 +22,7 @@ use umol_utils::error::UmolError;
 use super::{verify::verify_molecule_layout, Depict, DepictConfig};
 use super::{
     AtomItem, AtomLabel, BondItem, DashedContourItem, Depiction, DepictionItem, DepictionReference,
-    DoubleBondAlignment, LabelAlignment, TextItem, WedgeItem, WedgeKind,
+    DoubleBondAlignment, DoubleBondSide, LabelAlignment, TextItem, WedgeItem, WedgeKind,
 };
 use crate::layout::stereo::graph_symmetry;
 #[cfg(feature = "coordgen")]
@@ -66,7 +67,13 @@ pub(crate) fn depict(
     molecule: &Molecule,
     layout: &MoleculeLayout,
 ) -> Result<Depiction, MoleculeDepictionError> {
-    let wedges = if has_literal_tetrahedral(molecule) {
+    let has_tetrahedral = has_literal_tetrahedral(molecule);
+    let rings = (has_literal_double_bond(molecule) || has_tetrahedral).then(|| {
+        molecule
+            .rings(RingModel::default(), RingConfig::default())
+            .into_ring_set()
+    });
+    let wedges = if has_tetrahedral {
         let symmetry = graph_symmetry(molecule);
         tetrahedral_wedges(molecule, layout, &symmetry)?
     } else {
@@ -95,11 +102,25 @@ pub(crate) fn depict(
                 ],
             }));
         } else {
+            let double_alignment = if line_count == 2 {
+                double_bond_alignment(
+                    molecule,
+                    layout,
+                    rings
+                        .as_ref()
+                        .expect("ring set is computed when a literal double bond exists"),
+                    bond.id(),
+                    first,
+                    second,
+                )
+            } else {
+                DoubleBondAlignment::Centered
+            };
             items.push(DepictionItem::Bond(BondItem {
                 start: position(layout, first),
                 end: position(layout, second),
                 line_count,
-                double_alignment: DoubleBondAlignment::Centered,
+                double_alignment,
                 references: vec![bond_reference],
             }));
         }
@@ -539,6 +560,247 @@ fn is_isolated_chalcogen_or_halogen_hydride(
                 | Element::I
         )
     )
+}
+
+fn has_literal_double_bond(molecule: &Molecule) -> bool {
+    molecule
+        .bonds()
+        .iter()
+        .any(|bond| bond.order().as_lit() == Some(2))
+}
+
+struct DoubleBondRingCandidate {
+    side: DoubleBondSide,
+    other_double_bonds: usize,
+    is_six_ring: bool,
+    ring_size: usize,
+    abs_area: f64,
+    centroid: Option<Point2D>,
+}
+
+fn double_bond_alignment(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    rings: &RingSet,
+    bond_id: BondId,
+    first: AtomId,
+    second: AtomId,
+) -> DoubleBondAlignment {
+    let first_degree = molecule.neighbors(first).len();
+    let second_degree = molecule.neighbors(second).len();
+    let symmetric_terminal =
+        (first_degree <= 1 && second_degree != 2) || (second_degree <= 1 && first_degree != 2);
+    if symmetric_terminal || is_cumulene_double_bond(molecule, bond_id, first, second) {
+        return DoubleBondAlignment::Centered;
+    }
+
+    let side = ring_double_bond_side(molecule, layout, rings, bond_id, first, second)
+        .or_else(|| acyclic_double_bond_side(molecule, layout, bond_id, first, second));
+    let Some(side) = side else {
+        return DoubleBondAlignment::Centered;
+    };
+
+    let segment = Segment2D::new(position(layout, first), position(layout, second));
+    let trim_start =
+        double_bond_endpoint_trim(molecule, layout, bond_id, first, second, segment, side);
+    let trim_end =
+        double_bond_endpoint_trim(molecule, layout, bond_id, second, first, segment, side);
+
+    DoubleBondAlignment::Offset {
+        side,
+        trim_start,
+        trim_end,
+    }
+}
+
+fn is_cumulene_double_bond(
+    molecule: &Molecule,
+    bond_id: BondId,
+    first: AtomId,
+    second: AtomId,
+) -> bool {
+    [first, second].into_iter().any(|endpoint| {
+        molecule.neighbors(endpoint).any(|neighbor| {
+            neighbor.bond_id() != bond_id && neighbor.bond().order().as_lit() == Some(2)
+        })
+    })
+}
+
+fn ring_double_bond_side(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    rings: &RingSet,
+    bond_id: BondId,
+    first: AtomId,
+    second: AtomId,
+) -> Option<DoubleBondSide> {
+    if !rings.contains_bond(bond_id) {
+        return None;
+    }
+
+    let mut best: Option<DoubleBondRingCandidate> = None;
+    for ring in rings.iter() {
+        let Some(edge_index) = ring.bonds().iter().position(|&id| id == bond_id) else {
+            continue;
+        };
+        let vertices = ring
+            .atoms()
+            .iter()
+            .map(|&atom| position(layout, atom))
+            .collect::<Vec<_>>();
+        let area = polygon::signed_area(&vertices);
+        if !area.is_finite()
+            || area.abs() <= GEOMETRY_EPSILON
+            || polygon::self_intersects(&vertices, GEOMETRY_EPSILON)
+        {
+            continue;
+        }
+        let aligned_with_ring = ring.atoms()[edge_index] == first;
+        debug_assert!(aligned_with_ring || ring.atoms()[edge_index] == second);
+        let side = if (area > 0.0) == aligned_with_ring {
+            DoubleBondSide::Left
+        } else {
+            DoubleBondSide::Right
+        };
+        let other_double_bonds = ring
+            .bonds()
+            .iter()
+            .filter(|&&other| other != bond_id && molecule.bond(other).order().as_lit() == Some(2))
+            .count();
+        let candidate = DoubleBondRingCandidate {
+            side,
+            other_double_bonds,
+            is_six_ring: ring.len() == 6,
+            ring_size: ring.len(),
+            abs_area: area.abs(),
+            centroid: polygon::centroid(&vertices),
+        };
+        if best.as_ref().is_none_or(|current| {
+            compare_double_bond_ring_candidate(&candidate, current) == Ordering::Less
+        }) {
+            best = Some(candidate);
+        }
+    }
+
+    best.map(|candidate| candidate.side)
+}
+
+fn compare_double_bond_ring_candidate(
+    first: &DoubleBondRingCandidate,
+    second: &DoubleBondRingCandidate,
+) -> Ordering {
+    second
+        .other_double_bonds
+        .cmp(&first.other_double_bonds)
+        .then_with(|| second.is_six_ring.cmp(&first.is_six_ring))
+        .then_with(|| first.ring_size.cmp(&second.ring_size))
+        .then_with(|| {
+            if (first.abs_area - second.abs_area).abs() > GEOMETRY_EPSILON {
+                first.abs_area.total_cmp(&second.abs_area)
+            } else {
+                Ordering::Equal
+            }
+        })
+        .then_with(|| match (first.centroid, second.centroid) {
+            (Some(a), Some(b)) => {
+                if (a.x - b.x).abs() > GEOMETRY_EPSILON {
+                    a.x.total_cmp(&b.x)
+                } else if (a.y - b.y).abs() > GEOMETRY_EPSILON {
+                    b.y.total_cmp(&a.y)
+                } else {
+                    Ordering::Equal
+                }
+            }
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        })
+}
+
+fn acyclic_double_bond_side(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    bond_id: BondId,
+    first: AtomId,
+    second: AtomId,
+) -> Option<DoubleBondSide> {
+    let segment = Segment2D::new(position(layout, first), position(layout, second));
+    let mut left_count = 0usize;
+    let mut right_count = 0usize;
+
+    for (endpoint, origin) in [(first, segment.start), (second, segment.end)] {
+        for neighbor in molecule.neighbors(endpoint) {
+            if neighbor.bond_id() == bond_id {
+                continue;
+            }
+            let neighbor_point = position(layout, neighbor.atom_id());
+            match point_side_of_bond(segment, origin, neighbor_point) {
+                Some(DoubleBondSide::Left) => left_count += 1,
+                Some(DoubleBondSide::Right) => right_count += 1,
+                None => {}
+            }
+        }
+    }
+
+    match left_count.cmp(&right_count) {
+        Ordering::Greater => Some(DoubleBondSide::Left),
+        Ordering::Less => Some(DoubleBondSide::Right),
+        Ordering::Equal => None,
+    }
+}
+
+fn point_side_of_bond(
+    bond_segment: Segment2D,
+    endpoint: Point2D,
+    neighbor: Point2D,
+) -> Option<DoubleBondSide> {
+    let axis_length = bond_segment.length();
+    let neighbor_length = (neighbor - endpoint).length();
+    let scale = axis_length * neighbor_length;
+    if !scale.is_finite() || scale <= GEOMETRY_EPSILON {
+        return None;
+    }
+    let sin_angle = orientation_2d(bond_segment.start, bond_segment.end, neighbor) / scale;
+    if sin_angle > AXIS_SIDE_TOLERANCE {
+        Some(DoubleBondSide::Left)
+    } else if sin_angle < -AXIS_SIDE_TOLERANCE {
+        Some(DoubleBondSide::Right)
+    } else {
+        None
+    }
+}
+
+fn double_bond_endpoint_trim(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    bond_id: BondId,
+    endpoint: AtomId,
+    other_endpoint: AtomId,
+    bond_segment: Segment2D,
+    side: DoubleBondSide,
+) -> f64 {
+    let origin = position(layout, endpoint);
+    let along = position(layout, other_endpoint) - origin;
+    let mut tightest_angle: Option<f64> = None;
+
+    for neighbor in molecule.neighbors(endpoint) {
+        if neighbor.bond_id() == bond_id {
+            continue;
+        }
+        let neighbor_point = position(layout, neighbor.atom_id());
+        if point_side_of_bond(bond_segment, origin, neighbor_point) != Some(side) {
+            continue;
+        }
+        let Some(angle) = along.angle_between(neighbor_point - origin) else {
+            continue;
+        };
+        tightest_angle = Some(match tightest_angle {
+            Some(best) => best.min(angle),
+            None => angle,
+        });
+    }
+
+    tightest_angle.map_or(0.0, |theta| 1.0 / (theta / 2.0).tan())
 }
 
 fn position(layout: &MoleculeLayout, atom: AtomId) -> Point2D {
@@ -1308,6 +1570,508 @@ mod tests {
             atom_label_alignment(&molecule, &layout, AtomId(0), &label),
             expected
         );
+    }
+
+    fn regular_polygon_positions(
+        sides: usize,
+        radius: f64,
+        start_angle_degrees: f64,
+    ) -> Vec<[f64; 2]> {
+        (0..sides)
+            .map(|index| {
+                let angle =
+                    (start_angle_degrees + 360.0 * index as f64 / sides as f64).to_radians();
+                [radius * angle.cos(), radius * angle.sin()]
+            })
+            .collect()
+    }
+
+    fn double_bond_alignments(depiction: &Depiction) -> Vec<(BondId, DoubleBondAlignment)> {
+        depiction
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DepictionItem::Bond(bond) if bond.line_count == 2 => {
+                    let bond_id = bond
+                        .references
+                        .iter()
+                        .find_map(|reference| match reference {
+                            DepictionReference::Molecule(Entity::Bond(id)) => Some(*id),
+                            _ => None,
+                        })?;
+                    Some((bond_id, bond.double_alignment))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_double_bond_alignment(actual: DoubleBondAlignment, expected: DoubleBondAlignment) {
+        match (actual, expected) {
+            (DoubleBondAlignment::Centered, DoubleBondAlignment::Centered) => {}
+            (
+                DoubleBondAlignment::Offset {
+                    side: actual_side,
+                    trim_start: actual_start,
+                    trim_end: actual_end,
+                },
+                DoubleBondAlignment::Offset {
+                    side: expected_side,
+                    trim_start: expected_start,
+                    trim_end: expected_end,
+                },
+            ) => {
+                assert_eq!(actual_side, expected_side);
+                assert!((actual_start - expected_start).abs() < 1.0e-11);
+                assert!((actual_end - expected_end).abs() < 1.0e-11);
+            }
+            _ => panic!("alignment mismatch: actual {actual:?}, expected {expected:?}"),
+        }
+    }
+
+    #[rstest]
+    fn test_double_bond_alignment_cyclohexene() {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["C" "C" "C" "C" "C" "C"]
+                :bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]}"#
+        );
+        let positions = regular_polygon_positions(6, 1.0, 0.0);
+        let layout = layout(&positions);
+        let depiction = depict(&molecule, &layout).unwrap();
+        let expected_trim = 1.0 / 60.0_f64.to_radians().tan();
+
+        let alignments = double_bond_alignments(&depiction);
+        assert_eq!(alignments.len(), 1);
+        assert_eq!(alignments[0].0, BondId(0));
+        assert_double_bond_alignment(
+            alignments[0].1,
+            DoubleBondAlignment::Offset {
+                side: DoubleBondSide::Left,
+                trim_start: expected_trim,
+                trim_end: expected_trim,
+            },
+        );
+    }
+
+    #[rstest]
+    fn test_double_bond_alignment_cyclopentadiene() {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["C" "C" "C" "C" "C"]
+                :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 0 "1"]]}"#
+        );
+        let positions = regular_polygon_positions(5, 1.0, 0.0);
+        let layout = layout(&positions);
+        let depiction = depict(&molecule, &layout).unwrap();
+        let expected_trim = 1.0 / 54.0_f64.to_radians().tan();
+
+        let alignments = double_bond_alignments(&depiction);
+        assert_eq!(alignments.len(), 2);
+        for &(_, alignment) in &alignments {
+            assert_double_bond_alignment(
+                alignment,
+                DoubleBondAlignment::Offset {
+                    side: DoubleBondSide::Left,
+                    trim_start: expected_trim,
+                    trim_end: expected_trim,
+                },
+            );
+        }
+    }
+
+    #[rstest]
+    fn test_double_bond_alignment_quinone() {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["C" "C" "C" "C" "C" "C" "O" "O"]
+                :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [3 4 "1"] [4 5 "2"] [5 0 "1"] [0 6 "2"] [3 7 "2"]]}"#
+        );
+        let mut positions = regular_polygon_positions(6, 1.0, 0.0);
+        positions.push([2.0, 0.0]);
+        positions.push([-2.0, 0.0]);
+        let layout = layout(&positions);
+        let depiction = depict(&molecule, &layout).unwrap();
+        let expected_trim = 1.0 / 60.0_f64.to_radians().tan();
+
+        let alignments = double_bond_alignments(&depiction);
+        assert_eq!(alignments.len(), 4);
+        assert_double_bond_alignment(
+            alignments[0].1,
+            DoubleBondAlignment::Offset {
+                side: DoubleBondSide::Left,
+                trim_start: expected_trim,
+                trim_end: expected_trim,
+            },
+        );
+        assert_double_bond_alignment(
+            alignments[1].1,
+            DoubleBondAlignment::Offset {
+                side: DoubleBondSide::Left,
+                trim_start: expected_trim,
+                trim_end: expected_trim,
+            },
+        );
+        assert_double_bond_alignment(alignments[2].1, DoubleBondAlignment::Centered);
+        assert_double_bond_alignment(alignments[3].1, DoubleBondAlignment::Centered);
+    }
+
+    #[rstest]
+    fn test_double_bond_alignment_exocyclic_methylene() {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["C" "C" "C" "C" "C" "C" "C#h2"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]}"#
+        );
+        let mut positions = regular_polygon_positions(6, 1.0, 0.0);
+        positions.push([2.0, 0.0]);
+        let layout = layout(&positions);
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        let alignments = double_bond_alignments(&depiction);
+        assert_eq!(alignments, vec![(BondId(6), DoubleBondAlignment::Centered)]);
+    }
+
+    #[rstest]
+    #[case::six_ring_beats_seven_ring(
+        r#"{:atoms ["C" "C" "C" "C" "C" "C" "C" "C" "C" "C" "C"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [1 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 10 "1"] [10 0 "1"]]}"#,
+        &[
+            [0.0, 0.0], [0.0, 1.0], [-0.866, 1.5], [-1.732, 1.0], [-1.732, 0.0], [-0.866, -0.5],
+            [0.9, 1.4], [1.8, 1.2], [2.2, 0.5], [1.8, -0.2], [0.9, -0.4],
+        ],
+        DoubleBondSide::Left
+    )]
+    #[case::other_double_bonds_beat_six_ring(
+        r#"{:atoms ["C" "C" "C" "C" "C" "C" "C" "C" "C"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [1 6 "1"] [6 7 "2"] [7 8 "1"] [8 0 "1"]]}"#,
+        &[
+            [0.0, 0.0], [0.0, 1.0], [-0.866, 1.5], [-1.732, 1.0], [-1.732, 0.0], [-0.866, -0.5],
+            [0.95, 1.3], [1.5, 0.5], [0.95, -0.3],
+        ],
+        DoubleBondSide::Right
+    )]
+    #[case::five_ring_beats_seven_ring(
+        r#"{:atoms ["C" "C" "C" "C" "C" "C" "C" "C" "C" "C"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]
+                    [1 5 "1"] [5 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 0 "1"]]}"#,
+        &[
+            [0.0, 0.0], [0.0, 1.0], [-0.95, 1.3], [-1.5, 0.5], [-0.95, -0.3],
+            [0.9, 1.4], [1.8, 1.2], [2.2, 0.5], [1.8, -0.2], [0.9, -0.4],
+        ],
+        DoubleBondSide::Left
+    )]
+    fn test_double_bond_alignment_fused_ring_ranking(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] expected_side: DoubleBondSide,
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(positions);
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        let alignment = double_bond_alignments(&depiction)
+            .into_iter()
+            .find(|(id, _)| *id == BondId(0))
+            .unwrap()
+            .1;
+        match alignment {
+            DoubleBondAlignment::Offset {
+                side,
+                trim_start,
+                trim_end,
+            } => {
+                assert_eq!(side, expected_side);
+                assert!(trim_start > 0.0);
+                assert!(trim_end > 0.0);
+            }
+            DoubleBondAlignment::Centered => panic!("fused ring double bond must be offset"),
+        }
+    }
+
+    #[rstest]
+    #[case::allene(
+        r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "2"] [1 2 "2"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+        BondId(0),
+        DoubleBondAlignment::Centered
+    )]
+    #[case::butatriene_central(
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "2"] [1 2 "2"] [2 3 "2"]]}"#,
+        &[[-1.5, 0.0], [-0.5, 0.0], [0.5, 0.0], [1.5, 0.0]],
+        BondId(1),
+        DoubleBondAlignment::Centered
+    )]
+    #[case::ketone(
+        r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "2"]]}"#,
+        &[[-0.8660254037844386, -0.5], [0.0, 0.0], [0.8660254037844386, -0.5], [0.0, 1.0]],
+        BondId(2),
+        DoubleBondAlignment::Centered
+    )]
+    #[case::monosubstituted_terminal_alkene(
+        r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"]]}"#,
+        &[[-0.5, 0.8660254037844386], [0.0, 0.0], [1.0, 0.0]],
+        BondId(1),
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 1.0 / 60.0_f64.to_radians().tan(),
+            trim_end: 0.0,
+        }
+    )]
+    #[case::cis_disubstituted(
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
+        &[[-0.5, 0.8660254037844386], [0.0, 0.0], [1.0, 0.0], [1.5, 0.8660254037844386]],
+        BondId(1),
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 1.0 / 60.0_f64.to_radians().tan(),
+            trim_end: 1.0 / 60.0_f64.to_radians().tan(),
+        }
+    )]
+    #[case::trans_disubstituted(
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
+        &[[-0.5, 0.8660254037844386], [0.0, 0.0], [1.0, 0.0], [1.5, -0.8660254037844386]],
+        BondId(1),
+        DoubleBondAlignment::Centered
+    )]
+    #[case::trisubstituted(
+        r#"{:atoms ["C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"]]}"#,
+        &[
+            [-0.5, 0.8660254037844386],
+            [0.0, 0.0],
+            [-0.5, -0.8660254037844386],
+            [1.0, 0.0],
+            [1.5, 0.8660254037844386],
+        ],
+        BondId(2),
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 1.0 / 60.0_f64.to_radians().tan(),
+            trim_end: 1.0 / 60.0_f64.to_radians().tan(),
+        }
+    )]
+    #[case::tetrasubstituted(
+        r#"{:atoms ["C" "C" "C" "C" "C" "C"]
+            :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"] [3 5 "1"]]}"#,
+        &[
+            [-0.5, 0.8660254037844386],
+            [0.0, 0.0],
+            [-0.5, -0.8660254037844386],
+            [1.0, 0.0],
+            [1.5, 0.8660254037844386],
+            [1.5, -0.8660254037844386],
+        ],
+        BondId(2),
+        DoubleBondAlignment::Centered
+    )]
+    #[case::trans_only_endpoint_unshortened(
+        r#"{:atoms ["C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"]]}"#,
+        &[
+            [0.0, 1.0],
+            [0.0, 0.0],
+            [-0.5, 0.8660254037844386],
+            [1.0, 0.0],
+            [1.5, -0.8660254037844386],
+        ],
+        BondId(2),
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 1.0,
+            trim_end: 0.0,
+        }
+    )]
+    fn test_double_bond_alignment_acyclic(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] target_bond: BondId,
+        #[case] expected: DoubleBondAlignment,
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(positions);
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        let alignment = double_bond_alignments(&depiction)
+            .into_iter()
+            .find(|(id, _)| *id == target_bond)
+            .unwrap()
+            .1;
+        assert_double_bond_alignment(alignment, expected);
+    }
+
+    #[rstest]
+    #[case::cyclohexene(
+        r#"{:atoms ["C" "C" "C" "C" "C" "C"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]}"#,
+        &[
+            [1.0, 0.0], [0.5, 0.8660254037844386], [-0.5, 0.8660254037844386],
+            [-1.0, 0.0], [-0.5, -0.8660254037844386], [0.5, -0.8660254037844386],
+        ],
+        BondId(0)
+    )]
+    #[case::fused_six_seven(
+        r#"{:atoms ["C" "C" "C" "C" "C" "C" "C" "C" "C" "C" "C"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [1 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 10 "1"] [10 0 "1"]]}"#,
+        &[
+            [0.0, 0.0], [0.0, 1.0], [-0.866, 1.5], [-1.732, 1.0], [-1.732, 0.0], [-0.866, -0.5],
+            [0.9, 1.4], [1.8, 1.2], [2.2, 0.5], [1.8, -0.2], [0.9, -0.4],
+        ],
+        BondId(0)
+    )]
+    #[case::cis_alkene(
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
+        &[[-0.5, 0.8660254037844386], [0.0, 0.0], [1.0, 0.0], [1.5, 0.8660254037844386]],
+        BondId(1)
+    )]
+    #[case::trans_alkene(
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
+        &[[-0.5, 0.8660254037844386], [0.0, 0.0], [1.0, 0.0], [1.5, -0.8660254037844386]],
+        BondId(1)
+    )]
+    #[case::trisubstituted(
+        r#"{:atoms ["C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"]]}"#,
+        &[
+            [-0.5, 0.8660254037844386],
+            [0.0, 0.0],
+            [-0.5, -0.8660254037844386],
+            [1.0, 0.0],
+            [1.5, 0.8660254037844386],
+        ],
+        BondId(2)
+    )]
+    #[case::tetrasubstituted(
+        r#"{:atoms ["C" "C" "C" "C" "C" "C"]
+            :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"] [3 5 "1"]]}"#,
+        &[
+            [-0.5, 0.8660254037844386],
+            [0.0, 0.0],
+            [-0.5, -0.8660254037844386],
+            [1.0, 0.0],
+            [1.5, 0.8660254037844386],
+            [1.5, -0.8660254037844386],
+        ],
+        BondId(2)
+    )]
+    fn test_double_bond_alignment_rigid_invariance(
+        #[case] input: &str,
+        #[case] base_positions: &[[f64; 2]],
+        #[case] target_bond: BondId,
+    ) {
+        let molecule = mol_dsl!(input);
+        let base_layout = layout(base_positions);
+        let base_depiction = depict(&molecule, &base_layout).unwrap();
+        let base_alignment = double_bond_alignments(&base_depiction)
+            .into_iter()
+            .find(|(id, _)| *id == target_bond)
+            .unwrap()
+            .1;
+
+        for angle_degrees in [0.0_f64, 37.0, 90.0, 180.0, 243.0] {
+            let radians = angle_degrees.to_radians();
+            let (sin, cos) = radians.sin_cos();
+            for reflected in [false, true] {
+                let transformed = base_positions
+                    .iter()
+                    .map(|&[x, y]| {
+                        let rx = if reflected { -x } else { x };
+                        [rx * cos - y * sin + 3.0, rx * sin + y * cos - 2.0]
+                    })
+                    .collect::<Vec<_>>();
+                let transformed_layout = layout(&transformed);
+                let depiction = depict(&molecule, &transformed_layout).unwrap();
+                let actual = double_bond_alignments(&depiction)
+                    .into_iter()
+                    .find(|(id, _)| *id == target_bond)
+                    .unwrap()
+                    .1;
+                let expected = match base_alignment {
+                    DoubleBondAlignment::Centered => DoubleBondAlignment::Centered,
+                    DoubleBondAlignment::Offset {
+                        side,
+                        trim_start,
+                        trim_end,
+                    } => DoubleBondAlignment::Offset {
+                        side: if reflected {
+                            match side {
+                                DoubleBondSide::Left => DoubleBondSide::Right,
+                                DoubleBondSide::Right => DoubleBondSide::Left,
+                            }
+                        } else {
+                            side
+                        },
+                        trim_start,
+                        trim_end,
+                    },
+                };
+                assert_double_bond_alignment(actual, expected);
+            }
+        }
+    }
+
+    #[rstest]
+    fn test_double_bond_alignment_naphthalene_relabeling_invariance() {
+        let half_height = 0.5_f64;
+        let dx = 3.0_f64.sqrt() / 2.0;
+        let base_positions = [
+            [0.0, -half_height],
+            [0.0, half_height],
+            [-dx, 1.0],
+            [-2.0 * dx, half_height],
+            [-2.0 * dx, -half_height],
+            [-dx, -1.0],
+            [dx, 1.0],
+            [2.0 * dx, half_height],
+            [2.0 * dx, -half_height],
+            [dx, -1.0],
+        ];
+        let forward = mol_dsl!(
+            r#"{:atoms ["C" "C" "C" "C" "C" "C" "C" "C" "C" "C"]
+                :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [5 0 "1"]
+                        [1 6 "1"] [6 7 "2"] [7 8 "1"] [8 9 "2"] [9 0 "1"]]}"#
+        );
+        let reversed_positions = base_positions.iter().copied().rev().collect::<Vec<_>>();
+        let reversed = mol_dsl!(
+            r#"{:atoms ["C" "C" "C" "C" "C" "C" "C" "C" "C" "C"]
+                :bonds [[8 9 "2"] [8 7 "1"] [7 6 "2"] [6 5 "1"] [5 4 "2"] [4 9 "1"]
+                        [8 3 "1"] [3 2 "2"] [2 1 "1"] [1 0 "2"] [0 9 "1"]]}"#
+        );
+
+        let forward_depiction = depict(&forward, &layout(&base_positions)).unwrap();
+        let reversed_depiction = depict(&reversed, &layout(&reversed_positions)).unwrap();
+
+        let normal_of = |depiction: &Depiction, bond_id: BondId| {
+            depiction
+                .items()
+                .iter()
+                .find_map(|item| match item {
+                    DepictionItem::Bond(bond)
+                        if bond.references
+                            == [DepictionReference::Molecule(Entity::Bond(bond_id))] =>
+                    {
+                        let segment = Segment2D::new(bond.start, bond.end);
+                        let left = segment.unit_left_normal().unwrap();
+                        match bond.double_alignment {
+                            DoubleBondAlignment::Offset {
+                                side: DoubleBondSide::Left,
+                                ..
+                            } => Some(left),
+                            DoubleBondAlignment::Offset {
+                                side: DoubleBondSide::Right,
+                                ..
+                            } => Some(-left),
+                            DoubleBondAlignment::Centered => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+
+        let forward_normal = normal_of(&forward_depiction, BondId(0));
+        let reversed_normal = normal_of(&reversed_depiction, BondId(0));
+
+        assert!((forward_normal.x - (-1.0)).abs() < 1.0e-12);
+        assert!(forward_normal.y.abs() < 1.0e-12);
+        assert!((forward_normal.x - reversed_normal.x).abs() < 1.0e-12);
+        assert!((forward_normal.y - reversed_normal.y).abs() < 1.0e-12);
     }
 
     #[test]
