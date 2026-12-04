@@ -1,6 +1,6 @@
 # 263 — Selective hydrogen folding and unfolding
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-03
 Relates: [166](166-molecule-ops-2026-07-27.md),
 [242](242-stereo-transformers-2026-10-29.md),
@@ -319,9 +319,9 @@ subitems carrying their own `#[rstest]` tests.
 
 ### Stage S4 — Normative documentation and verification gate
 
-- **S4a** (`docs/development/operations.md`, `docs/development/nomenclature.md`,
-  `discussion/263-selective-hydrogen-transforms-2026-12-03.md`, `discussion/000-status.md`) —
-  **verification (green)** `[dep: S2b, S3b]`
+- **S4a** *(done)* (`docs/development/operations.md`, `docs/development/nomenclature.md`,
+  `docs/development/python-api.md`, `discussion/263-selective-hydrogen-transforms-2026-12-03.md`,
+  `discussion/000-status.md`) — **verification (green)** `[dep: S2b, S3b]`
   - Update `docs/development/operations.md` and `docs/development/nomenclature.md` for selective
     hydrogen transformations, `*Selection` types, and the boundary that selection does not belong
     in `*Config`.

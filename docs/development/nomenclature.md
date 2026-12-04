@@ -83,6 +83,7 @@ approximate.
 | --- | --- | --- | --- |
 | `*Algorithm` | selects one implementation of one algorithmic problem | 36 | graph-core (primitives), graph-ir, graph |
 | `*Config` | composite operational configuration | 30 | graph-ir (ops), graph, io, py — never graph-core |
+| `*Selection` | open target-selection carrier restricting which entities an operation acts on | 3 | graph, py |
 | `*Model` | semantic choices deciding chemical acceptance | 13 | graph |
 | `*Policy` | maps a classified inconsistency to a recovery action | 11 | edn, graph, py |
 | `*Kind` | unit-variant enum discriminating a closed set of alternatives | 18 | graph-ir, geometric, graph-core, msym, py |
@@ -209,8 +210,9 @@ Name transformers for the operation they perform: Kekulizer, Aromatizer, ChargeD
 HydrogenFolder, HydrogenUnfolder, StereoAdder, StereoRemover, and StereoEnumerator.
 Apply this convention whether configured or parameterless.
 
-Configuration and error types use the verb stems from *Operation names*: KekulizeConfig,
-KekulizeError, FoldHydrogensError, and UnfoldHydrogensError.
+Configuration, selection, and error types use the verb stems from *Operation names*: KekulizeConfig,
+KekulizeError, FoldHydrogensSelection, FoldHydrogensError, UnfoldHydrogensSelection, and
+UnfoldHydrogensError.
 
 Transformers implement Transformer. Transform is the extension trait providing named
 operations on Molecule: aromatize, kekulize, delocalize_charge, fold_hydrogens,
@@ -508,7 +510,8 @@ admission policy (parallel to `*Scratch`):
   constraint evaluation) transparent through explicit `umol-graph-core` calls and rustdoc rather than
   hoisting them onto every composite `*Config`.
 
-**Not:** model, policy.
+**Not:** model, policy, or target selection (which belongs in [`*Selection`](#selection), not inside
+`*Config`).
 **In code:** `*Config`, e.g. `ResolveConfig`, `ValidateConfig`, `SubstructureSearchConfig`,
 `ConstraintValidateConfig`, `SmilesIoConfig`.
 
@@ -1851,6 +1854,20 @@ Admission policy:
 **In code:** `AutomorphismScratch`, `SubgraphIsomorphismScratch`,
 `Graph::automorphisms_with_scratch`, `Graph::canonical_labeling_with_scratch`,
 `PreparedSubgraphQuery::*_with_scratch`.
+
+### Selection
+
+A **`*Selection`** is an open target-selection carrier restricting which entities an operation acts
+on. Its optional set fields use `None` for unrestricted selection and `Some(empty)` to select
+nothing, expose a pure `matches` predicate, and are validated against the input molecule by the
+executing operation rather than at construction.
+
+Target selection does not belong inside `*Config`, which governs operational execution choices
+(algorithms, modes, and limits). Operations that take a target selection accept `*Selection`
+directly rather than wrapping it inside a configuration struct.
+
+**Not:** [`*Config`](#config) (operational execution), `*Level` (ordered nested structural layers).
+**In code:** `FoldHydrogensSelection`, `UnfoldHydrogensSelection`, `StereoSelection`.
 
 ### Solution
 
