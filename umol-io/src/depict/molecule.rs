@@ -935,13 +935,15 @@ fn single_wedge_geometry(
         .collect::<Vec<_>>();
 
     let mut collinear_plain = false;
-    for first_index in 0..other_vecs.len() {
-        for second_index in (first_index + 1)..other_vecs.len() {
-            if other_vecs[first_index]
-                .angle_between(other_vecs[second_index])
-                .is_some_and(|angle| angle >= COLLINEAR_BOND_ANGLE_MIN - GEOMETRY_EPSILON)
-            {
-                collinear_plain = true;
+    if !is_shortest_bridge {
+        for first_index in 0..other_vecs.len() {
+            for second_index in (first_index + 1)..other_vecs.len() {
+                if other_vecs[first_index]
+                    .angle_between(other_vecs[second_index])
+                    .is_some_and(|angle| angle >= COLLINEAR_BOND_ANGLE_MIN - GEOMETRY_EPSILON)
+                {
+                    collinear_plain = true;
+                }
             }
         }
     }
@@ -3397,6 +3399,19 @@ mod tests {
         ],
         &[BondId(6), BondId(7)]
     )]
+    #[case::camphor_flattened_bridgeheads(
+        r#"{:atoms ["C" "C" "C#h2" "C#h" "C#h2" "C#h2" "C" "O" "C#h3" "C#h3" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [0 6 "1"] [3 6 "1"] [1 7 "2"] [0 8 "1"] [6 9 "1"] [6 10 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 6 8] :attrs "Th0"}
+                {:site 3 :ligands [2 4 6 [:h 3]] :attrs "Th1"}]}"#,
+        &[
+            [0.0, 0.5], [-1.0, 0.43], [-1.0, -0.43], [0.0, -0.5], [1.0, -0.43], [1.0, 0.43],
+            [0.2, 0.0], [-1.7, 1.1], [-0.08, 1.5], [0.7, 0.12], [0.7, -0.12],
+        ],
+        &[BondId(6), BondId(7)]
+    )]
     #[case::reentrant_exocyclic(
         r#"{:atoms ["C#h" "C#h2" "O" "Cl"]
             :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"]]
@@ -3415,6 +3430,61 @@ mod tests {
         let depiction = depict(&molecule, &layout).unwrap();
 
         assert_eq!(wedged_bond_ids(&depiction), expected_bonds);
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    #[case::camphor(
+        r#"{:atoms ["C" "C" "C#h2" "C#h" "C#h2" "C#h2" "C" "O" "C#h3" "C#h3" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [0 6 "1"] [3 6 "1"] [1 7 "2"] [0 8 "1"] [6 9 "1"] [6 10 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 6 8] :attrs "Th0"}
+                {:site 3 :ligands [2 4 6 [:h 3]] :attrs "Th1"}]}"#,
+        &[BondId(6), BondId(7)]
+    )]
+    #[case::norbornanol(
+        r#"{:atoms ["C#h" "C#h" "C#h2" "C#h" "C#h2" "C#h2" "C#h2" "O#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [0 6 "1"] [3 6 "1"] [1 7 "1"]]
+            :stereo-atoms [
+                {:site 0 :ligands [1 5 6 [:h 0]] :attrs "Th0"}
+                {:site 1 :ligands [0 2 7 [:h 1]] :attrs "Th0"}
+                {:site 3 :ligands [2 4 6 [:h 3]] :attrs "Th1"}]}"#,
+        &[BondId(6), BondId(7), BondId(8)]
+    )]
+    fn test_depict_bridged_ring_coordgen(#[case] input: &str, #[case] expected_bonds: &[BondId]) {
+        let molecule = mol_dsl!(input);
+        let layout = molecule.layout().unwrap();
+        let depiction = molecule.depict_layout(&layout).unwrap();
+
+        assert_eq!(wedged_bond_ids(&depiction), expected_bonds);
+        let raised = raise_depicted_tetrahedral(&molecule, &layout, &depiction);
+        assert_eq!(
+            raised.stereo_atoms().count(),
+            molecule.stereo_atoms().count()
+        );
+        for original in molecule.stereo_atoms().iter() {
+            let raised_stereo = raised
+                .stereo_atoms()
+                .iter()
+                .find(|stereo| stereo.site_id() == original.site_id())
+                .unwrap();
+            let frame = original
+                .ligands()
+                .map(|ligand| match ligand.kind() {
+                    StereoLigandKind::Atom => {
+                        StereoLigand::new(ligand.atom_id(), StereoLigandKind::Atom)
+                    }
+                    _ => StereoLigand::new(original.site_id(), StereoLigandKind::Virtual),
+                })
+                .collect::<Vec<_>>();
+            let original_coset = original.attributes().configuration.as_lit().unwrap().coset;
+            assert_eq!(
+                raised_stereo.coset_for(frame),
+                Some(StereoCoset::Lit(original_coset))
+            );
+        }
     }
 
     #[rstest]

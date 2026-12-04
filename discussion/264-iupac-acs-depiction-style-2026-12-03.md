@@ -208,7 +208,7 @@ subitems carrying their own `#[rstest]` tests.
     radical-ion scripts (`•`, `2•`, `•+`, `•2−`, `(2•)+`, `(2•)12−`).
   - Update existing radical/annotation unit tests and add `#[rstest]` cases across `1`/`2`/`3`
     unpaired electrons and neutral/single/multiple charges.
-- **S0c** (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: none]`
+- **S0c** *(done)* (`umol-io/src/depict/molecule.rs`) — **additive (green)** `[dep: none]`
   - Exempt `is_shortest_bridge` candidates from the soft `170°` `collinear_plain` penalty in
     `molecule::single_wedge_geometry`.
   - Add `#[rstest]` cases for camphor (flattened `171°`/`173°` layout and full CoordGen `depict()`)
