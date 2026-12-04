@@ -229,7 +229,7 @@ subitems carrying their own `#[rstest]` tests.
 
 ### Stage S1 — SVG label masking, `GR-2.1.7` stacking, reversed isotopic ions, and wedges (`umol-io/src/svg.rs`)
 
-- **S1a** (`umol-io/src/svg.rs`) — **breaking (red→green)** `[dep: S0b]`
+- **S1a** *(done)* (`umol-io/src/svg.rs`) — **breaking (red→green)** `[dep: S0b]`
   - Add `'('` / `')'` advance width (`799`) to `svg::character_advance`.
   - Fix `GR-2.1.7` stacked rendering in `svg::render_atom` to keep `charge_and_unpaired` on the
     primary row and only `H[_count]` on the stacked row, with dynamic `Above` row clearance

@@ -37,6 +37,7 @@ const ATOM_LABEL_SCRIPT_DEPTH: f64 = 750.0 / ATOM_LABEL_FONT_UNITS_PER_EM * SCRI
 const ATOM_LABEL_SCRIPT_SHIFT: f64 =
     2384.0 / (2.0 * ATOM_LABEL_FONT_UNITS_PER_EM) * SCRIPT_TEXT_SIZE;
 const ATOM_LABEL_STACK_OFFSET: f64 = 0.5;
+const ATOM_LABEL_STACK_ROW_GAP: f64 = 0.06;
 const ARROW_HEAD_LENGTH: f64 = 0.24;
 const ARROW_HEAD_HALF_WIDTH: f64 = 0.11;
 
@@ -106,11 +107,13 @@ impl SvgViewBox {
         });
         for item in depiction.items() {
             if let DepictionItem::Atom(atom) = item {
-                if let Some(label_bounds) = atom_label_box(atom).to_bounds() {
-                    extents = Some(match extents {
-                        Some(existing) => existing.union(label_bounds),
-                        None => label_bounds,
-                    });
+                for label_box in atom_label_mask_boxes(atom) {
+                    if let Some(label_bounds) = label_box.to_bounds() {
+                        extents = Some(match extents {
+                            Some(existing) => existing.union(label_bounds),
+                            None => label_bounds,
+                        });
+                    }
                 }
             }
         }
@@ -149,6 +152,54 @@ impl SvgBox {
     }
 }
 
+#[derive(Clone, Copy)]
+struct AtomLabelRun {
+    x_offset: f64,
+    width: f64,
+    top: f64,
+    bottom: f64,
+}
+
+impl AtomLabelRun {
+    fn base(x_offset: f64, width: f64, depth: f64) -> Self {
+        Self {
+            x_offset,
+            width,
+            top: ATOM_LABEL_BASE_ASCENT,
+            bottom: depth,
+        }
+    }
+
+    fn superscript(x_offset: f64, width: f64) -> Self {
+        Self {
+            x_offset,
+            width,
+            top: ATOM_LABEL_SCRIPT_SHIFT + ATOM_LABEL_SCRIPT_ASCENT,
+            bottom: -(ATOM_LABEL_SCRIPT_SHIFT - ATOM_LABEL_SCRIPT_DEPTH),
+        }
+    }
+
+    fn subscript(x_offset: f64, width: f64) -> Self {
+        Self {
+            x_offset,
+            width,
+            top: -(ATOM_LABEL_SCRIPT_SHIFT - ATOM_LABEL_SCRIPT_ASCENT),
+            bottom: ATOM_LABEL_SCRIPT_SHIFT + ATOM_LABEL_SCRIPT_DEPTH,
+        }
+    }
+
+    fn to_mask_box(self, cx: f64, row_y: f64) -> SvgBox {
+        let top = self.top + ATOM_LABEL_VERTICAL_CLEARANCE;
+        let bottom = self.bottom + ATOM_LABEL_VERTICAL_CLEARANCE;
+        SvgBox {
+            x: cx + (self.x_offset - ATOM_LABEL_HORIZONTAL_CLEARANCE),
+            y: row_y - top,
+            width: self.width + 2.0 * ATOM_LABEL_HORIZONTAL_CLEARANCE,
+            height: top + bottom,
+        }
+    }
+}
+
 struct AtomLabelMetrics {
     element_width: f64,
     isotope_width: f64,
@@ -157,6 +208,7 @@ struct AtomLabelMetrics {
     hydrogen_subscript_width: f64,
     charge_width: f64,
     stacked: bool,
+    reversed: bool,
 }
 
 impl AtomLabelMetrics {
@@ -185,6 +237,15 @@ impl AtomLabelMetrics {
             atom.alignment,
             LabelAlignment::Above | LabelAlignment::Below
         ) && label.hydrogen_count > 0;
+        let plain_element = label.isotope.is_none()
+            && label.hydrogen_count == 0
+            && label.charge_and_unpaired.is_none();
+        let isotopic_ion_without_hydrogen = label.hydrogen_count == 0
+            && label.isotope.is_some()
+            && label.charge_and_unpaired.is_some();
+        let reversed = atom.alignment == LabelAlignment::Right
+            && !plain_element
+            && !isotopic_ion_without_hydrogen;
         Self {
             element_width,
             isotope_width,
@@ -193,104 +254,182 @@ impl AtomLabelMetrics {
             hydrogen_subscript_width,
             charge_width,
             stacked,
+            reversed,
         }
     }
 }
 
-fn atom_label_box(atom: &AtomItem) -> SvgBox {
+fn stacked_atom_rows(
+    atom: &AtomItem,
+    metrics: &AtomLabelMetrics,
+) -> (Vec<AtomLabelRun>, Vec<AtomLabelRun>, f64) {
+    let label = &atom.label;
+    let half_element = metrics.element_width / 2.0;
+    let half_hydrogen = metrics.hydrogen_char_width / 2.0;
+    let base_depth = element_base_depth(&label.element);
+
+    let mut primary_runs = Vec::with_capacity(3);
+    if label.isotope.is_some() {
+        primary_runs.push(AtomLabelRun::superscript(
+            -half_element - metrics.isotope_width,
+            metrics.isotope_width,
+        ));
+    }
+    primary_runs.push(AtomLabelRun::base(
+        -half_element,
+        metrics.element_width,
+        base_depth,
+    ));
+    if label.charge_and_unpaired.is_some() {
+        primary_runs.push(AtomLabelRun::superscript(
+            half_element,
+            metrics.charge_width,
+        ));
+    }
+
+    let mut stacked_runs = Vec::with_capacity(2);
+    stacked_runs.push(AtomLabelRun::base(
+        -half_hydrogen,
+        metrics.hydrogen_char_width,
+        ATOM_LABEL_BASE_DEPTH,
+    ));
+    if metrics.hydrogen_subscript.is_some() {
+        stacked_runs.push(AtomLabelRun::subscript(
+            half_hydrogen,
+            metrics.hydrogen_subscript_width,
+        ));
+    }
+
+    let mut offset = ATOM_LABEL_STACK_OFFSET;
+    for primary in &primary_runs {
+        for stacked in &stacked_runs {
+            if primary.x_offset < stacked.x_offset + stacked.width
+                && stacked.x_offset < primary.x_offset + primary.width
+            {
+                let required = match atom.alignment {
+                    LabelAlignment::Above => stacked.bottom + primary.top,
+                    LabelAlignment::Below => primary.bottom + stacked.top,
+                    LabelAlignment::Left | LabelAlignment::Right => {
+                        unreachable!("stacked layout only applies to Above and Below alignments")
+                    }
+                } + ATOM_LABEL_STACK_ROW_GAP;
+                offset = offset.max(required);
+            }
+        }
+    }
+
+    (primary_runs, stacked_runs, offset)
+}
+
+fn atom_label_mask_boxes(atom: &AtomItem) -> Vec<SvgBox> {
     let label = &atom.label;
     let metrics = AtomLabelMetrics::from_atom(atom);
-    let half_element = metrics.element_width / 2.0;
-    let base_depth = if label.element.chars().any(has_descender) {
-        ATOM_LABEL_BASE_DESCENDER_DEPTH
-    } else {
-        ATOM_LABEL_BASE_DEPTH
-    };
-    let script_top =
-        (ATOM_LABEL_SCRIPT_SHIFT + ATOM_LABEL_SCRIPT_ASCENT).max(ATOM_LABEL_BASE_ASCENT);
-    let script_bottom =
-        (ATOM_LABEL_SCRIPT_SHIFT + ATOM_LABEL_SCRIPT_DEPTH).max(ATOM_LABEL_BASE_DEPTH);
+    let cx = atom.position.x;
+    let row_y = -atom.position.y;
 
-    let (x, width, top, bottom) = if metrics.stacked {
-        let half_hydrogen = metrics.hydrogen_char_width / 2.0;
-        let left = (half_element + metrics.isotope_width).max(half_hydrogen)
-            + ATOM_LABEL_HORIZONTAL_CLEARANCE;
-        let right = half_element
-            .max(half_hydrogen + metrics.hydrogen_subscript_width + metrics.charge_width)
-            + ATOM_LABEL_HORIZONTAL_CLEARANCE;
-        let primary_top = if label.isotope.is_some() {
-            script_top
-        } else {
-            ATOM_LABEL_BASE_ASCENT
-        };
-        let hydrogen_top = if label.charge_and_unpaired.is_some() {
-            script_top
-        } else {
-            ATOM_LABEL_BASE_ASCENT
-        };
-        let hydrogen_bottom = if metrics.hydrogen_subscript.is_some() {
-            script_bottom
-        } else {
-            ATOM_LABEL_BASE_DEPTH
-        };
-        match atom.alignment {
-            LabelAlignment::Above => (
-                atom.position.x - left,
-                left + right,
-                (ATOM_LABEL_STACK_OFFSET + hydrogen_top).max(primary_top)
-                    + ATOM_LABEL_VERTICAL_CLEARANCE,
-                base_depth + ATOM_LABEL_VERTICAL_CLEARANCE,
-            ),
-            LabelAlignment::Below => (
-                atom.position.x - left,
-                left + right,
-                primary_top + ATOM_LABEL_VERTICAL_CLEARANCE,
-                (ATOM_LABEL_STACK_OFFSET + hydrogen_bottom).max(base_depth)
-                    + ATOM_LABEL_VERTICAL_CLEARANCE,
-            ),
+    if metrics.stacked {
+        let (primary_runs, stacked_runs, stack_offset) = stacked_atom_rows(atom, &metrics);
+        let stack_y = match atom.alignment {
+            LabelAlignment::Above => row_y - stack_offset,
+            LabelAlignment::Below => row_y + stack_offset,
             LabelAlignment::Left | LabelAlignment::Right => {
                 unreachable!("stacked layout only applies to Above and Below alignments")
             }
-        }
-    } else {
-        let base_units = label.element.chars().map(character_advance).sum::<u32>()
-            + if label.hydrogen_count > 0 {
-                character_advance('H')
-            } else {
-                0
-            };
-        let base_width = f64::from(base_units) / ATOM_LABEL_FONT_UNITS_PER_EM * TEXT_SIZE;
-        let script_width =
-            metrics.isotope_width + metrics.hydrogen_subscript_width + metrics.charge_width;
-        let width = base_width + script_width + 2.0 * ATOM_LABEL_HORIZONTAL_CLEARANCE;
-        let x = match atom.alignment {
-            LabelAlignment::Right => {
-                atom.position.x + half_element + ATOM_LABEL_HORIZONTAL_CLEARANCE - width
-            }
-            LabelAlignment::Left | LabelAlignment::Above | LabelAlignment::Below => {
-                atom.position.x
-                    - (half_element + metrics.isotope_width + ATOM_LABEL_HORIZONTAL_CLEARANCE)
-            }
         };
-        let has_superscript = label.isotope.is_some() || label.charge_and_unpaired.is_some();
-        let top = if has_superscript {
-            script_top
-        } else {
-            ATOM_LABEL_BASE_ASCENT
-        } + ATOM_LABEL_VERTICAL_CLEARANCE;
-        let bottom = if metrics.hydrogen_subscript.is_some() {
-            script_bottom.max(base_depth)
-        } else {
-            base_depth
-        } + ATOM_LABEL_VERTICAL_CLEARANCE;
-        (x, width, top, bottom)
-    };
+        let mut boxes = Vec::with_capacity(primary_runs.len() + stacked_runs.len());
+        boxes.extend(
+            primary_runs
+                .into_iter()
+                .map(|run| run.to_mask_box(cx, row_y)),
+        );
+        boxes.extend(
+            stacked_runs
+                .into_iter()
+                .map(|run| run.to_mask_box(cx, stack_y)),
+        );
+        return boxes;
+    }
 
-    SvgBox {
-        x,
-        y: -atom.position.y - top,
-        width,
-        height: top + bottom,
+    let half_element = metrics.element_width / 2.0;
+    let base_depth = element_base_depth(&label.element);
+
+    if metrics.reversed {
+        let mut runs = Vec::with_capacity(5);
+        let mut cursor = -half_element;
+        if label.hydrogen_count == 1 && label.isotope.is_none() {
+            cursor -= metrics.hydrogen_char_width;
+            runs.push(AtomLabelRun::base(
+                cursor,
+                metrics.hydrogen_char_width + metrics.element_width,
+                base_depth,
+            ));
+        } else {
+            runs.push(AtomLabelRun::base(
+                cursor,
+                metrics.element_width,
+                base_depth,
+            ));
+            if label.isotope.is_some() {
+                cursor -= metrics.isotope_width;
+                runs.push(AtomLabelRun::superscript(cursor, metrics.isotope_width));
+            }
+            if label.hydrogen_count > 0 {
+                if metrics.hydrogen_subscript.is_some() {
+                    cursor -= metrics.hydrogen_subscript_width;
+                    runs.push(AtomLabelRun::subscript(
+                        cursor,
+                        metrics.hydrogen_subscript_width,
+                    ));
+                }
+                cursor -= metrics.hydrogen_char_width;
+                runs.push(AtomLabelRun::base(
+                    cursor,
+                    metrics.hydrogen_char_width,
+                    ATOM_LABEL_BASE_DEPTH,
+                ));
+            }
+        }
+        if label.charge_and_unpaired.is_some() {
+            cursor -= metrics.charge_width;
+            runs.push(AtomLabelRun::superscript(cursor, metrics.charge_width));
+        }
+        runs.reverse();
+        return runs
+            .into_iter()
+            .map(|run| run.to_mask_box(cx, row_y))
+            .collect();
+    }
+
+    let mut runs = Vec::with_capacity(4);
+    if label.isotope.is_some() {
+        runs.push(AtomLabelRun::superscript(
+            -half_element - metrics.isotope_width,
+            metrics.isotope_width,
+        ));
+    }
+    let base_width = metrics.element_width + metrics.hydrogen_char_width;
+    runs.push(AtomLabelRun::base(-half_element, base_width, base_depth));
+    let mut cursor = half_element + metrics.hydrogen_char_width;
+    if metrics.hydrogen_subscript.is_some() {
+        runs.push(AtomLabelRun::subscript(
+            cursor,
+            metrics.hydrogen_subscript_width,
+        ));
+        cursor += metrics.hydrogen_subscript_width;
+    }
+    if label.charge_and_unpaired.is_some() {
+        runs.push(AtomLabelRun::superscript(cursor, metrics.charge_width));
+    }
+    runs.into_iter()
+        .map(|run| run.to_mask_box(cx, row_y))
+        .collect()
+}
+
+fn element_base_depth(element: &str) -> f64 {
+    if element.chars().any(has_descender) {
+        ATOM_LABEL_BASE_DESCENDER_DEPTH
+    } else {
+        ATOM_LABEL_BASE_DEPTH
     }
 }
 
@@ -338,6 +477,7 @@ fn character_advance(character: char) -> u32 {
         '0'..='9' => 1303,
         '+' | '−' => 1716,
         '•' => 1208,
+        '(' | ')' => 799,
         _ => ATOM_LABEL_WIDEST_CHARACTER_ADVANCE,
     }
 }
@@ -375,20 +515,21 @@ fn render_atom_mask(
     output.push_str(r#"" fill="white"/>"#);
     for item in depiction.items() {
         if let DepictionItem::Atom(atom) = item {
-            let label_box = atom_label_box(atom);
-            output.push_str(r#"<rect class="umol-atom-mask" x=""#);
-            write_number(output, label_box.x);
-            output.push_str(r#"" y=""#);
-            write_number(output, label_box.y);
-            output.push_str(r#"" width=""#);
-            write_number(output, label_box.width);
-            output.push_str(r#"" height=""#);
-            write_number(output, label_box.height);
-            output.push_str(r#"" rx=""#);
-            write_number(output, ATOM_LABEL_MASK_CORNER_RADIUS);
-            output.push_str(r#"" ry=""#);
-            write_number(output, ATOM_LABEL_MASK_CORNER_RADIUS);
-            output.push_str(r#"" fill="black"/>"#);
+            for label_box in atom_label_mask_boxes(atom) {
+                output.push_str(r#"<rect class="umol-atom-mask" x=""#);
+                write_number(output, label_box.x);
+                output.push_str(r#"" y=""#);
+                write_number(output, label_box.y);
+                output.push_str(r#"" width=""#);
+                write_number(output, label_box.width);
+                output.push_str(r#"" height=""#);
+                write_number(output, label_box.height);
+                output.push_str(r#"" rx=""#);
+                write_number(output, ATOM_LABEL_MASK_CORNER_RADIUS);
+                output.push_str(r#"" ry=""#);
+                write_number(output, ATOM_LABEL_MASK_CORNER_RADIUS);
+                output.push_str(r#"" fill="black"/>"#);
+            }
         }
     }
     output.push_str("</mask></defs>\n");
@@ -442,41 +583,42 @@ fn render_atom(output: &mut String, atom: &AtomItem) {
     let half_element = metrics.element_width / 2.0;
 
     if metrics.stacked {
-        let (primary_x, primary_anchor) = if label.isotope.is_some() {
-            (
-                atom.position.x - half_element - metrics.isotope_width,
-                "start",
-            )
-        } else {
-            (atom.position.x, "middle")
-        };
+        let (_, _, stack_offset) = stacked_atom_rows(atom, &metrics);
+        let (primary_x, primary_anchor) =
+            if label.isotope.is_some() || label.charge_and_unpaired.is_some() {
+                (
+                    atom.position.x - half_element - metrics.isotope_width,
+                    "start",
+                )
+            } else {
+                (atom.position.x, "middle")
+            };
         write_atom_text_open(output, primary_x, -atom.position.y, primary_anchor);
         if let Some(text) = &label.isotope {
             render_atom_script(output, "umol-atom-left-superscript", "super", text);
         }
         render_atom_base(output, &label.element);
+        if let Some(text) = &label.charge_and_unpaired {
+            render_atom_script(output, "umol-atom-right-superscript", "super", text);
+        }
         output.push_str("</text>");
 
         let stack_y = match atom.alignment {
-            LabelAlignment::Above => -atom.position.y - ATOM_LABEL_STACK_OFFSET,
-            LabelAlignment::Below => -atom.position.y + ATOM_LABEL_STACK_OFFSET,
+            LabelAlignment::Above => -atom.position.y - stack_offset,
+            LabelAlignment::Below => -atom.position.y + stack_offset,
             LabelAlignment::Left | LabelAlignment::Right => {
                 unreachable!("stacked layout only applies to Above and Below alignments")
             }
         };
-        let (hydrogen_x, hydrogen_anchor) =
-            if metrics.hydrogen_subscript.is_some() || label.charge_and_unpaired.is_some() {
-                (atom.position.x - metrics.hydrogen_char_width / 2.0, "start")
-            } else {
-                (atom.position.x, "middle")
-            };
+        let (hydrogen_x, hydrogen_anchor) = if metrics.hydrogen_subscript.is_some() {
+            (atom.position.x - metrics.hydrogen_char_width / 2.0, "start")
+        } else {
+            (atom.position.x, "middle")
+        };
         write_atom_text_open(output, hydrogen_x, stack_y, hydrogen_anchor);
         render_atom_base(output, "H");
         if let Some(count) = &metrics.hydrogen_subscript {
             render_atom_script(output, "umol-atom-right-subscript", "sub", count);
-        }
-        if let Some(text) = &label.charge_and_unpaired {
-            render_atom_script(output, "umol-atom-right-superscript", "super", text);
         }
         output.push_str("</text>");
         return;
@@ -484,56 +626,53 @@ fn render_atom(output: &mut String, atom: &AtomItem) {
 
     let plain_element =
         label.isotope.is_none() && label.hydrogen_count == 0 && label.charge_and_unpaired.is_none();
-    match atom.alignment {
-        LabelAlignment::Right if !plain_element => {
-            write_atom_text_open(
-                output,
-                atom.position.x + half_element,
-                -atom.position.y,
-                "end",
-            );
-            if let Some(text) = &label.charge_and_unpaired {
-                render_atom_script(output, "umol-atom-left-superscript", "super", text);
-            }
-            if label.hydrogen_count > 0 {
-                render_atom_base(output, "H");
-                if let Some(count) = &metrics.hydrogen_subscript {
-                    render_atom_script(output, "umol-atom-right-subscript", "sub", count);
-                }
-            }
-            if let Some(text) = &label.isotope {
-                render_atom_script(output, "umol-atom-left-superscript", "super", text);
-            }
-            render_atom_base(output, &label.element);
-            output.push_str("</text>");
+    if metrics.reversed {
+        write_atom_text_open(
+            output,
+            atom.position.x + half_element,
+            -atom.position.y,
+            "end",
+        );
+        if let Some(text) = &label.charge_and_unpaired {
+            render_atom_script(output, "umol-atom-left-superscript", "super", text);
         }
-        _ => {
-            let (x, text_anchor) = if plain_element {
-                (atom.position.x, "middle")
-            } else {
-                (
-                    atom.position.x - half_element - metrics.isotope_width,
-                    "start",
-                )
-            };
-            write_atom_text_open(output, x, -atom.position.y, text_anchor);
-            if let Some(text) = &label.isotope {
-                render_atom_script(output, "umol-atom-left-superscript", "super", text);
-            }
-            output.push_str(r#"<tspan class="umol-atom-base">"#);
-            write_escaped_text(output, &label.element);
-            if label.hydrogen_count > 0 {
-                output.push('H');
-            }
-            output.push_str("</tspan>");
+        if label.hydrogen_count > 0 {
+            render_atom_base(output, "H");
             if let Some(count) = &metrics.hydrogen_subscript {
                 render_atom_script(output, "umol-atom-right-subscript", "sub", count);
             }
-            if let Some(text) = &label.charge_and_unpaired {
-                render_atom_script(output, "umol-atom-right-superscript", "super", text);
-            }
-            output.push_str("</text>");
         }
+        if let Some(text) = &label.isotope {
+            render_atom_script(output, "umol-atom-left-superscript", "super", text);
+        }
+        render_atom_base(output, &label.element);
+        output.push_str("</text>");
+    } else {
+        let (x, text_anchor) = if plain_element {
+            (atom.position.x, "middle")
+        } else {
+            (
+                atom.position.x - half_element - metrics.isotope_width,
+                "start",
+            )
+        };
+        write_atom_text_open(output, x, -atom.position.y, text_anchor);
+        if let Some(text) = &label.isotope {
+            render_atom_script(output, "umol-atom-left-superscript", "super", text);
+        }
+        output.push_str(r#"<tspan class="umol-atom-base">"#);
+        write_escaped_text(output, &label.element);
+        if label.hydrogen_count > 0 {
+            output.push('H');
+        }
+        output.push_str("</tspan>");
+        if let Some(count) = &metrics.hydrogen_subscript {
+            render_atom_script(output, "umol-atom-right-subscript", "sub", count);
+        }
+        if let Some(text) = &label.charge_and_unpaired {
+            render_atom_script(output, "umol-atom-right-superscript", "super", text);
+        }
+        output.push_str("</text>");
     }
 }
 
@@ -872,66 +1011,105 @@ mod tests {
     use crate::depict::{AtomLabel, LabelAlignment};
     use crate::layout::MoleculeLayout;
 
+    fn union_svg_boxes(boxes: &[SvgBox]) -> SvgBox {
+        if let [single] = boxes {
+            return *single;
+        }
+        let mut bounds: Option<Bounds2D> = None;
+        for &svg_box in boxes {
+            let next = svg_box.to_bounds().unwrap();
+            bounds = Some(match bounds {
+                Some(existing) => existing.union(next),
+                None => next,
+            });
+        }
+        let bounds = bounds.unwrap();
+        SvgBox {
+            x: bounds.min().x,
+            y: bounds.min().y,
+            width: bounds.width(),
+            height: bounds.height(),
+        }
+    }
+
     #[rstest]
     #[case::oxygen(
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
-        ["0.742900390625", "1.7338916015625", "0.51419921875", "0.5109033203125"]
+        1,
+        [0.742900390625, 1.7338916015625, 0.51419921875, 0.5109033203125]
     )]
     #[case::amine_left(
         AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 2, charge_and_unpaired: None },
         LabelAlignment::Left,
-        ["0.751689453125", "1.7338916015625", "1.03541259765625", "0.6448046875"]
+        2,
+        [0.751689453125, 1.7338916015625, 1.03541259765625, 0.6448046875]
     )]
     #[case::amine_right(
         AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 2, charge_and_unpaired: None },
         LabelAlignment::Right,
-        ["0.21289794921874994", "1.7338916015625", "1.03541259765625", "0.6448046875"]
+        3,
+        [0.21289794921875, 1.7338916015625, 1.03541259765625, 0.6448046875]
+    )]
+    #[case::hydroxyl_right(
+        AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 1, charge_and_unpaired: None },
+        LabelAlignment::Right,
+        1,
+        [0.404521484375, 1.7338916015625, 0.852578125, 0.5109033203125]
     )]
     #[case::chlorine(
         AtomLabel { element: "Cl".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
-        ["0.6950000000000001", "1.7338916015625", "0.61", "0.5109033203125"]
+        1,
+        [0.695, 1.7338916015625, 0.61, 0.5109033203125]
     )]
     #[case::fluorine(
         AtomLabel { element: "F".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
-        ["0.78256103515625", "1.7338916015625", "0.43487792968750005", "0.5109033203125"]
+        1,
+        [0.78256103515625, 1.7338916015625, 0.4348779296875, 0.5109033203125]
     )]
     #[case::descender(
         AtomLabel { element: "Mg".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
-        ["0.58304931640625", "1.7338916015625", "0.8339013671875001", "0.6009912109375"]
+        1,
+        [0.58304931640625, 1.7338916015625, 0.8339013671875, 0.6009912109375]
     )]
     #[case::isotope_left(
         AtomLabel { element: "C".to_owned(), isotope: Some("13".to_owned()), hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
-        ["0.35668701171875006", "1.61192138671875", "0.8858007812500001", "0.63287353515625"]
+        2,
+        [0.35668701171875, 1.61192138671875, 0.88580078125, 0.63287353515625]
     )]
     #[case::ammonium_left(
         AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 4, charge_and_unpaired: Some("+".to_owned()) },
         LabelAlignment::Left,
-        ["0.751689453125", "1.61192138671875", "1.29934814453125", "0.76677490234375"]
+        3,
+        [0.751689453125, 1.61192138671875, 1.29934814453125, 0.76677490234375]
     )]
     #[case::anion_left(
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) },
         LabelAlignment::Left,
-        ["0.742900390625", "1.61192138671875", "0.7781347656250001", "0.63287353515625"]
+        2,
+        [0.742900390625, 1.61192138671875, 0.778134765625, 0.63287353515625]
     )]
     #[case::anion_right(
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) },
         LabelAlignment::Right,
-        ["0.4789648437499999", "1.61192138671875", "0.7781347656250001", "0.63287353515625"]
+        2,
+        [0.47896484375, 1.61192138671875, 0.778134765625, 0.63287353515625]
     )]
     #[case::outside_alphabet_as_widest(
         AtomLabel { element: "&".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
-        ["0.6975268554687499", "1.7338916015625", "0.6049462890625", "0.5109033203125"]
+        1,
+        [0.69752685546875, 1.7338916015625, 0.6049462890625, 0.5109033203125]
     )]
-    fn test_atom_label_box(
+    fn test_atom_label_mask_boxes(
         #[case] label: AtomLabel,
         #[case] alignment: LabelAlignment,
-        #[case] expected: [&str; 4],
+        #[case] expected_count: usize,
+        #[case] expected_union: [f64; 4],
     ) {
         let atom = AtomItem {
             position: Point2D::new(1.0, -2.0),
@@ -940,16 +1118,69 @@ mod tests {
             references: Vec::new(),
         };
 
-        let label_box = atom_label_box(&atom);
+        let boxes = atom_label_mask_boxes(&atom);
+        let union = union_svg_boxes(&boxes);
 
-        assert_eq!(
-            [label_box.x, label_box.y, label_box.width, label_box.height].map(|value| {
-                let mut output = String::new();
-                write_number(&mut output, value);
-                output
-            }),
-            expected
-        );
+        assert_eq!(boxes.len(), expected_count);
+        for (actual, expected) in [union.x, union.y, union.width, union.height]
+            .into_iter()
+            .zip(expected_union)
+        {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+    }
+
+    #[rstest]
+    fn test_atom_label_mask_boxes_script_clearance() {
+        let position = Point2D::new(0.0, 0.0);
+        let base_bottom = ATOM_LABEL_BASE_DEPTH + ATOM_LABEL_VERTICAL_CLEARANCE;
+
+        let anion_boxes = atom_label_mask_boxes(&AtomItem {
+            position,
+            label: AtomLabel {
+                element: "O".to_owned(),
+                isotope: None,
+                hydrogen_count: 0,
+                charge_and_unpaired: Some("−".to_owned()),
+            },
+            alignment: LabelAlignment::Left,
+            references: Vec::new(),
+        });
+        assert_eq!(anion_boxes.len(), 2);
+        let charge_bottom = anion_boxes[1].y + anion_boxes[1].height;
+        assert!(charge_bottom < base_bottom - 0.15);
+
+        let amine_boxes = atom_label_mask_boxes(&AtomItem {
+            position,
+            label: AtomLabel {
+                element: "N".to_owned(),
+                isotope: None,
+                hydrogen_count: 2,
+                charge_and_unpaired: None,
+            },
+            alignment: LabelAlignment::Left,
+            references: Vec::new(),
+        });
+        assert_eq!(amine_boxes.len(), 2);
+        let base_box_bottom = amine_boxes[0].y + amine_boxes[0].height;
+        let sub_box_bottom = amine_boxes[1].y + amine_boxes[1].height;
+        assert!((base_box_bottom - base_bottom).abs() < 1.0e-12);
+        assert!(sub_box_bottom > base_box_bottom + 0.1);
+
+        let stacked_boxes = atom_label_mask_boxes(&AtomItem {
+            position,
+            label: AtomLabel {
+                element: "N".to_owned(),
+                isotope: Some("15".to_owned()),
+                hydrogen_count: 2,
+                charge_and_unpaired: Some("+".to_owned()),
+            },
+            alignment: LabelAlignment::Above,
+            references: Vec::new(),
+        });
+        assert_eq!(stacked_boxes.len(), 5);
+        assert!(stacked_boxes[0].y + stacked_boxes[0].height < base_bottom - 0.15);
+        assert!(stacked_boxes[2].y + stacked_boxes[2].height < base_bottom - 0.15);
     }
 
     #[rstest]
@@ -960,24 +1191,24 @@ mod tests {
     #[case::anion(AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) })]
     fn test_atom_label_box_horizontal_anchor(#[case] label: AtomLabel) {
         let position = Point2D::new(3.0, -1.0);
-        let left_box = atom_label_box(&AtomItem {
+        let left_box = union_svg_boxes(&atom_label_mask_boxes(&AtomItem {
             position,
             label: label.clone(),
             alignment: LabelAlignment::Left,
             references: Vec::new(),
-        });
-        let right_box = atom_label_box(&AtomItem {
+        }));
+        let right_box = union_svg_boxes(&atom_label_mask_boxes(&AtomItem {
             position,
             label: label.clone(),
             alignment: LabelAlignment::Right,
             references: Vec::new(),
-        });
+        }));
         let bare_half =
             atom_label_advance(&label.element, TEXT_SIZE) / 2.0 + ATOM_LABEL_HORIZONTAL_CLEARANCE;
 
-        assert_eq!(left_box.width, right_box.width);
-        assert_eq!(left_box.height, right_box.height);
-        assert_eq!(left_box.y, right_box.y);
+        assert!((left_box.width - right_box.width).abs() < 1.0e-12);
+        assert!((left_box.height - right_box.height).abs() < 1.0e-12);
+        assert!((left_box.y - right_box.y).abs() < 1.0e-12);
         assert!(((right_box.x + right_box.width - position.x) - bare_half).abs() < 1.0e-12);
         if label.isotope.is_none() {
             assert!(((position.x - left_box.x) - bare_half).abs() < 1.0e-12);
@@ -992,24 +1223,27 @@ mod tests {
     #[case::nh(AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 1, charge_and_unpaired: None })]
     #[case::nh2_plus(AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 2, charge_and_unpaired: Some("+".to_owned()) })]
     #[case::isotopic_ch2(AtomLabel { element: "C".to_owned(), isotope: Some("13".to_owned()), hydrogen_count: 2, charge_and_unpaired: None })]
+    #[case::isotopic_nh2_plus(AtomLabel { element: "N".to_owned(), isotope: Some("15".to_owned()), hydrogen_count: 2, charge_and_unpaired: Some("+".to_owned()) })]
     fn test_atom_label_box_vertical_stack(#[case] label: AtomLabel) {
         let position = Point2D::new(2.0, -3.0);
         let svg_y = -position.y;
-        let above = atom_label_box(&AtomItem {
+        let above_atom = AtomItem {
             position,
             label: label.clone(),
             alignment: LabelAlignment::Above,
             references: Vec::new(),
-        });
-        let below = atom_label_box(&AtomItem {
+        };
+        let below_atom = AtomItem {
             position,
-            label: label.clone(),
+            label,
             alignment: LabelAlignment::Below,
             references: Vec::new(),
-        });
+        };
+        let above = union_svg_boxes(&atom_label_mask_boxes(&above_atom));
+        let below = union_svg_boxes(&atom_label_mask_boxes(&below_atom));
 
-        assert_eq!(above.x, below.x);
-        assert_eq!(above.width, below.width);
+        assert!((above.x - below.x).abs() < 1.0e-12);
+        assert!((above.width - below.width).abs() < 1.0e-12);
         let above_up = svg_y - above.y;
         let above_down = above.y + above.height - svg_y;
         let below_up = svg_y - below.y;
@@ -1019,6 +1253,19 @@ mod tests {
         assert!(
             (above_down - (ATOM_LABEL_BASE_DEPTH + ATOM_LABEL_VERTICAL_CLEARANCE)).abs() < 1.0e-12
         );
+
+        let above_metrics = AtomLabelMetrics::from_atom(&above_atom);
+        let (primary_runs, stacked_runs, offset) = stacked_atom_rows(&above_atom, &above_metrics);
+        for primary in &primary_runs {
+            for stacked in &stacked_runs {
+                if primary.x_offset < stacked.x_offset + stacked.width
+                    && stacked.x_offset < primary.x_offset + primary.width
+                {
+                    let stacked_bottom = -offset + stacked.bottom;
+                    assert!(stacked_bottom + ATOM_LABEL_STACK_ROW_GAP <= -primary.top + 1.0e-12);
+                }
+            }
+        }
     }
 
     #[rstest]
@@ -1030,33 +1277,33 @@ mod tests {
             charge_and_unpaired: Some("−".to_owned()),
         };
         let position = Point2D::new(1.0, -2.0);
-        let left = atom_label_box(&AtomItem {
+        let left = atom_label_mask_boxes(&AtomItem {
             position,
             label: label.clone(),
             alignment: LabelAlignment::Left,
             references: Vec::new(),
         });
-        let above = atom_label_box(&AtomItem {
+        let above = atom_label_mask_boxes(&AtomItem {
             position,
             label: label.clone(),
             alignment: LabelAlignment::Above,
             references: Vec::new(),
         });
-        let below = atom_label_box(&AtomItem {
+        let below = atom_label_mask_boxes(&AtomItem {
             position,
             label,
             alignment: LabelAlignment::Below,
             references: Vec::new(),
         });
 
-        assert_eq!(
-            [above.x, above.y, above.width, above.height],
-            [left.x, left.y, left.width, left.height]
-        );
-        assert_eq!(
-            [below.x, below.y, below.width, below.height],
-            [left.x, left.y, left.width, left.height]
-        );
+        let to_arrays = |boxes: &[SvgBox]| {
+            boxes
+                .iter()
+                .map(|b| [b.x, b.y, b.width, b.height])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(to_arrays(&above), to_arrays(&left));
+        assert_eq!(to_arrays(&below), to_arrays(&left));
     }
 
     #[rstest]
@@ -1092,6 +1339,10 @@ mod tests {
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) },
         0.618134765625, 0.5339794921875001, None
     )]
+    #[case::diradical_cation(
+        AtomLabel { element: "C".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("(2•)+".to_owned()) },
+        1.22090576171875, 1.03156494140625, Some(1.60)
+    )]
     #[case::widest_character(
         AtomLabel { element: "W".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         0.4449462890625, 0.4247314453125, None
@@ -1109,9 +1360,13 @@ mod tests {
             references: Vec::new(),
         };
 
-        let width = atom_label_box(&atom).width;
+        let width = union_svg_boxes(&atom_label_mask_boxes(&atom)).width;
 
-        assert!(width >= dejavu_sans_advance.max(liberation_sans_advance) + 0.16);
+        assert!(
+            width + 1.0e-12
+                >= dejavu_sans_advance.max(liberation_sans_advance)
+                    + 2.0 * ATOM_LABEL_HORIZONTAL_CLEARANCE
+        );
         if let Some(previous_width) = previous_width {
             assert!(width < previous_width);
         }
@@ -1217,6 +1472,44 @@ mod tests {
     }
 
     #[rstest]
+    #[case::single_element(
+        r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0], [1.5, 0.866]],
+        1
+    )]
+    #[case::amine(
+        r#"{:atoms ["C" "C" "N#h2"] :bonds [[0 1 "1"] [1 2 "1"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0], [1.5, 0.866]],
+        2
+    )]
+    #[case::stacked_isotopic_ammonium(
+        r#"{:atoms ["C" "N#i15#c+#h2" "C"] :bonds [[0 1 "1"] [1 2 "1"]]}"#,
+        &[[-0.866, -0.5], [0.0, 0.0], [0.866, -0.5]],
+        5
+    )]
+    fn test_render_atom_mask_per_run(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] expected_rects: usize,
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout =
+            MoleculeLayout::try_new(positions.iter().map(|&[x, y]| Point2D::new(x, y)).collect())
+                .unwrap();
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        let svg = render(&depiction, &SvgConfig::default());
+        let document = Document::parse(&svg).unwrap();
+        let mask_rects = document
+            .root_element()
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("umol-atom-mask"))
+            .count();
+
+        assert_eq!(mask_rects, expected_rects);
+    }
+
+    #[rstest]
     #[case::base(
         AtomLabel {
             element: "<&>\"'".to_owned(),
@@ -1232,7 +1525,7 @@ mod tests {
             element: "C".to_owned(),
             isotope: Some("13".to_owned()),
             hydrogen_count: 2,
-            charge_and_unpaired: Some("+••".to_owned()),
+            charge_and_unpaired: Some("(2•)+".to_owned()),
         },
         LabelAlignment::Left,
         concat!(
@@ -1240,7 +1533,7 @@ mod tests {
             r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">13</tspan>"#,
             r#"<tspan class="umol-atom-base">CH</tspan>"#,
             r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+••</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">(2•)+</tspan>"#,
             "</text>",
         )
     )]
@@ -1352,6 +1645,22 @@ mod tests {
         LabelAlignment::Right,
         r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor"><tspan class="umol-atom-base">Cl</tspan></text>"#
     )]
+    #[case::right_isotopic_anion(
+        AtomLabel {
+            element: "O".to_owned(),
+            isotope: Some("18".to_owned()),
+            hydrogen_count: 0,
+            charge_and_unpaired: Some("−".to_owned()),
+        },
+        LabelAlignment::Right,
+        concat!(
+            r#"<text class="umol-atom" x="0.4220751953125" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">18</tspan>"#,
+            r#"<tspan class="umol-atom-base">O</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">−</tspan>"#,
+            "</text>",
+        )
+    )]
     #[case::above_nh(
         AtomLabel {
             element: "N".to_owned(),
@@ -1374,11 +1683,13 @@ mod tests {
         },
         LabelAlignment::Above,
         concat!(
-            r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor"><tspan class="umol-atom-base">N</tspan></text>"#,
-            r#"<text class="umol-atom" x="0.830810546875" y="1.5" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.831689453125" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-base">N</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
+            "</text>",
+            r#"<text class="umol-atom" x="0.830810546875" y="1.3332250976562499" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
             r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
             "</text>",
         )
     )]
@@ -1395,7 +1706,27 @@ mod tests {
             r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">13</tspan>"#,
             r#"<tspan class="umol-atom-base">C</tspan>"#,
             "</text>",
-            r#"<text class="umol-atom" x="0.830810546875" y="1.5" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.830810546875" y="1.46712646484375" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-base">H</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
+            "</text>",
+        )
+    )]
+    #[case::above_isotopic_nh2_plus(
+        AtomLabel {
+            element: "N".to_owned(),
+            isotope: Some("15".to_owned()),
+            hydrogen_count: 2,
+            charge_and_unpaired: Some("+".to_owned()),
+        },
+        LabelAlignment::Above,
+        concat!(
+            r#"<text class="umol-atom" x="0.4308642578125" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">15</tspan>"#,
+            r#"<tspan class="umol-atom-base">N</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
+            "</text>",
+            r#"<text class="umol-atom" x="0.830810546875" y="1.3332250976562499" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
             r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
             "</text>",
@@ -1410,11 +1741,13 @@ mod tests {
         },
         LabelAlignment::Below,
         concat!(
-            r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor"><tspan class="umol-atom-base">N</tspan></text>"#,
+            r#"<text class="umol-atom" x="0.831689453125" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-base">N</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
+            "</text>",
             r#"<text class="umol-atom" x="0.830810546875" y="2.5" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
             r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
             "</text>",
         )
     )]

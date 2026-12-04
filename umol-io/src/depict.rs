@@ -804,11 +804,11 @@ mod tests {
             .filter(|node| node.attribute("class") == Some("umol-atom-mask"))
             .collect::<Vec<_>>();
         let right_mask_x: f64 = mask_boxes[0].attribute("x").unwrap().parse().unwrap();
-        let above_mask_x: f64 = mask_boxes[1].attribute("x").unwrap().parse().unwrap();
-        let above_mask_y: f64 = mask_boxes[1].attribute("y").unwrap().parse().unwrap();
-        let above_mask_w: f64 = mask_boxes[1].attribute("width").unwrap().parse().unwrap();
+        let above_mask_x: f64 = mask_boxes[4].attribute("x").unwrap().parse().unwrap();
+        let above_mask_y: f64 = mask_boxes[4].attribute("y").unwrap().parse().unwrap();
+        let above_mask_w: f64 = mask_boxes[4].attribute("width").unwrap().parse().unwrap();
 
-        assert_eq!(mask_boxes.len(), 2);
+        assert_eq!(mask_boxes.len(), 5);
         assert!(right_mask_x < -0.75);
         assert!(above_mask_y < -0.75);
         assert!((view_box[0] - (right_mask_x - 0.5)).abs() < 1.0e-12);
