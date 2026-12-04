@@ -155,7 +155,7 @@ impl Depiction {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgConfig {
     /// Font size of mapping-index text, the correspondence-pair numbers drawn beside reaction
-    /// atoms, in bond-length units. Defaults to 85% of the atom-label size.
+    /// atoms, in bond-length units. Defaults to `0.42` (about 60% of the atom-label size).
     pub mapping_index_text_size: f64,
     /// Identifier of the atom-label mask definition that masked strokes reference. Depictions
     /// inlined in one document need distinct identifiers.
@@ -706,7 +706,10 @@ mod tests {
             .filter(|child| child.has_tag_name("g"))
             .collect::<Vec<_>>();
 
-        assert_eq!(root.attribute("viewBox"), Some("-3.5 -3.5 7 6"));
+        assert_eq!(
+            root.attribute("viewBox"),
+            Some("-3.5 -3.5 7.0771074218750005 6")
+        );
         assert_eq!(
             groups
                 .iter()
@@ -743,13 +746,13 @@ mod tests {
             .collect();
         assert_eq!(bond_lines.len(), 2);
         assert_eq!(bond_lines[0].attribute("x1"), Some("-2"));
-        assert_eq!(bond_lines[0].attribute("y1"), Some("1.06"));
+        assert_eq!(bond_lines[0].attribute("y1"), Some("1.09"));
         assert_eq!(bond_lines[0].attribute("x2"), Some("2"));
-        assert_eq!(bond_lines[0].attribute("y2"), Some("1.06"));
+        assert_eq!(bond_lines[0].attribute("y2"), Some("1.09"));
         assert_eq!(bond_lines[1].attribute("x1"), Some("-2"));
-        assert_eq!(bond_lines[1].attribute("y1"), Some("0.94"));
+        assert_eq!(bond_lines[1].attribute("y1"), Some("0.91"));
         assert_eq!(bond_lines[1].attribute("x2"), Some("2"));
-        assert_eq!(bond_lines[1].attribute("y2"), Some("0.94"));
+        assert_eq!(bond_lines[1].attribute("y2"), Some("0.91"));
         assert_eq!(groups[2].first_element_child().unwrap().text(), Some(text));
         assert_eq!(
             groups[3]

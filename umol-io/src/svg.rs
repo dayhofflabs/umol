@@ -11,27 +11,27 @@ use crate::depict::{
 };
 
 const VIEW_MARGIN: f64 = 0.5;
-const BOND_GAP: f64 = 0.12;
-const BOND_WIDTH: f64 = 0.06;
+const BOND_GAP: f64 = 0.18;
+const BOND_WIDTH: f64 = 0.042;
 const DOUBLE_BOND_MAX_TRIM_FRACTION: f64 = 0.4;
 const MAX_CENTERED_DOUBLE_BOND_EXTENSION_FACTOR: f64 = 2.0;
-const WEDGE_TIP_HALF_WIDTH: f64 = 0.03;
-const WEDGE_BASE_HALF_WIDTH: f64 = 0.1;
+const WEDGE_TIP_HALF_WIDTH: f64 = 0.021;
+const WEDGE_BASE_HALF_WIDTH: f64 = 0.104;
 const MAX_WEDGE_MITER: f64 = 2.5;
 const WEDGE_JOIN_EPSILON: f64 = 1.0e-9;
-const WEDGE_HASH_SPACING: f64 = 1.0 / 7.0;
+const WEDGE_HASH_SPACING: f64 = 0.174;
 const WEDGE_MIN_HASH_COUNT: usize = 3;
-const DASHED_CONTOUR_WIDTH: f64 = 0.04;
+const DASHED_CONTOUR_WIDTH: f64 = 0.03;
 const DASHED_CONTOUR_PATTERN: &str = "0.12 0.1";
-const TEXT_SIZE: f64 = 0.45;
-pub(crate) const MAPPING_INDEX_TEXT_SIZE: f64 = TEXT_SIZE * 0.85;
-const SCRIPT_TEXT_SIZE: f64 = 0.315;
+const TEXT_SIZE: f64 = 0.694;
+pub(crate) const MAPPING_INDEX_TEXT_SIZE: f64 = 0.42;
+const SCRIPT_TEXT_SIZE: f64 = 0.52;
 pub(crate) const ATOM_LABEL_MASK_ID: &str = "umol-atom-label-mask";
 const ATOM_LABEL_FONT_UNITS_PER_EM: f64 = 2048.0;
 const ATOM_LABEL_WIDEST_CHARACTER_ADVANCE: u32 = 2025;
-const ATOM_LABEL_HORIZONTAL_CLEARANCE: f64 = 0.08;
-const ATOM_LABEL_VERTICAL_CLEARANCE: f64 = 0.08;
-const ATOM_LABEL_MASK_CORNER_RADIUS: f64 = 0.24;
+const ATOM_LABEL_HORIZONTAL_CLEARANCE: f64 = 0.111;
+const ATOM_LABEL_VERTICAL_CLEARANCE: f64 = 0.111;
+const ATOM_LABEL_MASK_CORNER_RADIUS: f64 = 0.22;
 const ATOM_LABEL_BASE_ASCENT: f64 = 847.0 / ATOM_LABEL_FONT_UNITS_PER_EM * TEXT_SIZE;
 const ATOM_LABEL_BASE_DEPTH: f64 = 750.0 / ATOM_LABEL_FONT_UNITS_PER_EM * TEXT_SIZE;
 const ATOM_LABEL_BASE_DESCENDER_DEPTH: f64 = 1160.0 / ATOM_LABEL_FONT_UNITS_PER_EM * TEXT_SIZE;
@@ -39,7 +39,7 @@ const ATOM_LABEL_SCRIPT_ASCENT: f64 = 811.0 / ATOM_LABEL_FONT_UNITS_PER_EM * SCR
 const ATOM_LABEL_SCRIPT_DEPTH: f64 = 750.0 / ATOM_LABEL_FONT_UNITS_PER_EM * SCRIPT_TEXT_SIZE;
 const ATOM_LABEL_SCRIPT_SHIFT: f64 =
     2384.0 / (2.0 * ATOM_LABEL_FONT_UNITS_PER_EM) * SCRIPT_TEXT_SIZE;
-const ATOM_LABEL_STACK_OFFSET: f64 = 0.5;
+const ATOM_LABEL_STACK_OFFSET: f64 = 0.77;
 const ATOM_LABEL_STACK_ROW_GAP: f64 = 0.06;
 const ARROW_HEAD_LENGTH: f64 = 0.24;
 const ARROW_HEAD_HALF_WIDTH: f64 = 0.11;
@@ -1062,7 +1062,7 @@ fn render_text(output: &mut String, text: &TextItem, mapping_index_text_size: f6
     {
         mapping_index_text_size
     } else {
-        TEXT_SIZE
+        SCRIPT_TEXT_SIZE
     };
     output.push_str(r#"<text class="umol-text""#);
     write_point_attributes(output, text.position);
@@ -1249,73 +1249,73 @@ mod tests {
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
         1,
-        [0.742900390625, 1.7338916015625, 0.51419921875, 0.5109033203125]
+        [0.615873046875, 1.6019794921875, 0.76825390625, 0.7631708984375]
     )]
     #[case::amine_left(
         AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 2, charge_and_unpaired: None },
         LabelAlignment::Left,
         2,
-        [0.751689453125, 1.7338916015625, 1.03541259765625, 0.6448046875]
+        [0.629427734375, 1.6019794921875, 1.59383984375, 1.0021064453125]
     )]
     #[case::amine_right(
         AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 2, charge_and_unpaired: None },
         LabelAlignment::Right,
         3,
-        [0.21289794921875, 1.7338916015625, 1.03541259765625, 0.6448046875]
+        [-0.223267578125, 1.6019794921875, 1.59383984375, 1.0021064453125]
     )]
     #[case::hydroxyl_right(
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 1, charge_and_unpaired: None },
         LabelAlignment::Right,
         1,
-        [0.404521484375, 1.7338916015625, 0.852578125, 0.5109033203125]
+        [0.094017578125, 1.6019794921875, 1.290109375, 0.7631708984375]
     )]
     #[case::chlorine(
         AtomLabel { element: "Cl".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
         1,
-        [0.695, 1.7338916015625, 0.61, 0.5109033203125]
+        [0.542, 1.6019794921875, 0.916, 0.7631708984375]
     )]
     #[case::fluorine(
         AtomLabel { element: "F".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
         1,
-        [0.78256103515625, 1.7338916015625, 0.4348779296875, 0.5109033203125]
+        [0.67703857421875, 1.6019794921875, 0.6459228515625, 0.7631708984375]
     )]
     #[case::descender(
         AtomLabel { element: "Mg".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
         1,
-        [0.58304931640625, 1.7338916015625, 0.8339013671875, 0.6009912109375]
+        [0.36934716796875, 1.6019794921875, 1.2613056640625, 0.9021064453125]
     )]
     #[case::isotope_left(
         AtomLabel { element: "C".to_owned(), isotope: Some("13".to_owned()), hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
         2,
-        [0.35668701171875, 1.61192138671875, 0.88580078125, 0.63287353515625]
+        [-0.02327197265625, 1.38042578125, 1.3848642578125, 0.984724609375]
     )]
     #[case::ammonium_left(
         AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 4, charge_and_unpaired: Some("+".to_owned()) },
         LabelAlignment::Left,
         3,
-        [0.751689453125, 1.61192138671875, 1.29934814453125, 0.76677490234375]
+        [0.629427734375, 1.38042578125, 2.02954296875, 1.22366015625]
     )]
     #[case::anion_left(
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) },
         LabelAlignment::Left,
         2,
-        [0.742900390625, 1.61192138671875, 0.778134765625, 0.63287353515625]
+        [0.615873046875, 1.38042578125, 1.20395703125, 0.984724609375]
     )]
     #[case::anion_right(
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) },
         LabelAlignment::Right,
         2,
-        [0.47896484375, 1.61192138671875, 0.778134765625, 0.63287353515625]
+        [0.180169921875, 1.38042578125, 1.20395703125, 0.984724609375]
     )]
     #[case::outside_alphabet_as_widest(
         AtomLabel { element: "&".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
         LabelAlignment::Left,
         1,
-        [0.69752685546875, 1.7338916015625, 0.6049462890625, 0.5109033203125]
+        [0.54589697265625, 1.6019794921875, 0.9082060546875, 0.7631708984375]
     )]
     fn test_atom_label_mask_boxes(
         #[case] label: AtomLabel,
@@ -1521,66 +1521,81 @@ mod tests {
     #[rstest]
     #[case::oxygen(
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
-        0.35419921875, 0.3500244140625, None
+        (1612, 0), (1593, 0), false
     )]
     #[case::amine(
         AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 2, charge_and_unpaired: None },
-        0.87541259765625, 0.8251391601562501, Some(1.132)
+        (3072, 1303), (2958, 1139), true
     )]
     #[case::chlorine(
         AtomLabel { element: "Cl".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
-        0.43923339843750003, 0.42495117187500003, Some(0.88)
+        (1999, 0), (1934, 0), true
     )]
     #[case::fluorine(
         AtomLabel { element: "F".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
-        0.258837890625, 0.2748779296875, Some(0.52)
+        (1178, 0), (1251, 0), true
     )]
     #[case::descender(
         AtomLabel { element: "Mg".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
-        0.6739013671875, 0.6251220703125, Some(0.88)
+        (3067, 0), (2845, 0), true
     )]
     #[case::isotope(
         AtomLabel { element: "C".to_owned(), isotope: Some("13".to_owned()), hydrogen_count: 0, charge_and_unpaired: None },
-        0.7150341796874999, 0.6753515625000001, Some(1.024)
+        (1430, 2606), (1479, 2278), true
     )]
     #[case::ammonium(
         AtomLabel { element: "N".to_owned(), isotope: None, hydrogen_count: 4, charge_and_unpaired: Some("+".to_owned()) },
-        1.13934814453125, 1.00909423828125, Some(1.384)
+        (3072, 3019), (2958, 2335), true
     )]
     #[case::anion(
         AtomLabel { element: "O".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("−".to_owned()) },
-        0.618134765625, 0.5339794921875001, None
+        (1612, 1716), (1593, 1196), false
     )]
     #[case::diradical_cation(
         AtomLabel { element: "C".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: Some("(2•)+".to_owned()) },
-        1.22090576171875, 1.03156494140625, Some(1.60)
+        (1430, 5825), (1479, 4416), true
     )]
     #[case::widest_character(
         AtomLabel { element: "W".to_owned(), isotope: None, hydrogen_count: 0, charge_and_unpaired: None },
-        0.4449462890625, 0.4247314453125, None
+        (2025, 0), (1933, 0), false
     )]
     fn test_atom_label_box_reference_fonts(
         #[case] label: AtomLabel,
-        #[case] dejavu_sans_advance: f64,
-        #[case] liberation_sans_advance: f64,
-        #[case] previous_width: Option<f64>,
+        #[case] dejavu_sans_units: (u32, u32),
+        #[case] liberation_sans_units: (u32, u32),
+        #[case] narrower_than_uniform: bool,
     ) {
+        let base_chars = label.element.chars().count() + usize::from(label.hydrogen_count > 0);
+        let script_chars = label.isotope.as_deref().map_or(0, |s| s.chars().count())
+            + if label.hydrogen_count > 1 {
+                label.hydrogen_count.to_string().chars().count()
+            } else {
+                0
+            }
+            + label
+                .charge_and_unpaired
+                .as_deref()
+                .map_or(0, |s| s.chars().count());
         let atom = AtomItem {
             position: Point2D::new(0.0, 0.0),
             label,
             alignment: LabelAlignment::Left,
             references: Vec::new(),
         };
+        let advance = |(base, script): (u32, u32)| {
+            (f64::from(base) * TEXT_SIZE + f64::from(script) * SCRIPT_TEXT_SIZE)
+                / ATOM_LABEL_FONT_UNITS_PER_EM
+        };
 
         let width = union_svg_boxes(&atom_label_mask_boxes(&atom)).width;
+        let max_reference = advance(dejavu_sans_units).max(advance(liberation_sans_units));
+        let uniform_width = 0.8 * TEXT_SIZE * base_chars as f64
+            + 0.8 * SCRIPT_TEXT_SIZE * script_chars as f64
+            + 2.0 * ATOM_LABEL_HORIZONTAL_CLEARANCE;
 
-        assert!(
-            width + 1.0e-12
-                >= dejavu_sans_advance.max(liberation_sans_advance)
-                    + 2.0 * ATOM_LABEL_HORIZONTAL_CLEARANCE
-        );
-        if let Some(previous_width) = previous_width {
-            assert!(width < previous_width);
+        assert!(width + 1.0e-12 >= max_reference + 2.0 * ATOM_LABEL_HORIZONTAL_CLEARANCE);
+        if narrower_than_uniform {
+            assert!(width < uniform_width);
         }
     }
 
@@ -1620,29 +1635,35 @@ mod tests {
         );
         assert_eq!(mask_children[0].attribute("fill"), Some("white"));
         assert_eq!(mask_children[1].attribute("class"), Some("umol-atom-mask"));
-        assert_eq!(mask_children[1].attribute("x"), Some("-0.24248779296875"));
-        assert_eq!(mask_children[1].attribute("y"), Some("-0.2661083984375"));
-        assert_eq!(mask_children[1].attribute("width"), Some("0.4849755859375"));
+        assert_eq!(
+            mask_children[1].attribute("x"),
+            Some("-0.36159228515624997")
+        );
+        assert_eq!(mask_children[1].attribute("y"), Some("-0.3980205078125"));
+        assert_eq!(
+            mask_children[1].attribute("width"),
+            Some("0.7231845703124999")
+        );
         assert_eq!(
             mask_children[1].attribute("height"),
-            Some("0.5109033203125")
+            Some("0.7631708984375")
         );
-        assert_eq!(mask_children[1].attribute("rx"), Some("0.24"));
-        assert_eq!(mask_children[1].attribute("ry"), Some("0.24"));
+        assert_eq!(mask_children[1].attribute("rx"), Some("0.22"));
+        assert_eq!(mask_children[1].attribute("ry"), Some("0.22"));
         assert_eq!(mask_children[1].attribute("fill"), Some("black"));
         assert_eq!(mask_children[2].attribute("class"), Some("umol-atom-mask"));
-        assert_eq!(mask_children[2].attribute("x"), Some("1.751689453125"));
-        assert_eq!(mask_children[2].attribute("y"), Some("-0.2661083984375"));
+        assert_eq!(mask_children[2].attribute("x"), Some("1.629427734375"));
+        assert_eq!(mask_children[2].attribute("y"), Some("-0.3980205078125"));
         assert_eq!(
             mask_children[2].attribute("width"),
-            Some("0.49662109374999996")
+            Some("0.7411445312499999")
         );
         assert_eq!(
             mask_children[2].attribute("height"),
-            Some("0.5109033203125")
+            Some("0.7631708984375")
         );
-        assert_eq!(mask_children[2].attribute("rx"), Some("0.24"));
-        assert_eq!(mask_children[2].attribute("ry"), Some("0.24"));
+        assert_eq!(mask_children[2].attribute("rx"), Some("0.22"));
+        assert_eq!(mask_children[2].attribute("ry"), Some("0.22"));
         assert_eq!(mask_children[2].attribute("fill"), Some("black"));
         assert_eq!(
             groups
@@ -1730,7 +1751,7 @@ mod tests {
             charge_and_unpaired: None,
         },
         LabelAlignment::Left,
-        r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor"><tspan class="umol-atom-base">&lt;&amp;&gt;&quot;&apos;</tspan></text>"#
+        r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor"><tspan class="umol-atom-base">&lt;&amp;&gt;&quot;&apos;</tspan></text>"#
     )]
     #[case::left_structured(
         AtomLabel {
@@ -1741,11 +1762,11 @@ mod tests {
         },
         LabelAlignment::Left,
         concat!(
-            r#"<text class="umol-atom" x="0.43668701171874996" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">13</tspan>"#,
+            r#"<text class="umol-atom" x="0.08772802734374996" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">13</tspan>"#,
             r#"<tspan class="umol-atom-base">CH</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">(2•)+</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">2</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.52" baseline-shift="super">(2•)+</tspan>"#,
             "</text>",
         )
     )]
@@ -1758,7 +1779,7 @@ mod tests {
         },
         LabelAlignment::Right,
         concat!(
-            r#"<text class="umol-atom" x="1.177099609375" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="1.273126953125" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
             r#"<tspan class="umol-atom-base">O</tspan>"#,
             "</text>",
@@ -1773,10 +1794,10 @@ mod tests {
         },
         LabelAlignment::Right,
         concat!(
-            r#"<text class="umol-atom" x="1.16248779296875" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="1.2505922851562499" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">3</tspan>"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">13</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">3</tspan>"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">13</tspan>"#,
             r#"<tspan class="umol-atom-base">C</tspan>"#,
             "</text>",
         )
@@ -1790,11 +1811,11 @@ mod tests {
         },
         LabelAlignment::Right,
         concat!(
-            r#"<text class="umol-atom" x="1.168310546875" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
+            r#"<text class="umol-atom" x="1.259572265625" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">+</tspan>"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">3</tspan>"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">15</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">3</tspan>"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">15</tspan>"#,
             r#"<tspan class="umol-atom-base">N</tspan>"#,
             "</text>",
         )
@@ -1808,10 +1829,10 @@ mod tests {
         },
         LabelAlignment::Right,
         concat!(
-            r#"<text class="umol-atom" x="1.16248779296875" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">•</tspan>"#,
+            r#"<text class="umol-atom" x="1.2505922851562499" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">•</tspan>"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">2</tspan>"#,
             r#"<tspan class="umol-atom-base">C</tspan>"#,
             "</text>",
         )
@@ -1825,8 +1846,8 @@ mod tests {
         },
         LabelAlignment::Right,
         concat!(
-            r#"<text class="umol-atom" x="1.177099609375" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">−</tspan>"#,
+            r#"<text class="umol-atom" x="1.273126953125" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">−</tspan>"#,
             r#"<tspan class="umol-atom-base">O</tspan>"#,
             "</text>",
         )
@@ -1840,9 +1861,9 @@ mod tests {
         },
         LabelAlignment::Right,
         concat!(
-            r#"<text class="umol-atom" x="1.21258544921875" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="1.3278540039062499" y="2" text-anchor="end" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">3</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">3</tspan>"#,
             r#"<tspan class="umol-atom-base">Si</tspan>"#,
             "</text>",
         )
@@ -1855,7 +1876,7 @@ mod tests {
             charge_and_unpaired: None,
         },
         LabelAlignment::Right,
-        r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor"><tspan class="umol-atom-base">Cl</tspan></text>"#
+        r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor"><tspan class="umol-atom-base">Cl</tspan></text>"#
     )]
     #[case::right_isotopic_anion(
         AtomLabel {
@@ -1866,10 +1887,10 @@ mod tests {
         },
         LabelAlignment::Right,
         concat!(
-            r#"<text class="umol-atom" x="0.4220751953125" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">18</tspan>"#,
+            r#"<text class="umol-atom" x="0.06519335937499993" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">18</tspan>"#,
             r#"<tspan class="umol-atom-base">O</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">−</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.52" baseline-shift="super">−</tspan>"#,
             "</text>",
         )
     )]
@@ -1882,8 +1903,8 @@ mod tests {
         },
         LabelAlignment::Above,
         concat!(
-            r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor"><tspan class="umol-atom-base">N</tspan></text>"#,
-            r#"<text class="umol-atom" x="1" y="1.5" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor"><tspan class="umol-atom-base">H</tspan></text>"#,
+            r#"<text class="umol-atom" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor"><tspan class="umol-atom-base">N</tspan></text>"#,
+            r#"<text class="umol-atom" x="1" y="1.23" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor"><tspan class="umol-atom-base">H</tspan></text>"#,
         )
     )]
     #[case::above_nh2_plus(
@@ -1895,13 +1916,13 @@ mod tests {
         },
         LabelAlignment::Above,
         concat!(
-            r#"<text class="umol-atom" x="0.831689453125" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.7404277343750001" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">N</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.52" baseline-shift="super">+</tspan>"#,
             "</text>",
-            r#"<text class="umol-atom" x="0.830810546875" y="1.3332250976562499" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.739072265625" y="0.9383398437499999" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">2</tspan>"#,
             "</text>",
         )
     )]
@@ -1914,13 +1935,13 @@ mod tests {
         },
         LabelAlignment::Above,
         concat!(
-            r#"<text class="umol-atom" x="0.43668701171874996" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">13</tspan>"#,
+            r#"<text class="umol-atom" x="0.08772802734374996" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">13</tspan>"#,
             r#"<tspan class="umol-atom-base">C</tspan>"#,
             "</text>",
-            r#"<text class="umol-atom" x="0.830810546875" y="1.46712646484375" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.739072265625" y="1.177275390625" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">2</tspan>"#,
             "</text>",
         )
     )]
@@ -1933,14 +1954,14 @@ mod tests {
         },
         LabelAlignment::Above,
         concat!(
-            r#"<text class="umol-atom" x="0.4308642578125" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
-            r#"<tspan class="umol-atom-left-superscript" font-size="0.315" baseline-shift="super">15</tspan>"#,
+            r#"<text class="umol-atom" x="0.07874804687500003" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
+            r#"<tspan class="umol-atom-left-superscript" font-size="0.52" baseline-shift="super">15</tspan>"#,
             r#"<tspan class="umol-atom-base">N</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.52" baseline-shift="super">+</tspan>"#,
             "</text>",
-            r#"<text class="umol-atom" x="0.830810546875" y="1.3332250976562499" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.739072265625" y="0.9383398437499999" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">2</tspan>"#,
             "</text>",
         )
     )]
@@ -1953,13 +1974,13 @@ mod tests {
         },
         LabelAlignment::Below,
         concat!(
-            r#"<text class="umol-atom" x="0.831689453125" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.7404277343750001" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">N</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">+</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.52" baseline-shift="super">+</tspan>"#,
             "</text>",
-            r#"<text class="umol-atom" x="0.830810546875" y="2.5" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.739072265625" y="2.77" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">H</tspan>"#,
-            r#"<tspan class="umol-atom-right-subscript" font-size="0.315" baseline-shift="sub">2</tspan>"#,
+            r#"<tspan class="umol-atom-right-subscript" font-size="0.52" baseline-shift="sub">2</tspan>"#,
             "</text>",
         )
     )]
@@ -1972,9 +1993,9 @@ mod tests {
         },
         LabelAlignment::Above,
         concat!(
-            r#"<text class="umol-atom" x="0.822900390625" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">"#,
+            r#"<text class="umol-atom" x="0.726873046875" y="2" text-anchor="start" dominant-baseline="central" font-family="sans-serif" font-size="0.694" fill="currentColor">"#,
             r#"<tspan class="umol-atom-base">O</tspan>"#,
-            r#"<tspan class="umol-atom-right-superscript" font-size="0.315" baseline-shift="super">−</tspan>"#,
+            r#"<tspan class="umol-atom-right-superscript" font-size="0.52" baseline-shift="super">−</tspan>"#,
             "</text>",
         )
     )]
@@ -2000,14 +2021,14 @@ mod tests {
     #[case::single(
         1,
         DoubleBondAlignment::default(),
-        r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#
+        r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#
     )]
     #[case::double_centered(
         2,
         DoubleBondAlignment::default(),
         concat!(
-            r#"<line class="umol-bond" x1="0" y1="0.06" x2="1" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="0" y1="-0.06" x2="1" y2="-0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0.09" x2="1" y2="0.09" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="-0.09" x2="1" y2="-0.09" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     #[case::double_centered_extended_start(
@@ -2019,8 +2040,8 @@ mod tests {
             right_end: 0.0,
         },
         concat!(
-            r#"<line class="umol-bond" x1="-0.06" y1="0.06" x2="1" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="-0.06" y1="-0.06" x2="1" y2="-0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="-0.09" y1="0.09" x2="1" y2="0.09" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="-0.09" y1="-0.09" x2="1" y2="-0.09" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     #[case::double_centered_trimmed_end(
@@ -2032,8 +2053,8 @@ mod tests {
             right_end: 0.5,
         },
         concat!(
-            r#"<line class="umol-bond" x1="0" y1="0.06" x2="0.97" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="0" y1="-0.06" x2="0.94" y2="-0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0.09" x2="0.955" y2="0.09" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="-0.09" x2="0.91" y2="-0.09" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     #[case::double_offset_left_untrimmed(
@@ -2044,8 +2065,8 @@ mod tests {
             trim_end: 0.0,
         },
         concat!(
-            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="0" y1="-0.12" x2="1" y2="-0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="-0.18" x2="1" y2="-0.18" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     #[case::double_offset_right_untrimmed(
@@ -2056,8 +2077,8 @@ mod tests {
             trim_end: 0.0,
         },
         concat!(
-            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="0" y1="0.12" x2="1" y2="0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0.18" x2="1" y2="0.18" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     #[case::double_offset_left_start_trim(
@@ -2068,8 +2089,8 @@ mod tests {
             trim_end: 0.0,
         },
         concat!(
-            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="0.12" y1="-0.12" x2="1" y2="-0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0.18" y1="-0.18" x2="1" y2="-0.18" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     #[case::double_offset_right_end_trim(
@@ -2080,8 +2101,8 @@ mod tests {
             trim_end: 1.0,
         },
         concat!(
-            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="0" y1="0.12" x2="0.88" y2="0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0.18" x2="0.8200000000000001" y2="0.18" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     #[case::triple_ignores_offset(
@@ -2092,9 +2113,9 @@ mod tests {
             trim_end: 1.0,
         },
         concat!(
-            r#"<line class="umol-bond" x1="0" y1="0.12" x2="1" y2="0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-bond" x1="0" y1="-0.12" x2="1" y2="-0.12" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0.18" x2="1" y2="0.18" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="-0.18" x2="1" y2="-0.18" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     fn test_render_bond(
@@ -2302,8 +2323,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::extreme_extension(1.0, -5.0, -5.0, -0.12, 1.12)]
-    #[case::infinite_extension_and_trim(1.0, f64::NEG_INFINITY, f64::INFINITY, -0.12, 0.6)]
+    #[case::extreme_extension(1.0, -5.0, -5.0, -0.18, 1.18)]
+    #[case::infinite_extension_and_trim(1.0, f64::NEG_INFINITY, f64::INFINITY, -0.18, 0.6)]
     #[case::nan_factors(1.0, f64::NAN, f64::NAN, 0.0, 1.0)]
     fn test_render_bond_centered_clamp(
         #[case] length: f64,
@@ -2380,19 +2401,18 @@ mod tests {
     #[rstest]
     #[case::solid(
         WedgeKind::Solid,
-        r#"<polygon class="umol-wedge-solid" points="0,-0.03 1,-0.1 1,0.1 0,0.03" fill="currentColor"/>"#
+        r#"<polygon class="umol-wedge-solid" points="0,-0.021 1,-0.104 1,0.104 0,0.021" fill="currentColor"/>"#
     )]
     #[case::hashed(
         WedgeKind::Hashed,
         concat!(
-            r#"<line class="umol-wedge-hash" x1="0" y1="0" x2="0" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="0.14285714285714285" y1="-0.010000000000000002" x2="0.14285714285714285" y2="0.010000000000000002" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="0.2857142857142857" y1="-0.020000000000000004" x2="0.2857142857142857" y2="0.020000000000000004" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="0.42857142857142855" y1="-0.03" x2="0.42857142857142855" y2="0.03" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="0.5714285714285714" y1="-0.04000000000000001" x2="0.5714285714285714" y2="0.04000000000000001" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="0.7142857142857143" y1="-0.05" x2="0.7142857142857143" y2="0.05" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="0.8571428571428571" y1="-0.06" x2="0.8571428571428571" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="1" y1="-0.07" x2="1" y2="0.07" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0" y1="0" x2="0" y2="0" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.16666666666666666" y1="-0.013833333333333333" x2="0.16666666666666666" y2="0.013833333333333333" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.3333333333333333" y1="-0.027666666666666662" x2="0.3333333333333333" y2="0.027666666666666662" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.5" y1="-0.041499999999999995" x2="0.5" y2="0.041499999999999995" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.6666666666666666" y1="-0.05533333333333332" x2="0.6666666666666666" y2="0.05533333333333332" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.8333333333333334" y1="-0.06916666666666667" x2="0.8333333333333334" y2="0.06916666666666667" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="1" y1="-0.08299999999999999" x2="1" y2="0.08299999999999999" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
         )
     )]
     fn test_render_wedge(#[case] kind: WedgeKind, #[case] expected_glyph: &str) {
@@ -2417,9 +2437,9 @@ mod tests {
 
     #[rstest]
     #[case::zero_length(0.0, 3)]
-    #[case::short_bridged(0.4, 4)]
-    #[case::unit(1.0, 8)]
-    #[case::elongated(2.0, 15)]
+    #[case::short_bridged(0.4, 3)]
+    #[case::unit(1.0, 7)]
+    #[case::elongated(2.0, 12)]
     fn test_render_wedge_hashed_spacing(#[case] length: f64, #[case] expected_count: usize) {
         let wedge = WedgeItem {
             tip: Point2D::new(0.0, 0.0),
@@ -2690,12 +2710,12 @@ mod tests {
     #[rstest]
     #[case::open(
         false,
-        r#"<g data-umol-item="dashed-contour" data-umol-references="molecule/aromatic-system/2" mask="url(#umol-atom-label-mask)"><path class="umol-dashed-contour" d="M-1,-2 L0,1 L3,0" fill="none" stroke="currentColor" stroke-width="0.04" stroke-dasharray="0.12 0.1" stroke-linecap="round" stroke-linejoin="round"/></g>
+        r#"<g data-umol-item="dashed-contour" data-umol-references="molecule/aromatic-system/2" mask="url(#umol-atom-label-mask)"><path class="umol-dashed-contour" d="M-1,-2 L0,1 L3,0" fill="none" stroke="currentColor" stroke-width="0.03" stroke-dasharray="0.12 0.1" stroke-linecap="round" stroke-linejoin="round"/></g>
 "#
     )]
     #[case::closed(
         true,
-        r#"<g data-umol-item="dashed-contour" data-umol-references="molecule/aromatic-system/2" mask="url(#umol-atom-label-mask)"><path class="umol-dashed-contour" d="M-1,-2 L0,1 L3,0 Z" fill="none" stroke="currentColor" stroke-width="0.04" stroke-dasharray="0.12 0.1" stroke-linecap="round" stroke-linejoin="round"/></g>
+        r#"<g data-umol-item="dashed-contour" data-umol-references="molecule/aromatic-system/2" mask="url(#umol-atom-label-mask)"><path class="umol-dashed-contour" d="M-1,-2 L0,1 L3,0 Z" fill="none" stroke="currentColor" stroke-width="0.03" stroke-dasharray="0.12 0.1" stroke-linecap="round" stroke-linejoin="round"/></g>
 "#
     )]
     fn test_render_dashed_contour(#[case] closed: bool, #[case] expected: &str) {
@@ -2720,14 +2740,14 @@ mod tests {
     #[rstest]
     #[case::annotation(
         Vec::new(),
-        r#"<text class="umol-text" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.45" fill="currentColor">&lt;&amp;</text>"#
+        r#"<text class="umol-text" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.52" fill="currentColor">&lt;&amp;</text>"#
     )]
     #[case::mapping_index(
         vec![
             DepictionReference::ReactionLhs(Entity::Atom(AtomId(0))),
             DepictionReference::CorrespondencePair(3),
         ],
-        r#"<text class="umol-text" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.3825" fill="currentColor">&lt;&amp;</text>"#
+        r#"<text class="umol-text" x="1" y="2" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="0.42" fill="currentColor">&lt;&amp;</text>"#
     )]
     fn test_render_text(#[case] references: Vec<DepictionReference>, #[case] expected: &str) {
         let text = TextItem {
@@ -2750,7 +2770,7 @@ mod tests {
             references: Vec::new(),
         },
         concat!(
-            r#"<line class="umol-arrow-shaft" x1="-0.75" y1="0" x2="0.51" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-arrow-shaft" x1="-0.75" y1="0" x2="0.51" y2="0" fill="none" stroke="currentColor" stroke-width="0.042" stroke-linecap="round"/>"#,
             r#"<polygon class="umol-arrow-head" points="0.75,0 0.51,-0.11 0.51,0.11" fill="currentColor"/>"#,
         )
     )]
@@ -2798,7 +2818,7 @@ mod tests {
 
         assert_eq!(
             root.attribute("viewBox"),
-            Some("-1.74248779296875 -2.7661083984375 5.499587402343749 7.5109033203125")
+            Some("-1.86159228515625 -2.8980205078125 5.74571923828125 7.763170898437499")
         );
         assert_eq!(
             children
@@ -2881,10 +2901,10 @@ mod tests {
                 .map(|node| node.attribute("width"))
                 .collect::<Vec<_>>(),
             [
-                Some("0.4849755859375"),
-                Some("0.51419921875"),
-                Some("0.4849755859375"),
-                Some("0.51419921875"),
+                Some("0.7231845703124999"),
+                Some("0.7682539062499999"),
+                Some("0.7231845703124999"),
+                Some("0.7682539062499999"),
             ]
         );
         assert_eq!(
@@ -2943,6 +2963,6 @@ mod tests {
         assert_eq!(mask.attribute("id"), Some("lhs-\"mask\""));
         assert_eq!(masked_groups, ["url(#lhs-\"mask\")"; 2]);
         assert_eq!(text_sizes("umol-text"), [Some("0.25"); 4]);
-        assert_eq!(text_sizes("umol-atom"), [Some("0.45"); 4]);
+        assert_eq!(text_sizes("umol-atom"), [Some("0.694"); 4]);
     }
 }

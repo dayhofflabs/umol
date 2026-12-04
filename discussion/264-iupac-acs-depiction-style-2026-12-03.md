@@ -252,7 +252,7 @@ subitems carrying their own `#[rstest]` tests.
 
 ### Stage S2 — ACS Document 1996 proportions and annotation calibration (`umol-io`, `umol-py`)
 
-- **S2a** (`umol-io/src/svg.rs`, `umol-io/src/depict.rs`, `umol-io/src/depict/reaction.rs`, `umol-py/src/depict.rs`, `umol-py/tests/test_depiction.py`) — **breaking (red→green)** `[dep: S0d, S1a, S1b]`
+- **S2a** *(done)* (`umol-io/src/svg.rs`, `umol-io/src/depict.rs`, `umol-io/src/depict/reaction.rs`, `umol-py/src/depict.rs`, `umol-py/tests/test_depiction.py`) — **breaking (red→green)** `[dep: S0d, S1a, S1b]`
   - Update `svg.rs` constants to the ACS 1996 table in §2.7 (`3.0 pt` wedge base, `0.174` hash
     spacing, `0.42` `MAPPING_INDEX_TEXT_SIZE`, `SCRIPT_TEXT_SIZE = 0.52` for non-mapping aromatic
     annotations in `render_text`), update `reaction::MAP_INDEX_COMPONENT_OFFSET` to `0.40`, and
