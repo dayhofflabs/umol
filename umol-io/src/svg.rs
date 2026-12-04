@@ -1097,16 +1097,13 @@ mod tests {
                 .iter()
                 .map(|node| node.tag_name().name())
                 .collect::<Vec<_>>(),
-            ["rect", "rect"]
+            ["rect", "rect", "rect"]
         );
         assert_eq!(mask_children[0].attribute("fill"), Some("white"));
         assert_eq!(mask_children[1].attribute("class"), Some("umol-atom-mask"));
-        assert_eq!(mask_children[1].attribute("x"), Some("1.751689453125"));
+        assert_eq!(mask_children[1].attribute("x"), Some("-0.24248779296875"));
         assert_eq!(mask_children[1].attribute("y"), Some("-0.2661083984375"));
-        assert_eq!(
-            mask_children[1].attribute("width"),
-            Some("0.49662109374999996")
-        );
+        assert_eq!(mask_children[1].attribute("width"), Some("0.4849755859375"));
         assert_eq!(
             mask_children[1].attribute("height"),
             Some("0.5109033203125")
@@ -1114,12 +1111,26 @@ mod tests {
         assert_eq!(mask_children[1].attribute("rx"), Some("0.24"));
         assert_eq!(mask_children[1].attribute("ry"), Some("0.24"));
         assert_eq!(mask_children[1].attribute("fill"), Some("black"));
+        assert_eq!(mask_children[2].attribute("class"), Some("umol-atom-mask"));
+        assert_eq!(mask_children[2].attribute("x"), Some("1.751689453125"));
+        assert_eq!(mask_children[2].attribute("y"), Some("-0.2661083984375"));
+        assert_eq!(
+            mask_children[2].attribute("width"),
+            Some("0.49662109374999996")
+        );
+        assert_eq!(
+            mask_children[2].attribute("height"),
+            Some("0.5109033203125")
+        );
+        assert_eq!(mask_children[2].attribute("rx"), Some("0.24"));
+        assert_eq!(mask_children[2].attribute("ry"), Some("0.24"));
+        assert_eq!(mask_children[2].attribute("fill"), Some("black"));
         assert_eq!(
             groups
                 .iter()
                 .map(|group| group.attribute("mask"))
                 .collect::<Vec<_>>(),
-            [Some("url(#umol-atom-label-mask)"), None]
+            [Some("url(#umol-atom-label-mask)"), None, None]
         );
         assert_eq!(
             groups[0].attribute("data-umol-references"),
@@ -1127,6 +1138,10 @@ mod tests {
         );
         assert_eq!(
             groups[1].attribute("data-umol-references"),
+            Some("molecule/atom/0")
+        );
+        assert_eq!(
+            groups[2].attribute("data-umol-references"),
             Some("molecule/atom/1")
         );
         assert_eq!(
@@ -1135,6 +1150,10 @@ mod tests {
         );
         assert_eq!(
             groups[1].first_element_child().unwrap().attribute("fill"),
+            Some("currentColor")
+        );
+        assert_eq!(
+            groups[2].first_element_child().unwrap().attribute("fill"),
             Some("currentColor")
         );
         assert_eq!(
@@ -1775,21 +1794,21 @@ mod tests {
 
         assert_eq!(
             root.attribute("viewBox"),
-            Some("-1.5 -2.5 5.257099609375 7.244794921875")
+            Some("-1.74248779296875 -2.7661083984375 5.499587402343749 7.5109033203125")
         );
         assert_eq!(
             children
                 .iter()
                 .map(|child| child.tag_name().name())
                 .collect::<Vec<_>>(),
-            ["defs", "g", "g"]
+            ["defs", "g", "g", "g"]
         );
         assert_eq!(
             groups
                 .iter()
                 .map(|group| group.attribute("data-umol-item").unwrap())
                 .collect::<Vec<_>>(),
-            ["bond", "atom"]
+            ["bond", "atom", "atom"]
         );
         assert_eq!(
             groups[0].attribute("data-umol-references"),
@@ -1797,6 +1816,10 @@ mod tests {
         );
         assert_eq!(
             groups[1].attribute("data-umol-references"),
+            Some("molecule/atom/0")
+        );
+        assert_eq!(
+            groups[2].attribute("data-umol-references"),
             Some("molecule/atom/1")
         );
         assert_eq!(
@@ -1811,7 +1834,14 @@ mod tests {
         assert_eq!(line.attribute("x2"), Some("3"));
         assert_eq!(line.attribute("y2"), Some("4"));
 
-        let oxygen = groups[1].first_element_child().unwrap();
+        let carbon = groups[1].first_element_child().unwrap();
+        assert_eq!(carbon.attribute("x"), Some("-1"));
+        assert_eq!(carbon.attribute("y"), Some("-2"));
+        let carbon_base = carbon.first_element_child().unwrap();
+        assert_eq!(carbon_base.attribute("class"), Some("umol-atom-base"));
+        assert_eq!(carbon_base.text(), Some("C"));
+
+        let oxygen = groups[2].first_element_child().unwrap();
         assert_eq!(oxygen.attribute("x"), Some("3"));
         assert_eq!(oxygen.attribute("y"), Some("4"));
         let oxygen_base = oxygen.first_element_child().unwrap();
@@ -1841,9 +1871,18 @@ mod tests {
             .find(|node| node.attribute("data-umol-item") == Some("arrow"))
             .unwrap();
 
-        assert_eq!(mask_boxes.len(), 2);
-        assert_eq!(mask_boxes[0].attribute("width"), Some("0.51419921875"));
-        assert_eq!(mask_boxes[1].attribute("width"), Some("0.51419921875"));
+        assert_eq!(
+            mask_boxes
+                .iter()
+                .map(|node| node.attribute("width"))
+                .collect::<Vec<_>>(),
+            [
+                Some("0.4849755859375"),
+                Some("0.51419921875"),
+                Some("0.4849755859375"),
+                Some("0.51419921875"),
+            ]
+        );
         assert_eq!(
             bond_groups
                 .iter()
@@ -1900,6 +1939,6 @@ mod tests {
         assert_eq!(mask.attribute("id"), Some("lhs-\"mask\""));
         assert_eq!(masked_groups, ["url(#lhs-\"mask\")"; 2]);
         assert_eq!(text_sizes("umol-text"), [Some("0.25"); 4]);
-        assert_eq!(text_sizes("umol-atom"), [Some("0.45"); 2]);
+        assert_eq!(text_sizes("umol-atom"), [Some("0.45"); 4]);
     }
 }

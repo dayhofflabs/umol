@@ -46,9 +46,10 @@ const MAX_CONTOUR_MITER: f64 = 4.0;
 /// wedge selection, in order, before lowering. Localized bonds and selected stereogenic
 /// tetrahedral wedges are followed by visible atom labels, then one trustworthy outer contour and
 /// any literal system annotation for each explicit aromatic system; each group is ordered by
-/// graph-IR id. Carbon labels are omitted at non-isolated skeleton vertices unless an isotope,
-/// charge, or radical count decorates the atom, or the carbon has degree 2 with two equal-order
-/// literal bonds that are double bonds or collinear within 10 degrees. Definite stereogenic
+/// graph-IR id. Carbon labels are omitted at skeleton vertices unless the carbon is isolated,
+/// belongs to a two-atom component, carries an isotope, charge, or radical decoration, or has
+/// degree 2 with two equal-order literal bonds that are double bonds or collinear within 10
+/// degrees. Definite stereogenic
 /// cis/trans stereo is carried by the supplied coordinates. Prostereogenic and nonstereogenic
 /// stereo entities are omitted; stereogenicity is determined with `AutomorphismAlgorithm::TrailIr`.
 /// Nonliteral projected fields and unsupported overlays, stereo kinds, local aromatic assertions,
@@ -1169,24 +1170,28 @@ fn atom_label(molecule: &Molecule, layout: &MoleculeLayout, atom_id: AtomId) -> 
         .as_lit()
         .filter(|&count| count > 0);
     let isolated_carbon = element == Element::C && atom.neighbors().len() == 0;
+    let two_atom_carbon = element == Element::C
+        && atom.neighbors().len() == 1
+        && atom
+            .neighbors()
+            .next()
+            .is_some_and(|neighbor| molecule.neighbors(neighbor.atom_id()).len() == 1);
     let decorated = isotope.is_some() || charge.is_some() || unpaired_electrons.is_some();
     if element == Element::C
         && !isolated_carbon
+        && !two_atom_carbon
         && !decorated
         && !is_labeled_degree_two_carbon(molecule, layout, atom_id)
     {
         return None;
     }
 
-    let hydrogen_count = if !isolated_carbon || decorated {
-        atom.implicit_hydrogens()
-            .as_lit()
-            .filter(|&count| count > 0)
-            .and_then(|count| u64::try_from(count).ok())
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    let hydrogen_count = atom
+        .implicit_hydrogens()
+        .as_lit()
+        .filter(|&count| count > 0)
+        .and_then(|count| u64::try_from(count).ok())
+        .unwrap_or(0);
 
     let mut charge_and_unpaired = String::new();
     append_charge_and_unpaired(&mut charge_and_unpaired, charge, unpaired_electrons);
@@ -1980,8 +1985,17 @@ mod tests {
             charge_and_unpaired: None,
         })
     )]
-    #[case::isolated_carbon(
+    #[case::isolated_methane(
         r#"{:atoms ["C#h4"] :bonds []}"#,
+        Some(AtomLabel {
+            element: "C".to_owned(),
+            isotope: None,
+            hydrogen_count: 4,
+            charge_and_unpaired: None,
+        })
+    )]
+    #[case::isolated_bare_carbon(
+        r#"{:atoms ["C#h0"] :bonds []}"#,
         Some(AtomLabel {
             element: "C".to_owned(),
             isotope: None,
@@ -1998,9 +2012,9 @@ mod tests {
             charge_and_unpaired: Some("+".to_owned()),
         })
     )]
-    #[case::skeleton_carbon(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#, None)]
+    #[case::skeleton_carbon(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"]]}"#, None)]
     #[case::skeleton_carbon_with_implicit_hydrogens(
-        r#"{:atoms ["C#h3" "C"] :bonds [[0 1 "1"]]}"#,
+        r#"{:atoms ["C#h3" "C#h2" "C#h3"] :bonds [[0 1 "1"] [1 2 "1"]]}"#,
         None
     )]
     #[case::isotopic_carbon(
@@ -2162,6 +2176,87 @@ mod tests {
         let expected = expected
             .iter()
             .map(|entry| entry.map(|(element, hydrogens)| (element.to_owned(), hydrogens)))
+            .collect::<Vec<_>>();
+
+        assert_eq!(actual, expected);
+    }
+
+    #[rstest]
+    #[case::ethane(
+        r#"{:atoms ["C#h3" "C#h3"] :bonds [[0 1 "1"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0]],
+        &[Some(("C", 3, LabelAlignment::Right)), Some(("C", 3, LabelAlignment::Left))]
+    )]
+    #[case::ethene(
+        r#"{:atoms ["C#h2" "C#h2"] :bonds [[0 1 "2"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0]],
+        &[Some(("C", 2, LabelAlignment::Right)), Some(("C", 2, LabelAlignment::Left))]
+    )]
+    #[case::ethyne(
+        r#"{:atoms ["C#h" "C#h"] :bonds [[0 1 "3"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0]],
+        &[Some(("C", 1, LabelAlignment::Right)), Some(("C", 1, LabelAlignment::Left))]
+    )]
+    #[case::bare_dicarbon(
+        r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0]],
+        &[Some(("C", 0, LabelAlignment::Right)), Some(("C", 0, LabelAlignment::Left))]
+    )]
+    #[case::methanol(
+        r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0]],
+        &[Some(("C", 3, LabelAlignment::Right)), Some(("O", 1, LabelAlignment::Left))]
+    )]
+    #[case::formaldehyde(
+        r#"{:atoms ["C#h2" "O"] :bonds [[0 1 "2"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0]],
+        &[Some(("C", 2, LabelAlignment::Right)), Some(("O", 0, LabelAlignment::Left))]
+    )]
+    #[case::hydrogen_cyanide(
+        r#"{:atoms ["C#h" "N"] :bonds [[0 1 "3"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0]],
+        &[Some(("C", 1, LabelAlignment::Right)), Some(("N", 0, LabelAlignment::Left))]
+    )]
+    #[case::bare_carbon_oxygen(
+        r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0]],
+        &[Some(("C", 0, LabelAlignment::Right)), Some(("O", 0, LabelAlignment::Left))]
+    )]
+    #[case::ethane_and_ethanol(
+        r#"{:atoms ["C#h3" "C#h3" "C#h3" "C#h2" "O#h"] :bonds [[0 1 "1"] [2 3 "1"] [3 4 "1"]]}"#,
+        &[[0.0, 0.0], [1.0, 0.0], [3.0, 0.0], [3.866, 0.5], [4.732, 0.0]],
+        &[
+            Some(("C", 3, LabelAlignment::Right)),
+            Some(("C", 3, LabelAlignment::Left)),
+            None,
+            None,
+            Some(("O", 1, LabelAlignment::Left)),
+        ]
+    )]
+    fn test_atom_label_two_atom_components(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] expected: &[Option<(&str, u64, LabelAlignment)>],
+    ) {
+        let molecule = mol_dsl!(input);
+        let layout = layout(positions);
+        let actual = molecule
+            .atoms()
+            .ids()
+            .map(|id| {
+                atom_label(&molecule, &layout, id).map(|label| {
+                    let alignment = atom_label_alignment(&molecule, &layout, id, &label);
+                    (label.element, label.hydrogen_count, alignment)
+                })
+            })
+            .collect::<Vec<_>>();
+        let expected = expected
+            .iter()
+            .map(|entry| {
+                entry.map(|(element, hydrogens, alignment)| {
+                    (element.to_owned(), hydrogens, alignment)
+                })
+            })
             .collect::<Vec<_>>();
 
         assert_eq!(actual, expected);

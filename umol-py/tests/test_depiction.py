@@ -650,7 +650,7 @@ def test_depiction_render_svg_with():
     assert mask.attrib["id"] == "lhs-mask"
     assert masks == ["url(#lhs-mask)", "url(#lhs-mask)"]
     assert mapping_sizes == ["0.25"] * 4
-    assert atom_sizes == ["0.45"] * 2
+    assert atom_sizes == ["0.45"] * 4
 
 
 def test_depiction_render_svg_with_config_error():

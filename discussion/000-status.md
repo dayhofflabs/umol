@@ -310,3 +310,4 @@ the statuses recorded here remain authoritative.
 | [261-path-constraints-stage2-2026-11-30.md](261-path-constraints-stage2-2026-11-30.md)                           | Proposed      | 2026-11-30   | Deferred Stage 2 from 219: graph-core pair checks, domain restriction, component lowering, PathExpr Atom/Concat/Alt, and Reaction::compose Shift. |
 | [262-iupac-depiction-rules-2026-12-03.md](262-iupac-depiction-rules-2026-12-03.md)                               | Completed     | 2026-12-03   | |
 | [263-selective-hydrogen-transforms-2026-12-03.md](263-selective-hydrogen-transforms-2026-12-03.md)               | Completed     | 2026-12-03   | |
+| [264-iupac-acs-depiction-style-2026-12-03.md](264-iupac-acs-depiction-style-2026-12-03.md)                       | In Progress   | 2026-12-03   | Planned S0–S3 on `fix/depict-style` (IUPAC labels/radicals/camphor/double bonds, per-run masks, solid/hashed wedges, ACS 1996 proportions, README adenine SVG). |
