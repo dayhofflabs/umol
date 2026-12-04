@@ -17,7 +17,10 @@ const DOUBLE_BOND_MAX_TRIM_FRACTION: f64 = 0.4;
 const MAX_CENTERED_DOUBLE_BOND_EXTENSION_FACTOR: f64 = 2.0;
 const WEDGE_TIP_HALF_WIDTH: f64 = 0.03;
 const WEDGE_BASE_HALF_WIDTH: f64 = 0.1;
-const WEDGE_HASH_COUNT: usize = 8;
+const MAX_WEDGE_MITER: f64 = 2.5;
+const WEDGE_JOIN_EPSILON: f64 = 1.0e-9;
+const WEDGE_HASH_SPACING: f64 = 1.0 / 7.0;
+const WEDGE_MIN_HASH_COUNT: usize = 3;
 const DASHED_CONTOUR_WIDTH: f64 = 0.04;
 const DASHED_CONTOUR_PATTERN: &str = "0.12 0.1";
 const TEXT_SIZE: f64 = 0.45;
@@ -76,12 +79,15 @@ pub(crate) fn render(depiction: &Depiction, config: &SvgConfig) -> String {
         render_atom_mask(&mut output, depiction, view_box, &config.mask_id);
     }
 
-    for item in depiction.items() {
+    let solid_wedge_joins = solid_wedge_join_polygons(depiction.items());
+
+    for (index, item) in depiction.items().iter().enumerate() {
         render_item(
             &mut output,
             item,
             config,
             has_atom_mask && item_uses_atom_mask(item),
+            solid_wedge_joins[index].as_deref(),
         );
     }
 
@@ -535,7 +541,13 @@ fn render_atom_mask(
     output.push_str("</mask></defs>\n");
 }
 
-fn render_item(output: &mut String, item: &DepictionItem, config: &SvgConfig, atom_mask: bool) {
+fn render_item(
+    output: &mut String,
+    item: &DepictionItem,
+    config: &SvgConfig,
+    atom_mask: bool,
+    solid_wedge_join: Option<&[Point2D]>,
+) {
     output.push_str("<g data-umol-item=\"");
     output.push_str(item_kind(item));
     output.push('"');
@@ -550,7 +562,7 @@ fn render_item(output: &mut String, item: &DepictionItem, config: &SvgConfig, at
     match item {
         DepictionItem::Atom(atom) => render_atom(output, atom),
         DepictionItem::Bond(bond) => render_bond(output, bond),
-        DepictionItem::Wedge(wedge) => render_wedge(output, wedge),
+        DepictionItem::Wedge(wedge) => render_wedge(output, wedge, solid_wedge_join),
         DepictionItem::DashedContour(contour) => render_dashed_contour(output, contour),
         DepictionItem::Text(text) => render_text(output, text, config.mapping_index_text_size),
         DepictionItem::Arrow(arrow) => render_arrow(output, arrow),
@@ -788,34 +800,234 @@ fn adjust_centered_double_bond_line(
     }
 }
 
-fn render_wedge(output: &mut String, wedge: &WedgeItem) {
+enum WedgeSideJoin {
+    Point(Point2D),
+    Bevel {
+        own_corner: Point2D,
+        midpoint: Point2D,
+    },
+}
+
+fn solid_wedge_join_polygons(items: &[DepictionItem]) -> Vec<Option<Vec<Point2D>>> {
+    let solid_indices = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            DepictionItem::Wedge(wedge) if wedge.kind == WedgeKind::Solid => Some((index, wedge)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut polygons = vec![None; items.len()];
+    if solid_indices.len() < 2 {
+        return polygons;
+    }
+
+    let eps_sq = WEDGE_JOIN_EPSILON * WEDGE_JOIN_EPSILON;
+    for &(index, wedge) in &solid_indices {
+        let mut partner: Option<&WedgeItem> = None;
+        let mut multiple = false;
+        for &(other_index, other) in &solid_indices {
+            if other_index == index {
+                continue;
+            }
+            if wedge.base.distance_squared(other.base) <= eps_sq {
+                if partner.is_some() {
+                    multiple = true;
+                    break;
+                }
+                partner = Some(other);
+            }
+        }
+        if !multiple {
+            if let Some(other) = partner {
+                polygons[index] = joined_solid_wedge_polygon(wedge, other);
+            }
+        }
+    }
+
+    polygons
+}
+
+fn joined_solid_wedge_polygon(wedge: &WedgeItem, partner: &WedgeItem) -> Option<Vec<Point2D>> {
+    let eps_sq = WEDGE_JOIN_EPSILON * WEDGE_JOIN_EPSILON;
+    if wedge.tip.distance_squared(partner.tip) <= eps_sq {
+        return None;
+    }
+    let seg_a = Segment2D::new(wedge.tip, wedge.base);
+    let seg_b = Segment2D::new(partner.tip, partner.base);
+    let unit_a = seg_a.direction()?;
+    let unit_b = seg_b.direction()?;
+    let perp_a = seg_a.unit_left_normal()?;
+    let perp_b = seg_b.unit_left_normal()?;
+    let apex = wedge.base;
+
+    let a_tip_left = wedge.tip + perp_a * WEDGE_TIP_HALF_WIDTH;
+    let a_base_left = apex + perp_a * WEDGE_BASE_HALF_WIDTH;
+    let a_base_right = apex - perp_a * WEDGE_BASE_HALF_WIDTH;
+    let a_tip_right = wedge.tip - perp_a * WEDGE_TIP_HALF_WIDTH;
+
+    let b_tip_left = partner.tip + perp_b * WEDGE_TIP_HALF_WIDTH;
+    let b_base_left = apex + perp_b * WEDGE_BASE_HALF_WIDTH;
+    let b_base_right = apex - perp_b * WEDGE_BASE_HALF_WIDTH;
+    let b_tip_right = partner.tip - perp_b * WEDGE_TIP_HALF_WIDTH;
+
+    let left_join = join_wedge_sides(
+        apex,
+        unit_a,
+        Segment2D::new(a_tip_left, a_base_left),
+        unit_b,
+        Segment2D::new(b_tip_right, b_base_right),
+    );
+    let right_join = join_wedge_sides(
+        apex,
+        unit_a,
+        Segment2D::new(a_tip_right, a_base_right),
+        unit_b,
+        Segment2D::new(b_tip_left, b_base_left),
+    );
+
+    let mut points = Vec::with_capacity(6);
+    points.push(a_tip_left);
+    match left_join {
+        WedgeSideJoin::Point(point) => points.push(point),
+        WedgeSideJoin::Bevel {
+            own_corner,
+            midpoint,
+        } => {
+            points.push(own_corner);
+            points.push(midpoint);
+        }
+    }
+    match right_join {
+        WedgeSideJoin::Point(point) => points.push(point),
+        WedgeSideJoin::Bevel {
+            own_corner,
+            midpoint,
+        } => {
+            points.push(midpoint);
+            points.push(own_corner);
+        }
+    }
+    points.push(a_tip_right);
+    Some(points)
+}
+
+fn join_wedge_sides(
+    apex: Point2D,
+    unit_a: Vector2D,
+    edge_a: Segment2D,
+    unit_b: Vector2D,
+    edge_b: Segment2D,
+) -> WedgeSideJoin {
+    let dir_a = edge_a.end - edge_a.start;
+    let dir_b = edge_b.end - edge_b.start;
+    let miter_limit = MAX_WEDGE_MITER * WEDGE_BASE_HALF_WIDTH;
+    let denom = dir_a.cross(dir_b);
+
+    if denom.abs() > WEDGE_JOIN_EPSILON {
+        let delta = edge_b.start - edge_a.start;
+        let t_a = delta.cross(dir_b) / denom;
+        let t_b = delta.cross(dir_a) / denom;
+        if t_a > 0.0 && t_b > 0.0 {
+            let intersection = edge_a.start + dir_a * t_a;
+            let inward = t_a <= 1.0 && t_b <= 1.0;
+            if intersection.is_finite() && (inward || (intersection - apex).length() <= miter_limit)
+            {
+                return WedgeSideJoin::Point(intersection);
+            }
+        }
+    }
+
+    let Some(bisector) = ((edge_a.end - apex) + (edge_b.end - apex)).normalize() else {
+        return WedgeSideJoin::Point(Point2D::new(
+            (edge_a.end.x + edge_b.end.x) * 0.5,
+            (edge_a.end.y + edge_b.end.y) * 0.5,
+        ));
+    };
+    let outer_bevel =
+        unit_a.dot(bisector) > WEDGE_JOIN_EPSILON && unit_b.dot(bisector) > WEDGE_JOIN_EPSILON;
+    let a_bevel = if outer_bevel {
+        bevel_side_point(apex, edge_a.end, dir_a, bisector, miter_limit)
+    } else {
+        edge_a.end
+    };
+    let b_bevel = if outer_bevel {
+        bevel_side_point(apex, edge_b.end, dir_b, bisector, miter_limit)
+    } else {
+        edge_b.end
+    };
+    WedgeSideJoin::Bevel {
+        own_corner: a_bevel,
+        midpoint: Point2D::new((a_bevel.x + b_bevel.x) * 0.5, (a_bevel.y + b_bevel.y) * 0.5),
+    }
+}
+
+fn bevel_side_point(
+    apex: Point2D,
+    base: Point2D,
+    dir: Vector2D,
+    bisector: Vector2D,
+    miter_limit: f64,
+) -> Point2D {
+    let along = dir.dot(bisector);
+    if along <= WEDGE_JOIN_EPSILON {
+        return base;
+    }
+    let current = (base - apex).dot(bisector);
+    let step = (miter_limit - current) / along;
+    if step.is_finite() && step > 0.0 {
+        base + dir * step
+    } else {
+        base
+    }
+}
+
+fn render_wedge(output: &mut String, wedge: &WedgeItem, solid_wedge_join: Option<&[Point2D]>) {
     let segment = Segment2D::new(wedge.tip, wedge.base);
     let perpendicular = segment.unit_left_normal().unwrap_or(Vector2D::zero());
 
     match wedge.kind {
         WedgeKind::Solid => {
-            let tip_first = wedge.tip + perpendicular * WEDGE_TIP_HALF_WIDTH;
-            let base_first = wedge.base + perpendicular * WEDGE_BASE_HALF_WIDTH;
-            let base_second = wedge.base - perpendicular * WEDGE_BASE_HALF_WIDTH;
-            let tip_second = wedge.tip - perpendicular * WEDGE_TIP_HALF_WIDTH;
             output.push_str(r#"<polygon class="umol-wedge-solid" points=""#);
-            write_svg_point(output, tip_first);
-            output.push(' ');
-            write_svg_point(output, base_first);
-            output.push(' ');
-            write_svg_point(output, base_second);
-            output.push(' ');
-            write_svg_point(output, tip_second);
+            if let Some(points) = solid_wedge_join {
+                for (index, &point) in points.iter().enumerate() {
+                    if index != 0 {
+                        output.push(' ');
+                    }
+                    write_svg_point(output, point);
+                }
+            } else {
+                let tip_first = wedge.tip + perpendicular * WEDGE_TIP_HALF_WIDTH;
+                let base_first = wedge.base + perpendicular * WEDGE_BASE_HALF_WIDTH;
+                let base_second = wedge.base - perpendicular * WEDGE_BASE_HALF_WIDTH;
+                let tip_second = wedge.tip - perpendicular * WEDGE_TIP_HALF_WIDTH;
+                write_svg_point(output, tip_first);
+                output.push(' ');
+                write_svg_point(output, base_first);
+                output.push(' ');
+                write_svg_point(output, base_second);
+                output.push(' ');
+                write_svg_point(output, tip_second);
+            }
             output.push_str(r#"" fill="currentColor"/>"#);
         }
         WedgeKind::Hashed => {
-            let denominator = (WEDGE_HASH_COUNT - 1) as f64;
-            for index in 0..WEDGE_HASH_COUNT {
+            let length = segment.length();
+            let intervals = if length.is_finite() {
+                (length / WEDGE_HASH_SPACING).round().clamp(0.0, 1024.0) as usize
+            } else {
+                0
+            };
+            let count = (intervals + 1).max(WEDGE_MIN_HASH_COUNT);
+            let denominator = (count - 1) as f64;
+            let cap_radius = BOND_WIDTH / 2.0;
+            for index in 0..count {
                 let fraction = index as f64 / denominator;
                 let center = segment.point_at(fraction);
-                let half_width = WEDGE_TIP_HALF_WIDTH
+                let outer_half_width = WEDGE_TIP_HALF_WIDTH
                     + (WEDGE_BASE_HALF_WIDTH - WEDGE_TIP_HALF_WIDTH) * fraction;
-                let offset = perpendicular * half_width;
+                let stroke_half_width = (outer_half_width - cap_radius).max(0.0);
+                let offset = perpendicular * stroke_half_width;
                 render_line(output, "umol-wedge-hash", center + offset, center - offset);
             }
         }
@@ -2168,31 +2380,31 @@ mod tests {
     #[rstest]
     #[case::solid(
         WedgeKind::Solid,
-        r#"<polygon class="umol-wedge-solid" points="0,-0.03 7,-0.1 7,0.1 0,0.03" fill="currentColor"/>"#
+        r#"<polygon class="umol-wedge-solid" points="0,-0.03 1,-0.1 1,0.1 0,0.03" fill="currentColor"/>"#
     )]
     #[case::hashed(
         WedgeKind::Hashed,
         concat!(
-            r#"<line class="umol-wedge-hash" x1="0" y1="-0.03" x2="0" y2="0.03" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="1" y1="-0.04" x2="1" y2="0.04" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="2" y1="-0.05" x2="2" y2="0.05" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="3" y1="-0.06" x2="3" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="4" y1="-0.07" x2="4" y2="0.07" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="5" y1="-0.08" x2="5" y2="0.08" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="6" y1="-0.09" x2="6" y2="0.09" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
-            r#"<line class="umol-wedge-hash" x1="7" y1="-0.1" x2="7" y2="0.1" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0" y1="0" x2="0" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.14285714285714285" y1="-0.010000000000000002" x2="0.14285714285714285" y2="0.010000000000000002" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.2857142857142857" y1="-0.020000000000000004" x2="0.2857142857142857" y2="0.020000000000000004" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.42857142857142855" y1="-0.03" x2="0.42857142857142855" y2="0.03" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.5714285714285714" y1="-0.04000000000000001" x2="0.5714285714285714" y2="0.04000000000000001" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.7142857142857143" y1="-0.05" x2="0.7142857142857143" y2="0.05" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="0.8571428571428571" y1="-0.06" x2="0.8571428571428571" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-wedge-hash" x1="1" y1="-0.07" x2="1" y2="0.07" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
         )
     )]
     fn test_render_wedge(#[case] kind: WedgeKind, #[case] expected_glyph: &str) {
         let item = DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(0.0, 0.0),
-            base: Point2D::new(7.0, 0.0),
+            base: Point2D::new(1.0, 0.0),
             kind,
             references: vec![DepictionReference::Molecule(Entity::Bond(BondId(3)))],
         });
         let mut output = String::new();
 
-        render_item(&mut output, &item, &SvgConfig::default(), true);
+        render_item(&mut output, &item, &SvgConfig::default(), true, None);
 
         assert_eq!(
             output,
@@ -2201,6 +2413,278 @@ mod tests {
 "#
             )
         );
+    }
+
+    #[rstest]
+    #[case::zero_length(0.0, 3)]
+    #[case::short_bridged(0.4, 4)]
+    #[case::unit(1.0, 8)]
+    #[case::elongated(2.0, 15)]
+    fn test_render_wedge_hashed_spacing(#[case] length: f64, #[case] expected_count: usize) {
+        let wedge = WedgeItem {
+            tip: Point2D::new(0.0, 0.0),
+            base: Point2D::new(length, 0.0),
+            kind: WedgeKind::Hashed,
+            references: Vec::new(),
+        };
+        let mut output = String::from("<g>");
+        render_wedge(&mut output, &wedge, None);
+        output.push_str("</g>");
+        let document = Document::parse(&output).unwrap();
+        let bars = document
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name("line"))
+            .map(|line| {
+                (
+                    line.attribute("x1").unwrap().parse::<f64>().unwrap(),
+                    line.attribute("y1").unwrap().parse::<f64>().unwrap(),
+                    line.attribute("y2").unwrap().parse::<f64>().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(bars.len(), expected_count);
+        let first_visual_width = (bars[0].2 - bars[0].1).abs() + BOND_WIDTH;
+        let last = bars[bars.len() - 1];
+        let last_visual_width = (last.2 - last.1).abs() + BOND_WIDTH;
+        assert!((first_visual_width - BOND_WIDTH).abs() < 1.0e-12);
+        if length > 0.0 {
+            assert!((last_visual_width - 2.0 * WEDGE_BASE_HALF_WIDTH).abs() < 1.0e-12);
+            assert!((bars[0].0 - 0.0).abs() < 1.0e-12);
+            assert!((last.0 - length).abs() < 1.0e-12);
+        }
+    }
+
+    fn parse_svg_polygon_points(points: &str) -> Vec<Point2D> {
+        points
+            .split_whitespace()
+            .map(|pair| {
+                let (x, y) = pair.split_once(',').unwrap();
+                Point2D::new(x.parse::<f64>().unwrap(), -y.parse::<f64>().unwrap())
+            })
+            .collect()
+    }
+
+    #[rstest]
+    #[case::norbornanol_obtuse_apex(
+        Point2D::new(-1.0, 0.0),
+        Point2D::new(1.0, 0.0),
+        Point2D::new(0.0, 0.25)
+    )]
+    #[case::right_angle_apex(
+        Point2D::new(-1.0, 0.0),
+        Point2D::new(1.0, 0.0),
+        Point2D::new(0.0, 1.0)
+    )]
+    #[case::acute_60_apex(
+        Point2D::new(-0.5, 0.0),
+        Point2D::new(0.5, 0.0),
+        Point2D::new(0.0, 0.866)
+    )]
+    #[case::collinear_180_apex(
+        Point2D::new(-1.0, 0.0),
+        Point2D::new(1.0, 0.0),
+        Point2D::new(0.0, 0.0)
+    )]
+    fn test_render_solid_wedge_shared_base_join(
+        #[case] first_tip: Point2D,
+        #[case] second_tip: Point2D,
+        #[case] apex: Point2D,
+    ) {
+        let items = vec![
+            DepictionItem::Wedge(WedgeItem {
+                tip: first_tip,
+                base: apex,
+                kind: WedgeKind::Solid,
+                references: vec![DepictionReference::Molecule(Entity::Bond(BondId(0)))],
+            }),
+            DepictionItem::Wedge(WedgeItem {
+                tip: second_tip,
+                base: apex,
+                kind: WedgeKind::Solid,
+                references: vec![DepictionReference::Molecule(Entity::Bond(BondId(1)))],
+            }),
+        ];
+        let polygons = solid_wedge_join_polygons(&items);
+        let first = polygons[0].as_deref().unwrap();
+        let second = polygons[1].as_deref().unwrap();
+
+        assert_eq!(first.len(), 4);
+        assert_eq!(second.len(), 4);
+        assert!(first[1].distance_squared(second[2]) < 1.0e-22);
+        assert!(first[2].distance_squared(second[1]) < 1.0e-22);
+        assert!((first[1] - apex).length() <= MAX_WEDGE_MITER * WEDGE_BASE_HALF_WIDTH + 1.0e-12);
+        assert!((first[2] - apex).length() <= MAX_WEDGE_MITER * WEDGE_BASE_HALF_WIDTH + 1.0e-12);
+
+        let mut svg_first = String::new();
+        let mut svg_second = String::new();
+        render_item(
+            &mut svg_first,
+            &items[0],
+            &SvgConfig::default(),
+            false,
+            Some(first),
+        );
+        render_item(
+            &mut svg_second,
+            &items[1],
+            &SvgConfig::default(),
+            false,
+            Some(second),
+        );
+        let doc_first = Document::parse(&svg_first).unwrap();
+        let doc_second = Document::parse(&svg_second).unwrap();
+        assert_eq!(
+            doc_first.root_element().attribute("data-umol-references"),
+            Some("molecule/bond/0")
+        );
+        assert_eq!(
+            doc_second.root_element().attribute("data-umol-references"),
+            Some("molecule/bond/1")
+        );
+        let rendered_first = parse_svg_polygon_points(
+            doc_first
+                .root_element()
+                .first_element_child()
+                .unwrap()
+                .attribute("points")
+                .unwrap(),
+        );
+        let rendered_second = parse_svg_polygon_points(
+            doc_second
+                .root_element()
+                .first_element_child()
+                .unwrap()
+                .attribute("points")
+                .unwrap(),
+        );
+        assert!(rendered_first[1].distance_squared(rendered_second[2]) < 1.0e-22);
+        assert!(rendered_first[2].distance_squared(rendered_second[1]) < 1.0e-22);
+    }
+
+    #[rstest]
+    fn test_render_solid_wedge_ultra_acute_bevel() {
+        let half_angle = 10.0_f64.to_radians();
+        let apex = Point2D::new(0.0, 0.0);
+        let first_tip = Point2D::new(-half_angle.sin(), -half_angle.cos());
+        let second_tip = Point2D::new(half_angle.sin(), -half_angle.cos());
+        let items = vec![
+            DepictionItem::Wedge(WedgeItem {
+                tip: first_tip,
+                base: apex,
+                kind: WedgeKind::Solid,
+                references: Vec::new(),
+            }),
+            DepictionItem::Wedge(WedgeItem {
+                tip: second_tip,
+                base: apex,
+                kind: WedgeKind::Solid,
+                references: Vec::new(),
+            }),
+        ];
+
+        let polygons = solid_wedge_join_polygons(&items);
+        let first = polygons[0].as_deref().unwrap();
+        let second = polygons[1].as_deref().unwrap();
+        let miter_limit = MAX_WEDGE_MITER * WEDGE_BASE_HALF_WIDTH;
+
+        assert_eq!(first.len(), 5);
+        assert_eq!(second.len(), 5);
+        assert!(first[2].distance_squared(second[2]) < 1.0e-22);
+        assert!(first[3].distance_squared(second[1]) < 1.0e-22);
+        assert!((first[1].y - miter_limit).abs() < 1.0e-12);
+        assert!((first[2].y - miter_limit).abs() < 1.0e-12);
+        assert!((second[3].y - miter_limit).abs() < 1.0e-12);
+    }
+
+    #[rstest]
+    fn test_render_solid_wedge_unequal_antiparallel_inner_join() {
+        let taper_a = (WEDGE_BASE_HALF_WIDTH - WEDGE_TIP_HALF_WIDTH).atan2(1.0);
+        let taper_b = (WEDGE_BASE_HALF_WIDTH - WEDGE_TIP_HALF_WIDTH).atan2(0.5);
+        let bend = taper_a + taper_b;
+        let apex = Point2D::new(0.0, 0.0);
+        let first_tip = Point2D::new(-1.0, 0.0);
+        let second_tip = Point2D::new(0.5 * bend.cos(), -0.5 * bend.sin());
+        let items = vec![
+            DepictionItem::Wedge(WedgeItem {
+                tip: first_tip,
+                base: apex,
+                kind: WedgeKind::Solid,
+                references: Vec::new(),
+            }),
+            DepictionItem::Wedge(WedgeItem {
+                tip: second_tip,
+                base: apex,
+                kind: WedgeKind::Solid,
+                references: Vec::new(),
+            }),
+        ];
+
+        let polygons = solid_wedge_join_polygons(&items);
+        let first = polygons[0].as_deref().unwrap();
+        let second = polygons[1].as_deref().unwrap();
+        let miter_limit = MAX_WEDGE_MITER * WEDGE_BASE_HALF_WIDTH;
+
+        assert_eq!(first.len(), 5);
+        assert_eq!(second.len(), 5);
+        assert!(first[1].distance_squared(second[3]) < 1.0e-22);
+        assert!(first[2].distance_squared(second[2]) < 1.0e-22);
+        for &vertex in &first[1..first.len() - 1] {
+            assert!((vertex - apex).length() <= miter_limit + 1.0e-12);
+        }
+        for &vertex in &second[1..second.len() - 1] {
+            assert!((vertex - apex).length() <= miter_limit + 1.0e-12);
+        }
+    }
+
+    #[rstest]
+    #[case::isolated(vec![
+        DepictionItem::Wedge(WedgeItem {
+            tip: Point2D::new(-1.0, 0.0),
+            base: Point2D::new(0.0, 0.5),
+            kind: WedgeKind::Solid,
+            references: Vec::new(),
+        }),
+    ])]
+    #[case::solid_and_hashed(vec![
+        DepictionItem::Wedge(WedgeItem {
+            tip: Point2D::new(-1.0, 0.0),
+            base: Point2D::new(0.0, 0.5),
+            kind: WedgeKind::Solid,
+            references: Vec::new(),
+        }),
+        DepictionItem::Wedge(WedgeItem {
+            tip: Point2D::new(1.0, 0.0),
+            base: Point2D::new(0.0, 0.5),
+            kind: WedgeKind::Hashed,
+            references: Vec::new(),
+        }),
+    ])]
+    #[case::three_solid_at_one_base(vec![
+        DepictionItem::Wedge(WedgeItem {
+            tip: Point2D::new(-1.0, 0.0),
+            base: Point2D::new(0.0, 0.5),
+            kind: WedgeKind::Solid,
+            references: Vec::new(),
+        }),
+        DepictionItem::Wedge(WedgeItem {
+            tip: Point2D::new(1.0, 0.0),
+            base: Point2D::new(0.0, 0.5),
+            kind: WedgeKind::Solid,
+            references: Vec::new(),
+        }),
+        DepictionItem::Wedge(WedgeItem {
+            tip: Point2D::new(0.0, -1.0),
+            base: Point2D::new(0.0, 0.5),
+            kind: WedgeKind::Solid,
+            references: Vec::new(),
+        }),
+    ])]
+    fn test_solid_wedge_join_polygons_unjoined(#[case] items: Vec<DepictionItem>) {
+        let polygons = solid_wedge_join_polygons(&items);
+
+        assert!(polygons.iter().all(Option::is_none));
     }
 
     #[rstest]
@@ -2228,7 +2712,7 @@ mod tests {
         });
         let mut output = String::new();
 
-        render_item(&mut output, &item, &SvgConfig::default(), true);
+        render_item(&mut output, &item, &SvgConfig::default(), true, None);
 
         assert_eq!(output, expected);
     }

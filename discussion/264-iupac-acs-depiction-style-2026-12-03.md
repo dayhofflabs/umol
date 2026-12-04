@@ -241,7 +241,7 @@ subitems carrying their own `#[rstest]` tests.
   - Update `svg.rs` atom rendering/mask tests and add `#[rstest]` coverage for `(2•)+`, stacked
     `¹⁵NH₂⁺` (`Above`/`Below` clearance + primary-row charge), `¹⁸O⁻` (`Right`), and lower-bond
     clearance beneath superscripts/subscripts.
-- **S1b** (`umol-io/src/svg.rs`) — **breaking (red→green)** `[dep: none]`
+- **S1b** *(done)* (`umol-io/src/svg.rs`) — **breaking (red→green)** `[dep: none]`
   - Implement shared-base mitered join for pairs of `WedgeKind::Solid` wedges meeting at the same
     `base` point (with `MAX_WEDGE_MITER` bevel clamp).
   - Compensate `WedgeKind::Hashed` bar half-lengths for `stroke-linecap="round"` (`BOND_WIDTH / 2`)
