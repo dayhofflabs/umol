@@ -424,6 +424,68 @@ mod tests {
     use super::*;
 
     #[rstest]
+    #[case::unrestricted(GraphFoldHydrogensSelection::default(), None, true, true)]
+    #[case::empty(
+        GraphFoldHydrogensSelection {
+            hydrogens: Some(BTreeSet::new()),
+        },
+        Some(BTreeSet::new()),
+        false,
+        false,
+    )]
+    #[case::selected(
+        GraphFoldHydrogensSelection {
+            hydrogens: Some(BTreeSet::from([GraphIrAtomId(1), GraphIrAtomId(4)])),
+        },
+        Some(BTreeSet::from([1, 4])),
+        true,
+        false,
+    )]
+    fn test_fold_hydrogens_selection_from_rust(
+        #[case] selection: GraphFoldHydrogensSelection,
+        #[case] expected_hydrogens: Option<BTreeSet<u32>>,
+        #[case] matches_1: bool,
+        #[case] matches_2: bool,
+    ) {
+        let bound = FoldHydrogensSelection::from_rust(selection.clone());
+        assert_eq!(bound.to_rust(), &selection);
+        assert_eq!(bound.hydrogens().map(|items| items.0), expected_hydrogens);
+        assert_eq!(bound.matches(1), matches_1);
+        assert_eq!(bound.matches(2), matches_2);
+    }
+
+    #[rstest]
+    #[case::unrestricted(GraphUnfoldHydrogensSelection::default(), None, true, true)]
+    #[case::empty(
+        GraphUnfoldHydrogensSelection {
+            partners: Some(BTreeSet::new()),
+        },
+        Some(BTreeSet::new()),
+        false,
+        false,
+    )]
+    #[case::selected(
+        GraphUnfoldHydrogensSelection {
+            partners: Some(BTreeSet::from([GraphIrAtomId(1), GraphIrAtomId(4)])),
+        },
+        Some(BTreeSet::from([1, 4])),
+        true,
+        false,
+    )]
+    fn test_unfold_hydrogens_selection_from_rust(
+        #[case] selection: GraphUnfoldHydrogensSelection,
+        #[case] expected_partners: Option<BTreeSet<u32>>,
+        #[case] matches_1: bool,
+        #[case] matches_2: bool,
+    ) {
+        let bound = UnfoldHydrogensSelection::from_rust(selection.clone());
+        assert_eq!(bound.to_rust(), &selection);
+        assert_eq!(bound.partners().map(|items| items.0), expected_partners);
+        assert_eq!(bound.matches(1), matches_1);
+        assert_eq!(bound.matches(2), matches_2);
+    }
+
+    #[rstest]
     #[case::edmonds(GraphKekulizeConfig::default(), MaximumMatchingAlgorithm::Edmonds())]
     #[case::hopcroft_karp(
         GraphKekulizeConfig::new(GraphMaximumMatchingAlgorithm::HopcroftKarp),

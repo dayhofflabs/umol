@@ -310,9 +310,9 @@ subitems carrying their own `#[rstest]` tests.
     `umol`.
   - Update `Molecule.{fold_hydrogens, fold_hydrogens_into, unfold_hydrogens,
     unfold_hydrogens_into}` to accept keyword-only `*, selection=None`.
-- **S3b** (`umol-py/src/transform.rs`, `umol-py/tests/test_import.py`,
-  `umol-py/tests/test_molecule.py`, `umol-py/tests/test_molecule_view.py`) — **additive (green)**
-  `[dep: S3a]`
+- **S3b** *(done)* (`umol-py/src/transform.rs`, `umol-py/tests/test_import.py`,
+  `umol-py/tests/test_transform.py`, `umol-py/tests/test_molecule.py`,
+  `umol-py/tests/test_molecule_view.py`) — **additive (green)** `[dep: S3a]`
   - Add Rust unit tests and pytest cases covering selection objects, signatures in `test_import.py`,
     selective `Molecule` folding/unfolding and `_into` variants, view invalidation, and all new
     Python error mappings.

@@ -9,6 +9,7 @@ from umol import (
     Edit,
     Edits,
     Element,
+    FoldHydrogensSelection,
     InvalidatedViewError,
     InvalidStructureError,
     TransactionError,
@@ -24,6 +25,7 @@ from umol import (
     StereoLigandKind,
     TetrahedralConfiguration,
     UnderdeterminedError,
+    UnfoldHydrogensSelection,
 )
 
 
@@ -202,13 +204,16 @@ def test_molecule_view_edit(molecule, entity, method):
 
 @pytest.mark.parametrize("in_place", [False, True])
 @pytest.mark.parametrize(
-    "method,args",
+    "method,args,kwargs",
     [
-        ("aromatize", (AromaticityModel.daylight(),)),
-        ("kekulize", ([],)),
-        ("delocalize_charge", ()),
-        ("fold_hydrogens", ()),
-        ("unfold_hydrogens", ()),
+        ("aromatize", (AromaticityModel.daylight(),), {}),
+        ("kekulize", ([],), {}),
+        ("delocalize_charge", (), {}),
+        ("fold_hydrogens", (), {}),
+        ("fold_hydrogens", (), {"selection": FoldHydrogensSelection(hydrogens=[])}),
+        ("unfold_hydrogens", (), {}),
+        ("unfold_hydrogens", (), {"selection": UnfoldHydrogensSelection(partners=[])}),
+        ("unfold_hydrogens", (), {"selection": UnfoldHydrogensSelection(partners=[0])}),
     ],
 )
 @pytest.mark.parametrize(
@@ -219,7 +224,7 @@ def test_molecule_view_edit(molecule, entity, method):
     ],
     ids=["explicit-hydrogen", "no-hydrogen"],
 )
-def test_molecule_view_transform(source, method, args, in_place):
+def test_molecule_view_transform(source, method, args, kwargs, in_place):
     molecule = Molecule.parse(source, defaults=MoleculeDefaults.concrete())
     original = molecule.copy()
     alias = molecule
@@ -234,7 +239,7 @@ def test_molecule_view_transform(source, method, args, in_place):
     exhausted = iter(collection)
     list(exhausted)
 
-    result = getattr(alias, method + ("_into" if in_place else ""))(*args)
+    result = getattr(alias, method + ("_into" if in_place else ""))(*args, **kwargs)
 
     if in_place:
         assert result is None
@@ -268,33 +273,44 @@ def test_molecule_view_transform(source, method, args, in_place):
 
 @pytest.mark.parametrize("in_place", [False, True])
 @pytest.mark.parametrize(
-    "source,method,args,error",
+    "source,method,args,kwargs,error",
     [
         pytest.param(
             '{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C#h"] '
             ':bonds [[0 1 "*"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [0 5 "1"]]}',
-            "aromatize", (AromaticityModel.daylight(),), UnderdeterminedError,
+            "aromatize", (AromaticityModel.daylight(),), {}, UnderdeterminedError,
             id="aromatize",
         ),
         pytest.param(
             '{:atoms ["C#a" "C#a" "C#a"] :bonds [[0 1 "1"] [1 2 "1"] [0 2 "1"]] '
             ':aromatic-systems [{:atoms [0 1 2] :attrs "[1,1,1]"}]}',
-            "kekulize", ([],), ValueError,
+            "kekulize", ([],), {}, ValueError,
             id="kekulize",
         ),
         pytest.param(
             '{:atoms ["C#h-1" "H"] :bonds [[0 1 "1"]]}',
-            "fold_hydrogens", (), InvalidStructureError,
+            "fold_hydrogens", (), {}, InvalidStructureError,
             id="fold",
         ),
         pytest.param(
+            '{:atoms ["C#h" "H"] :bonds [[0 1 "1"]]}',
+            "fold_hydrogens", (), {"selection": FoldHydrogensSelection(hydrogens=[2])}, IndexError,
+            id="fold-invalid-atom",
+        ),
+        pytest.param(
             '{:atoms ["C#h3" "O#h-1"]}',
-            "unfold_hydrogens", (), InvalidStructureError,
+            "unfold_hydrogens", (), {}, InvalidStructureError,
             id="unfold",
+        ),
+        pytest.param(
+            '{:atoms ["C#h3"]}',
+            "unfold_hydrogens", (), {"selection": UnfoldHydrogensSelection(partners=[1])},
+            IndexError,
+            id="unfold-invalid-atom",
         ),
     ],
 )
-def test_molecule_view_transform_error(source, method, args, error, in_place):
+def test_molecule_view_transform_error(source, method, args, kwargs, error, in_place):
     molecule = Molecule.parse(source, defaults=MoleculeDefaults.concrete())
     original = molecule.copy()
     alias = molecule
@@ -307,7 +323,7 @@ def test_molecule_view_transform_error(source, method, args, error, in_place):
     list(exhausted)
 
     with pytest.raises(error):
-        getattr(alias, method + ("_into" if in_place else ""))(*args)
+        getattr(alias, method + ("_into" if in_place else ""))(*args, **kwargs)
 
     assert molecule == original
     assert alias == original
@@ -339,7 +355,11 @@ def test_molecule_view_transform_error(source, method, args, error, in_place):
         ("kekulize_into", ([],), {"config": object()}, TypeError),
         ("delocalize_charge_into", (None,), {}, TypeError),
         ("fold_hydrogens_into", (None,), {}, TypeError),
+        ("fold_hydrogens_into", (), {"selection": object()}, TypeError),
+        ("fold_hydrogens_into", (), {"selection": UnfoldHydrogensSelection()}, TypeError),
         ("unfold_hydrogens_into", (None,), {}, TypeError),
+        ("unfold_hydrogens_into", (), {"selection": object()}, TypeError),
+        ("unfold_hydrogens_into", (), {"selection": FoldHydrogensSelection()}, TypeError),
     ],
 )
 def test_molecule_view_transform_argument_error(method, args, kwargs, error):
