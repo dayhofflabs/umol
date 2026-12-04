@@ -57,7 +57,7 @@ def test_svg_config_new():
     config = SvgConfig()
 
     assert config == SvgConfig.default()
-    assert config.mapping_index_text_size == 0.3825
+    assert config.mapping_index_text_size == 0.42
     assert config.mask_id == "umol-atom-label-mask"
     assert repr(config) == "SvgConfig.default()"
 
@@ -595,10 +595,10 @@ def test_reaction_depict():
         "reaction-rhs/atom/1 correspondence-pair/1",
     ]
     assert [list(group)[0].attrib["font-size"] for group in mapping_groups] == [
-        "0.3825",
-        "0.3825",
-        "0.3825",
-        "0.3825",
+        "0.42",
+        "0.42",
+        "0.42",
+        "0.42",
     ]
     assert shaft.attrib["class"] == "umol-arrow-shaft"
     assert shaft.attrib["x1"] == "-0.75"
@@ -650,7 +650,7 @@ def test_depiction_render_svg_with():
     assert mask.attrib["id"] == "lhs-mask"
     assert masks == ["url(#lhs-mask)", "url(#lhs-mask)"]
     assert mapping_sizes == ["0.25"] * 4
-    assert atom_sizes == ["0.45"] * 2
+    assert atom_sizes == ["0.694"] * 4
 
 
 def test_depiction_render_svg_with_config_error():

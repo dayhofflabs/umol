@@ -19,7 +19,7 @@ use crate::depict::molecule::MoleculeDepictionError;
 use crate::layout::{check_arrow, ReactionLayoutError};
 use crate::layout::{MoleculeLayout, ReactionLayout};
 
-const MAP_INDEX_COMPONENT_OFFSET: f64 = 0.35;
+const MAP_INDEX_COMPONENT_OFFSET: f64 = 0.40;
 const MAP_INDEX_DISTANCE: f64 = MAP_INDEX_COMPONENT_OFFSET * SQRT_2;
 const MAP_INDEX_FALLBACK_OFFSET: Vector2D =
     Vector2D::new(MAP_INDEX_COMPONENT_OFFSET, MAP_INDEX_COMPONENT_OFFSET);
@@ -316,13 +316,13 @@ mod tests {
         mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
         MoleculeLayout::try_new(vec![Point2D::new(0.0, 0.0)]).unwrap(),
         AtomId(0),
-        Vector2D::new(0.35, 0.35)
+        Vector2D::new(0.4, 0.4)
     )]
     #[case::degree_one(
         mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
         MoleculeLayout::try_new(vec![Point2D::new(0.0, 0.0), Point2D::new(1.0, 0.0)]).unwrap(),
         AtomId(0),
-        Vector2D::new(-0.4949747468305833, 0.0)
+        Vector2D::new(-0.5656854249492381, 0.0)
     )]
     #[case::degree_two(
         mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [0 2 "1"]]}"#),
@@ -333,7 +333,7 @@ mod tests {
         ])
         .unwrap(),
         AtomId(0),
-        Vector2D::new(-0.35, -0.35)
+        Vector2D::new(-0.4, -0.4)
     )]
     #[case::collinear(
         mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [0 2 "1"]]}"#),
@@ -344,7 +344,7 @@ mod tests {
         ])
         .unwrap(),
         AtomId(0),
-        Vector2D::new(0.0, 0.4949747468305833)
+        Vector2D::new(0.0, 0.5656854249492381)
     )]
     #[case::tied(
         mol_dsl!(
@@ -360,7 +360,7 @@ mod tests {
         ])
         .unwrap(),
         AtomId(0),
-        Vector2D::new(0.35, 0.35)
+        Vector2D::new(0.4, 0.4)
     )]
     fn test_mapping_index_offset(
         #[case] molecule: Molecule,

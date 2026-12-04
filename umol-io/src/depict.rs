@@ -155,7 +155,7 @@ impl Depiction {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgConfig {
     /// Font size of mapping-index text, the correspondence-pair numbers drawn beside reaction
-    /// atoms, in bond-length units. Defaults to 85% of the atom-label size.
+    /// atoms, in bond-length units. Defaults to `0.42` (about 60% of the atom-label size).
     pub mapping_index_text_size: f64,
     /// Identifier of the atom-label mask definition that masked strokes reference. Depictions
     /// inlined in one document need distinct identifiers.
@@ -225,11 +225,17 @@ pub(crate) enum DoubleBondSide {
 }
 
 /// Placement of parallel segments for a localized double bond.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DoubleBondAlignment {
-    /// Two equal-length lines straddling the bond axis symmetrically.
-    #[default]
-    Centered,
+    /// Two lines straddling the bond axis symmetrically (`±BOND_GAP / 2`), with unitless endpoint
+    /// trim factors (positive shortens inward, negative extends outward to join adjacent bonds at
+    /// unlabeled vertices; `0.0` leaves that end flush).
+    Centered {
+        left_start: f64,
+        left_end: f64,
+        right_start: f64,
+        right_end: f64,
+    },
     /// Primary line on the bond axis and secondary line offset to `side`, shortened at each end by
     /// a non-negative cotangent half-angle miter factor (`0.0` leaves that end unshortened).
     Offset {
@@ -237,6 +243,17 @@ pub(crate) enum DoubleBondAlignment {
         trim_start: f64,
         trim_end: f64,
     },
+}
+
+impl Default for DoubleBondAlignment {
+    fn default() -> Self {
+        Self::Centered {
+            left_start: 0.0,
+            left_end: 0.0,
+            right_start: 0.0,
+            right_end: 0.0,
+        }
+    }
 }
 
 /// Typographic content of an atom label.
@@ -405,7 +422,12 @@ mod tests {
         assert_eq!(LabelAlignment::default(), LabelAlignment::Left);
         assert_eq!(
             DoubleBondAlignment::default(),
-            DoubleBondAlignment::Centered
+            DoubleBondAlignment::Centered {
+                left_start: 0.0,
+                left_end: 0.0,
+                right_start: 0.0,
+                right_end: 0.0,
+            }
         );
     }
 
@@ -437,7 +459,7 @@ mod tests {
             trim_end,
         };
 
-        assert_ne!(offset, DoubleBondAlignment::Centered);
+        assert_ne!(offset, DoubleBondAlignment::default());
         assert_eq!(
             offset,
             DoubleBondAlignment::Offset {
@@ -467,7 +489,7 @@ mod tests {
                 start: Point2D::new(-1.0, 1.0),
                 end: Point2D::new(4.0, -2.0),
                 line_count: 2,
-                double_alignment: DoubleBondAlignment::Centered,
+                double_alignment: DoubleBondAlignment::default(),
                 references: vec![DepictionReference::Molecule(Entity::Bond(BondId(0)))],
             }),
             DepictionItem::Wedge(WedgeItem {
@@ -573,7 +595,7 @@ mod tests {
             start: Point2D::new(0.0, 0.0),
             end: Point2D::new(1.0, 0.0),
             line_count: 1,
-            double_alignment: DoubleBondAlignment::Centered,
+            double_alignment: DoubleBondAlignment::default(),
             references: vec![DepictionReference::ReactionLhs(Entity::Bond(BondId(2)))],
         }),
         vec![DepictionReference::ReactionLhs(Entity::Bond(BondId(2)))]
@@ -657,7 +679,7 @@ mod tests {
                 start: Point2D::new(-2.0, -1.0),
                 end: Point2D::new(2.0, -1.0),
                 line_count: 2,
-                double_alignment: DoubleBondAlignment::Centered,
+                double_alignment: DoubleBondAlignment::default(),
                 references: Vec::new(),
             }),
             DepictionItem::Text(TextItem {
@@ -684,7 +706,10 @@ mod tests {
             .filter(|child| child.has_tag_name("g"))
             .collect::<Vec<_>>();
 
-        assert_eq!(root.attribute("viewBox"), Some("-3.5 -3.5 7 6"));
+        assert_eq!(
+            root.attribute("viewBox"),
+            Some("-3.5 -3.5 7.0771074218750005 6")
+        );
         assert_eq!(
             groups
                 .iter()
@@ -721,13 +746,13 @@ mod tests {
             .collect();
         assert_eq!(bond_lines.len(), 2);
         assert_eq!(bond_lines[0].attribute("x1"), Some("-2"));
-        assert_eq!(bond_lines[0].attribute("y1"), Some("1.06"));
+        assert_eq!(bond_lines[0].attribute("y1"), Some("1.09"));
         assert_eq!(bond_lines[0].attribute("x2"), Some("2"));
-        assert_eq!(bond_lines[0].attribute("y2"), Some("1.06"));
+        assert_eq!(bond_lines[0].attribute("y2"), Some("1.09"));
         assert_eq!(bond_lines[1].attribute("x1"), Some("-2"));
-        assert_eq!(bond_lines[1].attribute("y1"), Some("0.94"));
+        assert_eq!(bond_lines[1].attribute("y1"), Some("0.91"));
         assert_eq!(bond_lines[1].attribute("x2"), Some("2"));
-        assert_eq!(bond_lines[1].attribute("y2"), Some("0.94"));
+        assert_eq!(bond_lines[1].attribute("y2"), Some("0.91"));
         assert_eq!(groups[2].first_element_child().unwrap().text(), Some(text));
         assert_eq!(
             groups[3]
@@ -782,11 +807,11 @@ mod tests {
             .filter(|node| node.attribute("class") == Some("umol-atom-mask"))
             .collect::<Vec<_>>();
         let right_mask_x: f64 = mask_boxes[0].attribute("x").unwrap().parse().unwrap();
-        let above_mask_x: f64 = mask_boxes[1].attribute("x").unwrap().parse().unwrap();
-        let above_mask_y: f64 = mask_boxes[1].attribute("y").unwrap().parse().unwrap();
-        let above_mask_w: f64 = mask_boxes[1].attribute("width").unwrap().parse().unwrap();
+        let above_mask_x: f64 = mask_boxes[4].attribute("x").unwrap().parse().unwrap();
+        let above_mask_y: f64 = mask_boxes[4].attribute("y").unwrap().parse().unwrap();
+        let above_mask_w: f64 = mask_boxes[4].attribute("width").unwrap().parse().unwrap();
 
-        assert_eq!(mask_boxes.len(), 2);
+        assert_eq!(mask_boxes.len(), 5);
         assert!(right_mask_x < -0.75);
         assert!(above_mask_y < -0.75);
         assert!((view_box[0] - (right_mask_x - 0.5)).abs() < 1.0e-12);

@@ -438,7 +438,7 @@ mod tests {
         let config = SvgConfig::new(None, None).unwrap();
 
         assert_eq!(config, SvgConfig::default());
-        assert_eq!(config.mapping_index_text_size(), 0.3825);
+        assert_eq!(config.mapping_index_text_size(), 0.42);
         assert_eq!(config.mask_id(), "umol-atom-label-mask");
         assert_eq!(config.__repr__(), "SvgConfig.default()");
     }
