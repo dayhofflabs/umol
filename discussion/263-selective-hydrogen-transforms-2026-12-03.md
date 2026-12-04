@@ -304,7 +304,7 @@ subitems carrying their own `#[rstest]` tests.
 
 ### Stage S3 — Python bindings (`umol-py`)
 
-- **S3a** (`umol-py/src/transform.rs`, `umol-py/src/lib.rs`, `umol-py/python/umol/__init__.py`,
+- **S3a** *(done)* (`umol-py/src/transform.rs`, `umol-py/src/lib.rs`, `umol-py/python/umol/__init__.py`,
   `umol-py/src/molecule.rs`) — **additive (green)** `[dep: S2a]`
   - Add frozen `FoldHydrogensSelection` and `UnfoldHydrogensSelection` classes and export them from
     `umol`.

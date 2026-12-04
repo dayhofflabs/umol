@@ -1,16 +1,139 @@
-//! Transformation configuration values and the owned stereo iterator.
+//! Transformation configuration and selection values and the owned stereo iterator.
+
+use std::collections::BTreeSet;
 
 use pyo3::prelude::*;
 use umol_graph::ops::transform::{
     AddStereoConfig as GraphAddStereoConfig, EnumerateStereoConfig as GraphEnumerateStereoConfig,
-    EnumerateStereoIter as GraphEnumerateStereoIter, KekulizeConfig as GraphKekulizeConfig,
+    EnumerateStereoIter as GraphEnumerateStereoIter,
+    FoldHydrogensSelection as GraphFoldHydrogensSelection, KekulizeConfig as GraphKekulizeConfig,
     RemoveStereoConfig as GraphRemoveStereoConfig, RemoveStereoMode as GraphRemoveStereoMode,
+    UnfoldHydrogensSelection as GraphUnfoldHydrogensSelection,
 };
+use umol_graph_ir::ir::AtomId as GraphIrAtomId;
 
 use crate::algorithm::{AutomorphismAlgorithm, MaximumMatchingAlgorithm};
+use crate::convert::FrozenSetItems;
 use crate::molecule::Molecule;
 use crate::ring::RingConfig;
 use crate::stereo::{StereoConfigurationForm, StereoSelection};
+
+fn extract_atom_ids(
+    values: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<BTreeSet<GraphIrAtomId>>> {
+    values
+        .map(|values| {
+            values
+                .try_iter()?
+                .map(|value| Ok(GraphIrAtomId(value?.extract::<u32>()?)))
+                .collect::<PyResult<_>>()
+        })
+        .transpose()
+}
+
+/// Explicit-hydrogen selection for `Molecule.fold_hydrogens` and `Molecule.fold_hydrogens_into`.
+///
+/// None is unrestricted; an empty collection selects nothing. Atom IDs are checked
+/// against a molecule during transformation, not during construction.
+#[pyclass(eq, frozen, from_py_object)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoldHydrogensSelection(GraphFoldHydrogensSelection);
+
+#[pymethods]
+impl FoldHydrogensSelection {
+    #[new]
+    #[pyo3(signature = (*, hydrogens=None))]
+    fn new(hydrogens: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        Ok(Self::from_rust(GraphFoldHydrogensSelection {
+            hydrogens: extract_atom_ids(hydrogens)?,
+        }))
+    }
+
+    #[getter]
+    fn hydrogens(&self) -> Option<FrozenSetItems<BTreeSet<u32>>> {
+        self.to_rust()
+            .hydrogens
+            .as_ref()
+            .map(|values| values.iter().map(|atom| atom.0).collect())
+    }
+
+    /// Test whether an atom ID belongs to this selection without looking up a molecule.
+    fn matches(&self, atom: u32) -> bool {
+        self.to_rust().matches(GraphIrAtomId(atom))
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
+            "FoldHydrogensSelection(hydrogens={})",
+            self.hydrogens()
+                .into_pyobject(py)?
+                .repr()?
+                .extract::<String>()?
+        ))
+    }
+}
+
+impl FoldHydrogensSelection {
+    pub(crate) fn from_rust(selection: GraphFoldHydrogensSelection) -> Self {
+        Self(selection)
+    }
+
+    pub(crate) fn to_rust(&self) -> &GraphFoldHydrogensSelection {
+        &self.0
+    }
+}
+
+/// Partner-atom selection for `Molecule.unfold_hydrogens` and `Molecule.unfold_hydrogens_into`.
+///
+/// None is unrestricted; an empty collection selects nothing. Atom IDs are checked
+/// against a molecule during transformation, not during construction.
+#[pyclass(eq, frozen, from_py_object)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnfoldHydrogensSelection(GraphUnfoldHydrogensSelection);
+
+#[pymethods]
+impl UnfoldHydrogensSelection {
+    #[new]
+    #[pyo3(signature = (*, partners=None))]
+    fn new(partners: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        Ok(Self::from_rust(GraphUnfoldHydrogensSelection {
+            partners: extract_atom_ids(partners)?,
+        }))
+    }
+
+    #[getter]
+    fn partners(&self) -> Option<FrozenSetItems<BTreeSet<u32>>> {
+        self.to_rust()
+            .partners
+            .as_ref()
+            .map(|values| values.iter().map(|atom| atom.0).collect())
+    }
+
+    /// Test whether an atom ID belongs to this selection without looking up a molecule.
+    fn matches(&self, atom: u32) -> bool {
+        self.to_rust().matches(GraphIrAtomId(atom))
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
+            "UnfoldHydrogensSelection(partners={})",
+            self.partners()
+                .into_pyobject(py)?
+                .repr()?
+                .extract::<String>()?
+        ))
+    }
+}
+
+impl UnfoldHydrogensSelection {
+    pub(crate) fn from_rust(selection: GraphUnfoldHydrogensSelection) -> Self {
+        Self(selection)
+    }
+
+    pub(crate) fn to_rust(&self) -> &GraphUnfoldHydrogensSelection {
+        &self.0
+    }
+}
 
 /// Operational configuration for kekulization.
 ///
