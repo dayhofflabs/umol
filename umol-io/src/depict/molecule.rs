@@ -1690,17 +1690,21 @@ fn append_charge_and_unpaired(
     charge: Option<i64>,
     unpaired_electrons: Option<i64>,
 ) {
+    if let Some(count) = unpaired_electrons {
+        if count == 1 {
+            output.push('•');
+        } else if charge.is_some() {
+            write!(output, "({count}•)").expect("writing to a String cannot fail");
+        } else {
+            write!(output, "{count}•").expect("writing to a String cannot fail");
+        }
+    }
     if let Some(charge) = charge {
         let magnitude = charge.unsigned_abs();
         if magnitude != 1 {
             write!(output, "{magnitude}").expect("writing to a String cannot fail");
         }
         output.push(if charge > 0 { '+' } else { '−' });
-    }
-    if let Some(count) = unpaired_electrons {
-        for _ in 0..count {
-            output.push('•');
-        }
     }
 }
 
@@ -1951,7 +1955,7 @@ mod tests {
                         element: "C".to_owned(),
                         isotope: Some("13".to_owned()),
                         hydrogen_count: 2,
-                        charge_and_unpaired: Some("+••".to_owned()),
+                        charge_and_unpaired: Some("(2•)+".to_owned()),
                     },
                     alignment: LabelAlignment::Right,
                     references: vec![DepictionReference::Molecule(Entity::Atom(AtomId(0)))],
@@ -2041,7 +2045,7 @@ mod tests {
             element: "C".to_owned(),
             isotope: None,
             hydrogen_count: 0,
-            charge_and_unpaired: Some("••".to_owned()),
+            charge_and_unpaired: Some("2•".to_owned()),
         })
     )]
     #[case::multi_digit_fields(
@@ -2050,7 +2054,7 @@ mod tests {
             element: "N".to_owned(),
             isotope: Some("15".to_owned()),
             hydrogen_count: 12,
-            charge_and_unpaired: Some("12−••".to_owned()),
+            charge_and_unpaired: Some("(2•)12−".to_owned()),
         })
     )]
     #[case::independently_nonliteral_fields(
@@ -4095,9 +4099,39 @@ mod tests {
     }
 
     #[rstest]
-    #[case::charge_and_radicals("*#c-#u2#s3", Some("−••"))]
+    #[case::neutral_closed_shell(None, None, "")]
+    #[case::monocation(Some(1), None, "+")]
+    #[case::monoanion(Some(-1), None, "−")]
+    #[case::dication(Some(2), None, "2+")]
+    #[case::dianion(Some(-2), None, "2−")]
+    #[case::single_radical(None, Some(1), "•")]
+    #[case::diradical(None, Some(2), "2•")]
+    #[case::triradical(None, Some(3), "3•")]
+    #[case::radical_cation(Some(1), Some(1), "•+")]
+    #[case::radical_anion(Some(-1), Some(1), "•−")]
+    #[case::radical_dication(Some(2), Some(1), "•2+")]
+    #[case::radical_dianion(Some(-2), Some(1), "•2−")]
+    #[case::diradical_cation(Some(1), Some(2), "(2•)+")]
+    #[case::diradical_anion(Some(-1), Some(2), "(2•)−")]
+    #[case::diradical_dication(Some(2), Some(2), "(2•)2+")]
+    #[case::diradical_multi_anion(Some(-12), Some(2), "(2•)12−")]
+    #[case::triradical_dianion(Some(-2), Some(3), "(3•)2−")]
+    fn test_append_charge_and_unpaired(
+        #[case] charge: Option<i64>,
+        #[case] unpaired_electrons: Option<i64>,
+        #[case] expected: &str,
+    ) {
+        let mut output = String::new();
+        append_charge_and_unpaired(&mut output, charge, unpaired_electrons);
+
+        assert_eq!(output, expected);
+    }
+
+    #[rstest]
+    #[case::charge_and_radicals("*#c-#u2#s3", Some("(2•)−"))]
+    #[case::radical_cation("*#c+#u1#s2", Some("•+"))]
     #[case::literal_charge_nonliteral_radicals("*#c2#u*#s3", Some("2+"))]
-    #[case::nonliteral_charge_literal_radicals("*#c*#u2#s*", Some("••"))]
+    #[case::nonliteral_charge_literal_radicals("*#c*#u2#s*", Some("2•"))]
     #[case::neutral_closed_shell("*#c0#u0#s1", None)]
     #[case::both_nonliteral("*#c*#u*#s*", None)]
     fn test_depict_aromatic_system_annotation_fields(

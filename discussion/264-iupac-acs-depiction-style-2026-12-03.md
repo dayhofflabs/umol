@@ -203,7 +203,7 @@ subitems carrying their own `#[rstest]` tests.
     `test_depiction_render_svg_with` in `umol-py/tests/test_depiction.py`) and add `#[rstest]`
     cases for methane, bare carbon, ethane, ethene, ethyne, methanol, formaldehyde, HCN, and
     multi-component `CC.CCO`.
-- **S0b** (`umol-io/src/depict/molecule.rs`) — **breaking (red→green)** `[dep: none]`
+- **S0b** *(done)* (`umol-io/src/depict/molecule.rs`) — **breaking (red→green)** `[dep: none]`
   - Update `molecule::append_charge_and_unpaired` to emit `GR-5.3` / `GR-5.5` polyradical and
     radical-ion scripts (`•`, `2•`, `•+`, `•2−`, `(2•)+`, `(2•)12−`).
   - Update existing radical/annotation unit tests and add `#[rstest]` cases across `1`/`2`/`3`
