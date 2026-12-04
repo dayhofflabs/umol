@@ -1,6 +1,6 @@
 # 264 — IUPAC and ACS 1996 depiction style
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-03
 Relates: [220](220-readable-depiction-2026-09-02.md),
 [225](225-depiction-problems-2026-09-09.md),
@@ -262,7 +262,7 @@ subitems carrying their own `#[rstest]` tests.
 
 ### Stage S3 — README asset refresh and verification gate
 
-- **S3a** (`docs/images/adenine.svg`, `discussion/264-iupac-acs-depiction-style-2026-12-03.md`, `discussion/000-status.md`) — **verification (green)** `[dep: S0a, S0b, S0c, S0d, S1a, S1b, S2a]`
+- **S3a** *(done)* (`docs/images/adenine.svg`, `discussion/264-iupac-acs-depiction-style-2026-12-03.md`, `discussion/000-status.md`) — **verification (green)** `[dep: S0a, S0b, S0c, S0d, S1a, S1b, S2a]`
   - Regenerate `docs/images/adenine.svg` from `README.md`'s exact snippet and visually verify
     rendered PNGs (`adenine`, `serine`, `pyranose`, `camphor`, `norbornanol`, `isotope_charged`,
     `ethane`, `methane`, `formaldehyde`, `methanol`, `trans`-2-butene, radical ions, `[18O-]C=O`,
@@ -277,3 +277,29 @@ subitems carrying their own `#[rstest]` tests.
 
 `S0a → S0d → S2a → S3a` and `S0b → S1a → S2a → S3a` (`S0c` and `S1b` run independently and
 converge before `S2a`/`S3a`).
+
+## 4. Verification and closeout
+
+All stages `S0a`–`S3a` landed on `fix/depict-style` with no public Rust or Python signature changes
+(`SvgConfig::default().mapping_index_text_size` updated to `0.42`).
+
+- **Visual check:** Regenerated `docs/images/adenine.svg` from `README.md`'s exact snippet and
+  inspected PNG renders (`rsvg-convert -b white -w 420`) of `adenine`, `serine`, `pyranose`,
+  `camphor`, `norbornanol`, `acetone`, `isotope_charged` (and stacked `Above` `¹⁵NH₂⁺`), `ethane`,
+  `methane`, `formaldehyde`, `methanol`, `trans`-2-butene, radical ions (`2•`, `•+`, `(2•)+`),
+  `[18O-]C=O`, cyclopentadienyl anion, and mapped reactions (`CCO → CC=O` and `C–O → N–C=O`).
+- **Automated gate (2026-12-03):**
+  - `cargo +nightly fmt --all -- --check`: pass
+  - `cargo test -p umol-io --quiet`: 4198 lib + 16 integration passed
+  - `cargo test -p umol-io --features "depiction proptest" --quiet`: 4602 lib + 27 depiction + 28
+    proptest passed
+  - `cargo clippy --workspace --all-targets -- -D warnings`: pass (0 warnings)
+  - `cargo clippy -p umol-py --features depiction --all-targets -- -D warnings`: pass (0 warnings)
+  - `cargo test -p umol-py --features depiction --lib --quiet` (Python 3.13.18): 1858 passed, 2
+    ignored
+  - Isolated wheel (`umol-py --features depiction`) + `pytest -q umol-py/tests/test_depiction.py`:
+    70 passed
+- **Note on future follow-up:** On mapped reactions where a right-aligned multi-character label
+  (such as `HO`) extends into the bond's largest angular gap, `reaction::mapping_index_offset`
+  places the mapping index from bond directions alone without label-extent awareness; improving
+  label-aware mapping-index placement remains outside this document's scope.
