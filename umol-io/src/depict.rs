@@ -225,11 +225,17 @@ pub(crate) enum DoubleBondSide {
 }
 
 /// Placement of parallel segments for a localized double bond.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DoubleBondAlignment {
-    /// Two equal-length lines straddling the bond axis symmetrically.
-    #[default]
-    Centered,
+    /// Two lines straddling the bond axis symmetrically (`±BOND_GAP / 2`), with unitless endpoint
+    /// trim factors (positive shortens inward, negative extends outward to join adjacent bonds at
+    /// unlabeled vertices; `0.0` leaves that end flush).
+    Centered {
+        left_start: f64,
+        left_end: f64,
+        right_start: f64,
+        right_end: f64,
+    },
     /// Primary line on the bond axis and secondary line offset to `side`, shortened at each end by
     /// a non-negative cotangent half-angle miter factor (`0.0` leaves that end unshortened).
     Offset {
@@ -237,6 +243,17 @@ pub(crate) enum DoubleBondAlignment {
         trim_start: f64,
         trim_end: f64,
     },
+}
+
+impl Default for DoubleBondAlignment {
+    fn default() -> Self {
+        Self::Centered {
+            left_start: 0.0,
+            left_end: 0.0,
+            right_start: 0.0,
+            right_end: 0.0,
+        }
+    }
 }
 
 /// Typographic content of an atom label.
@@ -405,7 +422,12 @@ mod tests {
         assert_eq!(LabelAlignment::default(), LabelAlignment::Left);
         assert_eq!(
             DoubleBondAlignment::default(),
-            DoubleBondAlignment::Centered
+            DoubleBondAlignment::Centered {
+                left_start: 0.0,
+                left_end: 0.0,
+                right_start: 0.0,
+                right_end: 0.0,
+            }
         );
     }
 
@@ -437,7 +459,7 @@ mod tests {
             trim_end,
         };
 
-        assert_ne!(offset, DoubleBondAlignment::Centered);
+        assert_ne!(offset, DoubleBondAlignment::default());
         assert_eq!(
             offset,
             DoubleBondAlignment::Offset {
@@ -467,7 +489,7 @@ mod tests {
                 start: Point2D::new(-1.0, 1.0),
                 end: Point2D::new(4.0, -2.0),
                 line_count: 2,
-                double_alignment: DoubleBondAlignment::Centered,
+                double_alignment: DoubleBondAlignment::default(),
                 references: vec![DepictionReference::Molecule(Entity::Bond(BondId(0)))],
             }),
             DepictionItem::Wedge(WedgeItem {
@@ -573,7 +595,7 @@ mod tests {
             start: Point2D::new(0.0, 0.0),
             end: Point2D::new(1.0, 0.0),
             line_count: 1,
-            double_alignment: DoubleBondAlignment::Centered,
+            double_alignment: DoubleBondAlignment::default(),
             references: vec![DepictionReference::ReactionLhs(Entity::Bond(BondId(2)))],
         }),
         vec![DepictionReference::ReactionLhs(Entity::Bond(BondId(2)))]
@@ -657,7 +679,7 @@ mod tests {
                 start: Point2D::new(-2.0, -1.0),
                 end: Point2D::new(2.0, -1.0),
                 line_count: 2,
-                double_alignment: DoubleBondAlignment::Centered,
+                double_alignment: DoubleBondAlignment::default(),
                 references: Vec::new(),
             }),
             DepictionItem::Text(TextItem {

@@ -14,6 +14,7 @@ const VIEW_MARGIN: f64 = 0.5;
 const BOND_GAP: f64 = 0.12;
 const BOND_WIDTH: f64 = 0.06;
 const DOUBLE_BOND_MAX_TRIM_FRACTION: f64 = 0.4;
+const MAX_CENTERED_DOUBLE_BOND_EXTENSION_FACTOR: f64 = 2.0;
 const WEDGE_TIP_HALF_WIDTH: f64 = 0.03;
 const WEDGE_BASE_HALF_WIDTH: f64 = 0.1;
 const WEDGE_HASH_COUNT: usize = 8;
@@ -565,27 +566,47 @@ fn render_atom_script(output: &mut String, class: &str, baseline_shift: &str, te
 
 fn render_bond(output: &mut String, bond: &BondItem) {
     let segment = Segment2D::new(bond.start, bond.end);
-    if let (
-        2,
-        DoubleBondAlignment::Offset {
-            side,
-            trim_start,
-            trim_end,
-        },
-    ) = (bond.line_count, bond.double_alignment)
-    {
-        render_line(output, "umol-bond", segment.start, segment.end);
-        let distance = match side {
-            DoubleBondSide::Left => BOND_GAP,
-            DoubleBondSide::Right => -BOND_GAP,
-        };
-        let shifted = segment.offset(distance).unwrap_or(segment);
-        let max_trim = shifted.length() * DOUBLE_BOND_MAX_TRIM_FRACTION;
-        let start_trim = (trim_start.max(0.0) * BOND_GAP).min(max_trim);
-        let end_trim = (trim_end.max(0.0) * BOND_GAP).min(max_trim);
-        let secondary = shifted.trim(start_trim, end_trim).unwrap_or(shifted);
-        render_line(output, "umol-bond", secondary.start, secondary.end);
-        return;
+    if bond.line_count == 2 {
+        match bond.double_alignment {
+            DoubleBondAlignment::Centered {
+                left_start,
+                left_end,
+                right_start,
+                right_end,
+            } => {
+                let half_gap = BOND_GAP / 2.0;
+                for (distance, start_factor, end_factor) in [
+                    (-half_gap, right_start, right_end),
+                    (half_gap, left_start, left_end),
+                ] {
+                    let line = adjust_centered_double_bond_line(
+                        segment.offset(distance).unwrap_or(segment),
+                        start_factor,
+                        end_factor,
+                    );
+                    render_line(output, "umol-bond", line.start, line.end);
+                }
+                return;
+            }
+            DoubleBondAlignment::Offset {
+                side,
+                trim_start,
+                trim_end,
+            } => {
+                render_line(output, "umol-bond", segment.start, segment.end);
+                let distance = match side {
+                    DoubleBondSide::Left => BOND_GAP,
+                    DoubleBondSide::Right => -BOND_GAP,
+                };
+                let shifted = segment.offset(distance).unwrap_or(segment);
+                let max_trim = shifted.length() * DOUBLE_BOND_MAX_TRIM_FRACTION;
+                let start_trim = (trim_start.max(0.0) * BOND_GAP).min(max_trim);
+                let end_trim = (trim_end.max(0.0) * BOND_GAP).min(max_trim);
+                let secondary = shifted.trim(start_trim, end_trim).unwrap_or(shifted);
+                render_line(output, "umol-bond", secondary.start, secondary.end);
+                return;
+            }
+        }
     }
 
     let center = (f64::from(bond.line_count) - 1.0) / 2.0;
@@ -594,6 +615,37 @@ fn render_bond(output: &mut String, bond: &BondItem) {
         let distance = (f64::from(index) - center) * BOND_GAP;
         let line = segment.offset(distance).unwrap_or(segment);
         render_line(output, "umol-bond", line.start, line.end);
+    }
+}
+
+fn adjust_centered_double_bond_line(
+    line: Segment2D,
+    start_factor: f64,
+    end_factor: f64,
+) -> Segment2D {
+    let Some(direction) = line.direction() else {
+        return line;
+    };
+    let half_gap = BOND_GAP / 2.0;
+    let max_trim = line.length() * DOUBLE_BOND_MAX_TRIM_FRACTION;
+    let max_extension = MAX_CENTERED_DOUBLE_BOND_EXTENSION_FACTOR * half_gap;
+    let clamp_shift = |factor: f64| {
+        if factor.is_nan() {
+            0.0
+        } else {
+            (factor * half_gap).clamp(-max_extension, max_trim)
+        }
+    };
+    let start_shift = clamp_shift(start_factor);
+    let end_shift = clamp_shift(end_factor);
+    let adjusted = Segment2D::new(
+        line.start + direction * start_shift,
+        line.end - direction * end_shift,
+    );
+    if adjusted.start.is_finite() && adjusted.end.is_finite() {
+        adjusted
+    } else {
+        line
     }
 }
 
@@ -1402,15 +1454,41 @@ mod tests {
     #[rstest]
     #[case::single(
         1,
-        DoubleBondAlignment::Centered,
+        DoubleBondAlignment::default(),
         r#"<line class="umol-bond" x1="0" y1="0" x2="1" y2="0" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#
     )]
     #[case::double_centered(
         2,
-        DoubleBondAlignment::Centered,
+        DoubleBondAlignment::default(),
         concat!(
             r#"<line class="umol-bond" x1="0" y1="0.06" x2="1" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
             r#"<line class="umol-bond" x1="0" y1="-0.06" x2="1" y2="-0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+        )
+    )]
+    #[case::double_centered_extended_start(
+        2,
+        DoubleBondAlignment::Centered {
+            left_start: -1.0,
+            left_end: 0.0,
+            right_start: -1.0,
+            right_end: 0.0,
+        },
+        concat!(
+            r#"<line class="umol-bond" x1="-0.06" y1="0.06" x2="1" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="-0.06" y1="-0.06" x2="1" y2="-0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+        )
+    )]
+    #[case::double_centered_trimmed_end(
+        2,
+        DoubleBondAlignment::Centered {
+            left_start: 0.0,
+            left_end: 1.0,
+            right_start: 0.0,
+            right_end: 0.5,
+        },
+        concat!(
+            r#"<line class="umol-bond" x1="0" y1="0.06" x2="0.97" y2="0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
+            r#"<line class="umol-bond" x1="0" y1="-0.06" x2="0.94" y2="-0.06" fill="none" stroke="currentColor" stroke-width="0.06" stroke-linecap="round"/>"#,
         )
     )]
     #[case::double_offset_left_untrimmed(
@@ -1643,6 +1721,115 @@ mod tests {
             assert!((fwd.2 - rev.0).abs() < 1.0e-12);
             assert!((fwd.3 - rev.1).abs() < 1.0e-12);
         }
+    }
+
+    #[rstest]
+    #[case::ketone_120(120.0_f64)]
+    #[case::five_ring_135(135.0_f64)]
+    #[case::cyclopropanone_150(150.0_f64)]
+    #[case::acute_60(60.0_f64)]
+    fn test_render_bond_centered_join_angle(#[case] angle_degrees: f64) {
+        let radians = angle_degrees.to_radians();
+        let cot = radians.cos() / radians.sin();
+        let bond = BondItem {
+            start: Point2D::new(0.0, 0.0),
+            end: Point2D::new(1.0, 0.0),
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Centered {
+                left_start: cot,
+                left_end: 0.0,
+                right_start: cot,
+                right_end: 0.0,
+            },
+            references: Vec::new(),
+        };
+
+        let lines = parse_rendered_bond_lines(&bond);
+        let half_gap = BOND_GAP / 2.0;
+
+        assert_eq!(lines.len(), 2);
+        for (x1, y1, x2, y2) in lines {
+            assert!((x2 - 1.0).abs() < 1.0e-12);
+            assert!((y2.abs() - half_gap).abs() < 1.0e-12);
+            let actual_angle = y1.abs().atan2(x1).to_degrees();
+            assert!((actual_angle - angle_degrees).abs() < 1.0e-11);
+        }
+    }
+
+    #[rstest]
+    #[case::extreme_extension(1.0, -5.0, -5.0, -0.12, 1.12)]
+    #[case::infinite_extension_and_trim(1.0, f64::NEG_INFINITY, f64::INFINITY, -0.12, 0.6)]
+    #[case::nan_factors(1.0, f64::NAN, f64::NAN, 0.0, 1.0)]
+    fn test_render_bond_centered_clamp(
+        #[case] length: f64,
+        #[case] start_factor: f64,
+        #[case] end_factor: f64,
+        #[case] expected_x1: f64,
+        #[case] expected_x2: f64,
+    ) {
+        let bond = BondItem {
+            start: Point2D::new(0.0, 0.0),
+            end: Point2D::new(length, 0.0),
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Centered {
+                left_start: start_factor,
+                left_end: end_factor,
+                right_start: start_factor,
+                right_end: end_factor,
+            },
+            references: Vec::new(),
+        };
+
+        let lines = parse_rendered_bond_lines(&bond);
+
+        assert_eq!(lines.len(), 2);
+        for (x1, _, x2, _) in lines {
+            assert!((x1 - expected_x1).abs() < 1.0e-12);
+            assert!((x2 - expected_x2).abs() < 1.0e-12);
+            assert!(x2 > x1);
+        }
+    }
+
+    #[rstest]
+    fn test_render_bond_centered_reversal() {
+        let forward = BondItem {
+            start: Point2D::new(1.0, 2.0),
+            end: Point2D::new(4.0, 6.0),
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Centered {
+                left_start: -1.0,
+                left_end: 0.4,
+                right_start: -0.5,
+                right_end: 0.0,
+            },
+            references: Vec::new(),
+        };
+        let reversed = BondItem {
+            start: forward.end,
+            end: forward.start,
+            line_count: 2,
+            double_alignment: DoubleBondAlignment::Centered {
+                left_start: 0.0,
+                left_end: -0.5,
+                right_start: 0.4,
+                right_end: -1.0,
+            },
+            references: Vec::new(),
+        };
+
+        let forward_lines = parse_rendered_bond_lines(&forward);
+        let reversed_lines = parse_rendered_bond_lines(&reversed);
+
+        assert_eq!(forward_lines.len(), 2);
+        assert_eq!(reversed_lines.len(), 2);
+        assert!((forward_lines[0].0 - reversed_lines[1].2).abs() < 1.0e-12);
+        assert!((forward_lines[0].1 - reversed_lines[1].3).abs() < 1.0e-12);
+        assert!((forward_lines[0].2 - reversed_lines[1].0).abs() < 1.0e-12);
+        assert!((forward_lines[0].3 - reversed_lines[1].1).abs() < 1.0e-12);
+        assert!((forward_lines[1].0 - reversed_lines[0].2).abs() < 1.0e-12);
+        assert!((forward_lines[1].1 - reversed_lines[0].3).abs() < 1.0e-12);
+        assert!((forward_lines[1].2 - reversed_lines[0].0).abs() < 1.0e-12);
+        assert!((forward_lines[1].3 - reversed_lines[0].1).abs() < 1.0e-12);
     }
 
     #[rstest]

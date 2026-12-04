@@ -213,7 +213,7 @@ subitems carrying their own `#[rstest]` tests.
     `molecule::single_wedge_geometry`.
   - Add `#[rstest]` cases for camphor (flattened `171°`/`173°` layout and full CoordGen `depict()`)
     and norbornanol verifying 1-carbon bridge wedges and plain bridgehead methyl.
-- **S0d** (`umol-io/src/depict.rs`, `umol-io/src/depict/molecule.rs`, `umol-io/src/svg.rs`) — **breaking (red→green)** `[dep: S0a]`
+- **S0d** *(done)* (`umol-io/src/depict.rs`, `umol-io/src/depict/molecule.rs`, `umol-io/src/svg.rs`) — **breaking (red→green)** `[dep: S0a]`
   - Extend `DoubleBondAlignment::Centered` with four unitless endpoint trim/extension factors
     (`left_start`, `left_end`, `right_start`, `right_end`) and compute `cot(theta)` joins at
     unlabeled endpoints in `molecule::double_bond_alignment` (`GR-1.10` p. 296), rendered with

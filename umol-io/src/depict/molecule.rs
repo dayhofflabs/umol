@@ -97,6 +97,11 @@ pub(crate) fn depict(
     } else {
         vec![None; molecule.bonds().count()]
     };
+    let atom_labels = molecule
+        .atoms()
+        .ids()
+        .map(|atom_id| atom_label(molecule, layout, atom_id))
+        .collect::<Vec<_>>();
     let mut items = Vec::new();
 
     for bond in molecule.bonds().iter() {
@@ -127,12 +132,13 @@ pub(crate) fn depict(
                     rings
                         .as_ref()
                         .expect("ring set is computed when a literal double bond exists"),
+                    &atom_labels,
                     bond.id(),
                     first,
                     second,
                 )
             } else {
-                DoubleBondAlignment::Centered
+                DoubleBondAlignment::default()
             };
             items.push(DepictionItem::Bond(BondItem {
                 start: position(layout, first),
@@ -144,8 +150,8 @@ pub(crate) fn depict(
         }
     }
 
-    for atom in molecule.atoms().iter() {
-        let Some(label) = atom_label(molecule, layout, atom.id()) else {
+    for (atom, label) in molecule.atoms().iter().zip(atom_labels) {
+        let Some(label) = label else {
             continue;
         };
         let alignment = atom_label_alignment(molecule, layout, atom.id(), &label);
@@ -1322,6 +1328,7 @@ fn double_bond_alignment(
     molecule: &Molecule,
     layout: &MoleculeLayout,
     rings: &RingSet,
+    atom_labels: &[Option<AtomLabel>],
     bond_id: BondId,
     first: AtomId,
     second: AtomId,
@@ -1331,13 +1338,27 @@ fn double_bond_alignment(
     let symmetric_terminal =
         (first_degree <= 1 && second_degree != 2) || (second_degree <= 1 && first_degree != 2);
     if symmetric_terminal || is_cumulene_double_bond(molecule, bond_id, first, second) {
-        return DoubleBondAlignment::Centered;
+        return centered_double_bond_alignment(
+            molecule,
+            layout,
+            atom_labels,
+            bond_id,
+            first,
+            second,
+        );
     }
 
     let side = ring_double_bond_side(molecule, layout, rings, bond_id, first, second)
         .or_else(|| acyclic_double_bond_side(molecule, layout, bond_id, first, second));
     let Some(side) = side else {
-        return DoubleBondAlignment::Centered;
+        return centered_double_bond_alignment(
+            molecule,
+            layout,
+            atom_labels,
+            bond_id,
+            first,
+            second,
+        );
     };
 
     let segment = Segment2D::new(position(layout, first), position(layout, second));
@@ -1350,6 +1371,71 @@ fn double_bond_alignment(
         side,
         trim_start,
         trim_end,
+    }
+}
+
+fn centered_double_bond_alignment(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    atom_labels: &[Option<AtomLabel>],
+    bond_id: BondId,
+    first: AtomId,
+    second: AtomId,
+) -> DoubleBondAlignment {
+    let segment = Segment2D::new(position(layout, first), position(layout, second));
+    let (left_start, right_start) = if atom_labels[first.index()].is_some() {
+        (0.0, 0.0)
+    } else {
+        (
+            centered_double_bond_endpoint_trim(
+                molecule,
+                layout,
+                bond_id,
+                first,
+                second,
+                segment,
+                DoubleBondSide::Left,
+            ),
+            centered_double_bond_endpoint_trim(
+                molecule,
+                layout,
+                bond_id,
+                first,
+                second,
+                segment,
+                DoubleBondSide::Right,
+            ),
+        )
+    };
+    let (left_end, right_end) = if atom_labels[second.index()].is_some() {
+        (0.0, 0.0)
+    } else {
+        (
+            centered_double_bond_endpoint_trim(
+                molecule,
+                layout,
+                bond_id,
+                second,
+                first,
+                segment,
+                DoubleBondSide::Left,
+            ),
+            centered_double_bond_endpoint_trim(
+                molecule,
+                layout,
+                bond_id,
+                second,
+                first,
+                segment,
+                DoubleBondSide::Right,
+            ),
+        )
+    };
+    DoubleBondAlignment::Centered {
+        left_start,
+        left_end,
+        right_start,
+        right_end,
     }
 }
 
@@ -1485,6 +1571,14 @@ fn acyclic_double_bond_side(
     match left_count.cmp(&right_count) {
         Ordering::Greater => Some(DoubleBondSide::Left),
         Ordering::Less => Some(DoubleBondSide::Right),
+        Ordering::Equal if left_count > 0 => segment.unit_left_normal().map(|normal| {
+            if normal.y > GEOMETRY_EPSILON || (normal.y.abs() <= GEOMETRY_EPSILON && normal.x > 0.0)
+            {
+                DoubleBondSide::Left
+            } else {
+                DoubleBondSide::Right
+            }
+        }),
         Ordering::Equal => None,
     }
 }
@@ -1519,6 +1613,55 @@ fn double_bond_endpoint_trim(
     bond_segment: Segment2D,
     side: DoubleBondSide,
 ) -> f64 {
+    tightest_bond_side_angle(
+        molecule,
+        layout,
+        bond_id,
+        endpoint,
+        other_endpoint,
+        bond_segment,
+        side,
+    )
+    .map_or(0.0, |theta| 1.0 / (theta / 2.0).tan())
+}
+
+fn centered_double_bond_endpoint_trim(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    bond_id: BondId,
+    endpoint: AtomId,
+    other_endpoint: AtomId,
+    bond_segment: Segment2D,
+    side: DoubleBondSide,
+) -> f64 {
+    tightest_bond_side_angle(
+        molecule,
+        layout,
+        bond_id,
+        endpoint,
+        other_endpoint,
+        bond_segment,
+        side,
+    )
+    .map_or(0.0, |theta| {
+        let cos = theta.cos();
+        if cos.abs() <= GEOMETRY_EPSILON {
+            0.0
+        } else {
+            cos / theta.sin()
+        }
+    })
+}
+
+fn tightest_bond_side_angle(
+    molecule: &Molecule,
+    layout: &MoleculeLayout,
+    bond_id: BondId,
+    endpoint: AtomId,
+    other_endpoint: AtomId,
+    bond_segment: Segment2D,
+    side: DoubleBondSide,
+) -> Option<f64> {
     let origin = position(layout, endpoint);
     let along = position(layout, other_endpoint) - origin;
     let mut tightest_angle: Option<f64> = None;
@@ -1540,7 +1683,7 @@ fn double_bond_endpoint_trim(
         });
     }
 
-    tightest_angle.map_or(0.0, |theta| 1.0 / (theta / 2.0).tan())
+    tightest_angle
 }
 
 fn position(layout: &MoleculeLayout, atom: AtomId) -> Point2D {
@@ -1948,7 +2091,7 @@ mod tests {
                     start: Point2D::new(0.0, 1.0),
                     end: Point2D::new(2.0, -1.0),
                     line_count: 2,
-                    double_alignment: DoubleBondAlignment::Centered,
+                    double_alignment: DoubleBondAlignment::default(),
                     references: vec![DepictionReference::Molecule(Entity::Bond(BondId(0)))],
                 }),
                 DepictionItem::Atom(AtomItem {
@@ -2460,7 +2603,25 @@ mod tests {
 
     fn assert_double_bond_alignment(actual: DoubleBondAlignment, expected: DoubleBondAlignment) {
         match (actual, expected) {
-            (DoubleBondAlignment::Centered, DoubleBondAlignment::Centered) => {}
+            (
+                DoubleBondAlignment::Centered {
+                    left_start: actual_left_start,
+                    left_end: actual_left_end,
+                    right_start: actual_right_start,
+                    right_end: actual_right_end,
+                },
+                DoubleBondAlignment::Centered {
+                    left_start: expected_left_start,
+                    left_end: expected_left_end,
+                    right_start: expected_right_start,
+                    right_end: expected_right_end,
+                },
+            ) => {
+                assert!((actual_left_start - expected_left_start).abs() < 1.0e-11);
+                assert!((actual_left_end - expected_left_end).abs() < 1.0e-11);
+                assert!((actual_right_start - expected_right_start).abs() < 1.0e-11);
+                assert!((actual_right_end - expected_right_end).abs() < 1.0e-11);
+            }
             (
                 DoubleBondAlignment::Offset {
                     side: actual_side,
@@ -2561,8 +2722,25 @@ mod tests {
                 trim_end: expected_trim,
             },
         );
-        assert_double_bond_alignment(alignments[2].1, DoubleBondAlignment::Centered);
-        assert_double_bond_alignment(alignments[3].1, DoubleBondAlignment::Centered);
+        let carbonyl_join = 120.0_f64.to_radians().cos() / 120.0_f64.to_radians().sin();
+        assert_double_bond_alignment(
+            alignments[2].1,
+            DoubleBondAlignment::Centered {
+                left_start: carbonyl_join,
+                left_end: 0.0,
+                right_start: carbonyl_join,
+                right_end: 0.0,
+            },
+        );
+        assert_double_bond_alignment(
+            alignments[3].1,
+            DoubleBondAlignment::Centered {
+                left_start: carbonyl_join,
+                left_end: 0.0,
+                right_start: carbonyl_join,
+                right_end: 0.0,
+            },
+        );
     }
 
     #[rstest]
@@ -2575,9 +2753,20 @@ mod tests {
         positions.push([2.0, 0.0]);
         let layout = layout(&positions);
         let depiction = depict(&molecule, &layout).unwrap();
+        let exocyclic_join = 120.0_f64.to_radians().cos() / 120.0_f64.to_radians().sin();
 
         let alignments = double_bond_alignments(&depiction);
-        assert_eq!(alignments, vec![(BondId(6), DoubleBondAlignment::Centered)]);
+        assert_eq!(alignments.len(), 1);
+        assert_eq!(alignments[0].0, BondId(6));
+        assert_double_bond_alignment(
+            alignments[0].1,
+            DoubleBondAlignment::Centered {
+                left_start: exocyclic_join,
+                left_end: 0.0,
+                right_start: exocyclic_join,
+                right_end: 0.0,
+            },
+        );
     }
 
     #[rstest]
@@ -2635,7 +2824,9 @@ mod tests {
                 assert!(trim_start > 0.0);
                 assert!(trim_end > 0.0);
             }
-            DoubleBondAlignment::Centered => panic!("fused ring double bond must be offset"),
+            DoubleBondAlignment::Centered { .. } => {
+                panic!("fused ring double bond must be offset")
+            }
         }
     }
 
@@ -2644,19 +2835,69 @@ mod tests {
         r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "2"] [1 2 "2"]]}"#,
         &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
         BondId(0),
-        DoubleBondAlignment::Centered
+        DoubleBondAlignment::default()
     )]
     #[case::butatriene_central(
         r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "2"] [1 2 "2"] [2 3 "2"]]}"#,
         &[[-1.5, 0.0], [-0.5, 0.0], [0.5, 0.0], [1.5, 0.0]],
         BondId(1),
-        DoubleBondAlignment::Centered
+        DoubleBondAlignment::default()
     )]
     #[case::ketone(
         r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "2"]]}"#,
         &[[-0.8660254037844386, -0.5], [0.0, 0.0], [0.8660254037844386, -0.5], [0.0, 1.0]],
         BondId(2),
-        DoubleBondAlignment::Centered
+        DoubleBondAlignment::Centered {
+            left_start: 120.0_f64.to_radians().cos() / 120.0_f64.to_radians().sin(),
+            left_end: 0.0,
+            right_start: 120.0_f64.to_radians().cos() / 120.0_f64.to_radians().sin(),
+            right_end: 0.0,
+        }
+    )]
+    #[case::five_ring_ketone_135(
+        r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "2"]]}"#,
+        &[[-1.0, -1.0], [0.0, 0.0], [1.0, -1.0], [0.0, 1.0]],
+        BondId(2),
+        DoubleBondAlignment::Centered {
+            left_start: -1.0,
+            left_end: 0.0,
+            right_start: -1.0,
+            right_end: 0.0,
+        }
+    )]
+    #[case::cyclopropanone_150(
+        r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "2"]]}"#,
+        &[[-0.5, -0.8660254037844386], [0.0, 0.0], [0.5, -0.8660254037844386], [0.0, 1.0]],
+        BondId(2),
+        DoubleBondAlignment::Centered {
+            left_start: -3.0_f64.sqrt(),
+            left_end: 0.0,
+            right_start: -3.0_f64.sqrt(),
+            right_end: 0.0,
+        }
+    )]
+    #[case::acute_centered_60(
+        r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "2"]]}"#,
+        &[[-0.8660254037844386, 0.5], [0.0, 0.0], [0.8660254037844386, 0.5], [0.0, 1.0]],
+        BondId(2),
+        DoubleBondAlignment::Centered {
+            left_start: 1.0 / 3.0_f64.sqrt(),
+            left_end: 0.0,
+            right_start: 1.0 / 3.0_f64.sqrt(),
+            right_end: 0.0,
+        }
+    )]
+    #[case::right_angle_centered_90(
+        r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "2"]]}"#,
+        &[[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        BondId(2),
+        DoubleBondAlignment::default()
+    )]
+    #[case::labeled_ketone_carbon(
+        r#"{:atoms ["C" "C#i13" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "2"]]}"#,
+        &[[-0.8660254037844386, -0.5], [0.0, 0.0], [0.8660254037844386, -0.5], [0.0, 1.0]],
+        BondId(2),
+        DoubleBondAlignment::default()
     )]
     #[case::monosubstituted_terminal_alkene(
         r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"]]}"#,
@@ -2682,7 +2923,21 @@ mod tests {
         r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
         &[[-0.5, 0.8660254037844386], [0.0, 0.0], [1.0, 0.0], [1.5, -0.8660254037844386]],
         BondId(1),
-        DoubleBondAlignment::Centered
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 1.0 / 60.0_f64.to_radians().tan(),
+            trim_end: 0.0,
+        }
+    )]
+    #[case::vertical_trans_disubstituted(
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
+        &[[-0.8660254037844386, -0.5], [0.0, 0.0], [0.0, 1.0], [0.8660254037844386, 1.5]],
+        BondId(1),
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Right,
+            trim_start: 0.0,
+            trim_end: 1.0 / 60.0_f64.to_radians().tan(),
+        }
     )]
     #[case::trisubstituted(
         r#"{:atoms ["C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"]]}"#,
@@ -2712,7 +2967,11 @@ mod tests {
             [1.5, -0.8660254037844386],
         ],
         BondId(2),
-        DoubleBondAlignment::Centered
+        DoubleBondAlignment::Offset {
+            side: DoubleBondSide::Left,
+            trim_start: 1.0 / 60.0_f64.to_radians().tan(),
+            trim_end: 1.0 / 60.0_f64.to_radians().tan(),
+        }
     )]
     #[case::trans_only_endpoint_unshortened(
         r#"{:atoms ["C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"]]}"#,
@@ -2773,11 +3032,6 @@ mod tests {
         &[[-0.5, 0.8660254037844386], [0.0, 0.0], [1.0, 0.0], [1.5, 0.8660254037844386]],
         BondId(1)
     )]
-    #[case::trans_alkene(
-        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
-        &[[-0.5, 0.8660254037844386], [0.0, 0.0], [1.0, 0.0], [1.5, -0.8660254037844386]],
-        BondId(1)
-    )]
     #[case::trisubstituted(
         r#"{:atoms ["C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"]]}"#,
         &[
@@ -2789,17 +3043,9 @@ mod tests {
         ],
         BondId(2)
     )]
-    #[case::tetrasubstituted(
-        r#"{:atoms ["C" "C" "C" "C" "C" "C"]
-            :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"] [3 5 "1"]]}"#,
-        &[
-            [-0.5, 0.8660254037844386],
-            [0.0, 0.0],
-            [-0.5, -0.8660254037844386],
-            [1.0, 0.0],
-            [1.5, 0.8660254037844386],
-            [1.5, -0.8660254037844386],
-        ],
+    #[case::asymmetric_ketone(
+        r#"{:atoms ["C" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [1 3 "2"]]}"#,
+        &[[-0.866, -0.5], [0.0, 0.0], [0.707, -0.707], [0.0, 1.0]],
         BondId(2)
     )]
     fn test_double_bond_alignment_rigid_invariance(
@@ -2835,7 +3081,28 @@ mod tests {
                     .unwrap()
                     .1;
                 let expected = match base_alignment {
-                    DoubleBondAlignment::Centered => DoubleBondAlignment::Centered,
+                    DoubleBondAlignment::Centered {
+                        left_start,
+                        left_end,
+                        right_start,
+                        right_end,
+                    } => {
+                        if reflected {
+                            DoubleBondAlignment::Centered {
+                                left_start: right_start,
+                                left_end: right_end,
+                                right_start: left_start,
+                                right_end: left_end,
+                            }
+                        } else {
+                            DoubleBondAlignment::Centered {
+                                left_start,
+                                left_end,
+                                right_start,
+                                right_end,
+                            }
+                        }
+                    }
                     DoubleBondAlignment::Offset {
                         side,
                         trim_start,
@@ -2856,6 +3123,82 @@ mod tests {
                 assert_double_bond_alignment(actual, expected);
             }
         }
+    }
+
+    #[rstest]
+    #[case::trans_horizontal(
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[3 2 "1"] [2 1 "2"] [1 0 "1"]]}"#,
+        &[[-0.5, 0.866], [0.0, 0.0], [1.0, 0.0], [1.5, -0.866]],
+        BondId(1)
+    )]
+    #[case::trans_vertical(
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]}"#,
+        r#"{:atoms ["C" "C" "C" "C"] :bonds [[3 2 "1"] [2 1 "2"] [1 0 "1"]]}"#,
+        &[[-0.866, -0.5], [0.0, 0.0], [0.0, 1.0], [0.866, 1.5]],
+        BondId(1)
+    )]
+    #[case::tetrasubstituted(
+        r#"{:atoms ["C" "C" "C" "C" "C" "C"]
+            :bonds [[0 1 "1"] [2 1 "1"] [1 3 "2"] [3 4 "1"] [3 5 "1"]]}"#,
+        r#"{:atoms ["C" "C" "C" "C" "C" "C"]
+            :bonds [[5 4 "1"] [3 4 "1"] [4 2 "2"] [2 1 "1"] [2 0 "1"]]}"#,
+        &[[-0.5, 0.866], [0.0, 0.0], [-0.5, -0.866], [1.0, 0.0], [1.5, 0.866], [1.5, -0.866]],
+        BondId(2)
+    )]
+    fn test_double_bond_alignment_balanced_acyclic_relabeling_invariance(
+        #[case] forward_input: &str,
+        #[case] reversed_input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] target_bond: BondId,
+    ) {
+        let forward = mol_dsl!(forward_input);
+        let reversed = mol_dsl!(reversed_input);
+        let reversed_positions = positions.iter().copied().rev().collect::<Vec<_>>();
+
+        let forward_depiction = depict(&forward, &layout(positions)).unwrap();
+        let reversed_depiction = depict(&reversed, &layout(&reversed_positions)).unwrap();
+
+        let offset_vector_and_trims = |depiction: &Depiction| {
+            depiction
+                .items()
+                .iter()
+                .find_map(|item| match item {
+                    DepictionItem::Bond(bond)
+                        if bond.references
+                            == [DepictionReference::Molecule(Entity::Bond(target_bond))] =>
+                    {
+                        let segment = Segment2D::new(bond.start, bond.end);
+                        let left = segment.unit_left_normal().unwrap();
+                        match bond.double_alignment {
+                            DoubleBondAlignment::Offset {
+                                side,
+                                trim_start,
+                                trim_end,
+                            } => {
+                                let normal = match side {
+                                    DoubleBondSide::Left => left,
+                                    DoubleBondSide::Right => -left,
+                                };
+                                Some((normal, trim_start, trim_end))
+                            }
+                            DoubleBondAlignment::Centered { .. } => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+
+        let (forward_normal, forward_start, forward_end) =
+            offset_vector_and_trims(&forward_depiction);
+        let (reversed_normal, reversed_start, reversed_end) =
+            offset_vector_and_trims(&reversed_depiction);
+
+        assert!((forward_normal.x - reversed_normal.x).abs() < 1.0e-12);
+        assert!((forward_normal.y - reversed_normal.y).abs() < 1.0e-12);
+        assert!((forward_start - reversed_end).abs() < 1.0e-11);
+        assert!((forward_end - reversed_start).abs() < 1.0e-11);
     }
 
     #[rstest]
@@ -2909,7 +3252,7 @@ mod tests {
                                 side: DoubleBondSide::Right,
                                 ..
                             } => Some(-left),
-                            DoubleBondAlignment::Centered => None,
+                            DoubleBondAlignment::Centered { .. } => None,
                         }
                     }
                     _ => None,
