@@ -295,7 +295,7 @@ subitems carrying their own `#[rstest]` tests.
   - Update `Transform::{fold_hydrogens, fold_hydrogens_into, unfold_hydrogens,
     unfold_hydrogens_into}` to accept `FoldHydrogensSelection` / `UnfoldHydrogensSelection`, update
     doctests, receiver tests, and `umol-py/src/molecule.rs` delegation.
-- **S2b** (`umol-graph/tests/property/transform/hydrogens.rs`,
+- **S2b** *(done)* (`umol-graph/tests/property/transform/hydrogens.rs`,
   `umol-graph/benches/transform.rs`) — **additive (green)** `[dep: S1a, S1b]`
   - Add property tests for selective folding/unfolding conservation, retained-atom readings,
     selective unfolding idempotence, atom-relabeling equivariance with transported selections,

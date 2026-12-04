@@ -14,9 +14,9 @@ use umol_chem::element::Element;
 use umol_graph::ops::model::{AromaticityModel, StereoModel};
 use umol_graph::ops::stereo::{StereoSelection, StereoSite};
 use umol_graph::ops::transform::{
-    Aromatizer, EnumerateStereoConfig, HydrogenFolder, HydrogenUnfolder, KekulizeConfig, Kekulizer,
-    RemoveStereoConfig, RemoveStereoMode, StereoAdder, StereoEnumerator, StereoRemover,
-    Transformer,
+    Aromatizer, EnumerateStereoConfig, FoldHydrogensSelection, HydrogenFolder, HydrogenUnfolder,
+    KekulizeConfig, Kekulizer, RemoveStereoConfig, RemoveStereoMode, StereoAdder, StereoEnumerator,
+    StereoRemover, Transformer, UnfoldHydrogensSelection,
 };
 use umol_graph::ops::validate::ValenceInvariantsValidator;
 use umol_graph_ir::dsl::{MoleculeDefaults, MoleculeDsl};
@@ -158,14 +158,16 @@ fn bench_transform(c: &mut Criterion) {
 
 fn bench_fold_hydrogens(c: &mut Criterion) {
     let mut group = c.benchmark_group("fold_hydrogens");
-    for (name, input, expected) in [
+    for (name, folder, input, expected) in [
         (
             "methane",
+            HydrogenFolder::default(),
             mol_dsl_concrete!(r#"{:atoms ["C#h3" "H"] :bonds [[0 1 "1"]]}"#),
             mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
         ),
         (
             "methanol",
+            HydrogenFolder::default(),
             mol_dsl_concrete!(
                 r#"{
                 :atoms ["H" "C" "H" "H" "O" "H"]
@@ -176,6 +178,7 @@ fn bench_fold_hydrogens(c: &mut Criterion) {
         ),
         (
             "tetrahedral",
+            HydrogenFolder::default(),
             mol_dsl_concrete!(
                 r#"{
                 :atoms ["H" "C#T+" "F" "Cl" "Br"]
@@ -193,39 +196,82 @@ fn bench_fold_hydrogens(c: &mut Criterion) {
         ),
         (
             "unchanged",
+            HydrogenFolder::default(),
             mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#),
             mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#),
         ),
+        (
+            "selective_methanol",
+            HydrogenFolder::new(FoldHydrogensSelection {
+                hydrogens: Some(BTreeSet::from([AtomId(5)])),
+            }),
+            mol_dsl_concrete!(
+                r#"{
+                :atoms ["H" "C" "H" "H" "O" "H"]
+                :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [1 4 "1"] [4 5 "1"]]
+            }"#
+            ),
+            mol_dsl_concrete!(
+                r#"{
+                :atoms ["H" "C" "H" "H" "O#h"]
+                :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [1 4 "1"]]
+            }"#
+            ),
+        ),
+        (
+            "selective_tetrahedral",
+            HydrogenFolder::new(FoldHydrogensSelection {
+                hydrogens: Some(BTreeSet::from([AtomId(0)])),
+            }),
+            mol_dsl_concrete!(
+                r#"{
+                :atoms ["H" "C#T+" "C#h2" "H" "F" "Cl"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [1 4 "1"] [1 5 "1"]]
+                :stereo-atoms [{:site 1 :ligands [0 2 4 5] :attrs "Th0"}]
+            }"#
+            ),
+            mol_dsl_concrete!(
+                r#"{
+                :atoms ["C#h#T+" "C#h2" "H" "F" "Cl"]
+                :bonds [[0 1 "1"] [1 2 "1"] [0 3 "1"] [0 4 "1"]]
+                :stereo-atoms [{:site 0 :ligands [[:h 0] 1 3 4] :attrs "Th0"}]
+            }"#
+            ),
+        ),
+        (
+            "selective_empty",
+            HydrogenFolder::new(FoldHydrogensSelection {
+                hydrogens: Some(BTreeSet::new()),
+            }),
+            mol_dsl_concrete!(
+                r#"{
+                :atoms ["H" "C" "H" "H" "O" "H"]
+                :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [1 4 "1"] [4 5 "1"]]
+            }"#
+            ),
+            mol_dsl_concrete!(
+                r#"{
+                :atoms ["H" "C" "H" "H" "O" "H"]
+                :bonds [[0 1 "1"] [1 2 "1"] [1 3 "1"] [1 4 "1"] [4 5 "1"]]
+            }"#
+            ),
+        ),
     ] {
-        assert_eq!(
-            HydrogenFolder::default().transform(input.clone()).unwrap(),
-            expected,
-            "{name}"
-        );
+        assert_eq!(folder.transform(input.clone()).unwrap(), expected, "{name}");
         let mut in_place = input.clone();
-        HydrogenFolder::default()
-            .transform_into(&mut in_place)
-            .unwrap();
+        folder.transform_into(&mut in_place).unwrap();
         assert_eq!(in_place, expected, "{name}");
         group.bench_function(BenchmarkId::new("transform", name), |b| {
             b.iter_batched(
                 || input.clone(),
-                |molecule| {
-                    HydrogenFolder::default()
-                        .transform(black_box(molecule))
-                        .unwrap()
-                },
+                |molecule| folder.transform(black_box(molecule)).unwrap(),
                 BatchSize::SmallInput,
             );
         });
         group.bench_function(BenchmarkId::new("transform_into", name), |b| {
             b.iter_batched_ref(
                 || input.clone(),
-                |molecule| {
-                    HydrogenFolder::default()
-                        .transform_into(black_box(molecule))
-                        .unwrap()
-                },
+                |molecule| folder.transform_into(black_box(molecule)).unwrap(),
                 BatchSize::SmallInput,
             );
         });
@@ -233,22 +279,14 @@ fn bench_fold_hydrogens(c: &mut Criterion) {
             group.bench_function(BenchmarkId::new("transform_unique", name), |b| {
                 b.iter_batched(
                     || mol_dsl_concrete!(r#"{:atoms ["C#h3" "H"] :bonds [[0 1 "1"]]}"#),
-                    |molecule| {
-                        HydrogenFolder::default()
-                            .transform(black_box(molecule))
-                            .unwrap()
-                    },
+                    |molecule| folder.transform(black_box(molecule)).unwrap(),
                     BatchSize::SmallInput,
                 );
             });
             group.bench_function(BenchmarkId::new("transform_into_unique", name), |b| {
                 b.iter_batched_ref(
                     || mol_dsl_concrete!(r#"{:atoms ["C#h3" "H"] :bonds [[0 1 "1"]]}"#),
-                    |molecule| {
-                        HydrogenFolder::default()
-                            .transform_into(black_box(molecule))
-                            .unwrap()
-                    },
+                    |molecule| folder.transform_into(black_box(molecule)).unwrap(),
                     BatchSize::SmallInput,
                 );
             });
@@ -259,9 +297,10 @@ fn bench_fold_hydrogens(c: &mut Criterion) {
 
 fn bench_unfold_hydrogens(c: &mut Criterion) {
     let mut group = c.benchmark_group("unfold_hydrogens");
-    for (name, input, expected) in [
+    for (name, unfolder, input, expected) in [
         (
             "methane",
+            HydrogenUnfolder::default(),
             mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
             mol_dsl_concrete!(
                 r#"{
@@ -272,6 +311,7 @@ fn bench_unfold_hydrogens(c: &mut Criterion) {
         ),
         (
             "methanol",
+            HydrogenUnfolder::default(),
             mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#),
             mol_dsl_concrete!(
                 r#"{
@@ -282,6 +322,7 @@ fn bench_unfold_hydrogens(c: &mut Criterion) {
         ),
         (
             "tetrahedral",
+            HydrogenUnfolder::default(),
             mol_dsl_concrete!(
                 r#"{
                 :atoms ["C#h#T+" "F" "Cl" "Br"]
@@ -299,41 +340,66 @@ fn bench_unfold_hydrogens(c: &mut Criterion) {
         ),
         (
             "unchanged",
+            HydrogenUnfolder::default(),
             mol_dsl_concrete!(r#"{:atoms ["C" "H"] :bonds [[0 1 "1"]]}"#),
             mol_dsl_concrete!(r#"{:atoms ["C" "H"] :bonds [[0 1 "1"]]}"#),
         ),
+        (
+            "selective_methanol",
+            HydrogenUnfolder::new(UnfoldHydrogensSelection {
+                partners: Some(BTreeSet::from([AtomId(1)])),
+            }),
+            mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#),
+            mol_dsl_concrete!(r#"{:atoms ["C#h3" "O" "H"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+        ),
+        (
+            "selective_stereo_bond_endpoint",
+            HydrogenUnfolder::new(UnfoldHydrogensSelection {
+                partners: Some(BTreeSet::from([AtomId(0)])),
+            }),
+            mol_dsl_concrete!(
+                r#"{
+                :atoms ["C#h" "C#h" "F" "Cl"]
+                :bonds [[0 1 "2#C+"] [0 2 "1"] [1 3 "1"]]
+                :stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct0"}]
+            }"#
+            ),
+            mol_dsl_concrete!(
+                r#"{
+                :atoms ["C" "C#h" "F" "Cl" "H"]
+                :bonds [[0 1 "2#C+"] [0 2 "1"] [1 3 "1"] [0 4 "1"]]
+                :stereo-bonds [{:site 0 :ligands [2 4 3 [:h 1]] :attrs "Ct0"}]
+            }"#
+            ),
+        ),
+        (
+            "selective_empty",
+            HydrogenUnfolder::new(UnfoldHydrogensSelection {
+                partners: Some(BTreeSet::new()),
+            }),
+            mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#),
+            mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#),
+        ),
     ] {
         assert_eq!(
-            HydrogenUnfolder::default()
-                .transform(input.clone())
-                .unwrap(),
+            unfolder.transform(input.clone()).unwrap(),
             expected,
             "{name}"
         );
         let mut in_place = input.clone();
-        HydrogenUnfolder::default()
-            .transform_into(&mut in_place)
-            .unwrap();
+        unfolder.transform_into(&mut in_place).unwrap();
         assert_eq!(in_place, expected, "{name}");
         group.bench_function(BenchmarkId::new("transform", name), |b| {
             b.iter_batched(
                 || input.clone(),
-                |molecule| {
-                    HydrogenUnfolder::default()
-                        .transform(black_box(molecule))
-                        .unwrap()
-                },
+                |molecule| unfolder.transform(black_box(molecule)).unwrap(),
                 BatchSize::SmallInput,
             );
         });
         group.bench_function(BenchmarkId::new("transform_into", name), |b| {
             b.iter_batched_ref(
                 || input.clone(),
-                |molecule| {
-                    HydrogenUnfolder::default()
-                        .transform_into(black_box(molecule))
-                        .unwrap()
-                },
+                |molecule| unfolder.transform_into(black_box(molecule)).unwrap(),
                 BatchSize::SmallInput,
             );
         });
@@ -341,22 +407,14 @@ fn bench_unfold_hydrogens(c: &mut Criterion) {
             group.bench_function(BenchmarkId::new("transform_unique", name), |b| {
                 b.iter_batched(
                     || mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
-                    |molecule| {
-                        HydrogenUnfolder::default()
-                            .transform(black_box(molecule))
-                            .unwrap()
-                    },
+                    |molecule| unfolder.transform(black_box(molecule)).unwrap(),
                     BatchSize::SmallInput,
                 );
             });
             group.bench_function(BenchmarkId::new("transform_into_unique", name), |b| {
                 b.iter_batched_ref(
                     || mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
-                    |molecule| {
-                        HydrogenUnfolder::default()
-                            .transform_into(black_box(molecule))
-                            .unwrap()
-                    },
+                    |molecule| unfolder.transform_into(black_box(molecule)).unwrap(),
                     BatchSize::SmallInput,
                 );
             });
@@ -428,6 +486,26 @@ fn bench_hydrogens_scaling(c: &mut Criterion) {
             .transform_into(&mut unfolded)
             .unwrap();
         assert_eq!(unfolded, explicit);
+        let single_folder = HydrogenFolder::new(FoldHydrogensSelection {
+            hydrogens: Some(BTreeSet::from([AtomId::from(size)])),
+        });
+        let single_unfolder = HydrogenUnfolder::new(UnfoldHydrogensSelection {
+            partners: Some(BTreeSet::from([AtomId(0)])),
+        });
+        let single_folded = single_folder.transform(explicit.clone()).unwrap();
+        let mut single_folded_into = explicit.clone();
+        single_folder
+            .transform_into(&mut single_folded_into)
+            .unwrap();
+        assert_eq!(single_folded_into, single_folded);
+        assert_eq!(single_folded.atoms().count(), explicit.atoms().count() - 1);
+        let single_unfolded = single_unfolder.transform(implicit.clone()).unwrap();
+        let mut single_unfolded_into = implicit.clone();
+        single_unfolder
+            .transform_into(&mut single_unfolded_into)
+            .unwrap();
+        assert_eq!(single_unfolded_into, single_unfolded);
+        assert_eq!(single_unfolded.atoms().count(), size + 3);
 
         group.bench_function(BenchmarkId::new("fold", size), |b| {
             b.iter_batched(
@@ -451,6 +529,20 @@ fn bench_hydrogens_scaling(c: &mut Criterion) {
                 BatchSize::LargeInput,
             );
         });
+        group.bench_function(BenchmarkId::new("fold_single", size), |b| {
+            b.iter_batched(
+                || explicit.clone(),
+                |molecule| single_folder.transform(black_box(molecule)).unwrap(),
+                BatchSize::LargeInput,
+            );
+        });
+        group.bench_function(BenchmarkId::new("fold_single_into", size), |b| {
+            b.iter_batched_ref(
+                || explicit.clone(),
+                |molecule| single_folder.transform_into(black_box(molecule)).unwrap(),
+                BatchSize::LargeInput,
+            );
+        });
         group.bench_function(BenchmarkId::new("unfold", size), |b| {
             b.iter_batched(
                 || implicit.clone(),
@@ -470,6 +562,20 @@ fn bench_hydrogens_scaling(c: &mut Criterion) {
                         .transform_into(black_box(molecule))
                         .unwrap()
                 },
+                BatchSize::LargeInput,
+            );
+        });
+        group.bench_function(BenchmarkId::new("unfold_single", size), |b| {
+            b.iter_batched(
+                || implicit.clone(),
+                |molecule| single_unfolder.transform(black_box(molecule)).unwrap(),
+                BatchSize::LargeInput,
+            );
+        });
+        group.bench_function(BenchmarkId::new("unfold_single_into", size), |b| {
+            b.iter_batched_ref(
+                || implicit.clone(),
+                |molecule| single_unfolder.transform_into(black_box(molecule)).unwrap(),
                 BatchSize::LargeInput,
             );
         });
