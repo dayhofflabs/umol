@@ -16,8 +16,9 @@ use umol_graph::ops::resolve::{
     Resolver as GraphResolver,
 };
 use umol_graph::ops::transform::{
-    AddStereoConfig as GraphAddStereoConfig, RemoveStereoConfig as GraphRemoveStereoConfig,
-    StereoEnumerator as GraphStereoEnumerator, Transform,
+    AddStereoConfig as GraphAddStereoConfig, FoldHydrogensSelection as GraphFoldHydrogensSelection,
+    RemoveStereoConfig as GraphRemoveStereoConfig, StereoEnumerator as GraphStereoEnumerator,
+    Transform, UnfoldHydrogensSelection as GraphUnfoldHydrogensSelection,
 };
 use umol_graph_ir::dsl::MoleculeDsl as GraphIrMoleculeDsl;
 use umol_graph_ir::ir::{
@@ -67,7 +68,8 @@ use crate::substructure::SubstructureSearchConfig;
 use crate::symmetry::{GraphSymmetry, GraphSymmetryConfig, GraphSymmetryView};
 use crate::transaction::{MoleculeEditor, RollbackMethod};
 use crate::transform::{
-    AddStereoConfig, EnumerateStereoConfig, EnumerateStereoIter, KekulizeConfig, RemoveStereoConfig,
+    AddStereoConfig, EnumerateStereoConfig, EnumerateStereoIter, FoldHydrogensSelection,
+    KekulizeConfig, RemoveStereoConfig, UnfoldHydrogensSelection,
 };
 
 /// A molecule: the owned graph-IR root.
@@ -723,10 +725,14 @@ impl Molecule {
             .unwrap_or_else(|error| match error {});
     }
 
-    /// Fold eligible explicit hydrogens in an independent copy, preserving this molecule and its views.
+    /// Fold selected eligible explicit hydrogens in an independent copy, preserving this molecule
+    /// and its views.
     ///
-    /// Raises InvalidStructureError for negative affected hydrogen counts, or ModelConversionError
-    /// when folding cannot preserve a stereo frame.
+    /// Omitting `selection` folds all eligible ordinary hydrogens. An explicit selection checks
+    /// every named atom ID strictly. Raises IndexError for unavailable atom IDs,
+    /// InvalidStructureError for ineligible selected hydrogens or negative affected partner counts,
+    /// UnderdeterminedError for nonliteral partner counts on explicitly selected hydrogens, or
+    /// ModelConversionError when folding cannot preserve a stereo frame.
     ///
     /// Example:
     ///
@@ -734,45 +740,72 @@ impl Molecule {
     /// product = molecule.fold_hydrogens()
     /// product.unfold_hydrogens_into()
     /// ```
-    fn fold_hydrogens(&self) -> PyResult<Self> {
+    #[pyo3(signature = (*, selection=None))]
+    fn fold_hydrogens(&self, selection: Option<&FoldHydrogensSelection>) -> PyResult<Self> {
+        let selection = selection.map_or_else(GraphFoldHydrogensSelection::default, |selection| {
+            selection.to_rust().clone()
+        });
         self.to_rust()
             .clone()
-            .fold_hydrogens()
+            .fold_hydrogens(selection)
             .map(Self::from_rust)
             .map_err(fold_hydrogens_error)
     }
 
-    /// Fold hydrogens in place. Rejection preserves the molecule; errors follow fold_hydrogens.
+    /// Fold selected hydrogens in place. Rejection preserves the molecule; errors follow
+    /// fold_hydrogens.
     ///
     /// Execution invalidates existing views and iterators, including on rejection or a no-op.
     /// Earlier successful transformations remain applied if this call fails.
-    fn fold_hydrogens_into(&mut self) -> PyResult<()> {
+    #[pyo3(signature = (*, selection=None))]
+    fn fold_hydrogens_into(&mut self, selection: Option<&FoldHydrogensSelection>) -> PyResult<()> {
+        let selection = selection.map_or_else(GraphFoldHydrogensSelection::default, |selection| {
+            selection.to_rust().clone()
+        });
         self.advance_counter();
         self.to_rust_mut()
-            .fold_hydrogens_into()
+            .fold_hydrogens_into(selection)
             .map_err(fold_hydrogens_error)
     }
 
-    /// Unfold literal hydrogen counts in an independent copy, preserving this molecule and its views.
+    /// Unfold literal hydrogen counts on selected partners in an independent copy, preserving this
+    /// molecule and its views.
     ///
-    /// Raises InvalidStructureError for negative counts or disagreement with a stereo frame,
-    /// or UnderdeterminedError for a nonliteral count backing a virtual stereo hydrogen.
-    fn unfold_hydrogens(&self) -> PyResult<Self> {
+    /// Omitting `selection` unfolds all partners with positive literal counts. An explicit
+    /// selection checks every named partner strictly. Raises IndexError for unavailable atom IDs,
+    /// InvalidStructureError for negative selected counts or disagreement with a stereo frame, or
+    /// UnderdeterminedError for a nonliteral count on an explicitly selected partner or backing a
+    /// virtual stereo hydrogen.
+    #[pyo3(signature = (*, selection=None))]
+    fn unfold_hydrogens(&self, selection: Option<&UnfoldHydrogensSelection>) -> PyResult<Self> {
+        let selection = selection
+            .map_or_else(GraphUnfoldHydrogensSelection::default, |selection| {
+                selection.to_rust().clone()
+            });
         self.to_rust()
             .clone()
-            .unfold_hydrogens()
+            .unfold_hydrogens(selection)
             .map(Self::from_rust)
             .map_err(unfold_hydrogens_error)
     }
 
-    /// Unfold hydrogens in place. Rejection preserves the molecule; errors follow unfold_hydrogens.
+    /// Unfold selected hydrogens in place. Rejection preserves the molecule; errors follow
+    /// unfold_hydrogens.
     ///
     /// Execution invalidates existing views and iterators, including on rejection or a no-op.
     /// Earlier successful transformations remain applied if this call fails.
-    fn unfold_hydrogens_into(&mut self) -> PyResult<()> {
+    #[pyo3(signature = (*, selection=None))]
+    fn unfold_hydrogens_into(
+        &mut self,
+        selection: Option<&UnfoldHydrogensSelection>,
+    ) -> PyResult<()> {
+        let selection = selection
+            .map_or_else(GraphUnfoldHydrogensSelection::default, |selection| {
+                selection.to_rust().clone()
+            });
         self.advance_counter();
         self.to_rust_mut()
-            .unfold_hydrogens_into()
+            .unfold_hydrogens_into(selection)
             .map_err(unfold_hydrogens_error)
     }
 

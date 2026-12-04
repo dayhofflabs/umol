@@ -220,8 +220,8 @@ uses the order below. Transform delegates named Molecule methods to these owners
 | Aromatizer | Any stored system makes the whole operation a no-op. Otherwise perceives from localized bonds/donor pairs, lowers selected doubles to singles, transfers donor lone pairs, adds systems, and removes realized aromatic assertions. Required nonliteral transfer data, model/evidence failures, retained-assertion conflicts, or planned electron-count contradictions reject planning. Charge, H, spin, and external bonds remain. |
 | Kekulizer | Localizes prescribed 0/1/2 contributions: donors regain lone pairs, acceptors retain local state, one-electron contributors require matching. Supports closed-shell systems; charge ±1 additionally requires all-one contributions and an exposed atom for charge localization. Uses the selected matching algorithm and each system atom once in the supplied order; outside entries are ignored. Rejects unsupported data, bad order, impossible matching, or count contradictions. Removes systems/aromatic assertions, retaining compatible valence assertions. Fresh aromatization need not recover the partition. |
 | ChargeDelocalizer | For atom charge q and contribution e, writes e+q and zero atom charge; system charge gains Σq. Other occupations remain, preserving contributions minus system charge. Requires homogeneous literal elements, one literal contribution per member, and literal transfer charges. Other fields may be partial; ineligible systems are skipped. |
-| HydrogenFolder | Folds default H on one ordinary single bond into a literal H count on a known non-H partner. Labels, nondefault state, non-stereo relations, stereo sites, and explicit molecular-constraint references protect H. Unknown partner counts skip folding. Negative eligible counts or duplicate implicit-H frame ligands reject planning. |
-| HydrogenUnfolder | Expands positive literal H counts to appended default H/single bonds in bearer order and zeros those counts. Negative counts, nonliteral counts backing implicit-H stereo ligands, or count/frame disagreements reject planning; other nonliteral counts remain. Generic virtual ligands are not identified. |
+| HydrogenFolder | Folds selected default H on one ordinary single bond into a literal H count on a known non-H partner. Labels, nondefault state, non-stereo relations, stereo sites, and explicit molecular-constraint references protect H. Unrestricted selection skips ineligible atoms and unknown partner counts; an explicit selection checks every named atom strictly (`InvalidAtom`, `IneligibleHydrogen`, `NonConcretePartnerHydrogenCount`). Negative affected counts or duplicate implicit-H frame ligands reject planning. |
+| HydrogenUnfolder | Expands positive literal H counts on selected partners to appended default H/single bonds in partner order and zeros those counts; selected literal zero is a no-op. Checks and implicit-H stereo-ligand replacements apply only to selected partners; unselected stereo-bond endpoints retain virtual hydrogens. Negative selected counts, nonliteral counts backing selected implicit-H stereo ligands, or selected count/frame disagreements reject planning. An explicit selection also rejects out-of-range ids and remaining nonliteral selected counts (`InvalidAtom`, `NonConcreteHydrogenCount`); unrestricted selection leaves other nonliteral counts unchanged. Generic virtual ligands are not identified. |
 
 Enumeration checks scalar, entity-local, and affected molecular constraints: false checks reject;
 unrelated uncertainty is allowed. An assertion alone supplies no target. Inherent transform_iter
@@ -230,9 +230,12 @@ the source and transformer. No selected work yields one unchanged result if chec
 
 Hydrogen operations exchange actual/implicit-H ligands at fixed frame positions, preserving
 configurations, stereo constraints, and #T/#C. They adjust localized valence/degree assertions;
-total and ring assertions remain. Both are idempotent and conserve explicit-plus-implicit H on
-their literal domain. Unfolding then folding is an exact inverse only when no explicit H was
-initially foldable, counts are nonnegative literals, positive counts have known non-H bearers,
+total and ring assertions remain. Both conserve explicit-plus-implicit H on their literal domain and
+satisfy atom-relabeling equivariance under transported selections. Unfolding is idempotent for every
+selection; folding is idempotent for unrestricted selection (explicit non-empty selections need not
+be idempotent because removal compacts atom ids). Unfolding then folding (full, or unfolding
+selected partners then folding the appended hydrogens) is an exact inverse only when no explicit H
+was initially foldable, counts are nonnegative literals, positive counts have known non-H partners,
 affected valence/degree assertions are literal or absent, and frames/assertions agree.
 No general inverse is promised.
 

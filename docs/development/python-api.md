@@ -387,8 +387,8 @@ on these transformers. Python exposes named Molecule methods and their configura
 | aromatize | aromatize_into | model, *, config=None |
 | kekulize | kekulize_into | node_order, *, config=None |
 | delocalize_charge | delocalize_charge_into | none |
-| fold_hydrogens | fold_hydrogens_into | none |
-| unfold_hydrogens | unfold_hydrogens_into | none |
+| fold_hydrogens | fold_hydrogens_into | *, selection=None |
+| unfold_hydrogens | unfold_hydrogens_into | *, selection=None |
 | add_stereo | add_stereo_into | model, *, config=None |
 | remove_stereo | remove_stereo_into | model, *, config=None |
 
@@ -397,8 +397,16 @@ addition/removal. node_order is an explicit sequence of atom indices determining
 order. The methods do not choose a model or compute an order.
 Omitting config, or passing None, selects the corresponding Rust Default: AromaticityConfig for
 aromatization, KekulizeConfig for kekulization, and AddStereoConfig or RemoveStereoConfig for
-stereo addition/removal. Rust requires these configuration arguments explicitly; Python's
-keyword-only defaults follow the existing configuration calling convention.
+stereo addition/removal. Omitting selection, or passing None, selects the unrestricted Rust Default:
+FoldHydrogensSelection for hydrogen folding and UnfoldHydrogensSelection for hydrogen unfolding.
+Rust requires these configuration and selection arguments explicitly; Python's keyword-only defaults
+follow the existing calling convention.
+
+FoldHydrogensSelection accepts keyword-only hydrogens (None or an iterable of non-negative atom IDs)
+and UnfoldHydrogensSelection accepts keyword-only partners (None or an iterable of non-negative atom
+IDs). Both are immutable, expose their field as None or frozenset[int], compare by value, and expose
+matches(atom) without looking up a molecule. IDs are checked by the executing transformation, not
+during construction.
 
 Configured transformer objects remain on the Rust side. Python supplies reusable models
 and configurations to named Molecule methods, keeping one receiver interface for these
@@ -442,10 +450,11 @@ Both methods in a pair use the same exceptions and retain the complete Rust diag
 | Operation failure | Python exception |
 | --- | --- |
 | Aromatization setup failure | RuntimeError |
-| Missing data required by aromatization or kekulization; nonliteral count backing a virtual stereo hydrogen during unfolding | UnderdeterminedError |
+| Unavailable atom ID in hydrogen folding or unfolding selection | IndexError |
+| Missing data required by aromatization or kekulization; nonliteral partner count on an explicitly selected hydrogen during folding; nonliteral count on an explicitly selected partner or backing a virtual stereo hydrogen during unfolding | UnderdeterminedError |
 | Aromatization contradiction; contradicted assertions or valence invariants in aromatization or kekulization | ContradictionError |
 | Missing or duplicate atoms in the supplied Kekulé order | ValueError |
-| Kekulization electron-count length mismatch; negative affected hydrogen count; unfolding count/stereo-frame mismatch | InvalidStructureError |
+| Kekulization electron-count length mismatch; ineligible explicitly selected hydrogen; negative affected hydrogen count; unfolding count/stereo-frame mismatch | InvalidStructureError |
 | Unsupported kekulization state or unavailable matching; folding incompatible with a stereo frame | ModelConversionError |
 
 Charge delocalization has no operation error. Ordinary Python argument-extraction errors retain

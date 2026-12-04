@@ -4,6 +4,7 @@ from umol import (
     AutomorphismAlgorithm,
     ConnectedComponentsAlgorithm,
     EnumerateStereoConfig,
+    FoldHydrogensSelection,
     KekulizeConfig,
     MaximumMatchingAlgorithm,
     RelevantCycleEnumerationAlgorithm,
@@ -19,6 +20,7 @@ from umol import (
     StereoSelection,
     StereoSite,
     StereoTerm,
+    UnfoldHydrogensSelection,
 )
 
 
@@ -284,6 +286,104 @@ def test_stereo_selection_matches(kwargs, site, kind, site_kind, expected):
 def test_stereo_selection_new_error(kwargs, error):
     with pytest.raises(error):
         StereoSelection(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "constructor,field",
+    [
+        pytest.param(FoldHydrogensSelection, "hydrogens", id="fold"),
+        pytest.param(UnfoldHydrogensSelection, "partners", id="unfold"),
+    ],
+)
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        pytest.param(None, None, id="default"),
+        pytest.param([], frozenset(), id="empty"),
+        pytest.param([3, 1, 3], frozenset({1, 3}), id="list-dedup"),
+        pytest.param({0, 2}, frozenset({0, 2}), id="set"),
+        pytest.param((4,), frozenset({4}), id="tuple"),
+    ],
+)
+def test_hydrogen_selection_new(constructor, field, raw, expected):
+    selection = constructor() if raw is None else constructor(**{field: raw})
+    value = getattr(selection, field)
+    assert value == expected
+    assert value is None or type(value) is frozenset
+    with pytest.raises(AttributeError):
+        setattr(selection, field, None)
+    with pytest.raises(AttributeError):
+        delattr(selection, field)
+    assert eval(repr(selection), globals()) == selection
+    if raw is None:
+        assert constructor(**{field: None}) == selection
+        assert selection != constructor(**{field: []})
+
+
+@pytest.mark.parametrize(
+    "constructor,field",
+    [
+        pytest.param(FoldHydrogensSelection, "hydrogens", id="fold"),
+        pytest.param(UnfoldHydrogensSelection, "partners", id="unfold"),
+    ],
+)
+@pytest.mark.parametrize(
+    "raw,atom,expected",
+    [
+        pytest.param(None, 0, True, id="unrestricted-zero"),
+        pytest.param(None, 5, True, id="unrestricted-five"),
+        pytest.param([], 0, False, id="empty"),
+        pytest.param([1, 4], 1, True, id="selected-first"),
+        pytest.param([1, 4], 4, True, id="selected-second"),
+        pytest.param([1, 4], 0, False, id="unselected"),
+    ],
+)
+def test_hydrogen_selection_matches(constructor, field, raw, atom, expected):
+    selection = constructor(**{field: raw})
+    assert selection.matches(atom) is expected
+    assert selection.matches(atom=atom) is expected
+    assert constructor(**{field: getattr(selection, field)}) == selection
+
+
+@pytest.mark.parametrize(
+    "constructor,field",
+    [
+        pytest.param(FoldHydrogensSelection, "hydrogens", id="fold"),
+        pytest.param(UnfoldHydrogensSelection, "partners", id="unfold"),
+    ],
+)
+@pytest.mark.parametrize(
+    "args,kwargs,error",
+    [
+        pytest.param(([0],), {}, TypeError, id="positional"),
+        pytest.param((), {"value": 0}, TypeError, id="non-iterable"),
+        pytest.param((), {"value": ["0"]}, TypeError, id="non-int-item"),
+        pytest.param((), {"value": [-1]}, OverflowError, id="negative-item"),
+    ],
+)
+def test_hydrogen_selection_new_error(constructor, field, args, kwargs, error):
+    bound_kwargs = {field: kwargs["value"]} if "value" in kwargs else {}
+    with pytest.raises(error):
+        constructor(*args, **bound_kwargs)
+
+
+@pytest.mark.parametrize(
+    "constructor",
+    [
+        pytest.param(FoldHydrogensSelection, id="fold"),
+        pytest.param(UnfoldHydrogensSelection, id="unfold"),
+    ],
+)
+@pytest.mark.parametrize(
+    "atom,error",
+    [
+        pytest.param(-1, OverflowError, id="negative"),
+        pytest.param("0", TypeError, id="string"),
+    ],
+)
+def test_hydrogen_selection_matches_error(constructor, atom, error):
+    with pytest.raises(error):
+        constructor().matches(atom)
 
 
 @pytest.mark.parametrize(

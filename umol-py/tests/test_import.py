@@ -95,6 +95,7 @@ PUBLIC_EXPORTS = frozenset(
     ElementScope
     EnumerateStereoConfig
     Entity
+    FoldHydrogensSelection
     GraphSymmetry
     GraphSymmetryConfig
     GraphSymmetryView
@@ -246,6 +247,7 @@ PUBLIC_EXPORTS = frozenset(
     TopicityForm
     TopicityRelationForm
     TransactionError
+    UnfoldHydrogensSelection
     UnpairedElectrons
     UnpairedElectronsForm
     UnpairedElectronsUpdate
@@ -490,10 +492,10 @@ def test_deferred_member(owner, name):
         (umol.Molecule.kekulize_into, "(self, /, node_order, *, config=None)"),
         (umol.Molecule.delocalize_charge, "(self, /)"),
         (umol.Molecule.delocalize_charge_into, "(self, /)"),
-        (umol.Molecule.fold_hydrogens, "(self, /)"),
-        (umol.Molecule.fold_hydrogens_into, "(self, /)"),
-        (umol.Molecule.unfold_hydrogens, "(self, /)"),
-        (umol.Molecule.unfold_hydrogens_into, "(self, /)"),
+        (umol.Molecule.fold_hydrogens, "(self, /, *, selection=None)"),
+        (umol.Molecule.fold_hydrogens_into, "(self, /, *, selection=None)"),
+        (umol.Molecule.unfold_hydrogens, "(self, /, *, selection=None)"),
+        (umol.Molecule.unfold_hydrogens_into, "(self, /, *, selection=None)"),
         (
             umol.Reaction.compose,
             "(self, /, other, *, config=None)",

@@ -29,6 +29,7 @@ from umol import (
     ElementForm,
     ElementScope,
     Entity,
+    FoldHydrogensSelection,
     InvalidStructureError,
     KekulizeConfig,
     MaximumIndependentSetAlgorithm,
@@ -69,6 +70,7 @@ from umol import (
     TetrahedralStereoForm,
     TransactionError,
     UnderdeterminedError,
+    UnfoldHydrogensSelection,
     ValenceCandidateSource,
     ValenceEntry,
     ValenceModel,
@@ -888,66 +890,264 @@ def test_molecule_delocalize_charge(method):
 
 
 @pytest.mark.parametrize("method", ["fold_hydrogens", "fold_hydrogens_into"])
-def test_molecule_fold_hydrogens(method):
-    molecule = Molecule.parse(
-        '{:atoms ["H" "C#h2"] :bonds [[0 1 "1"]]}',
-        defaults=MoleculeDefaults.concrete(),
-    )
+@pytest.mark.parametrize(
+    "source,kwargs,expected",
+    [
+        pytest.param(
+            '{:atoms ["H" "C#h2"] :bonds [[0 1 "1"]]}',
+            {},
+            '{:atoms ["C#h3"]}',
+            id="default-omitted",
+        ),
+        pytest.param(
+            '{:atoms ["H" "C#h2"] :bonds [[0 1 "1"]]}',
+            {"selection": FoldHydrogensSelection()},
+            '{:atoms ["C#h3"]}',
+            id="unrestricted",
+        ),
+        pytest.param(
+            '{:atoms ["C#h" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"]]}',
+            {"selection": FoldHydrogensSelection(hydrogens=[])},
+            '{:atoms ["C#h" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"]]}',
+            id="empty-selection",
+        ),
+        pytest.param(
+            '{:atoms ["C#h" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"]]}',
+            {"selection": FoldHydrogensSelection(hydrogens=[1])},
+            '{:atoms ["C#h2" "H"] :bonds [[0 1 "1"]]}',
+            id="single-of-two",
+        ),
+        pytest.param(
+            '{:atoms ["H" "C#T+" "C#h2" "H" "F" "Cl"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [1 4 "1"] [1 5 "1"]] '
+            ':stereo-atoms [{:site 1 :ligands [0 2 4 5] :attrs "Th0"}]}',
+            {"selection": FoldHydrogensSelection(hydrogens=[0])},
+            '{:atoms ["C#h#T+" "C#h2" "H" "F" "Cl"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [0 3 "1"] [0 4 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [[:h 0] 1 3 4] :attrs "Th0"}]}',
+            id="selective-stereo",
+        ),
+    ],
+)
+def test_molecule_fold_hydrogens(method, source, kwargs, expected):
+    molecule = Molecule.parse(source, defaults=MoleculeDefaults.concrete())
     original = molecule.copy()
-    expected = Molecule.parse('{:atoms ["C#h3"]}', defaults=MoleculeDefaults.concrete())
+    expected_molecule = Molecule.parse(expected, defaults=MoleculeDefaults.concrete())
 
-    result = getattr(molecule, method)()
+    result = getattr(molecule, method)(**kwargs)
 
     if method == "fold_hydrogens":
-        assert result == expected
+        assert result == expected_molecule
         assert molecule == original
     else:
         assert result is None
-        assert molecule == expected
+        assert molecule == expected_molecule
 
 
 @pytest.mark.parametrize("method", ["fold_hydrogens", "fold_hydrogens_into"])
-def test_molecule_fold_hydrogens_error(method):
-    molecule = Molecule.parse(
-        '{:atoms ["C#h-1" "H"] :bonds [[0 1 "1"]]}',
-        defaults=MoleculeDefaults.concrete(),
-    )
+@pytest.mark.parametrize(
+    "source,defaults,kwargs,error,pattern",
+    [
+        pytest.param(
+            '{:atoms ["C#h-1" "H"] :bonds [[0 1 "1"]]}',
+            MoleculeDefaults.concrete(),
+            {},
+            InvalidStructureError,
+            "^atom 0 has negative implicit-hydrogen count -1$",
+            id="negative-count",
+        ),
+        pytest.param(
+            '{:atoms ["C#h" "H"] :bonds [[0 1 "1"]]}',
+            MoleculeDefaults.concrete(),
+            {"selection": FoldHydrogensSelection(hydrogens=[2])},
+            IndexError,
+            "^hydrogen selection references unavailable atom 2$",
+            id="invalid-atom",
+        ),
+        pytest.param(
+            '{:atoms ["C#h" "H"] :bonds [[0 1 "1"]]}',
+            MoleculeDefaults.concrete(),
+            {"selection": FoldHydrogensSelection(hydrogens=[0])},
+            InvalidStructureError,
+            "^atom 0 is not an eligible ordinary hydrogen to fold$",
+            id="ineligible-hydrogen",
+        ),
+        pytest.param(
+            '{:atoms ["C#h*" "H#i=#c0#h0#n0#u0#s"] :bonds [[0 1 "1#c0#u0#s"]]}',
+            MoleculeDefaults(),
+            {"selection": FoldHydrogensSelection(hydrogens=[1])},
+            UnderdeterminedError,
+            "^partner 0 of hydrogen 1 has a non-concrete implicit-hydrogen count$",
+            id="non-concrete-partner-count",
+        ),
+        pytest.param(
+            '{:atoms ["C#h#T+" "H" "F" "Cl"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}',
+            MoleculeDefaults.concrete(),
+            {"selection": FoldHydrogensSelection(hydrogens=[1])},
+            ModelConversionError,
+            "^folding hydrogen 1 would repeat an implicit-hydrogen ligand in stereo atom 0$",
+            id="stereo-conflict",
+        ),
+    ],
+)
+def test_molecule_fold_hydrogens_error(method, source, defaults, kwargs, error, pattern):
+    molecule = Molecule.parse(source, defaults=defaults)
     original = molecule.copy()
 
-    with pytest.raises(InvalidStructureError, match="^atom 0 has negative implicit-hydrogen count -1$"):
-        getattr(molecule, method)()
+    with pytest.raises(error, match=pattern):
+        getattr(molecule, method)(**kwargs)
 
     assert molecule == original
 
 
 @pytest.mark.parametrize("method", ["unfold_hydrogens", "unfold_hydrogens_into"])
-def test_molecule_unfold_hydrogens(method):
-    molecule = Molecule.parse('{:atoms ["C#h3"]}', defaults=MoleculeDefaults.concrete())
+@pytest.mark.parametrize(
+    "source,kwargs,expected",
+    [
+        pytest.param(
+            '{:atoms ["C#h3"]}',
+            {},
+            '{:atoms ["C" "H" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]}',
+            id="default-omitted",
+        ),
+        pytest.param(
+            '{:atoms ["C#h3"]}',
+            {"selection": UnfoldHydrogensSelection()},
+            '{:atoms ["C" "H" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]}',
+            id="unrestricted",
+        ),
+        pytest.param(
+            '{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}',
+            {"selection": UnfoldHydrogensSelection(partners=[])},
+            '{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}',
+            id="empty-selection",
+        ),
+        pytest.param(
+            '{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}',
+            {"selection": UnfoldHydrogensSelection(partners=[1])},
+            '{:atoms ["C#h3" "O" "H"] :bonds [[0 1 "1"] [1 2 "1"]]}',
+            id="single-partner",
+        ),
+        pytest.param(
+            '{:atoms ["C" "O#h"] :bonds [[0 1 "1"]]}',
+            {"selection": UnfoldHydrogensSelection(partners=[0])},
+            '{:atoms ["C" "O#h"] :bonds [[0 1 "1"]]}',
+            id="zero-count-noop",
+        ),
+        pytest.param(
+            '{:atoms ["C#h" "C#h" "F" "Cl"] '
+            ':bonds [[0 1 "2#C+"] [0 2 "1"] [1 3 "1"]] '
+            ':stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct0"}]}',
+            {"selection": UnfoldHydrogensSelection(partners=[0])},
+            '{:atoms ["C" "C#h" "F" "Cl" "H"] '
+            ':bonds [[0 1 "2#C+"] [0 2 "1"] [1 3 "1"] [0 4 "1"]] '
+            ':stereo-bonds [{:site 0 :ligands [2 4 3 [:h 1]] :attrs "Ct0"}]}',
+            id="partial-stereo-bond",
+        ),
+    ],
+)
+def test_molecule_unfold_hydrogens(method, source, kwargs, expected):
+    molecule = Molecule.parse(source, defaults=MoleculeDefaults.concrete())
     original = molecule.copy()
-    expected = Molecule.parse(
-        '{:atoms ["C" "H" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]}',
-        defaults=MoleculeDefaults.concrete(),
-    )
+    expected_molecule = Molecule.parse(expected, defaults=MoleculeDefaults.concrete())
 
-    result = getattr(molecule, method)()
+    result = getattr(molecule, method)(**kwargs)
 
     if method == "unfold_hydrogens":
-        assert result == expected
+        assert result == expected_molecule
         assert molecule == original
     else:
         assert result is None
-        assert molecule == expected
+        assert molecule == expected_molecule
 
 
 @pytest.mark.parametrize("method", ["unfold_hydrogens", "unfold_hydrogens_into"])
-def test_molecule_unfold_hydrogens_error(method):
-    molecule = Molecule.parse('{:atoms ["C#h3" "O#h-1"]}', defaults=MoleculeDefaults.concrete())
+@pytest.mark.parametrize(
+    "source,defaults,kwargs,error,pattern",
+    [
+        pytest.param(
+            '{:atoms ["C#h3" "O#h-1"]}',
+            MoleculeDefaults.concrete(),
+            {},
+            InvalidStructureError,
+            "^atom 1 has negative implicit-hydrogen count -1$",
+            id="negative-count",
+        ),
+        pytest.param(
+            '{:atoms ["C#h3"]}',
+            MoleculeDefaults.concrete(),
+            {"selection": UnfoldHydrogensSelection(partners=[1])},
+            IndexError,
+            "^hydrogen selection references unavailable atom 1$",
+            id="invalid-atom",
+        ),
+        pytest.param(
+            '{:atoms ["C#h*"]}',
+            MoleculeDefaults(),
+            {"selection": UnfoldHydrogensSelection(partners=[0])},
+            UnderdeterminedError,
+            "^atom 0 has a non-concrete implicit-hydrogen count$",
+            id="non-concrete-selected",
+        ),
+        pytest.param(
+            '{:atoms ["C#h*" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}',
+            MoleculeDefaults(),
+            {"selection": UnfoldHydrogensSelection(partners=[0])},
+            UnderdeterminedError,
+            "^implicit-hydrogen ligand on atom 0 in stereo atom 0 has a non-concrete count$",
+            id="non-concrete-stereo",
+        ),
+        pytest.param(
+            '{:atoms ["C" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}',
+            MoleculeDefaults.concrete(),
+            {"selection": UnfoldHydrogensSelection(partners=[0])},
+            InvalidStructureError,
+            "^atom 0 has implicit-hydrogen count 0 but 1 virtual hydrogens in stereo atom 0$",
+            id="stereo-mismatch",
+        ),
+    ],
+)
+def test_molecule_unfold_hydrogens_error(method, source, defaults, kwargs, error, pattern):
+    molecule = Molecule.parse(source, defaults=defaults)
     original = molecule.copy()
 
-    with pytest.raises(InvalidStructureError, match="^atom 1 has negative implicit-hydrogen count -1$"):
-        getattr(molecule, method)()
+    with pytest.raises(error, match=pattern):
+        getattr(molecule, method)(**kwargs)
 
     assert molecule == original
+
+
+@pytest.mark.parametrize(
+    "method,args,kwargs",
+    [
+        pytest.param("fold_hydrogens", (FoldHydrogensSelection(),), {}, id="fold-positional"),
+        pytest.param(
+            "fold_hydrogens_into", (FoldHydrogensSelection(),), {}, id="fold-into-positional"
+        ),
+        pytest.param(
+            "fold_hydrogens", (), {"selection": UnfoldHydrogensSelection()}, id="fold-wrong-type"
+        ),
+        pytest.param(
+            "unfold_hydrogens", (UnfoldHydrogensSelection(),), {}, id="unfold-positional"
+        ),
+        pytest.param(
+            "unfold_hydrogens_into", (UnfoldHydrogensSelection(),), {}, id="unfold-into-positional"
+        ),
+        pytest.param(
+            "unfold_hydrogens", (), {"selection": FoldHydrogensSelection()}, id="unfold-wrong-type"
+        ),
+    ],
+)
+def test_molecule_hydrogen_transform_argument_error(method, args, kwargs):
+    molecule = Molecule.parse('{:atoms ["C#h3"]}', defaults=MoleculeDefaults.concrete())
+    with pytest.raises(TypeError):
+        getattr(molecule, method)(*args, **kwargs)
 
 
 @pytest.mark.parametrize(

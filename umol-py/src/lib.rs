@@ -138,8 +138,8 @@ use crate::{
     symmetry::{GraphSymmetry, GraphSymmetryConfig, GraphSymmetryView},
     transaction::{MoleculeEditor, RollbackMethod},
     transform::{
-        AddStereoConfig, EnumerateStereoConfig, KekulizeConfig, RemoveStereoConfig,
-        RemoveStereoMode,
+        AddStereoConfig, EnumerateStereoConfig, FoldHydrogensSelection, KekulizeConfig,
+        RemoveStereoConfig, RemoveStereoMode, UnfoldHydrogensSelection,
     },
 };
 
@@ -297,6 +297,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_class::<RingLimits>()?;
         module.add_class::<AromaticityConfig>()?;
         module.add_class::<KekulizeConfig>()?;
+        module.add_class::<FoldHydrogensSelection>()?;
+        module.add_class::<UnfoldHydrogensSelection>()?;
         module.add_class::<AddStereoConfig>()?;
         module.add_class::<RemoveStereoConfig>()?;
         module.add_class::<RemoveStereoMode>()?;

@@ -5,17 +5,19 @@ use std::collections::BTreeSet;
 use pretty_assertions::assert_eq;
 use rstest::{fixture, rstest};
 use umol_graph_ir::ir::{
-    AromaticSystemId, AtomId, BondId, Molecule, StereoAtomId, StereoKind, StereogenicSiteKind,
+    AromaticSystemId, AtomId, BondId, Molecule, NumForm, StereoAtomId, StereoKind,
+    StereogenicSiteKind,
 };
-use umol_graph_ir::mol_dsl_concrete;
+use umol_graph_ir::{mol_dsl, mol_dsl_concrete};
 
 use crate::ops::aromaticity::{AromaticityConfig, AromaticityContradiction};
 use crate::ops::model::{AromaticityModel, AromaticityRule, StereoModel};
 use crate::ops::stereo::{StereoInconsistency, StereoPerceptionError, StereoSelection, StereoSite};
 use crate::ops::transform::{
-    AddStereoConfig, AddStereoError, AromatizeError, FoldHydrogensError, KekulizeConfig,
-    KekulizeError, MaximumMatchingAlgorithm, RemoveStereoConfig, RemoveStereoError,
-    RemoveStereoMode, StereoAdder, StereoRemover, Transform, Transformer, UnfoldHydrogensError,
+    AddStereoConfig, AddStereoError, AromatizeError, FoldHydrogensError, FoldHydrogensSelection,
+    HydrogenFolder, HydrogenUnfolder, KekulizeConfig, KekulizeError, MaximumMatchingAlgorithm,
+    RemoveStereoConfig, RemoveStereoError, RemoveStereoMode, StereoAdder, StereoRemover, Transform,
+    Transformer, UnfoldHydrogensError, UnfoldHydrogensSelection,
 };
 
 #[fixture]
@@ -197,58 +199,145 @@ fn test_molecule_delocalize_charge(#[case] input: Molecule, #[case] expected: Mo
 }
 
 #[rstest]
-#[case::methyl(
+#[case::default(
     mol_dsl_concrete!(r#"{:atoms ["H" "C#h2"] :bonds [[0 1 "1"]]}"#),
+    FoldHydrogensSelection::default(),
     mol_dsl_concrete!(r#"{:atoms ["C#h3"]}"#),
 )]
-fn test_molecule_fold_hydrogens(#[case] input: Molecule, #[case] expected: Molecule) {
-    assert_eq!(input.clone().fold_hydrogens(), Ok(expected.clone()));
+#[case::selection(
+    mol_dsl_concrete!(r#"{:atoms ["C#h" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"]]}"#),
+    FoldHydrogensSelection {
+        hydrogens: Some(BTreeSet::from([AtomId(1)])),
+    },
+    mol_dsl_concrete!(r#"{:atoms ["C#h2" "H"] :bonds [[0 1 "1"]]}"#),
+)]
+fn test_molecule_fold_hydrogens(
+    #[case] input: Molecule,
+    #[case] selection: FoldHydrogensSelection,
+    #[case] expected: Molecule,
+) {
+    assert_eq!(
+        HydrogenFolder::new(selection.clone()).transform(input.clone()),
+        Ok(expected.clone())
+    );
+    assert_eq!(
+        input.clone().fold_hydrogens(selection.clone()),
+        Ok(expected.clone())
+    );
     let mut molecule = input;
-    assert_eq!(molecule.fold_hydrogens_into(), Ok(()));
+    assert_eq!(molecule.fold_hydrogens_into(selection), Ok(()));
     assert_eq!(molecule, expected);
 }
 
 #[rstest]
 #[case::negative_count(
     mol_dsl_concrete!(r#"{:atoms ["C#h-1" "H"] :bonds [[0 1 "1"]]}"#),
+    FoldHydrogensSelection::default(),
     FoldHydrogensError::NegativeImplicitHydrogenCount { atom: AtomId(0), count: -1 },
+)]
+#[case::missing_atom(
+    mol_dsl_concrete!(r#"{:atoms ["C#h" "H"] :bonds [[0 1 "1"]]}"#),
+    FoldHydrogensSelection {
+        hydrogens: Some(BTreeSet::from([AtomId(2)])),
+    },
+    FoldHydrogensError::InvalidAtom { atom: AtomId(2) },
+)]
+#[case::ineligible_hydrogen(
+    mol_dsl_concrete!(r#"{:atoms ["C#h" "H"] :bonds [[0 1 "1"]]}"#),
+    FoldHydrogensSelection {
+        hydrogens: Some(BTreeSet::from([AtomId(0)])),
+    },
+    FoldHydrogensError::IneligibleHydrogen { atom: AtomId(0) },
 )]
 fn test_molecule_fold_hydrogens_error(
     #[case] input: Molecule,
+    #[case] selection: FoldHydrogensSelection,
     #[case] expected: FoldHydrogensError,
 ) {
-    assert_eq!(input.clone().fold_hydrogens(), Err(expected.clone()));
+    assert_eq!(
+        HydrogenFolder::new(selection.clone()).transform(input.clone()),
+        Err(expected.clone())
+    );
+    assert_eq!(
+        input.clone().fold_hydrogens(selection.clone()),
+        Err(expected.clone())
+    );
     let mut molecule = input.clone();
-    assert_eq!(molecule.fold_hydrogens_into(), Err(expected));
+    assert_eq!(molecule.fold_hydrogens_into(selection), Err(expected));
     assert_eq!(molecule, input);
 }
 
 #[rstest]
-#[case::methyl(
+#[case::default(
     mol_dsl_concrete!(r#"{:atoms ["C#h3"]}"#),
+    UnfoldHydrogensSelection::default(),
     mol_dsl_concrete!(r#"{
         :atoms ["C" "H" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]
     }"#),
 )]
-fn test_molecule_unfold_hydrogens(#[case] input: Molecule, #[case] expected: Molecule) {
-    assert_eq!(input.clone().unfold_hydrogens(), Ok(expected.clone()));
+#[case::selection(
+    mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#),
+    UnfoldHydrogensSelection {
+        partners: Some(BTreeSet::from([AtomId(1)])),
+    },
+    mol_dsl_concrete!(r#"{:atoms ["C#h3" "O" "H"] :bonds [[0 1 "1"] [1 2 "1"]]}"#),
+)]
+fn test_molecule_unfold_hydrogens(
+    #[case] input: Molecule,
+    #[case] selection: UnfoldHydrogensSelection,
+    #[case] expected: Molecule,
+) {
+    assert_eq!(
+        HydrogenUnfolder::new(selection.clone()).transform(input.clone()),
+        Ok(expected.clone())
+    );
+    assert_eq!(
+        input.clone().unfold_hydrogens(selection.clone()),
+        Ok(expected.clone())
+    );
     let mut molecule = input;
-    assert_eq!(molecule.unfold_hydrogens_into(), Ok(()));
+    assert_eq!(molecule.unfold_hydrogens_into(selection), Ok(()));
     assert_eq!(molecule, expected);
 }
 
 #[rstest]
 #[case::negative_after_applicable(
     mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h-1"]}"#),
+    UnfoldHydrogensSelection::default(),
     UnfoldHydrogensError::NegativeImplicitHydrogenCount { atom: AtomId(1), count: -1 },
+)]
+#[case::missing_atom(
+    mol_dsl_concrete!(r#"{:atoms ["C#h3" "O#h"] :bonds [[0 1 "1"]]}"#),
+    UnfoldHydrogensSelection {
+        partners: Some(BTreeSet::from([AtomId(2)])),
+    },
+    UnfoldHydrogensError::InvalidAtom { atom: AtomId(2) },
+)]
+#[case::non_concrete_selected(
+    mol_dsl!(r#"{:atoms ["C#h*"]}"#),
+    UnfoldHydrogensSelection {
+        partners: Some(BTreeSet::from([AtomId(0)])),
+    },
+    UnfoldHydrogensError::NonConcreteHydrogenCount {
+        atom: AtomId(0),
+        value: NumForm::Undetermined,
+    },
 )]
 fn test_molecule_unfold_hydrogens_error(
     #[case] input: Molecule,
+    #[case] selection: UnfoldHydrogensSelection,
     #[case] expected: UnfoldHydrogensError,
 ) {
-    assert_eq!(input.clone().unfold_hydrogens(), Err(expected.clone()));
+    assert_eq!(
+        HydrogenUnfolder::new(selection.clone()).transform(input.clone()),
+        Err(expected.clone())
+    );
+    assert_eq!(
+        input.clone().unfold_hydrogens(selection.clone()),
+        Err(expected.clone())
+    );
     let mut molecule = input.clone();
-    assert_eq!(molecule.unfold_hydrogens_into(), Err(expected));
+    assert_eq!(molecule.unfold_hydrogens_into(selection), Err(expected));
     assert_eq!(molecule, input);
 }
 

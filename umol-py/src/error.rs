@@ -301,8 +301,13 @@ pub(crate) fn kekulize_error(error: GraphKekulizeError) -> PyErr {
 pub(crate) fn fold_hydrogens_error(error: GraphFoldHydrogensError) -> PyErr {
     let message = error.to_string();
     match error {
-        GraphFoldHydrogensError::NegativeImplicitHydrogenCount { .. } => {
+        GraphFoldHydrogensError::InvalidAtom { .. } => PyIndexError::new_err(message),
+        GraphFoldHydrogensError::IneligibleHydrogen { .. }
+        | GraphFoldHydrogensError::NegativeImplicitHydrogenCount { .. } => {
             InvalidStructureError::new_err(message)
+        }
+        GraphFoldHydrogensError::NonConcretePartnerHydrogenCount { .. } => {
+            UnderdeterminedError::new_err(message)
         }
         GraphFoldHydrogensError::StereoHydrogenConflict { .. } => {
             ModelConversionError::new_err(message)
@@ -314,7 +319,9 @@ pub(crate) fn fold_hydrogens_error(error: GraphFoldHydrogensError) -> PyErr {
 pub(crate) fn unfold_hydrogens_error(error: GraphUnfoldHydrogensError) -> PyErr {
     let message = error.to_string();
     match error {
-        GraphUnfoldHydrogensError::NonConcreteStereoHydrogenCount { .. } => {
+        GraphUnfoldHydrogensError::InvalidAtom { .. } => PyIndexError::new_err(message),
+        GraphUnfoldHydrogensError::NonConcreteHydrogenCount { .. }
+        | GraphUnfoldHydrogensError::NonConcreteStereoHydrogenCount { .. } => {
             UnderdeterminedError::new_err(message)
         }
         GraphUnfoldHydrogensError::NegativeImplicitHydrogenCount { .. }
@@ -874,6 +881,22 @@ mod tests {
     }
 
     #[rstest]
+    #[case::invalid_atom(
+        GraphFoldHydrogensError::InvalidAtom { atom: AtomId(4) },
+        "IndexError",
+    )]
+    #[case::ineligible(
+        GraphFoldHydrogensError::IneligibleHydrogen { atom: AtomId(1) },
+        "InvalidStructureError",
+    )]
+    #[case::non_concrete_partner(
+        GraphFoldHydrogensError::NonConcretePartnerHydrogenCount {
+            hydrogen: AtomId(1),
+            partner: AtomId(0),
+            value: NumForm::Undetermined,
+        },
+        "UnderdeterminedError",
+    )]
     #[case::negative(
         GraphFoldHydrogensError::NegativeImplicitHydrogenCount { atom: AtomId(0), count: -1 },
         "InvalidStructureError",
@@ -900,6 +923,17 @@ mod tests {
     }
 
     #[rstest]
+    #[case::invalid_atom(
+        GraphUnfoldHydrogensError::InvalidAtom { atom: AtomId(4) },
+        "IndexError",
+    )]
+    #[case::non_concrete(
+        GraphUnfoldHydrogensError::NonConcreteHydrogenCount {
+            atom: AtomId(0),
+            value: NumForm::Undetermined,
+        },
+        "UnderdeterminedError",
+    )]
     #[case::negative(
         GraphUnfoldHydrogensError::NegativeImplicitHydrogenCount { atom: AtomId(0), count: -1 },
         "InvalidStructureError",
