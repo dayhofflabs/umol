@@ -290,7 +290,7 @@ subitems carrying their own `#[rstest]` tests.
 
 ### Stage S2 — `Transform` trait migration, property laws, and benchmarks
 
-- **S2a** (`umol-graph/src/ops/transform.rs`, `umol-graph/src/ops/transform/tests.rs`,
+- **S2a** *(done)* (`umol-graph/src/ops/transform.rs`, `umol-graph/src/ops/transform/tests.rs`,
   `umol-py/src/molecule.rs`) — **breaking (red→green)** `[dep: S1a, S1b]`
   - Update `Transform::{fold_hydrogens, fold_hydrogens_into, unfold_hydrogens,
     unfold_hydrogens_into}` to accept `FoldHydrogensSelection` / `UnfoldHydrogensSelection`, update

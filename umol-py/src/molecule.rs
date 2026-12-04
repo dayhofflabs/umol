@@ -16,8 +16,9 @@ use umol_graph::ops::resolve::{
     Resolver as GraphResolver,
 };
 use umol_graph::ops::transform::{
-    AddStereoConfig as GraphAddStereoConfig, RemoveStereoConfig as GraphRemoveStereoConfig,
-    StereoEnumerator as GraphStereoEnumerator, Transform,
+    AddStereoConfig as GraphAddStereoConfig, FoldHydrogensSelection as GraphFoldHydrogensSelection,
+    RemoveStereoConfig as GraphRemoveStereoConfig, StereoEnumerator as GraphStereoEnumerator,
+    Transform, UnfoldHydrogensSelection as GraphUnfoldHydrogensSelection,
 };
 use umol_graph_ir::dsl::MoleculeDsl as GraphIrMoleculeDsl;
 use umol_graph_ir::ir::{
@@ -737,7 +738,7 @@ impl Molecule {
     fn fold_hydrogens(&self) -> PyResult<Self> {
         self.to_rust()
             .clone()
-            .fold_hydrogens()
+            .fold_hydrogens(GraphFoldHydrogensSelection::default())
             .map(Self::from_rust)
             .map_err(fold_hydrogens_error)
     }
@@ -749,7 +750,7 @@ impl Molecule {
     fn fold_hydrogens_into(&mut self) -> PyResult<()> {
         self.advance_counter();
         self.to_rust_mut()
-            .fold_hydrogens_into()
+            .fold_hydrogens_into(GraphFoldHydrogensSelection::default())
             .map_err(fold_hydrogens_error)
     }
 
@@ -760,7 +761,7 @@ impl Molecule {
     fn unfold_hydrogens(&self) -> PyResult<Self> {
         self.to_rust()
             .clone()
-            .unfold_hydrogens()
+            .unfold_hydrogens(GraphUnfoldHydrogensSelection::default())
             .map(Self::from_rust)
             .map_err(unfold_hydrogens_error)
     }
@@ -772,7 +773,7 @@ impl Molecule {
     fn unfold_hydrogens_into(&mut self) -> PyResult<()> {
         self.advance_counter();
         self.to_rust_mut()
-            .unfold_hydrogens_into()
+            .unfold_hydrogens_into(GraphUnfoldHydrogensSelection::default())
             .map_err(unfold_hydrogens_error)
     }
 

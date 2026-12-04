@@ -68,7 +68,7 @@ pub trait Transformer {
 ///
 /// Consuming methods return the transformed value and drop the input on rejection.
 /// Their `_into` counterparts mutate the receiver and leave it unchanged on rejection.
-/// Models, configurations, and atom orders are supplied explicitly.
+/// Models, configurations, selections, and atom orders are supplied explicitly.
 ///
 /// Each call constructs the corresponding [`Transformer`] and publishes independently.
 /// In a sequence of in-place calls, a later rejection preserves earlier successful changes.
@@ -76,15 +76,17 @@ pub trait Transformer {
 /// # Examples
 ///
 /// ```
-/// use umol_graph::ops::transform::Transform;
+/// use umol_graph::ops::transform::{
+///     FoldHydrogensSelection, Transform, UnfoldHydrogensSelection,
+/// };
 /// use umol_graph_ir::mol_dsl_concrete;
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let explicit = mol_dsl_concrete!(r#"{:atoms ["C#h3" "H"] :bonds [[0 1 "1"]]}"#);
-/// let mut molecule = explicit.fold_hydrogens()?;
+/// let mut molecule = explicit.fold_hydrogens(FoldHydrogensSelection::default())?;
 /// assert_eq!(molecule, mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#));
 ///
-/// molecule.unfold_hydrogens_into()?;
+/// molecule.unfold_hydrogens_into(UnfoldHydrogensSelection::default())?;
 /// assert_eq!(molecule.atoms().count(), 5);
 /// # Ok(())
 /// # }
@@ -152,35 +154,48 @@ pub trait Transform: Sized {
     /// This operation is infallible; systems without an applicable plan retain their state.
     fn delocalize_charge_into(&mut self) -> Result<(), Infallible>;
 
-    /// Folds eligible ordinary explicit hydrogens using [`HydrogenFolder`].
+    /// Folds selected eligible ordinary explicit hydrogens using [`HydrogenFolder`].
     ///
     /// # Errors
     ///
-    /// Reports a negative affected implicit-hydrogen count or a stereo frame that cannot
-    /// represent the folded hydrogens. Rejection drops the input.
-    fn fold_hydrogens(self) -> Result<Self, FoldHydrogensError>;
+    /// Reports an unavailable atom id, an explicitly selected ineligible hydrogen,
+    /// a nonliteral partner count for an explicitly selected hydrogen, a negative affected
+    /// implicit-hydrogen count, or a stereo frame that cannot represent the folded hydrogens.
+    /// Rejection drops the input.
+    fn fold_hydrogens(self, selection: FoldHydrogensSelection) -> Result<Self, FoldHydrogensError>;
 
-    /// Folds eligible ordinary explicit hydrogens in place using [`HydrogenFolder`].
+    /// Folds selected eligible ordinary explicit hydrogens in place using [`HydrogenFolder`].
     ///
     /// # Errors
     ///
     /// Reports the same errors as [`Self::fold_hydrogens`], leaving the receiver unchanged.
-    fn fold_hydrogens_into(&mut self) -> Result<(), FoldHydrogensError>;
+    fn fold_hydrogens_into(
+        &mut self,
+        selection: FoldHydrogensSelection,
+    ) -> Result<(), FoldHydrogensError>;
 
-    /// Expands literal implicit-hydrogen counts using [`HydrogenUnfolder`].
+    /// Expands literal implicit-hydrogen counts on selected partners using [`HydrogenUnfolder`].
     ///
     /// # Errors
     ///
-    /// Reports a negative count, a nonliteral count backing a virtual stereo hydrogen,
-    /// or disagreement between a count and its stereo frame. Rejection drops the input.
-    fn unfold_hydrogens(self) -> Result<Self, UnfoldHydrogensError>;
+    /// Reports an unavailable atom id, a negative selected count, a nonliteral count on an
+    /// explicitly selected partner or backing a virtual stereo hydrogen, or disagreement
+    /// between a selected partner's count and its stereo frame. Rejection drops the input.
+    fn unfold_hydrogens(
+        self,
+        selection: UnfoldHydrogensSelection,
+    ) -> Result<Self, UnfoldHydrogensError>;
 
-    /// Expands literal implicit-hydrogen counts in place using [`HydrogenUnfolder`].
+    /// Expands literal implicit-hydrogen counts on selected partners in place using
+    /// [`HydrogenUnfolder`].
     ///
     /// # Errors
     ///
     /// Reports the same errors as [`Self::unfold_hydrogens`], leaving the receiver unchanged.
-    fn unfold_hydrogens_into(&mut self) -> Result<(), UnfoldHydrogensError>;
+    fn unfold_hydrogens_into(
+        &mut self,
+        selection: UnfoldHydrogensSelection,
+    ) -> Result<(), UnfoldHydrogensError>;
 
     /// Adds selected missing stereo entities using [`StereoAdder`].
     ///
@@ -278,20 +293,29 @@ impl Transform for Molecule {
         ChargeDelocalizer.transform_into(self)
     }
 
-    fn fold_hydrogens(self) -> Result<Self, FoldHydrogensError> {
-        HydrogenFolder::default().transform(self)
+    fn fold_hydrogens(self, selection: FoldHydrogensSelection) -> Result<Self, FoldHydrogensError> {
+        HydrogenFolder::new(selection).transform(self)
     }
 
-    fn fold_hydrogens_into(&mut self) -> Result<(), FoldHydrogensError> {
-        HydrogenFolder::default().transform_into(self)
+    fn fold_hydrogens_into(
+        &mut self,
+        selection: FoldHydrogensSelection,
+    ) -> Result<(), FoldHydrogensError> {
+        HydrogenFolder::new(selection).transform_into(self)
     }
 
-    fn unfold_hydrogens(self) -> Result<Self, UnfoldHydrogensError> {
-        HydrogenUnfolder::default().transform(self)
+    fn unfold_hydrogens(
+        self,
+        selection: UnfoldHydrogensSelection,
+    ) -> Result<Self, UnfoldHydrogensError> {
+        HydrogenUnfolder::new(selection).transform(self)
     }
 
-    fn unfold_hydrogens_into(&mut self) -> Result<(), UnfoldHydrogensError> {
-        HydrogenUnfolder::default().transform_into(self)
+    fn unfold_hydrogens_into(
+        &mut self,
+        selection: UnfoldHydrogensSelection,
+    ) -> Result<(), UnfoldHydrogensError> {
+        HydrogenUnfolder::new(selection).transform_into(self)
     }
 
     fn add_stereo(
