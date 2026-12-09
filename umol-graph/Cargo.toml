@@ -82,17 +82,13 @@ serde = { version = "1.0.221", features = ["derive"] }
 strum = "0.28.0"
 thiserror = "2.0"
 toml = "1.1.0"
-umol-chem = { path = "../umol-chem", version = "0.11.0" }
-umol-edn = { path = "../umol-edn", version = "0.11.0", features = [
-    "macros",
-    "indexmap",
-] }
-umol-graph-core = { path = "../umol-graph-core", version = "0.11.0" }
-umol-graph-ir = { path = "../umol-graph-ir", version = "0.11.0" }
-umol-io = { path = "../umol-io", version = "0.11.0" }
-umol-params = { path = "../umol-params", version = "0.11.0" }
-umol-perm = { path = "../umol-perm", version = "0.11.0" }
-umol-utils = { path = "../umol-utils", version = "0.11.0" }
+umol-chem = { path = "../umol-chem", version = "0.12.0" }
+umol-graph-core = { path = "../umol-graph-core", version = "0.12.0" }
+umol-graph-ir = { path = "../umol-graph-ir", version = "0.12.0" }
+umol-io = { path = "../umol-io", version = "0.12.0" }
+umol-params = { path = "../umol-params", version = "0.12.0" }
+umol-perm = { path = "../umol-perm", version = "0.12.0" }
+umol-utils = { path = "../umol-utils", version = "0.12.0" }
 xxhash-rust = { version = "0.8.15", features = ["const_xxh3", "xxh3"] }
 
 [dev-dependencies]
@@ -103,6 +99,10 @@ insta = { version = "1.43.2", features = ["yaml", "glob"] }
 pretty_assertions = "1.4.1"
 proptest = "1.7.0"
 rstest = "0.26.1"
+umol-edn = { path = "../umol-edn", version = "0.12.0", features = [
+    "macros",
+    "indexmap",
+] }
 walkdir = "2.5.0"
 
 [[bench]]
