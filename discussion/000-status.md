@@ -27,6 +27,9 @@ the statuses recorded here remain authoritative.
 
 ## Current frontier
 
+- [265 — 0.12 release preparation](265-release-0-12-preparation-2026-12-09.md)
+  records completed preparation and local verification. Release CI and publication
+  follow the release workflow.
 - [249 — 0.11 release preparation](249-release-0-11-preparation-2026-11-16.md)
   records completed preparation and local verification. Release CI and publication
   follow the release workflow.
@@ -311,3 +314,4 @@ the statuses recorded here remain authoritative.
 | [262-iupac-depiction-rules-2026-12-03.md](262-iupac-depiction-rules-2026-12-03.md)                               | Completed     | 2026-12-03   | |
 | [263-selective-hydrogen-transforms-2026-12-03.md](263-selective-hydrogen-transforms-2026-12-03.md)               | Completed     | 2026-12-03   | |
 | [264-iupac-acs-depiction-style-2026-12-03.md](264-iupac-acs-depiction-style-2026-12-03.md)                       | Completed     | 2026-12-03   | |
+| [265-release-0-12-preparation-2026-12-09.md](265-release-0-12-preparation-2026-12-09.md)                         | Completed     | 2026-12-09   | |
