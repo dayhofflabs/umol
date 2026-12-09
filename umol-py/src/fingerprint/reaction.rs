@@ -13,7 +13,7 @@ use umol_graph::fingerprint::{
 use crate::convert::TupleItems;
 
 /// Side of a reaction from which a fingerprint feature originates.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReactionSide {
     Reactant,
@@ -37,7 +37,7 @@ enum SignedHashedFeatureSetData {
 }
 
 /// Immutable sparse set of hashed identifiers and signed reaction differences.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedHashedFeatureSet {
     data: SignedHashedFeatureSetData,
@@ -142,7 +142,7 @@ impl From<GraphSignedFeatureSet<u128>> for SignedHashedFeatureSet {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct SignedHashedFeatureSetIter {
     entries: IntoIter<(u128, i32)>,
 }
@@ -166,7 +166,7 @@ enum RoleTaggedHashedFeatureSetData {
 }
 
 /// Immutable sparse set of reaction-side-tagged hashed identifiers.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleTaggedHashedFeatureSet {
     data: RoleTaggedHashedFeatureSetData,
@@ -262,7 +262,7 @@ impl From<GraphFeatureSet<(GraphReactionSide, u128)>> for RoleTaggedHashedFeatur
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct RoleTaggedHashedFeatureSetIter {
     ids: IntoIter<(ReactionSide, u128)>,
 }
@@ -285,7 +285,7 @@ enum ReactionCombinedFingerprintData {
 }
 
 /// Immutable result of combining molecular fingerprints across reaction sides.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionCombinedFingerprint {
     data: ReactionCombinedFingerprintData,

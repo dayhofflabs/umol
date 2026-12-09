@@ -19,7 +19,7 @@ enum HashedFeatureSetData {
 }
 
 /// Immutable sparse set of hashed feature identifiers.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HashedFeatureSet {
     data: HashedFeatureSetData,
@@ -51,6 +51,7 @@ impl HashedFeatureSet {
         })
     }
 
+    /// Compute Tanimoto (Jaccard) similarity with `other`. Raises `ValueError` on width mismatch.
     fn tanimoto(&self, other: &Self) -> PyResult<f64> {
         match (&self.data, &other.data) {
             (HashedFeatureSetData::U32(left), HashedFeatureSetData::U32(right)) => {
@@ -66,6 +67,7 @@ impl HashedFeatureSet {
         }
     }
 
+    /// Compute Sørensen–Dice similarity with `other`. Raises `ValueError` on width mismatch.
     fn dice(&self, other: &Self) -> PyResult<f64> {
         match (&self.data, &other.data) {
             (HashedFeatureSetData::U32(left), HashedFeatureSetData::U32(right)) => {
@@ -81,6 +83,7 @@ impl HashedFeatureSet {
         }
     }
 
+    /// Test whether every identifier in this set is present in `other`. Raises `ValueError` on width mismatch.
     fn is_subset(&self, other: &Self) -> PyResult<bool> {
         match (&self.data, &other.data) {
             (HashedFeatureSetData::U32(left), HashedFeatureSetData::U32(right)) => {
@@ -96,6 +99,7 @@ impl HashedFeatureSet {
         }
     }
 
+    /// Fold this feature set into a fixed-width `BitFp`. Raises `ValueError` if `width` is zero.
     fn fold(&self, width: usize) -> PyResult<BitFp> {
         let folded = match &self.data {
             HashedFeatureSetData::U32(features) => features.fold(width),
@@ -171,7 +175,7 @@ impl From<GraphFeatureSet<u128>> for HashedFeatureSet {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct HashedFeatureSetIter {
     ids: IntoIter<u128>,
 }
@@ -195,7 +199,7 @@ enum CountedHashedFeatureSetData {
 }
 
 /// Immutable sparse set of hashed feature identifiers and occurrence counts.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CountedHashedFeatureSet {
     data: CountedHashedFeatureSetData,
@@ -300,7 +304,7 @@ impl From<GraphCountedFeatureSet<u128>> for CountedHashedFeatureSet {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct CountedHashedFeatureSetIter {
     entries: IntoIter<(u128, u32)>,
 }
@@ -317,7 +321,7 @@ impl CountedHashedFeatureSetIter {
 }
 
 /// Immutable fixed-width bit fingerprint.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BitFp {
     inner: GraphBitFp,
@@ -336,18 +340,21 @@ impl BitFp {
         self.inner.count_ones()
     }
 
+    /// Compute Tanimoto similarity with `other`. Raises `ValueError` on width mismatch.
     fn tanimoto(&self, other: &Self) -> PyResult<f64> {
         self.inner
             .tanimoto(&other.inner)
             .map_err(|_| self.width_mismatch(other))
     }
 
+    /// Compute Sørensen–Dice similarity with `other`. Raises `ValueError` on width mismatch.
     fn dice(&self, other: &Self) -> PyResult<f64> {
         self.inner
             .dice(&other.inner)
             .map_err(|_| self.width_mismatch(other))
     }
 
+    /// Test whether every set bit in this fingerprint is also set in `other`. Raises `ValueError` on width mismatch.
     fn is_subset(&self, other: &Self) -> PyResult<bool> {
         self.inner
             .is_subset(&other.inner)
@@ -389,7 +396,7 @@ impl BitFp {
 }
 
 /// Immutable set of exact canonical structural feature keys.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructuralFeatureSet {
     inner: GraphFeatureSet<Vec<u8>>,
@@ -409,6 +416,7 @@ impl StructuralFeatureSet {
         )
     }
 
+    /// Test whether every structural feature key in this set is present in `other`.
     fn is_subset(&self, other: &Self) -> bool {
         self.inner.is_subset(&other.inner)
     }
@@ -437,7 +445,7 @@ impl StructuralFeatureSet {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct StructuralFeatureSetIter {
     keys: IntoIter<Vec<u8>>,
 }

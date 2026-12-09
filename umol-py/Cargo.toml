@@ -9,6 +9,7 @@ repository.workspace = true
 readme.workspace = true
 keywords = ["chemistry", "cheminformatics", "molecules", "reactions", "python"]
 description = "Python bindings for umol molecular representation."
+exclude = ["/docs", "/site", "/.cache", "/zensical.toml", "/griffe_pyo3.py"]
 
 [lib]
 name = "_native"

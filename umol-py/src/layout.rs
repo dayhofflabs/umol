@@ -16,7 +16,7 @@ use umol_io::layout::{
 /// to a molecule: `set_position` accepts any finite in-frame point, and the coordinates are
 /// checked against a molecule only by `Molecule.verify_layout` and `Molecule.depict_layout`.
 /// Mutable, value-equal, and unhashable.
-#[pyclass(eq, skip_from_py_object)]
+#[pyclass(eq, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct MoleculeLayout(IoMoleculeLayout);
 
@@ -89,7 +89,7 @@ impl MoleculeLayout {
 /// `MoleculeLayout`, the reaction layout is not bound to a reaction: its side frames are checked
 /// against the materialized sides only by `Reaction.verify_layout` and `Reaction.depict_layout`.
 /// Mutable, value-equal, and unhashable.
-#[pyclass(eq, skip_from_py_object)]
+#[pyclass(eq, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReactionLayout(IoReactionLayout);
 

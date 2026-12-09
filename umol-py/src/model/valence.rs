@@ -21,7 +21,7 @@ use crate::element::Element;
 
 /// An immutable collection of atom patterns used by atom-typing valence resolution.
 /// Entries have literal elements, charges in -128..=127 and valences, and undetermined isotopes.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AtomTypeRegistry(GraphAtomTypeRegistry);
 
@@ -116,7 +116,7 @@ impl AtomTypeRegistry {
 }
 
 /// Valence states for one element in a counts-based valence table.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValenceEntry(GraphValenceEntry);
 
@@ -177,7 +177,7 @@ impl ValenceEntry {
 }
 
 /// An immutable element-to-valence-entry table used by counts-based resolution.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValenceTable(GraphValenceTable);
 
@@ -263,7 +263,7 @@ impl ValenceTable {
 }
 
 /// Where valence candidate states come from, and the owned source data.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ValenceCandidateSource {
     /// The registry of atom patterns.
@@ -316,7 +316,7 @@ impl ValenceCandidateSource {
 }
 
 /// Disposal policy for plural valence candidate survivors.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValenceTieBreak {
     /// No selection: plural survivors stay in the report.
@@ -353,11 +353,13 @@ impl ValenceTieBreak {
 }
 
 /// Valence model: the candidate source and the tie-break policy.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValenceModel {
+    /// Source of admissible valence candidate states.
     #[pyo3(get)]
     pub(crate) candidates: ValenceCandidateSource,
+    /// Policy for disposing of plural surviving valence candidates.
     #[pyo3(get)]
     pub(crate) tie_break: ValenceTieBreak,
 }

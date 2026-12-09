@@ -13,6 +13,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 umol-py/python/umol/*.so
+umol-py/site/
+umol-py/.cache/
 
 ### Emacs ###
 # -*- mode: gitignore; -*-

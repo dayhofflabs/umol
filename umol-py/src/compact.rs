@@ -42,7 +42,7 @@ impl<T> CompactionId for T where
 }
 
 /// An order-preserving removal from one finite integer id space.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Compaction(GraphCoreCompaction<NodeId>);
 
@@ -148,7 +148,7 @@ impl Compaction {
 }
 
 /// Read-only compactions for all eight molecule entity kinds.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoleculeCompaction(GraphIrMoleculeCompaction);
 
@@ -184,80 +184,96 @@ impl MoleculeCompaction {
         Self(GraphIrMoleculeCompaction::empty())
     }
 
+    /// Atom id compaction.
     #[getter]
     fn atoms(&self) -> Compaction {
         Compaction::from_rust(self.0.graph().nodes())
     }
 
+    /// Bond id compaction.
     #[getter]
     fn bonds(&self) -> Compaction {
         Compaction::from_rust(self.0.graph().edges())
     }
 
+    /// Dative-bond id compaction.
     #[getter]
     fn dative_bonds(&self) -> Compaction {
         Compaction::from_rust(self.0.dative_bonds())
     }
 
+    /// Aromatic-system id compaction.
     #[getter]
     fn aromatic_systems(&self) -> Compaction {
         Compaction::from_rust(self.0.aromatic_systems())
     }
 
+    /// Multicenter-bond id compaction.
     #[getter]
     fn multicenter_bonds(&self) -> Compaction {
         Compaction::from_rust(self.0.multicenter_bonds())
     }
 
+    /// Noncovalent-bond id compaction.
     #[getter]
     fn noncovalent_bonds(&self) -> Compaction {
         Compaction::from_rust(self.0.noncovalent_bonds())
     }
 
+    /// Stereo-atom id compaction.
     #[getter]
     fn stereo_atoms(&self) -> Compaction {
         Compaction::from_rust(self.0.stereo_atoms())
     }
 
+    /// Stereo-bond id compaction.
     #[getter]
     fn stereo_bonds(&self) -> Compaction {
         Compaction::from_rust(self.0.stereo_bonds())
     }
 
+    /// Return the compacted atom id, or None if removed or out of range.
     fn compact_atom(&self, id: u32) -> Option<u32> {
         self.0.compact_atom(AtomId(id)).map(|id| id.0)
     }
 
+    /// Return the compacted bond id, or None if removed or out of range.
     fn compact_bond(&self, id: u32) -> Option<u32> {
         self.0.compact_bond(BondId(id)).map(|id| id.0)
     }
 
+    /// Return the compacted dative-bond id, or None if removed or out of range.
     fn compact_dative_bond(&self, id: u32) -> Option<u32> {
         self.0.compact_dative_bond(DativeBondId(id)).map(|id| id.0)
     }
 
+    /// Return the compacted aromatic-system id, or None if removed or out of range.
     fn compact_aromatic_system(&self, id: u32) -> Option<u32> {
         self.0
             .compact_aromatic_system(AromaticSystemId(id))
             .map(|id| id.0)
     }
 
+    /// Return the compacted multicenter-bond id, or None if removed or out of range.
     fn compact_multicenter_bond(&self, id: u32) -> Option<u32> {
         self.0
             .compact_multicenter_bond(MulticenterBondId(id))
             .map(|id| id.0)
     }
 
+    /// Return the compacted noncovalent-bond id, or None if removed or out of range.
     fn compact_noncovalent_bond(&self, id: u32) -> Option<u32> {
         self.0
             .compact_noncovalent_bond(NoncovalentBondId(id))
             .map(|id| id.0)
     }
 
+    /// Return the compacted stereo-atom id, or None if removed or out of range.
     fn compact_stereo_atom(&self, id: u32) -> Option<u32> {
         self.0.compact_stereo_atom(StereoAtomId(id)).map(|id| id.0)
     }
 
+    /// Return the compacted stereo-bond id, or None if removed or out of range.
     fn compact_stereo_bond(&self, id: u32) -> Option<u32> {
         self.0.compact_stereo_bond(StereoBondId(id)).map(|id| id.0)
     }

@@ -27,7 +27,7 @@ use crate::reaction::{
 };
 
 /// Algorithms and symmetry-reduction options used to enumerate substructure matches.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubstructureSearchConfig {
     match_algorithm: SubstructureMatchAlgorithm,
@@ -81,36 +81,43 @@ impl SubstructureSearchConfig {
         }
     }
 
+    /// Return the default substructure-search configuration.
     #[staticmethod]
     fn default() -> Self {
         Default::default()
     }
 
+    /// Strategy for combining topology and overlay matching.
     #[getter]
     fn match_algorithm(&self) -> SubstructureMatchAlgorithm {
         self.match_algorithm
     }
 
+    /// Subgraph-isomorphism solver algorithm.
     #[getter]
     fn subgraph_isomorphism_algorithm(&self) -> SubgraphIsomorphismAlgorithm {
         self.subgraph_isomorphism_algorithm
     }
 
+    /// Relevant-cycle algorithm used when patterns carry ring predicates.
     #[getter]
     fn relevant_cycle_algorithm(&self) -> RelevantCycleEnumerationAlgorithm {
         self.relevant_cycle_algorithm
     }
 
+    /// Automorphism solver used when symmetry reduction is enabled.
     #[getter]
     fn automorphism_algorithm(&self) -> AutomorphismAlgorithm {
         self.automorphism_algorithm
     }
 
+    /// Whether to emit one canonical match per pattern-symmetry orbit.
     #[getter]
     fn reduce_pattern_symmetry(&self) -> bool {
         self.reduce_pattern_symmetry
     }
 
+    /// Whether to emit one canonical match per host-symmetry orbit.
     #[getter]
     fn reduce_host_symmetry(&self) -> bool {
         self.reduce_host_symmetry
@@ -177,7 +184,7 @@ pub(crate) enum SubstructureHostLike<'py> {
 /// Captures a detached snapshot of the supplied `Molecule` together with its prebuilt bitset
 /// target and lazy ring, incidence, and host-symmetry caches. Mutating the source molecule after
 /// construction does not affect this prepared host.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 #[derive(Debug)]
 pub struct PreparedSubstructureHost(GraphIrPreparedSubstructureHost);
 
@@ -255,7 +262,7 @@ impl PreparedSubstructureHost {
 /// configuration, and precompiles its query plan, predicate classes, screening masks, and
 /// pattern-symmetry constraints. Mutating the source molecule after construction does not affect
 /// this prepared pattern.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 #[derive(Debug)]
 pub struct PreparedSubstructurePattern(GraphIrPreparedSubstructurePattern);
 

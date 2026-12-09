@@ -7,7 +7,7 @@ use umol_io::smiles::config::{
 };
 
 /// Ordinary SMILES syntax capabilities and named presets.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SmilesSyntaxFlags {
     flags: IoSmilesSyntaxFlags,
@@ -49,6 +49,7 @@ impl SmilesSyntaxFlags {
         Self::from_rust(IoSmilesSyntaxFlags::LENIENT)
     }
 
+    /// Raw bitmask representation of the enabled syntax flags.
     #[getter]
     fn bits(&self) -> u32 {
         self.flags.bits()
@@ -79,7 +80,7 @@ impl SmilesSyntaxFlags {
 }
 
 /// Owned configuration for ordinary SMILES syntax.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SmilesIoConfig {
     syntax_flags: SmilesSyntaxFlags,
@@ -87,22 +88,26 @@ pub struct SmilesIoConfig {
 
 #[pymethods]
 impl SmilesIoConfig {
+    /// Strict OpenSMILES syntax configuration.
     #[staticmethod]
     fn opensmiles() -> Self {
         Self::from_rust(&IoSmilesIoConfig::opensmiles())
     }
 
+    /// Lenient SMILES syntax configuration enabling extended aromatics and bonds.
     #[staticmethod]
     fn lenient() -> Self {
         Self::from_rust(&IoSmilesIoConfig::lenient())
     }
 
+    /// Construct a SMILES syntax configuration from explicit `syntax_flags`.
     #[staticmethod]
     #[pyo3(signature = (*, syntax_flags))]
     fn with_syntax_flags(syntax_flags: SmilesSyntaxFlags) -> Self {
         Self { syntax_flags }
     }
 
+    /// Active SMILES syntax flags.
     #[getter]
     fn syntax_flags(&self) -> SmilesSyntaxFlags {
         self.syntax_flags

@@ -24,7 +24,7 @@ use crate::stereo::{CisTransStereoForm, CisTransStereoLike};
 
 /// The key (identity) of a bond constraint, for keyed lookup. The ring-membership
 /// key carries its ring scope; all other keys are the bare discriminant.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum BondConstraintKey {
     Aromatic(),
     CisTransStereo(),
@@ -75,7 +75,7 @@ impl BondConstraintKey {
 
 /// A bond-scope constraint: the aromatic flag, cis/trans stereo, or a ring
 /// membership of a single bond.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum BondConstraintForm {
     Aromatic(Py<BooleanForm>),
     CisTransStereo(Py<CisTransStereoForm>),
@@ -222,7 +222,7 @@ impl BondConstraintsLike {
 
 /// The bond-scope constraints on a bond, in kind-sorted order. Mutable, hence
 /// value-equal but unhashable (matching `BondForm`).
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 #[derive(PartialEq)]
 pub struct BondConstraintsForm(GraphIrBondConstraintsForm);
 
@@ -569,7 +569,7 @@ pub(crate) enum BondConstraintsStorage {
 /// Semantic readings return independent normal values; None is bottom.
 /// Derivation, evidence, and comparisons require molecule context.
 /// Views obtained from BondUpdate are read-only; writes raise TypeError.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct BondConstraintsView {
     pub(crate) storage: BondConstraintsStorage,
     pub(crate) rings: Option<Py<RingSet>>,
@@ -1070,7 +1070,7 @@ pub(crate) enum BondRingSizeStorage {
 /// A subscriptable view of a bond's sized-ring membership counts.
 /// `proxy[size]` reads, `proxy[size] = count` sets, and `del proxy[size]` removes.
 /// The proxy retains its owner. Writes raise TypeError for BondUpdate owners.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct BondRingSizeCounts {
     pub(crate) storage: BondRingSizeStorage,
 }
@@ -1205,7 +1205,7 @@ pub(crate) fn ring_sizes(
     })
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct BondRingSizeIter {
     sizes: IntoIter<u8>,
 }
@@ -1221,7 +1221,7 @@ impl BondRingSizeIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct BondConstraintIter {
     entries: IntoIter<Py<BondConstraintForm>>,
 }
@@ -1237,7 +1237,7 @@ impl BondConstraintIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct BondConstraintKeyIter {
     keys: IntoIter<Py<BondConstraintKey>>,
 }
@@ -1253,7 +1253,7 @@ impl BondConstraintKeyIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct BondConstraintItemsIter {
     items: IntoIter<(Py<BondConstraintKey>, Py<BondConstraintForm>)>,
 }

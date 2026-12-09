@@ -14,7 +14,7 @@ use crate::convert::TupleItems;
 use crate::correspondence::{Correspondence, MoleculeCorrespondence};
 
 /// A read-only permutation of a dense integer id space.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remapping(GraphCoreRemapping<NodeId>);
 
@@ -55,6 +55,7 @@ impl Remapping {
         self.0.len()
     }
 
+    /// Return whether the remapping has zero ids.
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -109,7 +110,7 @@ impl Remapping {
 }
 
 /// Read-only permutations for all eight molecule entity kinds.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoleculeRemapping(GraphIrMoleculeRemapping);
 
@@ -145,41 +146,49 @@ impl MoleculeRemapping {
         ))
     }
 
+    /// Atom id permutation.
     #[getter]
     fn atoms(&self) -> Remapping {
         Remapping::from_rust(self.0.graph().nodes())
     }
 
+    /// Bond id permutation.
     #[getter]
     fn bonds(&self) -> Remapping {
         Remapping::from_rust(self.0.graph().edges())
     }
 
+    /// Dative-bond id permutation.
     #[getter]
     fn dative_bonds(&self) -> Remapping {
         Remapping::from_rust(self.0.dative_bonds())
     }
 
+    /// Aromatic-system id permutation.
     #[getter]
     fn aromatic_systems(&self) -> Remapping {
         Remapping::from_rust(self.0.aromatic_systems())
     }
 
+    /// Multicenter-bond id permutation.
     #[getter]
     fn multicenter_bonds(&self) -> Remapping {
         Remapping::from_rust(self.0.multicenter_bonds())
     }
 
+    /// Noncovalent-bond id permutation.
     #[getter]
     fn noncovalent_bonds(&self) -> Remapping {
         Remapping::from_rust(self.0.noncovalent_bonds())
     }
 
+    /// Stereo-atom id permutation.
     #[getter]
     fn stereo_atoms(&self) -> Remapping {
         Remapping::from_rust(self.0.stereo_atoms())
     }
 
+    /// Stereo-bond id permutation.
     #[getter]
     fn stereo_bonds(&self) -> Remapping {
         Remapping::from_rust(self.0.stereo_bonds())

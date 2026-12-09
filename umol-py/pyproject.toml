@@ -25,6 +25,9 @@ Issues = "https://github.com/dayhofflabs/umol/issues"
 [project.optional-dependencies]
 test = ["pytest"]
 
+[dependency-groups]
+docs = ["zensical>=0.1.6", "mkdocstrings[python]>=1.0.8"]
+
 [tool.maturin]
 module-name = "umol._native"
 python-source = "python"

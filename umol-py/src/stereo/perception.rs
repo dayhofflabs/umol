@@ -17,7 +17,7 @@ use super::{StereoKind, StereogenicSiteKind};
 use crate::convert::{hash_rust, FrozenSetItems};
 
 /// An atom or bond topology ID, independent of a molecule and of stored stereo.
-#[pyclass(frozen, from_py_object)]
+#[pyclass(frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StereoSite {
     Atom(u32),
@@ -62,7 +62,7 @@ impl StereoSite {
 ///
 /// None is unrestricted; an empty collection selects nothing. IDs are checked
 /// against a molecule by the executing operation, not during construction.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StereoSelection(GraphStereoSelection);
 
@@ -103,6 +103,7 @@ impl StereoSelection {
         }))
     }
 
+    /// Selected atom/bond topology sites, or `None` when unrestricted.
     #[getter]
     fn sites(&self) -> Option<FrozenSetItems<BTreeSet<StereoSite>>> {
         self.to_rust()
@@ -111,6 +112,7 @@ impl StereoSelection {
             .map(|values| values.iter().copied().map(StereoSite::from_rust).collect())
     }
 
+    /// Selected stereo coordination kinds, or `None` when unrestricted.
     #[getter]
     fn kinds(&self) -> Option<FrozenSetItems<BTreeSet<StereoKind>>> {
         self.to_rust()
@@ -119,6 +121,7 @@ impl StereoSelection {
             .map(|values| values.iter().copied().map(StereoKind::from_rust).collect())
     }
 
+    /// Selected stereogenic site classifications, or `None` when unrestricted.
     #[getter]
     fn stereogenic_site_kinds(&self) -> Option<FrozenSetItems<BTreeSet<StereogenicSiteKind>>> {
         self.to_rust()
@@ -177,7 +180,7 @@ impl StereoSelection {
 }
 
 /// A stereo evidence or stored-entity inconsistency, with the Rust variant fields.
-#[pyclass(frozen, from_py_object)]
+#[pyclass(frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StereoInconsistency {
     TetrahedralStereoFailure { atom: u32 },

@@ -13,7 +13,7 @@ use super::ElementScope;
 use crate::stereo::StereoKind;
 
 /// Per-kind element eligibility settings.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StereoKindModel {
     scope: ElementScope,
@@ -27,6 +27,7 @@ impl StereoKindModel {
         Self { scope }
     }
 
+    /// Elements eligible for this stereo kind.
     #[getter]
     fn scope(&self) -> ElementScope {
         self.scope.clone()
@@ -65,7 +66,7 @@ const STEREO_KINDS: &[StereoKind] = &[
 ];
 
 /// Stereo perception model with per-kind settings.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StereoModel {
     kind_models: BTreeMap<StereoKind, StereoKindModel>,
@@ -96,11 +97,13 @@ impl StereoModel {
         })
     }
 
+    /// Return the default stereochemistry model.
     #[staticmethod]
     fn default() -> Self {
         Self::from_rust(&GraphStereoModel::default())
     }
 
+    /// Read-only mapping from supported `StereoKind` values to their `StereoKindModel`.
     #[getter]
     fn kind_models<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyMappingProxy>> {
         let values = PyDict::new(py);
@@ -110,11 +113,13 @@ impl StereoModel {
         Ok(PyMappingProxy::new(py, values.as_mapping()))
     }
 
+    /// Minimum ring size permitting cis/trans stereochemistry on an endocyclic double bond.
     #[getter]
     fn stereo_bond_min_ring_size(&self) -> u32 {
         self.stereo_bond_min_ring_size
     }
 
+    /// Minimum ring size permitting the trans (*E*) configuration on an endocyclic double bond.
     #[getter]
     fn stereo_bond_e_min_ring_size(&self) -> u32 {
         self.stereo_bond_e_min_ring_size

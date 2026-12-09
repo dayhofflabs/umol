@@ -15,7 +15,7 @@ use crate::molecule::Molecule;
 use crate::reaction::Reaction;
 
 /// Algorithm used to generate two-dimensional molecule layouts for depiction.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoleculeLayoutAlgorithm {
     CoordGen(),
@@ -55,7 +55,7 @@ impl MoleculeLayoutAlgorithm {
 /// Operational configuration for molecule and reaction depiction.
 ///
 /// The default configuration selects CoordGen, currently the only layout algorithm.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DepictConfig {
     layout_algorithm: MoleculeLayoutAlgorithm,
@@ -77,11 +77,13 @@ impl DepictConfig {
         Self { layout_algorithm }
     }
 
+    /// Return the default depiction configuration.
     #[staticmethod]
     fn default() -> Self {
         Default::default()
     }
 
+    /// Two-dimensional layout algorithm used for depiction.
     #[getter]
     fn layout_algorithm(&self) -> MoleculeLayoutAlgorithm {
         self.layout_algorithm
@@ -105,7 +107,7 @@ impl DepictConfig {
 /// `mapping_index_text_size` is the font size of correspondence-pair numbers in bond-length units;
 /// `mask_id` identifies the atom-label mask definition, which must differ between depictions
 /// inlined in one document. The default renders exactly as `Depiction.render_svg`.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SvgConfig(IoSvgConfig);
 
@@ -134,16 +136,19 @@ impl SvgConfig {
         }))
     }
 
+    /// Return the default SVG rendering configuration.
     #[staticmethod]
     fn default() -> Self {
         Default::default()
     }
 
+    /// Font size of correspondence-pair mapping numbers in bond-length units.
     #[getter]
     fn mapping_index_text_size(&self) -> f64 {
         self.0.mapping_index_text_size
     }
 
+    /// SVG `<mask>` element ID prefix used to isolate atom-label masks.
     #[getter]
     fn mask_id(&self) -> &str {
         &self.0.mask_id
@@ -161,7 +166,7 @@ impl SvgConfig {
 }
 
 /// An opaque, format-neutral molecule or reaction depiction.
-#[pyclass(frozen, skip_from_py_object)]
+#[pyclass(frozen, skip_from_py_object, module = "umol")]
 pub struct Depiction(IoDepiction);
 
 #[pymethods]

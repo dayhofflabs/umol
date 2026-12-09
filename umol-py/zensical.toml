@@ -1,0 +1,77 @@
+[project]
+site_name = "umol"
+site_description = "Python documentation for the umol molecular representation and manipulation library."
+site_url = "https://dayhofflabs.github.io/umol/"
+repo_url = "https://github.com/dayhofflabs/umol"
+repo_name = "dayhofflabs/umol"
+docs_dir = "docs"
+site_dir = "site"
+
+nav = [
+  { "Home" = "index.md" },
+  { "Guides" = [
+    { "Getting Started" = "guides/getting-started.md" },
+    { "Model & Editing" = "guides/model-and-editing.md" },
+    { "Chemistry Models & Resolution" = "guides/chemistry-models.md" },
+    { "Matching, Symmetry & Fingerprints" = "guides/matching-and-fingerprints.md" },
+    { "Reactions" = "guides/reactions.md" },
+    { "Depiction" = "guides/depiction.md" },
+  ] },
+  { "API Reference" = [
+    { "Overview" = "api/index.md" },
+    { "Molecules & Core" = "api/molecules.md" },
+    { "Entities & Forms" = "api/entities.md" },
+    { "Stereochemistry" = "api/stereo.md" },
+    { "Constraints" = "api/constraints.md" },
+    { "Editing & Deltas" = "api/editing.md" },
+    { "Reactions" = "api/reactions.md" },
+    { "Chemistry Models" = "api/chemistry-models.md" },
+    { "I/O & Resolution" = "api/io-and-resolution.md" },
+    { "Transforms" = "api/transforms.md" },
+    { "Matching, Symmetry & Rings" = "api/matching-and-symmetry.md" },
+    { "Fingerprints" = "api/fingerprints.md" },
+    { "Depiction & Layout" = "api/depiction.md" },
+    { "Errors" = "api/errors.md" },
+  ] },
+]
+
+[project.theme]
+features = [
+  "navigation.tabs",
+  "navigation.sections",
+  "navigation.top",
+  "search.suggest",
+  "search.highlight",
+  "content.code.copy",
+]
+
+[[project.theme.palette]]
+scheme = "default"
+primary = "teal"
+accent = "teal"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+primary = "teal"
+accent = "teal"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"
+
+[project.plugins.mkdocstrings.handlers.python.options]
+force_inspection = true
+extensions = [{ "griffe_pyo3.py" = {} }]
+filters = ["!^_"]
+show_if_no_docstring = true
+show_root_heading = true
+show_root_full_path = false
+show_source = false
+show_symbol_type_heading = true
+show_symbol_type_toc = true
+members_order = "source"
+heading_level = 2
+merge_init_into_class = true
+show_signature_annotations = true
+separate_signature = true
+show_bases = true

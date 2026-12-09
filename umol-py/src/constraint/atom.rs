@@ -26,7 +26,7 @@ use crate::ring::RingSet;
 use crate::stereo::TetrahedralStereoForm;
 
 /// Exact ground aromatic-valence state.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy)]
 pub enum AromaticValence {
     NotAromatic(),
@@ -75,7 +75,7 @@ impl AromaticValence {
 
 /// Aromatic-valence state: undetermined, explicitly not aromatic, or aromatic with
 /// an aromatic-valence count. `Aromatic` coerces `int | NumForm` on construction.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum AromaticValenceForm {
     Undetermined(),
     NotAromatic(),
@@ -161,7 +161,7 @@ impl AromaticValenceLike {
 }
 
 /// Exact ground multicenter-valence state.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy)]
 pub enum MulticenterValence {
     NotMulticenter(),
@@ -210,7 +210,7 @@ impl MulticenterValence {
 
 /// Multicenter-valence state: undetermined, explicitly not multicenter, or
 /// multicenter with a multicenter-valence count.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum MulticenterValenceForm {
     Undetermined(),
     NotMulticenter(),
@@ -320,7 +320,7 @@ impl TetrahedralStereoLike {
 
 /// The key (identity) of an atom constraint, for keyed lookup. The ring-membership
 /// key carries its ring scope; all other keys are the bare discriminant.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum AtomConstraintKey {
     Valence(),
     DonatedPairs(),
@@ -411,7 +411,7 @@ impl AtomConstraintKey {
 
 /// An atom-scope constraint: a predicate on a valence, degree, ring, or stereo
 /// property of a single atom.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum AtomConstraintForm {
     Valence(Py<NumForm>),
     TotalValence(Py<NumForm>),
@@ -636,7 +636,7 @@ impl AtomConstraintsLike {
 
 /// The atom-scope constraints on an atom, in kind-sorted order. Mutable, hence
 /// value-equal but unhashable (matching `AtomForm`).
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 #[derive(PartialEq)]
 pub struct AtomConstraintsForm(GraphIrAtomConstraintsForm);
 
@@ -1145,7 +1145,7 @@ pub(crate) enum AtomConstraintsStorage {
 /// Semantic readings return independent normal values; None is bottom.
 /// Derivation, evidence, and comparisons require molecule context.
 /// Views obtained from AtomUpdate are read-only; writes raise TypeError.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct AtomConstraintsView {
     pub(crate) storage: AtomConstraintsStorage,
     pub(crate) rings: Option<Py<RingSet>>,
@@ -1798,7 +1798,7 @@ pub(crate) enum AtomRingSizeStorage {
 /// A subscriptable view of a atom's sized-ring membership counts.
 /// `proxy[size]` reads, `proxy[size] = count` sets, and `del proxy[size]` removes.
 /// The proxy retains its owner. Writes raise TypeError for AtomUpdate owners.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct AtomRingSizeCounts {
     pub(crate) storage: AtomRingSizeStorage,
 }
@@ -1933,7 +1933,7 @@ pub(crate) fn ring_sizes(
     })
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct AtomRingSizeIter {
     sizes: IntoIter<u8>,
 }
@@ -1949,7 +1949,7 @@ impl AtomRingSizeIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct AtomConstraintIter {
     entries: IntoIter<Py<AtomConstraintForm>>,
 }
@@ -1965,7 +1965,7 @@ impl AtomConstraintIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct AtomConstraintKeyIter {
     keys: IntoIter<Py<AtomConstraintKey>>,
 }
@@ -1981,7 +1981,7 @@ impl AtomConstraintKeyIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct AtomConstraintItemsIter {
     items: IntoIter<(Py<AtomConstraintKey>, Py<AtomConstraintForm>)>,
 }

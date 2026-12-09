@@ -14,7 +14,7 @@ use crate::stereo::StereogenicSiteKind;
 
 /// Owned graph-symmetry data, without a molecule or stored query results.
 /// Obtain it by consuming GraphSymmetryView with into_graph_symmetry().
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub struct GraphSymmetry(GraphIrGraphSymmetry);
 
 impl GraphSymmetry {
@@ -37,7 +37,7 @@ impl GraphSymmetry {
 
 /// Graph-symmetry readings retaining a live molecule and owned or borrowed auxiliary data.
 /// Whole-molecule mutation invalidates this view. Extraction consumes it.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct GraphSymmetryView {
     molecule: Py<Molecule>,
     counter: u64,
@@ -185,7 +185,7 @@ impl GraphSymmetryView {
 
 /// Algorithm, classification-trial limit and constraint participation for graph symmetry.
 /// The three fields are independently writable, matching the Rust config.
-#[pyclass(eq, from_py_object)]
+#[pyclass(eq, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphSymmetryConfig(GraphIrGraphSymmetryConfig);
 
@@ -205,11 +205,13 @@ impl GraphSymmetryConfig {
         })
     }
 
+    /// Return the default graph-symmetry configuration.
     #[staticmethod]
     fn default() -> Self {
         Default::default()
     }
 
+    /// Automorphism solver algorithm.
     #[getter]
     fn automorphism_algorithm(&self) -> AutomorphismAlgorithm {
         AutomorphismAlgorithm::from_rust(self.0.automorphism_algorithm)
@@ -220,6 +222,7 @@ impl GraphSymmetryConfig {
         self.0.automorphism_algorithm = algorithm.to_rust();
     }
 
+    /// Upper bound on symmetry-classification trials per site.
     #[getter]
     fn max_classification_trials(&self) -> u32 {
         self.0.max_classification_trials
@@ -230,6 +233,7 @@ impl GraphSymmetryConfig {
         self.0.max_classification_trials = limit;
     }
 
+    /// Whether stored constraints contribute to symmetry coloring.
     #[getter]
     fn include_constraints(&self) -> bool {
         self.0.include_constraints
@@ -240,6 +244,7 @@ impl GraphSymmetryConfig {
         self.0.include_constraints = include;
     }
 
+    /// Return an independent copy of this configuration.
     fn copy(&self) -> Self {
         *self
     }

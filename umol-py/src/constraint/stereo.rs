@@ -36,7 +36,7 @@ use crate::symmetry::GraphSymmetry;
 /// A topicity relation constraint value: the undetermined wildcard, a single topicity, a set
 /// of admissible topicities, or the complement of a set. A finite-domain subset lattice over
 /// `Topicity`. Corresponds to the Rust `TopicityRelationForm`.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum TopicityRelationForm {
     Undetermined(),
     Lit(Topicity),
@@ -140,7 +140,7 @@ impl TopicityRelationLike {
 /// A stereogenicity constraint value: the undetermined wildcard, a single classification, a
 /// set of admissible classifications, or the complement of a set. A finite-domain subset
 /// lattice over `Stereogenicity`. Corresponds to the Rust `StereogenicityForm`.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum StereogenicityForm {
     Undetermined(),
     Lit(Stereogenicity),
@@ -227,7 +227,7 @@ impl StereogenicityForm {
 /// A ligand-symmetry constraint value: an oriented ligand permutation with a presence
 /// assertion (whether the permutation is a ligand symmetry). Corresponds to the Rust
 /// `LigandSymmetryForm`.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct LigandSymmetryForm {
     pub(crate) permutation: OrientedLigandPermutation,
     pub(crate) invariant: Py<BooleanForm>,
@@ -247,11 +247,13 @@ impl LigandSymmetryForm {
         })
     }
 
+    /// Oriented ligand permutation tested by this constraint.
     #[getter]
     pub(crate) fn permutation(&self) -> OrientedLigandPermutation {
         self.permutation
     }
 
+    /// Whether the permutation is required to be a ligand symmetry.
     #[getter]
     pub(crate) fn invariant(&self, py: Python<'_>) -> Py<BooleanForm> {
         self.invariant.clone_ref(py)
@@ -307,7 +309,7 @@ impl LigandSymmetryForm {
 
 /// A per-pair topicity constraint value: a relation between a pair of ligand positions.
 /// Corresponds to the Rust `TopicityForm`.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct TopicityForm {
     pub(crate) pair: StereoLigandPair,
     pub(crate) relation: Py<TopicityRelationForm>,
@@ -327,11 +329,13 @@ impl TopicityForm {
         })
     }
 
+    /// Normalized unordered pair of ligand frame positions.
     #[getter]
     pub(crate) fn pair(&self) -> StereoLigandPair {
         self.pair
     }
 
+    /// Constrained topicity relation between `pair`.
     #[getter]
     pub(crate) fn relation(&self, py: Python<'_>) -> Py<TopicityRelationForm> {
         self.relation.clone_ref(py)
@@ -402,7 +406,7 @@ macro_rules! stereo_constraints {
         /// The key (identity) of a stereo constraint: the sub-keyed oriented
         /// permutation or ligand pair for the per-permutation / per-pair constraints; the
         /// bare discriminant for stereogenicity.
-        #[pyclass]
+        #[pyclass(module = "umol")]
         pub enum $key {
             LigandSymmetry(Py<OrientedLigandPermutation>),
             Topicity(Py<StereoLigandPair>),
@@ -455,7 +459,7 @@ macro_rules! stereo_constraints {
 
         /// A stereo constraint: a ligand-symmetry, topicity, or stereogenicity
         /// predicate on a stereo atom / bond.
-        #[pyclass(frozen)]
+        #[pyclass(frozen, module = "umol")]
         pub enum $constraint {
             LigandSymmetry(Py<LigandSymmetryForm>),
             Topicity(Py<TopicityForm>),
@@ -598,7 +602,7 @@ macro_rules! stereo_constraints {
 
         /// The stereo constraints on a stereo atom / bond, in kind-sorted order. Mutable,
         /// hence value-equal but unhashable.
-        #[pyclass(eq)]
+        #[pyclass(eq, module = "umol")]
         #[derive(PartialEq)]
         pub struct $constraints($rust_constraints);
 
@@ -838,7 +842,7 @@ macro_rules! stereo_constraints {
             }
         );
 
-        #[pyclass]
+        #[pyclass(module = "umol")]
         pub struct $key_iter {
             pub(crate) keys: IntoIter<Py<$key>>,
         }
@@ -854,7 +858,7 @@ macro_rules! stereo_constraints {
             }
         }
 
-        #[pyclass]
+        #[pyclass(module = "umol")]
         pub struct $iter {
             pub(crate) entries: IntoIter<Py<$constraint>>,
         }
@@ -870,7 +874,7 @@ macro_rules! stereo_constraints {
             }
         }
 
-        #[pyclass]
+        #[pyclass(module = "umol")]
         pub struct $items_iter {
             pub(crate) items: IntoIter<(Py<$key>, Py<$constraint>)>,
         }
@@ -906,7 +910,7 @@ macro_rules! stereo_constraints {
         /// Derivation, evidence, and comparisons require molecule context. Kinded derivation
         /// also requires attached symmetry data; kindless keyed readings remain vacuous.
         /// Views obtained from an Update are read-only; writes raise TypeError.
-        #[pyclass]
+        #[pyclass(module = "umol")]
         pub struct $view {
             pub(crate) storage: $storage,
             pub(crate) symmetry: Option<Py<GraphSymmetry>>,

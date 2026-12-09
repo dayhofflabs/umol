@@ -18,7 +18,7 @@ use crate::convert::{hash_rust, into_py_variant, variant_repr, FrozenSetItems, T
 use crate::lattice::{impl_py_lattice, impl_py_normalize};
 
 /// Relational operator in a numeric predicate (`<=`, `>=`, `==`, `<`, `>`, `!=`).
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum RelOp {
     Le,
@@ -54,7 +54,7 @@ impl RelOp {
 }
 
 /// Membership operator in a numeric predicate (`in`, `not in`).
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum MemOp {
     In,
@@ -78,7 +78,7 @@ impl MemOp {
 }
 
 /// Arithmetic expression over integers.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum ArithExpr {
     Lit(i64),
     Var(String),
@@ -185,7 +185,7 @@ impl_py_normalize!(
 );
 
 /// Predicate expression over arithmetic expressions.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum PredExpr {
     Rel(Py<ArithExpr>, RelOp, Py<ArithExpr>),
     Mem(Py<ArithExpr>, MemOp, FrozenSetItems<BTreeSet<i64>>),
@@ -268,7 +268,7 @@ impl PredExpr {
 
 /// Integer-valued atom/bond field: the undetermined wildcard, a literal, a literal
 /// set, a range, an arithmetic expression, or a predicate expression.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum NumForm {
     Undetermined(),
     Lit(i64),

@@ -9,9 +9,12 @@ use crate::convert::{hash_rust, into_py_variant, variant_repr};
 use crate::lattice::impl_py_lattice;
 use crate::num::{NumForm, NumLike};
 
-#[pyclass]
+/// Which rings a `#R` ring-membership constraint counts: all rings or rings of a specific size.
+#[pyclass(module = "umol")]
 pub enum RingScope {
+    /// Count membership across rings of any size.
     All(),
+    /// Count membership in rings of the given size.
     Size(u8),
 }
 
@@ -50,10 +53,13 @@ impl RingScope {
     }
 }
 
-#[pyclass]
+/// Ring-membership predicate (`#R` or `#R(n)`): a ring scope and count form.
+#[pyclass(module = "umol")]
 pub struct RingMembershipForm {
+    /// Ring scope (`RingScope.All()` or `RingScope.Size(n)`).
     #[pyo3(get)]
     scope: Py<RingScope>,
+    /// Constrained number of rings matching `scope`.
     #[pyo3(get)]
     count: Py<NumForm>,
 }

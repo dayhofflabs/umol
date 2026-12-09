@@ -21,7 +21,7 @@ use crate::num::{NumForm, NumLike};
 
 /// The key (identity) of a multicenter-bond constraint, for keyed lookup. The
 /// single key `ElectronCount` is the bare discriminant (no sub-key).
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum MulticenterBondConstraintKey {
     ElectronCount(),
 }
@@ -65,7 +65,7 @@ impl MulticenterBondConstraintKey {
 
 /// A multicenter-bond-scope constraint: the asserted total electron count of the
 /// bond (cross-checked against `sum(MulticenterBondForm::electrons)`).
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum MulticenterBondConstraintForm {
     ElectronCount(Py<NumForm>),
 }
@@ -224,7 +224,7 @@ impl MulticenterBondConstraintsLike {
 
 /// The multicenter-bond-scope constraints on a multicenter bond, in kind-sorted order.
 /// Mutable, hence value-equal but unhashable (matching `MulticenterBondForm`).
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 #[derive(PartialEq)]
 pub struct MulticenterBondConstraintsForm(GraphIrMulticenterBondConstraintsForm);
 
@@ -537,7 +537,7 @@ pub(crate) enum MulticenterBondConstraintsStorage {
 /// Semantic readings return independent normal values; None is bottom.
 /// Derivation, evidence, and comparisons require molecule context.
 /// Views obtained from MulticenterBondUpdate are read-only; writes raise TypeError.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct MulticenterBondConstraintsView {
     pub(crate) storage: MulticenterBondConstraintsStorage,
 }
@@ -930,7 +930,7 @@ impl MulticenterBondConstraintsView {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct MulticenterBondConstraintIter {
     entries: IntoIter<Py<MulticenterBondConstraintForm>>,
 }
@@ -946,7 +946,7 @@ impl MulticenterBondConstraintIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct MulticenterBondConstraintKeyIter {
     keys: IntoIter<Py<MulticenterBondConstraintKey>>,
 }
@@ -962,7 +962,7 @@ impl MulticenterBondConstraintKeyIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct MulticenterBondConstraintItemsIter {
     items: IntoIter<(
         Py<MulticenterBondConstraintKey>,

@@ -6,7 +6,7 @@ use umol_graph_ir::dsl::{
 };
 
 /// Defaults applied while constructing a molecule from its DSL.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoleculeDefaults(GraphIrMoleculeDefaults);
 
@@ -40,7 +40,7 @@ impl MoleculeDefaults {
 }
 
 /// Defaults applied while constructing a reaction from its DSL.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionDefaults(GraphIrReactionDefaults);
 

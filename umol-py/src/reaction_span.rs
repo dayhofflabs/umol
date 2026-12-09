@@ -55,7 +55,7 @@ fn constraint_spans(
 }
 
 /// A superimposed reaction span with explicit before/after entity states.
-#[pyclass(eq, skip_from_py_object)]
+#[pyclass(eq, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionSpan(GraphIrReactionSpan);
 

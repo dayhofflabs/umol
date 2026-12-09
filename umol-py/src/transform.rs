@@ -35,7 +35,7 @@ fn extract_atom_ids(
 ///
 /// None is unrestricted; an empty collection selects nothing. Atom IDs are checked
 /// against a molecule during transformation, not during construction.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FoldHydrogensSelection(GraphFoldHydrogensSelection);
 
@@ -49,6 +49,7 @@ impl FoldHydrogensSelection {
         }))
     }
 
+    /// Selected explicit hydrogen atom IDs, or `None` when unrestricted.
     #[getter]
     fn hydrogens(&self) -> Option<FrozenSetItems<BTreeSet<u32>>> {
         self.to_rust()
@@ -87,7 +88,7 @@ impl FoldHydrogensSelection {
 ///
 /// None is unrestricted; an empty collection selects nothing. Atom IDs are checked
 /// against a molecule during transformation, not during construction.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnfoldHydrogensSelection(GraphUnfoldHydrogensSelection);
 
@@ -101,6 +102,7 @@ impl UnfoldHydrogensSelection {
         }))
     }
 
+    /// Selected partner atom IDs, or `None` when unrestricted.
     #[getter]
     fn partners(&self) -> Option<FrozenSetItems<BTreeSet<u32>>> {
         self.to_rust()
@@ -138,7 +140,7 @@ impl UnfoldHydrogensSelection {
 /// Operational configuration for kekulization.
 ///
 /// The algorithm is immutable and defaults to Edmonds, matching the Rust default.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KekulizeConfig(GraphKekulizeConfig);
 
@@ -150,6 +152,7 @@ impl KekulizeConfig {
         Self::from_rust(GraphKekulizeConfig::new(algorithm.to_rust()))
     }
 
+    /// Maximum-matching algorithm used during kekulization.
     #[getter]
     fn algorithm(&self) -> MaximumMatchingAlgorithm {
         MaximumMatchingAlgorithm::from_rust(self.0.algorithm)
@@ -171,7 +174,7 @@ impl KekulizeConfig {
 }
 
 /// Which stored configuration states stereo removal accepts.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoveStereoMode {
     All,
@@ -206,7 +209,7 @@ impl RemoveStereoMode {
 }
 
 /// Immutable operational configuration corresponding to Rust AddStereoConfig.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AddStereoConfig(GraphAddStereoConfig);
 
@@ -231,20 +234,25 @@ impl AddStereoConfig {
         })
     }
 
+    /// Stereo-site selection filter for addition.
     #[getter]
     fn selection(&self) -> StereoSelection {
         StereoSelection::from_rust(self.to_rust().selection.clone())
     }
+
+    /// Automorphism algorithm used for site classification.
     #[getter]
     fn automorphism_algorithm(&self) -> AutomorphismAlgorithm {
         AutomorphismAlgorithm::from_rust(self.to_rust().automorphism_algorithm)
     }
 
+    /// Ring-perception configuration used for stereo site analysis.
     #[getter]
     fn ring_config(&self) -> RingConfig {
         RingConfig::from_rust(self.to_rust().ring_config)
     }
 
+    /// Upper bound on symmetry-classification trials per site.
     #[getter]
     fn max_classification_trials(&self) -> u32 {
         self.to_rust().max_classification_trials
@@ -271,7 +279,7 @@ impl AddStereoConfig {
 }
 
 /// Immutable operational configuration corresponding to Rust RemoveStereoConfig.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RemoveStereoConfig(GraphRemoveStereoConfig);
 
@@ -296,20 +304,25 @@ impl RemoveStereoConfig {
         })
     }
 
+    /// Stereo-site selection filter for removal.
     #[getter]
     fn selection(&self) -> StereoSelection {
         StereoSelection::from_rust(self.to_rust().selection.clone())
     }
+
+    /// Automorphism algorithm used for site classification.
     #[getter]
     fn automorphism_algorithm(&self) -> AutomorphismAlgorithm {
         AutomorphismAlgorithm::from_rust(self.to_rust().automorphism_algorithm)
     }
 
+    /// Stored configuration states eligible for removal.
     #[getter]
     fn mode(&self) -> RemoveStereoMode {
         RemoveStereoMode::from_rust(self.to_rust().mode)
     }
 
+    /// Upper bound on symmetry-classification trials per site.
     #[getter]
     fn max_classification_trials(&self) -> u32 {
         self.to_rust().max_classification_trials
@@ -330,7 +343,7 @@ impl RemoveStereoConfig {
 }
 
 /// Immutable operational configuration corresponding to Rust EnumerateStereoConfig.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EnumerateStereoConfig(GraphEnumerateStereoConfig);
 
@@ -353,15 +366,19 @@ impl EnumerateStereoConfig {
         })
     }
 
+    /// Stereo-site selection filter for enumeration.
     #[getter]
     fn selection(&self) -> StereoSelection {
         StereoSelection::from_rust(self.to_rust().selection.clone())
     }
+
+    /// Automorphism algorithm used for site classification.
     #[getter]
     fn automorphism_algorithm(&self) -> AutomorphismAlgorithm {
         AutomorphismAlgorithm::from_rust(self.to_rust().automorphism_algorithm)
     }
 
+    /// Upper bound on symmetry-classification trials per site.
     #[getter]
     fn max_classification_trials(&self) -> u32 {
         self.to_rust().max_classification_trials
@@ -386,7 +403,7 @@ impl EnumerateStereoConfig {
     }
 }
 
-#[pyclass(skip_from_py_object)]
+#[pyclass(skip_from_py_object, module = "umol")]
 pub(crate) struct EnumerateStereoIter {
     inner: GraphEnumerateStereoIter,
 }

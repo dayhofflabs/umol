@@ -46,7 +46,7 @@ use crate::molecule::Molecule;
 use crate::symmetry::GraphSymmetry;
 
 /// A permutation of `0..degree` in one-line (image) notation.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Permutation(PermPermutation);
 
@@ -66,6 +66,7 @@ impl Permutation {
         Permutation(PermPermutation::identity(degree))
     }
 
+    /// Degree `n` of this permutation on `0..n`.
     #[getter]
     fn degree(&self) -> usize {
         self.0.degree()
@@ -93,7 +94,7 @@ impl Permutation {
 
 /// Stereo coset transformation term: a literal/set coset, a variable, or a
 /// swap/mirror/permutation applied to a sub-term.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum StereoTerm {
     Var(String, Option<FrozenSetItems<BTreeSet<u32>>>),
     Lit(u32),
@@ -174,7 +175,7 @@ impl StereoTerm {
 
 /// Stereo coset: undetermined, a literal coset index, a set of indices, or a
 /// transformation term.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum StereoCoset {
     Undetermined(),
     Lit(u32),
@@ -228,7 +229,7 @@ impl StereoCoset {
 }
 
 /// A tetrahedral stereo constraint, independent of configuration or stereogenicity.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum TetrahedralStereoForm {
     Undetermined(),
     NotStereo(),
@@ -291,7 +292,7 @@ impl TetrahedralStereoForm {
 
 /// Named tetrahedral configuration shorthand: counterclockwise (`Ccw`, coset
 /// `Th0`) or clockwise (`Cw`, coset `Th1`).
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TetrahedralConfiguration {
     Ccw,
@@ -308,7 +309,7 @@ impl TetrahedralConfiguration {
 }
 
 /// A CisTrans stereo constraint, independent of configuration or stereogenicity.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum CisTransStereoForm {
     Undetermined(),
     NotStereo(),
@@ -371,7 +372,7 @@ impl CisTransStereoForm {
 
 /// Named cis/trans configuration shorthand: `Z` (coset `Ct0`) or `E` (coset `Ct1`),
 /// named for the chemistry keywords.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CisTransConfiguration {
     Z,
@@ -405,7 +406,7 @@ impl CisTransStereoLike {
 
 /// The coordination geometry of a stereo site. A fieldless, hashable value enum whose
 /// members correspond exactly to the Rust `StereoKind`.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StereoKind {
     Tetrahedral,
@@ -442,7 +443,7 @@ impl StereoKind {
 
 /// The kind of a stereo ligand: an atom, implicit hydrogen, lone pair, or generic
 /// virtual ligand. A fieldless, hashable value enum corresponding to Rust `StereoLigandKind`.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StereoLigandKind {
     Atom,
@@ -474,7 +475,7 @@ impl StereoLigandKind {
 /// Topicity of two ligand positions of a stereo carrier (a derived ground classification).
 /// A fieldless, hashable value enum corresponding to the Rust `Topicity`. `Ord` lets it key the
 /// `BTreeSet` in the `TopicityRelationForm` set variants.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Topicity {
     Homotopic,
@@ -506,7 +507,7 @@ impl Topicity {
 /// Stereogenicity classification of a stereo carrier (a derived ground classification).
 /// A fieldless, hashable value enum corresponding to the Rust `Stereogenicity`. `Ord` lets it key
 /// the `BTreeSet` in the `StereogenicityForm` set variants.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Stereogenicity {
     Nonstereogenic,
@@ -534,7 +535,7 @@ impl Stereogenicity {
 
 /// Classification of a stereo site's role, matching Rust StereogenicSiteKind.
 /// A fieldless, immutable and hashable value, distinct from its Stereogenicity reading.
-#[pyclass(eq, ord, hash, frozen, from_py_object)]
+#[pyclass(eq, ord, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StereogenicSiteKind {
     Constitutional,
@@ -567,11 +568,13 @@ impl StereogenicSiteKind {
 /// id and its kind. For a virtual ligand (`ImplicitHydrogen`/`LonePair`) the `atom_id` is
 /// the bearing atom; the `kind` disambiguates. Immutable value, hashable. Corresponds to the Rust
 /// `StereoLigand`.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StereoLigand {
+    /// Atom ID of the ligand (or bearing atom for a virtual ligand).
     #[pyo3(get)]
     atom_id: u32,
+    /// Kind of ligand (explicit atom, implicit hydrogen, lone pair, or virtual).
     #[pyo3(get)]
     kind: StereoLigandKind,
 }
@@ -608,7 +611,7 @@ impl StereoLigand {
 /// — a concrete coordination geometry bound to a coset that may still be open. Corresponds to the
 /// Rust `StereoConfigurationForm`; `Undetermined` and `Kinded(Tetrahedral, Undetermined)` are
 /// distinct.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum StereoConfigurationForm {
     Undetermined(),
     Kinded(StereoKind, Py<StereoCoset>),
@@ -660,7 +663,7 @@ impl StereoConfigurationForm {
 ///
 /// `Unchanged` omits the field, `Undetermined` clears it, and `Kinded` sets the
 /// geometry while optionally leaving its coset unchanged.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum StereoConfigurationUpdate {
     Unchanged(),
     Undetermined(),
@@ -700,7 +703,7 @@ impl StereoConfigurationUpdate {
 ///
 /// Raw constraints are retained. String export omits constraints unless the update
 /// supplies a kind, while preserving Unchanged versus Undetermined configuration.
-#[pyclass(frozen, skip_from_py_object)]
+#[pyclass(frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone)]
 pub struct StereoAtomUpdate(GraphIrStereoAtomUpdate);
 
@@ -748,6 +751,7 @@ impl StereoAtomUpdate {
         hash_rust(&self.to_rust())
     }
 
+    /// Configuration update applied to the stereo atom.
     #[getter]
     fn configuration(&self, py: Python<'_>) -> PyResult<StereoConfigurationUpdate> {
         StereoConfigurationUpdate::from_rust(py, &self.0.configuration)
@@ -777,7 +781,7 @@ impl StereoAtomUpdate {
 ///
 /// Raw constraints are retained. String export omits constraints unless the update
 /// supplies a kind, while preserving Unchanged versus Undetermined configuration.
-#[pyclass(frozen, skip_from_py_object)]
+#[pyclass(frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone)]
 pub struct StereoBondUpdate(GraphIrStereoBondUpdate);
 
@@ -825,6 +829,7 @@ impl StereoBondUpdate {
         hash_rust(&self.to_rust())
     }
 
+    /// Configuration update applied to the stereo bond.
     #[getter]
     fn configuration(&self, py: Python<'_>) -> PyResult<StereoConfigurationUpdate> {
         StereoConfigurationUpdate::from_rust(py, &self.0.configuration)
@@ -944,7 +949,7 @@ impl StereoConfigurationLike {
 
 /// Orientation grade of a ligand permutation: a proper rotation, or an improper (mirror)
 /// operation. A fieldless, hashable value enum corresponding to `umol_perm::Orientation`.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Orientation {
     Proper,
@@ -969,9 +974,10 @@ impl Orientation {
 
 /// A permutation of a stereo site's ligand positions (frame-relative). Immutable value,
 /// hashable. Corresponds to the Rust `LigandPermutation`.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LigandPermutation {
+    /// Underlying permutation on ligand frame positions.
     #[pyo3(get)]
     permutation: Permutation,
 }
@@ -1007,11 +1013,13 @@ impl LigandPermutation {
 
 /// A ligand permutation carrying a proper/improper grade. Immutable value, hashable. Corresponds
 /// the Rust `OrientedLigandPermutation`.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OrientedLigandPermutation {
+    /// Underlying ligand-frame permutation.
     #[pyo3(get)]
     permutation: LigandPermutation,
+    /// Proper (rotational) or improper (reflected) orientation grade.
     #[pyo3(get)]
     orientation: Orientation,
 }
@@ -1026,6 +1034,7 @@ impl OrientedLigandPermutation {
         }
     }
 
+    /// Test whether `target` has the same ligand permutation and orientation grade.
     fn matches(&self, target: &Self) -> bool {
         self.permutation.matches(&target.permutation) && self.orientation == target.orientation
     }
@@ -1058,11 +1067,13 @@ impl OrientedLigandPermutation {
 /// An unordered pair of ligand positions of a stereo site, normalized so the lower position
 /// is `first`. Keys a per-pair topicity constraint. Immutable value, hashable. Corresponds to the
 /// Rust `StereoLigandPair`.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StereoLigandPair {
+    /// Lower ligand frame position in the unordered pair.
     #[pyo3(get)]
     pub(crate) first: u32,
+    /// Higher ligand frame position in the unordered pair.
     #[pyo3(get)]
     pub(crate) second: u32,
 }
@@ -1133,10 +1144,12 @@ macro_rules! stereo_value {
         }
     };
     (
+        $doc:literal,
         $value:ident, $rust_form:ident, $constraint:ident, $constraints:ident, $like:ident,
         $view:ident, $storage:ident, $from_rust:ident $(,)?
     ) => {
-        #[pyclass]
+        #[doc = $doc]
+        #[pyclass(module = "umol")]
         pub struct $value {
             value: $rust_form,
             readonly: bool,
@@ -1214,9 +1227,11 @@ macro_rules! stereo_value {
                 Ok(())
             }
 
+            /// Whether this form is read-only (for example, returned from an immutable container).
             #[getter]
             fn readonly(&self) -> bool { self.readonly }
 
+            /// Return an independent mutable copy of this stereo form.
             fn copy(&self) -> Self { Self::from_rust(self.to_rust().clone()) }
 
             /// The fields as a dict: `configuration` plus a `constraints` list of the entries.
@@ -1280,11 +1295,13 @@ macro_rules! stereo_value {
 }
 
 stereo_value! {
+    "Owned attributes (`configuration` and `constraints`) of a stereo atom overlay.",
     StereoAtomForm, GraphIrStereoAtomForm, StereoAtomConstraintForm, StereoAtomConstraintsForm,
     StereoAtomConstraintsLike, StereoAtomConstraintsView, StereoAtomConstraintsStorage, production,
 }
 
 stereo_value! {
+    "Owned attributes (`configuration` and `constraints`) of a stereo bond overlay.",
     StereoBondForm, GraphIrStereoBondForm, StereoBondConstraintForm, StereoBondConstraintsForm,
     StereoBondConstraintsLike, StereoBondConstraintsView, StereoBondConstraintsStorage, production,
 }
@@ -1300,7 +1317,7 @@ macro_rules! stereo_view {
         $like:ident $(,)?
     ) => {
         /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-        #[pyclass]
+        #[pyclass(module = "umol")]
         pub struct $view {
             owner: Py<Molecule>,
             counter: u64,
@@ -1395,6 +1412,7 @@ macro_rules! stereo_view {
                 self.read_with_symmetry(py, |view| Ok(view.ligand_symmetry(permutation)))
             }
 
+            /// Integer ID of this stereo entity within its owning molecule.
             #[getter]
             fn id(&self, py: Python<'_>) -> PyResult<u32> {
                 let molecule = self.owner.try_borrow(py)?;
@@ -1586,7 +1604,7 @@ macro_rules! stereo_views {
         }
 
         /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-        #[pyclass]
+        #[pyclass(module = "umol")]
         pub struct $views {
             owner: Py<Molecule>,
             counter: u64,
@@ -1698,7 +1716,7 @@ macro_rules! stereo_views {
             }
         }
 
-        #[pyclass]
+        #[pyclass(module = "umol")]
         struct $iter {
             owner: Py<Molecule>,
             counter: u64,

@@ -34,7 +34,7 @@ use crate::molecule::Molecule;
 
 /// A noncovalent interaction kind. A fieldless, hashable value enum whose members
 /// value the Rust `NoncovalentBondKind` exactly.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NoncovalentBondKind {
     HydrogenBond,
@@ -68,7 +68,7 @@ impl NoncovalentBondKind {
 
 /// A noncovalent bond's interaction kind: undetermined, or a concrete
 /// `NoncovalentBondKind`. Corresponds to the Rust `NoncovalentBondKindForm`.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum NoncovalentBondKindForm {
     Undetermined(),
     Lit(NoncovalentBondKind),
@@ -149,7 +149,7 @@ impl NoncovalentBondKindLike {
 }
 
 /// Attribute updates for a noncovalent bond.
-#[pyclass(frozen, skip_from_py_object)]
+#[pyclass(frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone)]
 pub struct NoncovalentBondUpdate(GraphIrNoncovalentBondUpdate);
 
@@ -195,6 +195,7 @@ impl NoncovalentBondUpdate {
         hash_rust(&self.to_rust())
     }
 
+    /// Noncovalent interaction-kind update, or `None` to leave unchanged.
     #[getter]
     fn kind(&self) -> Option<NoncovalentBondKindForm> {
         self.0.kind.as_ref().map(NoncovalentBondKindForm::from_rust)
@@ -224,7 +225,7 @@ impl NoncovalentBondUpdate {
 /// noncovalent interactions.
 /// The endpoint atom pair is the owning molecule's relation topology (the view half),
 /// not part of the value.
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 pub struct NoncovalentBondForm {
     value: GraphIrNoncovalentBondForm,
     readonly: bool,
@@ -311,11 +312,13 @@ impl NoncovalentBondForm {
         Ok(())
     }
 
+    /// Whether this form is read-only.
     #[getter]
     fn readonly(&self) -> bool {
         self.readonly
     }
 
+    /// Return an independent writable copy of this noncovalent-bond form.
     fn copy(&self) -> Self {
         Self::from_rust(self.to_rust().clone())
     }
@@ -387,7 +390,7 @@ impl_py_lattice!(
 /// copied. The two endpoint atom indices are read-only topology; the kind and
 /// constraints are the mutable bond value.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct NoncovalentBondView {
     owner: Py<Molecule>,
     counter: u64,
@@ -408,6 +411,7 @@ impl NoncovalentBondView {
 
 #[pymethods]
 impl NoncovalentBondView {
+    /// Integer ID of this noncovalent bond within its owning molecule.
     #[getter]
     fn id(&self, py: Python<'_>) -> PyResult<u32> {
         let molecule = self.owner.try_borrow(py)?;
@@ -540,7 +544,7 @@ fn resolve_noncovalent_bond_index(
 
 /// The noncovalent bonds of a molecule, indexed by integer position.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct NoncovalentBondViews {
     owner: Py<Molecule>,
     counter: u64,
@@ -646,7 +650,7 @@ impl NoncovalentBondViews {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct NoncovalentBondViewIter {
     owner: Py<Molecule>,
     counter: u64,

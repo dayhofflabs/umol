@@ -76,7 +76,7 @@ use crate::transform::{
 ///
 /// Copy-producing operations preserve the source and its views. Whole-molecule mutation
 /// invalidates existing views; ordinary attribute changes remain visible through them.
-#[pyclass]
+#[pyclass(module = "umol")]
 #[derive(Debug)]
 pub struct Molecule {
     value: GraphIrMolecule,

@@ -317,6 +317,37 @@ def test_public_exports():
     }
 
 
+def test_public_class_modules():
+    wrong = {
+        name: getattr(umol, name).__module__
+        for name in umol.__all__
+        if name != "__version__"
+        and inspect.isclass(getattr(umol, name))
+        and getattr(umol, name).__module__ != "umol"
+    }
+    assert wrong == {}
+
+
+def test_public_docstrings():
+    missing = []
+    for name in sorted(umol.__all__):
+        if name in ("__version__", "E"):
+            continue
+        obj = getattr(umol, name)
+        if not inspect.isclass(obj):
+            continue
+        if not (obj.__doc__ or "").strip():
+            missing.append(name)
+        for member_name, value in obj.__dict__.items():
+            if member_name.startswith("_"):
+                continue
+            if inspect.isclass(value) or isinstance(value, obj):
+                continue
+            if not (getattr(value, "__doc__", None) or "").strip():
+                missing.append(f"{name}.{member_name}")
+    assert missing == []
+
+
 def test_editing_exports():
     package_exports = frozenset(name for name in EDITING_EXPORTS if name in umol.__all__)
     native_exports = frozenset(name for name in EDITING_EXPORTS if hasattr(native, name))

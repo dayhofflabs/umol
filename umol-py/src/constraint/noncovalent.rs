@@ -21,7 +21,7 @@ use crate::noncovalent::{NoncovalentBondForm, NoncovalentBondUpdate};
 
 /// The key (identity) of a noncovalent-bond constraint, for keyed lookup. The single
 /// key `Intramolecular` is the bare discriminant (no sub-key).
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum NoncovalentBondConstraintKey {
     Intramolecular(),
 }
@@ -65,7 +65,7 @@ impl NoncovalentBondConstraintKey {
 
 /// A noncovalent-bond-scope constraint: whether the bond is intramolecular (a boolean
 /// value; `Undetermined` when unspecified).
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum NoncovalentBondConstraintForm {
     Intramolecular(Py<BooleanForm>),
 }
@@ -201,7 +201,7 @@ impl ResolvedNoncovalentBondConstraintsUpdate {
 
 /// The noncovalent-bond-scope constraints on a noncovalent bond, in kind-sorted order.
 /// Mutable, hence value-equal but unhashable (matching `NoncovalentBondForm`).
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 #[derive(PartialEq)]
 pub struct NoncovalentBondConstraintsForm(GraphIrNoncovalentBondConstraintsForm);
 
@@ -497,7 +497,7 @@ pub(crate) fn noncovalent_bond_constraints_asdict<'py>(
     Ok(dict)
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct NoncovalentBondConstraintIter {
     entries: IntoIter<Py<NoncovalentBondConstraintForm>>,
 }
@@ -513,7 +513,7 @@ impl NoncovalentBondConstraintIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct NoncovalentBondConstraintKeyIter {
     keys: IntoIter<Py<NoncovalentBondConstraintKey>>,
 }
@@ -529,7 +529,7 @@ impl NoncovalentBondConstraintKeyIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct NoncovalentBondConstraintItemsIter {
     items: IntoIter<(
         Py<NoncovalentBondConstraintKey>,
@@ -595,7 +595,7 @@ pub(crate) enum NoncovalentBondConstraintsStorage {
 /// Semantic readings return independent normal values; None is bottom.
 /// Derivation, evidence, and comparisons require molecule context.
 /// Views obtained from NoncovalentBondUpdate are read-only; writes raise TypeError.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct NoncovalentBondConstraintsView {
     pub(crate) storage: NoncovalentBondConstraintsStorage,
 }

@@ -32,7 +32,7 @@ use crate::stereo::StereoKind;
 
 /// A cross-entity molecule constraint covering dative bonds, aromatic systems,
 /// multicenter bonds, noncovalent bonds, stereo atoms, and stereo bonds.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum RelationalConstraint {
     #[pyo3(constructor = (bond, atoms))]
     DativeBondDonors {
@@ -162,7 +162,7 @@ pub enum RelationalConstraint {
 }
 
 /// Recursive simple-path predicate over localized bonds.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum PathExpr {
     Bond(Readonly<BondForm>),
     #[pyo3(constructor = (expr, count))]
@@ -173,7 +173,7 @@ pub enum PathExpr {
 }
 
 /// A molecule-scope predicate over values or connectivity.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum MoleculeConstraint {
     #[pyo3(constructor = (atoms, sum))]
     ChargeSum {
@@ -200,7 +200,7 @@ pub enum MoleculeConstraint {
 }
 
 /// A constraint value or read-only access to a stored constraint.
-#[pyclass(frozen, subclass)]
+#[pyclass(frozen, subclass, module = "umol")]
 pub struct Constraint {
     storage: ConstraintStorage,
 }
@@ -259,11 +259,13 @@ impl Constraint {
         self.read(py, |value| Self::from_rust(py, value))
     }
 
+    /// Return a normalized copy of this constraint, or raise `ContradictionError` if unsatisfiable.
     fn normalize(&self, py: Python<'_>) -> PyResult<Py<Self>> {
         let value = self.to_rust(py)?.normalize().map_err(contradiction_error)?;
         Self::from_storage(py, ConstraintStorage::Owned(value))
     }
 
+    /// Compare two constraints for equality after normalization.
     fn normalized_eq(&self, py: Python<'_>, other: &Self) -> PyResult<bool> {
         self.read(py, |lhs| other.read(py, |rhs| Ok(lhs.normalized_eq(rhs))))
     }
@@ -1016,7 +1018,7 @@ fn constraint_iter(py: Python<'_>, constraints: &GraphIrConstraints) -> PyResult
     Ok(PyList::new(py, entries)?.try_iter()?.into_any().unbind())
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct ConstraintIter {
     collection: Py<ConstraintsView>,
     position: usize,
@@ -1098,7 +1100,7 @@ impl ResolvedConstraintsUpdate {
 
 /// The molecule-level constraints in insertion order. Mutable, value-equal,
 /// and unhashable.
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 #[derive(Debug, PartialEq)]
 pub struct Constraints(GraphIrConstraints);
 
@@ -1130,6 +1132,7 @@ impl Constraints {
         Ok(())
     }
 
+    /// Remove all constraints from this container.
     fn clear(&mut self) {
         self.0.clear();
     }
@@ -1179,7 +1182,7 @@ impl_py_normalize!(
 );
 
 /// Read-only access to a molecule's constraints or a composition's children.
-#[pyclass(sequence)]
+#[pyclass(sequence, module = "umol")]
 pub struct ConstraintsView {
     storage: ConstraintsStorage,
 }

@@ -25,7 +25,7 @@ use crate::num::{NumForm, NumLike};
 use crate::spin::{UnpairedElectronsForm, UnpairedElectronsUpdate};
 
 /// Attribute updates for a localized bond.
-#[pyclass(frozen, skip_from_py_object)]
+#[pyclass(frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone)]
 pub struct BondUpdate(GraphIrBondUpdate);
 
@@ -77,6 +77,7 @@ impl BondUpdate {
         hash_rust(&self.to_rust())
     }
 
+    /// Bond-order update, or `None` to leave unchanged.
     #[getter]
     fn order(&self, py: Python<'_>) -> PyResult<Option<NumForm>> {
         self.0
@@ -86,6 +87,7 @@ impl BondUpdate {
             .transpose()
     }
 
+    /// Formal-charge update on the bond, or `None` to leave unchanged.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<Option<NumForm>> {
         self.0
@@ -95,6 +97,7 @@ impl BondUpdate {
             .transpose()
     }
 
+    /// Unpaired-electron and spin-multiplicity update on the bond.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsUpdate> {
         UnpairedElectronsUpdate::from_rust(py, &self.0.unpaired_electrons)
@@ -121,7 +124,7 @@ impl BondUpdate {
 }
 
 /// A bond: order, charge, unpaired electrons, and bond-scope constraints.
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 pub struct BondForm {
     value: GraphIrBondForm,
     readonly: bool,
@@ -214,6 +217,7 @@ impl BondForm {
         format!("BondForm.parse('{}')", self.value)
     }
 
+    /// Localized bond order.
     #[getter]
     fn order(&self, py: Python<'_>) -> PyResult<NumForm> {
         NumForm::from_rust(py, &self.value.order)
@@ -225,6 +229,7 @@ impl BondForm {
         Ok(())
     }
 
+    /// Formal charge on the bond.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<NumForm> {
         NumForm::from_rust(py, &self.value.charge)
@@ -236,6 +241,7 @@ impl BondForm {
         Ok(())
     }
 
+    /// Unpaired electrons and spin multiplicity on the bond.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsForm> {
         UnpairedElectronsForm::from_rust(py, &self.value.unpaired_electrons)
@@ -272,11 +278,13 @@ impl BondForm {
         Ok(())
     }
 
+    /// Whether this form is read-only.
     #[getter]
     fn readonly(&self) -> bool {
         self.readonly
     }
 
+    /// Return an independent writable copy of this bond form.
     fn copy(&self) -> Self {
         Self::from_rust(self.to_rust().clone())
     }
@@ -350,7 +358,7 @@ impl_py_lattice!(
 /// A view of one bond within a molecule: a handle to the molecule plus the bond's
 /// index. Field reads rebuild the transient Rust view; the molecule is never copied.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct BondView {
     owner: Py<Molecule>,
     counter: u64,
@@ -369,6 +377,7 @@ impl BondView {
 
 #[pymethods]
 impl BondView {
+    /// Integer ID of this bond within its owning molecule.
     #[getter]
     fn id(&self, py: Python<'_>) -> PyResult<u32> {
         let molecule = self.owner.try_borrow(py)?;
@@ -404,6 +413,7 @@ impl BondView {
         Ok(format!("BondView(id={})", self.id.0))
     }
 
+    /// Localized bond order.
     #[getter]
     fn order(&self, py: Python<'_>) -> PyResult<NumForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -424,6 +434,7 @@ impl BondView {
         Ok(())
     }
 
+    /// Formal charge on the bond.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<NumForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -444,6 +455,7 @@ impl BondView {
         Ok(())
     }
 
+    /// Unpaired electrons and spin multiplicity on the bond.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -542,7 +554,7 @@ fn resolve_bond_index(molecule: &GraphIrMolecule, index: isize) -> PyResult<Grap
 
 /// The bonds of a molecule, indexed by integer position.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct BondViews {
     owner: Py<Molecule>,
     counter: u64,
@@ -620,7 +632,7 @@ impl BondViews {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct BondViewIter {
     owner: Py<Molecule>,
     counter: u64,
