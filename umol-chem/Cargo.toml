@@ -26,7 +26,6 @@ map-macro = "0.3.0"
 phf = { version = "0.14.0", features = ["macros"] }
 regex = "1.11.2"
 serde = { version = "1.0.221", features = ["derive"] }
-serde_json = "1.0.145"
 thiserror = "2.0"
 
 [dev-dependencies]
@@ -34,6 +33,7 @@ criterion = "0.8.1"
 float-cmp = "0.10.0"
 pretty_assertions = "1.4.1"
 rstest = "0.26.1"
+serde_json = "1.0"
 
 [[bench]]
 name = "elements"
