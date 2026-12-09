@@ -36,6 +36,18 @@ Inspect packaging and workflow configuration against the actual workspace member
 and dependency order. Keep supported Python/Rust versions, ABI settings and runner
 choices unchanged unless a compatibility-policy change is explicitly selected.
 
+Audit external and workspace dependencies before finalizing the lockfile. Run
+`cargo audit` against the root Cargo.lock and triage findings with
+`cargo tree -i <crate>` to distinguish runtime dependencies from optional or
+dev-only dependencies. Address vulnerabilities, unsoundness, or yanked crates
+with targeted `cargo update -p <crate>` calls (within the declared MSRV), and
+raise runtime Cargo.toml minimums only when downstream Rust callers must be
+forced onto a patched release. Check library targets for unused or test-only
+runtime dependencies with
+`RUSTFLAGS="-W unused-crate-dependencies" cargo check --workspace --lib --all-features`
+(excluding dependencies legitimately required by unconditional `[[bin]]` targets),
+and re-verify the MSRV check after any manifest or lockfile change.
+
 Use the repository Python environment for every PyO3 build or Python check:
 
 ```sh

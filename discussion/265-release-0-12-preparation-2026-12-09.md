@@ -19,10 +19,18 @@ Prepare 0.12.0 using `v0.11.0` as the release baseline (PRs `#51`–`#61`).
 
 ## Preparation and verification
 
-- Updated the workspace version to `0.12.0`, all 41 internal dependency requirements across 11
+- Updated the workspace version to `0.12.0`, all 39 internal dependency requirements across 11
   member manifests, and all 19 workspace package entries in `Cargo.lock`.
-  `cargo metadata --locked --offline --no-deps --format-version 1` agrees; external lockfile
-  entries are unchanged.
+  `cargo metadata --locked --offline --no-deps --format-version 1` agrees.
+- Audited dependencies with `cargo audit` and `-W unused-crate-dependencies`: moved test-only
+  `serde_json` (`umol-chem`), `map-macro` (`umol-io`), and `umol-edn` (`umol-graph`) to
+  `[dev-dependencies]`; removed unused `num`, `num-traits`, and `umol-params` from
+  `umol-geometric` and unused `indexmap` and `umol-utils` from `umol-graph-ir`; ran targeted
+  MSRV-safe `cargo update -p serde_json -p rustix -p pin-project-lite` (`serde_json 1.0.157`,
+  `rustix 1.1.6`, `pin-project-lite 0.2.19`, `libc 0.2.191`, `linux-raw-sys 0.12.1`), clearing
+  all vulnerabilities, unsound, and yanked advisories (leaving only three unmaintained notices:
+  optional `chrono`, transitive `paste`, and dev-only `pin-utils`). Recorded the audit and
+  unused-dependency procedure in `docs/development/releases.md`.
 - Verified all 19 publication targets in `.github/workflows/release.yml` match the workspace
   and appear in valid dependency order. No workflow or support-policy files were changed.
 - Replaced `RELEASE_NOTES.md` with `0.12.0` changes since `v0.11.0` and migration guidance.
