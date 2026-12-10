@@ -163,6 +163,30 @@ def test_reaction_span_correspondence():
     assert correspondence.bonds.right_unmatched == (0,)
 
 
+def test_reaction_span_reverse():
+    source = ReactionSpan.parse(
+        r'{:atoms [{:add "O"} {:remove "F"} {:modify ["C" "N"]} "Cl"] '
+        r':bonds [{:add [0 2 :single]} {:remove [1 2 :single]} '
+        r'{:modify [2 3 [:single :double]]}]}'
+    )
+    expected = ReactionSpan.parse(
+        r'{:atoms [{:remove "O"} {:add "F"} {:modify ["N" "C"]} "Cl"] '
+        r':bonds [{:remove [0 2 :single]} {:add [1 2 :single]} '
+        r'{:modify [2 3 [:double :single]]}]}'
+    )
+    original_render = source.render()
+
+    reversed_span = source.reverse()
+
+    assert reversed_span is not source
+    assert source.render() == original_render
+    assert reversed_span == expected
+    assert reversed_span.lhs() == source.rhs()
+    assert reversed_span.rhs() == source.lhs()
+    assert reversed_span.correspondence() == source.correspondence().reverse()
+    assert reversed_span.reverse() == source
+
+
 def test_reaction_span_to_reaction_roundtrip():
     span = ReactionSpan.parse(
         r'{:atoms ["C" {:add "O"}] :bonds [{:add [0 1 :single]}]}'

@@ -315,3 +315,4 @@ the statuses recorded here remain authoritative.
 | [263-selective-hydrogen-transforms-2026-12-03.md](263-selective-hydrogen-transforms-2026-12-03.md)               | Completed     | 2026-12-03   | |
 | [264-iupac-acs-depiction-style-2026-12-03.md](264-iupac-acs-depiction-style-2026-12-03.md)                       | Completed     | 2026-12-03   | |
 | [265-release-0-12-preparation-2026-12-09.md](265-release-0-12-preparation-2026-12-09.md)                         | Completed     | 2026-12-09   | |
+| [266-delta-map-span-reverse-entries-2026-12-10.md](266-delta-map-span-reverse-entries-2026-12-10.md)             | Completed     | 2026-12-10   | |

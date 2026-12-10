@@ -30,6 +30,7 @@ use super::constraint::{
     NoncovalentBondConstraintForm, NoncovalentBondConstraintKey, StereoAtomConstraintForm,
     StereoAtomConstraintKey, StereoBondConstraintForm, StereoBondConstraintKey,
 };
+use super::correspondence::MoleculeCorrespondence;
 use super::dative::{DativeBondForm, DativeBondUpdate};
 use super::edit::{
     AromaticSystemFieldChange, AtomFieldChange, BondFieldChange, DativeBondFieldChange,
@@ -175,6 +176,40 @@ impl AtomDelta {
         }
         deltas
     }
+
+    /// Map every referenced entity id, preserving attributes.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every atom-delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add { id, attributes } => Self::Add {
+                id: correspondence.atoms().right_of(id)?,
+                attributes,
+            },
+            Self::Remove { id, attributes } => Self::Remove {
+                id: correspondence.atoms().right_of(id)?,
+                attributes,
+            },
+            Self::ModifyField { id, change } => Self::ModifyField {
+                id: correspondence.atoms().right_of(id)?,
+                change,
+            },
+            Self::ModifyConstraint { id, old, new } => Self::ModifyConstraint {
+                id: correspondence.atoms().right_of(id)?,
+                old,
+                new,
+            },
+        })
+    }
 }
 
 /// A resolved edit to a single bond.
@@ -283,6 +318,56 @@ impl BondDelta {
         }
         deltas
     }
+
+    /// Map every referenced entity id, preserving attributes and endpoint order.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every bond-delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add {
+                id,
+                atoms: [first, second],
+                attributes,
+            } => Self::Add {
+                id: correspondence.bonds().right_of(id)?,
+                atoms: [
+                    correspondence.atoms().right_of(first)?,
+                    correspondence.atoms().right_of(second)?,
+                ],
+                attributes,
+            },
+            Self::Remove {
+                id,
+                atoms: [first, second],
+                attributes,
+            } => Self::Remove {
+                id: correspondence.bonds().right_of(id)?,
+                atoms: [
+                    correspondence.atoms().right_of(first)?,
+                    correspondence.atoms().right_of(second)?,
+                ],
+                attributes,
+            },
+            Self::ModifyField { id, change } => Self::ModifyField {
+                id: correspondence.bonds().right_of(id)?,
+                change,
+            },
+            Self::ModifyConstraint { id, old, new } => Self::ModifyConstraint {
+                id: correspondence.bonds().right_of(id)?,
+                old,
+                new,
+            },
+        })
+    }
 }
 
 /// A resolved edit to a single dative bond. `donors`/`acceptor` are the directed
@@ -390,6 +475,60 @@ impl DativeBondDelta {
             }
         }
         deltas
+    }
+
+    /// Map every referenced entity id, preserving attributes and donor order.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every dative-bond-delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add {
+                id,
+                donors,
+                acceptor,
+                attributes,
+            } => Self::Add {
+                id: correspondence.dative_bonds().right_of(id)?,
+                donors: donors
+                    .into_iter()
+                    .map(|atom| correspondence.atoms().right_of(atom))
+                    .collect::<Option<Vec<_>>>()?,
+                acceptor: correspondence.atoms().right_of(acceptor)?,
+                attributes,
+            },
+            Self::Remove {
+                id,
+                donors,
+                acceptor,
+                attributes,
+            } => Self::Remove {
+                id: correspondence.dative_bonds().right_of(id)?,
+                donors: donors
+                    .into_iter()
+                    .map(|atom| correspondence.atoms().right_of(atom))
+                    .collect::<Option<Vec<_>>>()?,
+                acceptor: correspondence.atoms().right_of(acceptor)?,
+                attributes,
+            },
+            Self::ModifyField { id, change } => Self::ModifyField {
+                id: correspondence.dative_bonds().right_of(id)?,
+                change,
+            },
+            Self::ModifyConstraint { id, old, new } => Self::ModifyConstraint {
+                id: correspondence.dative_bonds().right_of(id)?,
+                old,
+                new,
+            },
+        })
     }
 }
 
@@ -519,6 +658,56 @@ impl AromaticSystemDelta {
         }
         deltas
     }
+
+    /// Map every referenced entity id, preserving attributes and member order.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every aromatic-system-delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add {
+                id,
+                atoms,
+                attributes,
+            } => Self::Add {
+                id: correspondence.aromatic_systems().right_of(id)?,
+                atoms: atoms
+                    .into_iter()
+                    .map(|atom| correspondence.atoms().right_of(atom))
+                    .collect::<Option<Vec<_>>>()?,
+                attributes,
+            },
+            Self::Remove {
+                id,
+                atoms,
+                attributes,
+            } => Self::Remove {
+                id: correspondence.aromatic_systems().right_of(id)?,
+                atoms: atoms
+                    .into_iter()
+                    .map(|atom| correspondence.atoms().right_of(atom))
+                    .collect::<Option<Vec<_>>>()?,
+                attributes,
+            },
+            Self::ModifyField { id, change } => Self::ModifyField {
+                id: correspondence.aromatic_systems().right_of(id)?,
+                change,
+            },
+            Self::ModifyConstraint { id, old, new } => Self::ModifyConstraint {
+                id: correspondence.aromatic_systems().right_of(id)?,
+                old,
+                new,
+            },
+        })
+    }
 }
 
 /// A resolved edit to a single multicenter bond. `atoms` are the member atoms
@@ -647,6 +836,56 @@ impl MulticenterBondDelta {
         }
         deltas
     }
+
+    /// Map every referenced entity id, preserving attributes and member order.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every multicenter-bond-delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add {
+                id,
+                atoms,
+                attributes,
+            } => Self::Add {
+                id: correspondence.multicenter_bonds().right_of(id)?,
+                atoms: atoms
+                    .into_iter()
+                    .map(|atom| correspondence.atoms().right_of(atom))
+                    .collect::<Option<Vec<_>>>()?,
+                attributes,
+            },
+            Self::Remove {
+                id,
+                atoms,
+                attributes,
+            } => Self::Remove {
+                id: correspondence.multicenter_bonds().right_of(id)?,
+                atoms: atoms
+                    .into_iter()
+                    .map(|atom| correspondence.atoms().right_of(atom))
+                    .collect::<Option<Vec<_>>>()?,
+                attributes,
+            },
+            Self::ModifyField { id, change } => Self::ModifyField {
+                id: correspondence.multicenter_bonds().right_of(id)?,
+                change,
+            },
+            Self::ModifyConstraint { id, old, new } => Self::ModifyConstraint {
+                id: correspondence.multicenter_bonds().right_of(id)?,
+                old,
+                new,
+            },
+        })
+    }
 }
 
 /// A resolved edit to a single noncovalent bond. `atoms` are its two participants
@@ -748,6 +987,56 @@ impl NoncovalentBondDelta {
             }
         }
         deltas
+    }
+
+    /// Map every referenced entity id, preserving attributes and participant order.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every noncovalent-bond-delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add {
+                id,
+                atoms: [first, second],
+                attributes,
+            } => Self::Add {
+                id: correspondence.noncovalent_bonds().right_of(id)?,
+                atoms: [
+                    correspondence.atoms().right_of(first)?,
+                    correspondence.atoms().right_of(second)?,
+                ],
+                attributes,
+            },
+            Self::Remove {
+                id,
+                atoms: [first, second],
+                attributes,
+            } => Self::Remove {
+                id: correspondence.noncovalent_bonds().right_of(id)?,
+                atoms: [
+                    correspondence.atoms().right_of(first)?,
+                    correspondence.atoms().right_of(second)?,
+                ],
+                attributes,
+            },
+            Self::ModifyField { id, change } => Self::ModifyField {
+                id: correspondence.noncovalent_bonds().right_of(id)?,
+                change,
+            },
+            Self::ModifyConstraint { id, old, new } => Self::ModifyConstraint {
+                id: correspondence.noncovalent_bonds().right_of(id)?,
+                old,
+                new,
+            },
+        })
     }
 }
 
@@ -881,6 +1170,71 @@ impl StereoAtomDelta {
         }
         deltas
     }
+
+    /// Map every referenced entity id, preserving attributes, ligand order, and virtual ligand kinds.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every stereo-atom-delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add {
+                id,
+                site,
+                ligands,
+                attributes,
+            } => Self::Add {
+                id: correspondence.stereo_atoms().right_of(id)?,
+                site: correspondence.atoms().right_of(site)?,
+                ligands: ligands
+                    .into_iter()
+                    .map(|ligand| {
+                        Some(StereoLigand::new(
+                            correspondence.atoms().right_of(ligand.atom_id)?,
+                            ligand.kind,
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                attributes,
+            },
+            Self::Remove {
+                id,
+                site,
+                ligands,
+                attributes,
+            } => Self::Remove {
+                id: correspondence.stereo_atoms().right_of(id)?,
+                site: correspondence.atoms().right_of(site)?,
+                ligands: ligands
+                    .into_iter()
+                    .map(|ligand| {
+                        Some(StereoLigand::new(
+                            correspondence.atoms().right_of(ligand.atom_id)?,
+                            ligand.kind,
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                attributes,
+            },
+            Self::ModifyField { id, change } => Self::ModifyField {
+                id: correspondence.stereo_atoms().right_of(id)?,
+                change,
+            },
+            Self::ModifyConstraint { id, kind, old, new } => Self::ModifyConstraint {
+                id: correspondence.stereo_atoms().right_of(id)?,
+                kind,
+                old,
+                new,
+            },
+        })
+    }
 }
 
 /// A resolved change to a single stereo bond.
@@ -1009,6 +1363,71 @@ impl StereoBondDelta {
             }
         }
         deltas
+    }
+
+    /// Map every referenced entity id, preserving attributes, ligand order, and virtual ligand kinds.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every stereo-bond-delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add {
+                id,
+                site,
+                ligands,
+                attributes,
+            } => Self::Add {
+                id: correspondence.stereo_bonds().right_of(id)?,
+                site: correspondence.bonds().right_of(site)?,
+                ligands: ligands
+                    .into_iter()
+                    .map(|ligand| {
+                        Some(StereoLigand::new(
+                            correspondence.atoms().right_of(ligand.atom_id)?,
+                            ligand.kind,
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                attributes,
+            },
+            Self::Remove {
+                id,
+                site,
+                ligands,
+                attributes,
+            } => Self::Remove {
+                id: correspondence.stereo_bonds().right_of(id)?,
+                site: correspondence.bonds().right_of(site)?,
+                ligands: ligands
+                    .into_iter()
+                    .map(|ligand| {
+                        Some(StereoLigand::new(
+                            correspondence.atoms().right_of(ligand.atom_id)?,
+                            ligand.kind,
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                attributes,
+            },
+            Self::ModifyField { id, change } => Self::ModifyField {
+                id: correspondence.stereo_bonds().right_of(id)?,
+                change,
+            },
+            Self::ModifyConstraint { id, kind, old, new } => Self::ModifyConstraint {
+                id: correspondence.stereo_bonds().right_of(id)?,
+                kind,
+                old,
+                new,
+            },
+        })
     }
 }
 
@@ -1335,6 +1754,25 @@ impl ConstraintDelta {
         }
     }
 
+    /// Map every entity reference inside the carried constraint.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every constraint-delta reference")
+    }
+
+    /// Map every entity reference inside the carried constraint, or return `None` if any reference
+    /// has no image. Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Add(constraint) => Self::Add(constraint.try_map(correspondence)?),
+            Self::Remove(constraint) => Self::Remove(constraint.try_map(correspondence)?),
+        })
+    }
+
     pub(crate) fn collect_frame_action_domain(&self, domain: &mut ConstraintFrameActionDomain) {
         match self {
             Self::Add(constraint) | Self::Remove(constraint) => {
@@ -1405,6 +1843,33 @@ impl Delta {
             Self::StereoBond(delta) => Self::StereoBond(delta.inverse()),
             Self::Constraint(delta) => Self::Constraint(delta.inverse()),
         }
+    }
+
+    /// Map every referenced entity id, preserving attributes, participant order, and virtual
+    /// ligand kinds.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every delta reference")
+    }
+
+    /// Map every referenced entity id, or return `None` if any reference has no image.
+    /// Unreferenced entities need not have images.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        Some(match self {
+            Self::Atom(delta) => Self::Atom(delta.try_map(correspondence)?),
+            Self::Bond(delta) => Self::Bond(delta.try_map(correspondence)?),
+            Self::DativeBond(delta) => Self::DativeBond(delta.try_map(correspondence)?),
+            Self::AromaticSystem(delta) => Self::AromaticSystem(delta.try_map(correspondence)?),
+            Self::MulticenterBond(delta) => Self::MulticenterBond(delta.try_map(correspondence)?),
+            Self::NoncovalentBond(delta) => Self::NoncovalentBond(delta.try_map(correspondence)?),
+            Self::StereoAtom(delta) => Self::StereoAtom(delta.try_map(correspondence)?),
+            Self::StereoBond(delta) => Self::StereoBond(delta.try_map(correspondence)?),
+            Self::Constraint(delta) => Self::Constraint(delta.try_map(correspondence)?),
+        })
     }
 
     pub(crate) fn collect_frame_action_domain(&self, domain: &mut ConstraintFrameActionDomain) {
@@ -3182,6 +3647,28 @@ impl Deltas {
     pub fn push(&mut self, delta: Delta) {
         self.0.push(delta);
     }
+
+    /// Map every referenced entity id across all entries, preserving entry order, duplicates,
+    /// attributes, and participant order without normalization.
+    ///
+    /// # Panics
+    ///
+    /// Panics when any referenced entity id has no image in `correspondence`.
+    pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self {
+        self.try_map(correspondence)
+            .expect("correspondence must cover every delta reference")
+    }
+
+    /// Map every referenced entity id across all entries, or return `None` if any entry has a
+    /// reference without an image. Preserves entry order and duplicates without normalization or
+    /// dropping entries.
+    pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self> {
+        self.0
+            .into_iter()
+            .map(|delta| delta.try_map(correspondence))
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
+    }
 }
 
 impl FromIterator<Delta> for Deltas {
@@ -3359,6 +3846,7 @@ impl Normalize for Deltas {
 mod tests {
     use rstest::*;
     use umol_chem::element::Element;
+    use umol_graph_core::Correspondence;
 
     use super::super::constraint::{MoleculeConstraint, RelationalConstraint};
     use super::super::frame::{
@@ -3377,6 +3865,45 @@ mod tests {
         StereoLigandPosition, Stereogenicity, StereogenicityForm, Topicity, TopicityForm,
         TopicityRelationForm, UnpairedElectronsForm, UnpairedElectronsUpdate,
     };
+
+    #[fixture]
+    fn delta_correspondence() -> MoleculeCorrespondence {
+        MoleculeCorrespondence::new(
+            Correspondence::new(
+                vec![
+                    (AtomId(0), AtomId(5)),
+                    (AtomId(1), AtomId(2)),
+                    (AtomId(2), AtomId(7)),
+                    (AtomId(3), AtomId(4)),
+                ],
+                5,
+                8,
+            )
+            .unwrap(),
+            Correspondence::new(vec![(BondId(0), BondId(3)), (BondId(1), BondId(6))], 3, 7)
+                .unwrap(),
+            Correspondence::new(vec![(DativeBondId(0), DativeBondId(2))], 2, 3).unwrap(),
+            Correspondence::new(vec![(AromaticSystemId(0), AromaticSystemId(4))], 2, 5).unwrap(),
+            Correspondence::new(vec![(MulticenterBondId(0), MulticenterBondId(3))], 2, 4).unwrap(),
+            Correspondence::new(vec![(NoncovalentBondId(0), NoncovalentBondId(2))], 2, 3).unwrap(),
+            Correspondence::new(vec![(StereoAtomId(0), StereoAtomId(3))], 2, 4).unwrap(),
+            Correspondence::new(vec![(StereoBondId(0), StereoBondId(2))], 2, 3).unwrap(),
+        )
+    }
+
+    #[fixture]
+    fn identity_correspondence() -> MoleculeCorrespondence {
+        MoleculeCorrespondence::new(
+            Correspondence::identity(4),
+            Correspondence::identity(2),
+            Correspondence::identity(1),
+            Correspondence::identity(1),
+            Correspondence::identity(1),
+            Correspondence::identity(1),
+            Correspondence::identity(1),
+            Correspondence::identity(1),
+        )
+    }
 
     #[fixture]
     fn overlays_frame_action() -> OverlaysFrameAction {
@@ -3570,6 +4097,95 @@ mod tests {
     }
 
     #[rstest]
+    #[case::add(
+        AtomDelta::Add { id: AtomId(0), attributes: AtomForm::from_element(Element::C) },
+        AtomDelta::Add { id: AtomId(5), attributes: AtomForm::from_element(Element::C) },
+    )]
+    #[case::remove(
+        AtomDelta::Remove { id: AtomId(1), attributes: AtomForm::from_element(Element::O) },
+        AtomDelta::Remove { id: AtomId(2), attributes: AtomForm::from_element(Element::O) },
+    )]
+    #[case::modify_field(
+        AtomDelta::ModifyField {
+            id: AtomId(2),
+            change: AtomFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(-1) },
+        },
+        AtomDelta::ModifyField {
+            id: AtomId(7),
+            change: AtomFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(-1) },
+        },
+    )]
+    #[case::modify_constraint(
+        AtomDelta::ModifyConstraint {
+            id: AtomId(3),
+            old: None,
+            new: Some(AtomConstraintForm::valence(4)),
+        },
+        AtomDelta::ModifyConstraint {
+            id: AtomId(4),
+            old: None,
+            new: Some(AtomConstraintForm::valence(4)),
+        },
+    )]
+    fn test_atom_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: AtomDelta,
+        #[case] expected: AtomDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::add(AtomDelta::Add { id: AtomId(0), attributes: AtomForm::from_element(Element::C) })]
+    #[case::modify_field(AtomDelta::ModifyField {
+        id: AtomId(1),
+        change: AtomFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(1) },
+    })]
+    fn test_atom_delta_map_identity(
+        identity_correspondence: MoleculeCorrespondence,
+        #[case] input: AtomDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&identity_correspondence),
+            Some(input.clone())
+        );
+        assert_eq!(input.clone().map(&identity_correspondence), input);
+    }
+
+    #[rstest]
+    #[case::add(AtomDelta::Add { id: AtomId(4), attributes: AtomForm::from_element(Element::C) })]
+    #[case::remove(AtomDelta::Remove { id: AtomId(4), attributes: AtomForm::from_element(Element::C) })]
+    #[case::modify_field(AtomDelta::ModifyField {
+        id: AtomId(4),
+        change: AtomFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(1) },
+    })]
+    #[case::modify_constraint(AtomDelta::ModifyConstraint {
+        id: AtomId(4),
+        old: None,
+        new: Some(AtomConstraintForm::valence(4)),
+    })]
+    fn test_atom_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: AtomDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every atom-delta reference")]
+    fn test_atom_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = AtomDelta::Add {
+            id: AtomId(4),
+            attributes: AtomForm::from_element(Element::C),
+        }
+        .map(&delta_correspondence);
+    }
+
+    #[rstest]
     #[case::singleton_set(NumForm::Lit(1), NumForm::lit_set([1]))]
     fn test_atom_delta_diff_canonical(#[case] lhs: NumForm, #[case] rhs: NumForm) {
         // Equivalent charges that are structurally distinct → `diff` emits nothing.
@@ -3691,6 +4307,98 @@ mod tests {
 
     #[rstest]
     #[case::add(
+        BondDelta::Add {
+            id: BondId(0),
+            atoms: [AtomId(2), AtomId(0)],
+            attributes: BondForm::from_order(2),
+        },
+        BondDelta::Add {
+            id: BondId(3),
+            atoms: [AtomId(7), AtomId(5)],
+            attributes: BondForm::from_order(2),
+        },
+    )]
+    #[case::remove(
+        BondDelta::Remove {
+            id: BondId(1),
+            atoms: [AtomId(1), AtomId(3)],
+            attributes: BondForm::from_order(1),
+        },
+        BondDelta::Remove {
+            id: BondId(6),
+            atoms: [AtomId(2), AtomId(4)],
+            attributes: BondForm::from_order(1),
+        },
+    )]
+    #[case::modify_field(
+        BondDelta::ModifyField {
+            id: BondId(0),
+            change: BondFieldChange::Order { old: NumForm::Lit(1), new: NumForm::Lit(2) },
+        },
+        BondDelta::ModifyField {
+            id: BondId(3),
+            change: BondFieldChange::Order { old: NumForm::Lit(1), new: NumForm::Lit(2) },
+        },
+    )]
+    #[case::modify_constraint(
+        BondDelta::ModifyConstraint {
+            id: BondId(1),
+            old: None,
+            new: Some(BondConstraintForm::aromatic(true)),
+        },
+        BondDelta::ModifyConstraint {
+            id: BondId(6),
+            old: None,
+            new: Some(BondConstraintForm::aromatic(true)),
+        },
+    )]
+    fn test_bond_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: BondDelta,
+        #[case] expected: BondDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::unmapped_id(BondDelta::ModifyField {
+        id: BondId(2),
+        change: BondFieldChange::Order { old: NumForm::Lit(1), new: NumForm::Lit(2) },
+    })]
+    #[case::unmapped_first_atom(BondDelta::Add {
+        id: BondId(0),
+        atoms: [AtomId(4), AtomId(1)],
+        attributes: BondForm::from_order(1),
+    })]
+    #[case::unmapped_second_atom(BondDelta::Remove {
+        id: BondId(0),
+        atoms: [AtomId(0), AtomId(4)],
+        attributes: BondForm::from_order(1),
+    })]
+    fn test_bond_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: BondDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every bond-delta reference")]
+    fn test_bond_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = BondDelta::Add {
+            id: BondId(2),
+            atoms: [AtomId(0), AtomId(1)],
+            attributes: BondForm::from_order(1),
+        }
+        .map(&delta_correspondence);
+    }
+
+    #[rstest]
+    #[case::add(
         DativeBondDelta::Add {
             id: DativeBondId(0),
             donors: vec![AtomId(0), AtomId(1)],
@@ -3782,6 +4490,105 @@ mod tests {
             DativeBondDelta::for_update(DativeBondId(0), &current, &update),
             Vec::new(),
         );
+    }
+
+    #[rstest]
+    #[case::add(
+        DativeBondDelta::Add {
+            id: DativeBondId(0),
+            donors: vec![AtomId(2), AtomId(0)],
+            acceptor: AtomId(1),
+            attributes: DativeBondForm::from_order(1),
+        },
+        DativeBondDelta::Add {
+            id: DativeBondId(2),
+            donors: vec![AtomId(7), AtomId(5)],
+            acceptor: AtomId(2),
+            attributes: DativeBondForm::from_order(1),
+        },
+    )]
+    #[case::remove(
+        DativeBondDelta::Remove {
+            id: DativeBondId(0),
+            donors: vec![AtomId(3)],
+            acceptor: AtomId(0),
+            attributes: DativeBondForm::from_order(1),
+        },
+        DativeBondDelta::Remove {
+            id: DativeBondId(2),
+            donors: vec![AtomId(4)],
+            acceptor: AtomId(5),
+            attributes: DativeBondForm::from_order(1),
+        },
+    )]
+    #[case::modify_field(
+        DativeBondDelta::ModifyField {
+            id: DativeBondId(0),
+            change: DativeBondFieldChange::Order { old: NumForm::Lit(1), new: NumForm::Lit(2) },
+        },
+        DativeBondDelta::ModifyField {
+            id: DativeBondId(2),
+            change: DativeBondFieldChange::Order { old: NumForm::Lit(1), new: NumForm::Lit(2) },
+        },
+    )]
+    #[case::modify_constraint(
+        DativeBondDelta::ModifyConstraint {
+            id: DativeBondId(0),
+            old: None,
+            new: Some(DativeBondConstraintForm::aromatic(true)),
+        },
+        DativeBondDelta::ModifyConstraint {
+            id: DativeBondId(2),
+            old: None,
+            new: Some(DativeBondConstraintForm::aromatic(true)),
+        },
+    )]
+    fn test_dative_bond_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: DativeBondDelta,
+        #[case] expected: DativeBondDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::unmapped_id(DativeBondDelta::ModifyField {
+        id: DativeBondId(1),
+        change: DativeBondFieldChange::Order { old: NumForm::Lit(1), new: NumForm::Lit(2) },
+    })]
+    #[case::unmapped_donor(DativeBondDelta::Add {
+        id: DativeBondId(0),
+        donors: vec![AtomId(0), AtomId(4)],
+        acceptor: AtomId(1),
+        attributes: DativeBondForm::from_order(1),
+    })]
+    #[case::unmapped_acceptor(DativeBondDelta::Remove {
+        id: DativeBondId(0),
+        donors: vec![AtomId(0)],
+        acceptor: AtomId(4),
+        attributes: DativeBondForm::from_order(1),
+    })]
+    fn test_dative_bond_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: DativeBondDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every dative-bond-delta reference")]
+    fn test_dative_bond_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = DativeBondDelta::Add {
+            id: DativeBondId(1),
+            donors: vec![AtomId(0)],
+            acceptor: AtomId(1),
+            attributes: DativeBondForm::from_order(1),
+        }
+        .map(&delta_correspondence);
     }
 
     #[rstest]
@@ -3897,6 +4704,93 @@ mod tests {
             AromaticSystemDelta::for_update(AromaticSystemId(0), &current, &update),
             Vec::new(),
         );
+    }
+
+    #[rstest]
+    #[case::add(
+        AromaticSystemDelta::Add {
+            id: AromaticSystemId(0),
+            atoms: vec![AtomId(2), AtomId(0), AtomId(1)],
+            attributes: AromaticSystemForm::from_electrons(vec![1, 2, 1]),
+        },
+        AromaticSystemDelta::Add {
+            id: AromaticSystemId(4),
+            atoms: vec![AtomId(7), AtomId(5), AtomId(2)],
+            attributes: AromaticSystemForm::from_electrons(vec![1, 2, 1]),
+        },
+    )]
+    #[case::remove(
+        AromaticSystemDelta::Remove {
+            id: AromaticSystemId(0),
+            atoms: vec![AtomId(3), AtomId(1)],
+            attributes: AromaticSystemForm::from_electrons(vec![1, 1]),
+        },
+        AromaticSystemDelta::Remove {
+            id: AromaticSystemId(4),
+            atoms: vec![AtomId(4), AtomId(2)],
+            attributes: AromaticSystemForm::from_electrons(vec![1, 1]),
+        },
+    )]
+    #[case::modify_field(
+        AromaticSystemDelta::ModifyField {
+            id: AromaticSystemId(0),
+            change: AromaticSystemFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(1) },
+        },
+        AromaticSystemDelta::ModifyField {
+            id: AromaticSystemId(4),
+            change: AromaticSystemFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(1) },
+        },
+    )]
+    #[case::modify_constraint(
+        AromaticSystemDelta::ModifyConstraint {
+            id: AromaticSystemId(0),
+            old: None,
+            new: Some(AromaticSystemConstraintForm::electron_count(6_i64)),
+        },
+        AromaticSystemDelta::ModifyConstraint {
+            id: AromaticSystemId(4),
+            old: None,
+            new: Some(AromaticSystemConstraintForm::electron_count(6_i64)),
+        },
+    )]
+    fn test_aromatic_system_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: AromaticSystemDelta,
+        #[case] expected: AromaticSystemDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::unmapped_id(AromaticSystemDelta::ModifyField {
+        id: AromaticSystemId(1),
+        change: AromaticSystemFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(1) },
+    })]
+    #[case::unmapped_member(AromaticSystemDelta::Add {
+        id: AromaticSystemId(0),
+        atoms: vec![AtomId(0), AtomId(4)],
+        attributes: AromaticSystemForm::from_electrons(vec![1, 1]),
+    })]
+    fn test_aromatic_system_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: AromaticSystemDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every aromatic-system-delta reference")]
+    fn test_aromatic_system_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = AromaticSystemDelta::Add {
+            id: AromaticSystemId(1),
+            atoms: vec![AtomId(0), AtomId(1)],
+            attributes: AromaticSystemForm::from_electrons(vec![1, 1]),
+        }
+        .map(&delta_correspondence);
     }
 
     #[rstest]
@@ -4019,6 +4913,93 @@ mod tests {
 
     #[rstest]
     #[case::add(
+        MulticenterBondDelta::Add {
+            id: MulticenterBondId(0),
+            atoms: vec![AtomId(1), AtomId(3), AtomId(0)],
+            attributes: MulticenterBondForm::from_electrons(vec![1, 0, 1]),
+        },
+        MulticenterBondDelta::Add {
+            id: MulticenterBondId(3),
+            atoms: vec![AtomId(2), AtomId(4), AtomId(5)],
+            attributes: MulticenterBondForm::from_electrons(vec![1, 0, 1]),
+        },
+    )]
+    #[case::remove(
+        MulticenterBondDelta::Remove {
+            id: MulticenterBondId(0),
+            atoms: vec![AtomId(0), AtomId(2)],
+            attributes: MulticenterBondForm::from_electrons(vec![1, 1]),
+        },
+        MulticenterBondDelta::Remove {
+            id: MulticenterBondId(3),
+            atoms: vec![AtomId(5), AtomId(7)],
+            attributes: MulticenterBondForm::from_electrons(vec![1, 1]),
+        },
+    )]
+    #[case::modify_field(
+        MulticenterBondDelta::ModifyField {
+            id: MulticenterBondId(0),
+            change: MulticenterBondFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(-1) },
+        },
+        MulticenterBondDelta::ModifyField {
+            id: MulticenterBondId(3),
+            change: MulticenterBondFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(-1) },
+        },
+    )]
+    #[case::modify_constraint(
+        MulticenterBondDelta::ModifyConstraint {
+            id: MulticenterBondId(0),
+            old: None,
+            new: Some(MulticenterBondConstraintForm::electron_count(2_i64)),
+        },
+        MulticenterBondDelta::ModifyConstraint {
+            id: MulticenterBondId(3),
+            old: None,
+            new: Some(MulticenterBondConstraintForm::electron_count(2_i64)),
+        },
+    )]
+    fn test_multicenter_bond_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: MulticenterBondDelta,
+        #[case] expected: MulticenterBondDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::unmapped_id(MulticenterBondDelta::ModifyField {
+        id: MulticenterBondId(1),
+        change: MulticenterBondFieldChange::Charge { old: NumForm::Lit(0), new: NumForm::Lit(1) },
+    })]
+    #[case::unmapped_member(MulticenterBondDelta::Remove {
+        id: MulticenterBondId(0),
+        atoms: vec![AtomId(0), AtomId(4)],
+        attributes: MulticenterBondForm::from_electrons(vec![1, 1]),
+    })]
+    fn test_multicenter_bond_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: MulticenterBondDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every multicenter-bond-delta reference")]
+    fn test_multicenter_bond_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = MulticenterBondDelta::Add {
+            id: MulticenterBondId(1),
+            atoms: vec![AtomId(0), AtomId(1)],
+            attributes: MulticenterBondForm::from_electrons(vec![1, 1]),
+        }
+        .map(&delta_correspondence);
+    }
+
+    #[rstest]
+    #[case::add(
         NoncovalentBondDelta::Add {
             id: NoncovalentBondId(0),
             atoms: [AtomId(0), AtomId(1)],
@@ -4103,6 +5084,107 @@ mod tests {
             NoncovalentBondDelta::for_update(NoncovalentBondId(0), &current, &update),
             Vec::new(),
         );
+    }
+
+    #[rstest]
+    #[case::add(
+        NoncovalentBondDelta::Add {
+            id: NoncovalentBondId(0),
+            atoms: [AtomId(2), AtomId(1)],
+            attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+        },
+        NoncovalentBondDelta::Add {
+            id: NoncovalentBondId(2),
+            atoms: [AtomId(7), AtomId(2)],
+            attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+        },
+    )]
+    #[case::remove(
+        NoncovalentBondDelta::Remove {
+            id: NoncovalentBondId(0),
+            atoms: [AtomId(0), AtomId(3)],
+            attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+        },
+        NoncovalentBondDelta::Remove {
+            id: NoncovalentBondId(2),
+            atoms: [AtomId(5), AtomId(4)],
+            attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+        },
+    )]
+    #[case::modify_field(
+        NoncovalentBondDelta::ModifyField {
+            id: NoncovalentBondId(0),
+            change: NoncovalentBondFieldChange::Kind {
+                old: NoncovalentBondKindForm::Undetermined,
+                new: NoncovalentBondKindForm::Lit(NoncovalentBondKind::HydrogenBond),
+            },
+        },
+        NoncovalentBondDelta::ModifyField {
+            id: NoncovalentBondId(2),
+            change: NoncovalentBondFieldChange::Kind {
+                old: NoncovalentBondKindForm::Undetermined,
+                new: NoncovalentBondKindForm::Lit(NoncovalentBondKind::HydrogenBond),
+            },
+        },
+    )]
+    #[case::modify_constraint(
+        NoncovalentBondDelta::ModifyConstraint {
+            id: NoncovalentBondId(0),
+            old: None,
+            new: Some(NoncovalentBondConstraintForm::intramolecular(true)),
+        },
+        NoncovalentBondDelta::ModifyConstraint {
+            id: NoncovalentBondId(2),
+            old: None,
+            new: Some(NoncovalentBondConstraintForm::intramolecular(true)),
+        },
+    )]
+    fn test_noncovalent_bond_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: NoncovalentBondDelta,
+        #[case] expected: NoncovalentBondDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::unmapped_id(NoncovalentBondDelta::ModifyField {
+        id: NoncovalentBondId(1),
+        change: NoncovalentBondFieldChange::Kind {
+            old: NoncovalentBondKindForm::Undetermined,
+            new: NoncovalentBondKindForm::Lit(NoncovalentBondKind::HydrogenBond),
+        },
+    })]
+    #[case::unmapped_first_atom(NoncovalentBondDelta::Add {
+        id: NoncovalentBondId(0),
+        atoms: [AtomId(4), AtomId(0)],
+        attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+    })]
+    #[case::unmapped_second_atom(NoncovalentBondDelta::Remove {
+        id: NoncovalentBondId(0),
+        atoms: [AtomId(0), AtomId(4)],
+        attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+    })]
+    fn test_noncovalent_bond_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: NoncovalentBondDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every noncovalent-bond-delta reference")]
+    fn test_noncovalent_bond_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = NoncovalentBondDelta::Add {
+            id: NoncovalentBondId(1),
+            atoms: [AtomId(0), AtomId(1)],
+            attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+        }
+        .map(&delta_correspondence);
     }
 
     #[rstest]
@@ -4304,6 +5386,140 @@ mod tests {
     }
 
     #[rstest]
+    #[case::add_with_virtual_ligands(
+        StereoAtomDelta::Add {
+            id: StereoAtomId(0),
+            site: AtomId(0),
+            ligands: vec![
+                StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+                StereoLigand::new(AtomId(0), StereoLigandKind::Virtual),
+            ],
+            attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 1_u32),
+        },
+        StereoAtomDelta::Add {
+            id: StereoAtomId(3),
+            site: AtomId(5),
+            ligands: vec![
+                StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(5), StereoLigandKind::ImplicitHydrogen),
+                StereoLigand::new(AtomId(5), StereoLigandKind::LonePair),
+                StereoLigand::new(AtomId(5), StereoLigandKind::Virtual),
+            ],
+            attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 1_u32),
+        },
+    )]
+    #[case::remove(
+        StereoAtomDelta::Remove {
+            id: StereoAtomId(0),
+            site: AtomId(1),
+            ligands: vec![
+                StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+            ],
+            attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+        },
+        StereoAtomDelta::Remove {
+            id: StereoAtomId(3),
+            site: AtomId(2),
+            ligands: vec![
+                StereoLigand::new(AtomId(7), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(5), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+            ],
+            attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+        },
+    )]
+    #[case::modify_field(
+        StereoAtomDelta::ModifyField {
+            id: StereoAtomId(0),
+            change: StereoAtomFieldChange::Configuration {
+                old: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::Lit(0)),
+                new: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::Lit(1)),
+            },
+        },
+        StereoAtomDelta::ModifyField {
+            id: StereoAtomId(3),
+            change: StereoAtomFieldChange::Configuration {
+                old: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::Lit(0)),
+                new: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::Lit(1)),
+            },
+        },
+    )]
+    #[case::modify_constraint(
+        StereoAtomDelta::ModifyConstraint {
+            id: StereoAtomId(0),
+            kind: Some(StereoKind::Tetrahedral),
+            old: None,
+            new: Some(StereoAtomConstraintForm::Stereogenicity(
+                StereogenicityForm::Lit(Stereogenicity::Stereogenic),
+            )),
+        },
+        StereoAtomDelta::ModifyConstraint {
+            id: StereoAtomId(3),
+            kind: Some(StereoKind::Tetrahedral),
+            old: None,
+            new: Some(StereoAtomConstraintForm::Stereogenicity(
+                StereogenicityForm::Lit(Stereogenicity::Stereogenic),
+            )),
+        },
+    )]
+    fn test_stereo_atom_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: StereoAtomDelta,
+        #[case] expected: StereoAtomDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::unmapped_id(StereoAtomDelta::ModifyField {
+        id: StereoAtomId(1),
+        change: StereoAtomFieldChange::Configuration {
+            old: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::Lit(0)),
+            new: StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::Lit(1)),
+        },
+    })]
+    #[case::unmapped_site(StereoAtomDelta::Add {
+        id: StereoAtomId(0),
+        site: AtomId(4),
+        ligands: vec![StereoLigand::new(AtomId(0), StereoLigandKind::Atom)],
+        attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+    })]
+    #[case::unmapped_ligand(StereoAtomDelta::Remove {
+        id: StereoAtomId(0),
+        site: AtomId(0),
+        ligands: vec![StereoLigand::new(AtomId(4), StereoLigandKind::Atom)],
+        attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+    })]
+    fn test_stereo_atom_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: StereoAtomDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every stereo-atom-delta reference")]
+    fn test_stereo_atom_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = StereoAtomDelta::Add {
+            id: StereoAtomId(1),
+            site: AtomId(0),
+            ligands: vec![StereoLigand::new(AtomId(1), StereoLigandKind::Atom)],
+            attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+        }
+        .map(&delta_correspondence);
+    }
+
+    #[rstest]
     #[case::add(
         StereoBondDelta::Add {
             id: StereoBondId(0),
@@ -4472,6 +5688,140 @@ mod tests {
     }
 
     #[rstest]
+    #[case::add_with_virtual_ligands(
+        StereoBondDelta::Add {
+            id: StereoBondId(0),
+            site: BondId(0),
+            ligands: vec![
+                StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(1), StereoLigandKind::LonePair),
+            ],
+            attributes: StereoBondForm::new(StereoKind::CisTrans, 1_u32),
+        },
+        StereoBondDelta::Add {
+            id: StereoBondId(2),
+            site: BondId(3),
+            ligands: vec![
+                StereoLigand::new(AtomId(7), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(5), StereoLigandKind::ImplicitHydrogen),
+                StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(2), StereoLigandKind::LonePair),
+            ],
+            attributes: StereoBondForm::new(StereoKind::CisTrans, 1_u32),
+        },
+    )]
+    #[case::remove(
+        StereoBondDelta::Remove {
+            id: StereoBondId(0),
+            site: BondId(1),
+            ligands: vec![
+                StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(1), StereoLigandKind::Virtual),
+                StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+            ],
+            attributes: StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+        },
+        StereoBondDelta::Remove {
+            id: StereoBondId(2),
+            site: BondId(6),
+            ligands: vec![
+                StereoLigand::new(AtomId(5), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(2), StereoLigandKind::Virtual),
+                StereoLigand::new(AtomId(7), StereoLigandKind::Atom),
+                StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+            ],
+            attributes: StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+        },
+    )]
+    #[case::modify_field(
+        StereoBondDelta::ModifyField {
+            id: StereoBondId(0),
+            change: StereoBondFieldChange::Configuration {
+                old: StereoConfigurationForm::kinded(StereoKind::CisTrans, StereoCoset::Lit(0)),
+                new: StereoConfigurationForm::kinded(StereoKind::CisTrans, StereoCoset::Lit(1)),
+            },
+        },
+        StereoBondDelta::ModifyField {
+            id: StereoBondId(2),
+            change: StereoBondFieldChange::Configuration {
+                old: StereoConfigurationForm::kinded(StereoKind::CisTrans, StereoCoset::Lit(0)),
+                new: StereoConfigurationForm::kinded(StereoKind::CisTrans, StereoCoset::Lit(1)),
+            },
+        },
+    )]
+    #[case::modify_constraint(
+        StereoBondDelta::ModifyConstraint {
+            id: StereoBondId(0),
+            kind: None,
+            old: None,
+            new: Some(StereoBondConstraintForm::Stereogenicity(
+                StereogenicityForm::Lit(Stereogenicity::Stereogenic),
+            )),
+        },
+        StereoBondDelta::ModifyConstraint {
+            id: StereoBondId(2),
+            kind: None,
+            old: None,
+            new: Some(StereoBondConstraintForm::Stereogenicity(
+                StereogenicityForm::Lit(Stereogenicity::Stereogenic),
+            )),
+        },
+    )]
+    fn test_stereo_bond_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: StereoBondDelta,
+        #[case] expected: StereoBondDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::unmapped_id(StereoBondDelta::ModifyField {
+        id: StereoBondId(1),
+        change: StereoBondFieldChange::Configuration {
+            old: StereoConfigurationForm::kinded(StereoKind::CisTrans, StereoCoset::Lit(0)),
+            new: StereoConfigurationForm::kinded(StereoKind::CisTrans, StereoCoset::Lit(1)),
+        },
+    })]
+    #[case::unmapped_site(StereoBondDelta::Add {
+        id: StereoBondId(0),
+        site: BondId(2),
+        ligands: vec![StereoLigand::new(AtomId(0), StereoLigandKind::Atom)],
+        attributes: StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+    })]
+    #[case::unmapped_ligand(StereoBondDelta::Remove {
+        id: StereoBondId(0),
+        site: BondId(0),
+        ligands: vec![StereoLigand::new(AtomId(4), StereoLigandKind::Atom)],
+        attributes: StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+    })]
+    fn test_stereo_bond_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: StereoBondDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every stereo-bond-delta reference")]
+    fn test_stereo_bond_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = StereoBondDelta::Add {
+            id: StereoBondId(1),
+            site: BondId(0),
+            ligands: vec![StereoLigand::new(AtomId(0), StereoLigandKind::Atom)],
+            attributes: StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+        }
+        .map(&delta_correspondence);
+    }
+
+    #[rstest]
     fn test_stereo_atom_delta_diff() {
         assert_eq!(
             StereoAtomDelta::diff(
@@ -4616,6 +5966,56 @@ mod tests {
     }
 
     #[rstest]
+    #[case::add_atom_constraint(
+        ConstraintDelta::Add(Constraint::Atom(AtomId(0), AtomConstraintForm::valence(4))),
+        ConstraintDelta::Add(Constraint::Atom(AtomId(5), AtomConstraintForm::valence(4)))
+    )]
+    #[case::remove_molecule_constraint(
+        ConstraintDelta::Remove(Constraint::Molecule(MoleculeConstraint::ChargeSum {
+            atoms: Some(vec![AtomId(1), AtomId(2)]),
+            sum: NumForm::Lit(0),
+        })),
+        ConstraintDelta::Remove(Constraint::Molecule(MoleculeConstraint::ChargeSum {
+            atoms: Some(vec![AtomId(2), AtomId(7)]),
+            sum: NumForm::Lit(0),
+        })),
+    )]
+    fn test_constraint_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: ConstraintDelta,
+        #[case] expected: ConstraintDelta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::add_unmapped(ConstraintDelta::Add(Constraint::Atom(
+        AtomId(4),
+        AtomConstraintForm::valence(4),
+    )))]
+    #[case::remove_unmapped(ConstraintDelta::Remove(Constraint::Bond(
+        BondId(2),
+        BondConstraintForm::aromatic(true),
+    )))]
+    fn test_constraint_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: ConstraintDelta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every constraint-delta reference")]
+    fn test_constraint_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = ConstraintDelta::Add(Constraint::Atom(AtomId(4), AtomConstraintForm::valence(4)))
+            .map(&delta_correspondence);
+    }
+
+    #[rstest]
     #[case::atom(
         Delta::Atom(AtomDelta::Add { id: AtomId(0), attributes: AtomForm::from_element(Element::C) }),
         Delta::Atom(AtomDelta::Remove { id: AtomId(0), attributes: AtomForm::from_element(Element::C) })
@@ -4635,6 +6035,161 @@ mod tests {
     fn test_delta_inverse(#[case] input: Delta, #[case] expected: Delta) {
         assert_eq!(input.clone().inverse(), expected);
         assert_eq!(input.clone().inverse().inverse(), input);
+    }
+
+    #[rstest]
+    #[case::atom(
+        Delta::Atom(AtomDelta::Add {
+            id: AtomId(0),
+            attributes: AtomForm::from_element(Element::C),
+        }),
+        Delta::Atom(AtomDelta::Add {
+            id: AtomId(5),
+            attributes: AtomForm::from_element(Element::C),
+        }),
+    )]
+    #[case::bond(
+        Delta::Bond(BondDelta::Add {
+            id: BondId(0),
+            atoms: [AtomId(0), AtomId(1)],
+            attributes: BondForm::from_order(1),
+        }),
+        Delta::Bond(BondDelta::Add {
+            id: BondId(3),
+            atoms: [AtomId(5), AtomId(2)],
+            attributes: BondForm::from_order(1),
+        }),
+    )]
+    #[case::dative_bond(
+        Delta::DativeBond(DativeBondDelta::Add {
+            id: DativeBondId(0),
+            donors: vec![AtomId(0)],
+            acceptor: AtomId(1),
+            attributes: DativeBondForm::from_order(1),
+        }),
+        Delta::DativeBond(DativeBondDelta::Add {
+            id: DativeBondId(2),
+            donors: vec![AtomId(5)],
+            acceptor: AtomId(2),
+            attributes: DativeBondForm::from_order(1),
+        }),
+    )]
+    #[case::aromatic_system(
+        Delta::AromaticSystem(AromaticSystemDelta::Add {
+            id: AromaticSystemId(0),
+            atoms: vec![AtomId(0), AtomId(1)],
+            attributes: AromaticSystemForm::from_electrons(vec![1, 1]),
+        }),
+        Delta::AromaticSystem(AromaticSystemDelta::Add {
+            id: AromaticSystemId(4),
+            atoms: vec![AtomId(5), AtomId(2)],
+            attributes: AromaticSystemForm::from_electrons(vec![1, 1]),
+        }),
+    )]
+    #[case::multicenter_bond(
+        Delta::MulticenterBond(MulticenterBondDelta::Add {
+            id: MulticenterBondId(0),
+            atoms: vec![AtomId(0), AtomId(1)],
+            attributes: MulticenterBondForm::from_electrons(vec![1, 1]),
+        }),
+        Delta::MulticenterBond(MulticenterBondDelta::Add {
+            id: MulticenterBondId(3),
+            atoms: vec![AtomId(5), AtomId(2)],
+            attributes: MulticenterBondForm::from_electrons(vec![1, 1]),
+        }),
+    )]
+    #[case::noncovalent_bond(
+        Delta::NoncovalentBond(NoncovalentBondDelta::Add {
+            id: NoncovalentBondId(0),
+            atoms: [AtomId(0), AtomId(1)],
+            attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+        }),
+        Delta::NoncovalentBond(NoncovalentBondDelta::Add {
+            id: NoncovalentBondId(2),
+            atoms: [AtomId(5), AtomId(2)],
+            attributes: NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond),
+        }),
+    )]
+    #[case::stereo_atom(
+        Delta::StereoAtom(StereoAtomDelta::Add {
+            id: StereoAtomId(0),
+            site: AtomId(0),
+            ligands: vec![StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen)],
+            attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+        }),
+        Delta::StereoAtom(StereoAtomDelta::Add {
+            id: StereoAtomId(3),
+            site: AtomId(5),
+            ligands: vec![StereoLigand::new(AtomId(5), StereoLigandKind::ImplicitHydrogen)],
+            attributes: StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+        }),
+    )]
+    #[case::stereo_bond(
+        Delta::StereoBond(StereoBondDelta::Add {
+            id: StereoBondId(0),
+            site: BondId(0),
+            ligands: vec![StereoLigand::new(AtomId(1), StereoLigandKind::LonePair)],
+            attributes: StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+        }),
+        Delta::StereoBond(StereoBondDelta::Add {
+            id: StereoBondId(2),
+            site: BondId(3),
+            ligands: vec![StereoLigand::new(AtomId(2), StereoLigandKind::LonePair)],
+            attributes: StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+        }),
+    )]
+    #[case::constraint(
+        Delta::Constraint(ConstraintDelta::Add(Constraint::Atom(
+            AtomId(0),
+            AtomConstraintForm::valence(4),
+        ))),
+        Delta::Constraint(ConstraintDelta::Add(Constraint::Atom(
+            AtomId(5),
+            AtomConstraintForm::valence(4),
+        )))
+    )]
+    fn test_delta_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: Delta,
+        #[case] expected: Delta,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone())
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::atom(Delta::Atom(AtomDelta::Add {
+        id: AtomId(4),
+        attributes: AtomForm::from_element(Element::C),
+    }))]
+    #[case::stereo_bond(Delta::StereoBond(StereoBondDelta::Add {
+        id: StereoBondId(0),
+        site: BondId(2),
+        ligands: vec![StereoLigand::new(AtomId(0), StereoLigandKind::Atom)],
+        attributes: StereoBondForm::new(StereoKind::CisTrans, 0_u32),
+    }))]
+    #[case::constraint(Delta::Constraint(ConstraintDelta::Remove(Constraint::Atom(
+        AtomId(4),
+        AtomConstraintForm::valence(4),
+    ))))]
+    fn test_delta_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: Delta,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every delta reference")]
+    fn test_delta_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = Delta::Atom(AtomDelta::Add {
+            id: AtomId(4),
+            attributes: AtomForm::from_element(Element::C),
+        })
+        .map(&delta_correspondence);
     }
 
     #[rstest]
@@ -4876,6 +6431,133 @@ mod tests {
         let deltas = Deltas::from_iter(entries.clone());
 
         assert_eq!(deltas.into_iter().collect::<Vec<_>>(), entries);
+    }
+
+    #[rstest]
+    #[case::empty(Deltas::new(), Deltas::new())]
+    #[case::preserves_order_and_duplicates(
+        Deltas::from_iter([
+            Delta::Bond(BondDelta::Add {
+                id: BondId(0),
+                atoms: [AtomId(2), AtomId(0)],
+                attributes: BondForm::from_order(1),
+            }),
+            Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(1),
+                change: AtomFieldChange::Charge {
+                    old: NumForm::Lit(0),
+                    new: NumForm::Lit(1),
+                },
+            }),
+            Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(1),
+                change: AtomFieldChange::Charge {
+                    old: NumForm::Lit(0),
+                    new: NumForm::Lit(1),
+                },
+            }),
+            Delta::Constraint(ConstraintDelta::Remove(Constraint::Atom(
+                AtomId(3),
+                AtomConstraintForm::valence(4),
+            ))),
+        ]),
+        Deltas::from_iter([
+            Delta::Bond(BondDelta::Add {
+                id: BondId(3),
+                atoms: [AtomId(7), AtomId(5)],
+                attributes: BondForm::from_order(1),
+            }),
+            Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(2),
+                change: AtomFieldChange::Charge {
+                    old: NumForm::Lit(0),
+                    new: NumForm::Lit(1),
+                },
+            }),
+            Delta::Atom(AtomDelta::ModifyField {
+                id: AtomId(2),
+                change: AtomFieldChange::Charge {
+                    old: NumForm::Lit(0),
+                    new: NumForm::Lit(1),
+                },
+            }),
+            Delta::Constraint(ConstraintDelta::Remove(Constraint::Atom(
+                AtomId(4),
+                AtomConstraintForm::valence(4),
+            ))),
+        ]),
+    )]
+    fn test_deltas_map(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: Deltas,
+        #[case] expected: Deltas,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&delta_correspondence),
+            Some(expected.clone()),
+        );
+        assert_eq!(input.map(&delta_correspondence), expected);
+    }
+
+    #[rstest]
+    #[case::empty(Deltas::new())]
+    #[case::mixed(Deltas::from_iter([
+        Delta::Atom(AtomDelta::Add {
+            id: AtomId(0),
+            attributes: AtomForm::from_element(Element::C),
+        }),
+        Delta::Bond(BondDelta::Add {
+            id: BondId(0),
+            atoms: [AtomId(0), AtomId(1)],
+            attributes: BondForm::from_order(1),
+        }),
+    ]))]
+    fn test_deltas_map_identity(
+        identity_correspondence: MoleculeCorrespondence,
+        #[case] input: Deltas,
+    ) {
+        assert_eq!(
+            input.clone().try_map(&identity_correspondence),
+            Some(input.clone()),
+        );
+        assert_eq!(input.clone().map(&identity_correspondence), input);
+    }
+
+    #[rstest]
+    #[case::second_entry_unmapped(Deltas::from_iter([
+        Delta::Atom(AtomDelta::Add {
+            id: AtomId(0),
+            attributes: AtomForm::from_element(Element::C),
+        }),
+        Delta::Atom(AtomDelta::Remove {
+            id: AtomId(4),
+            attributes: AtomForm::from_element(Element::O),
+        }),
+    ]))]
+    fn test_deltas_try_map_error(
+        delta_correspondence: MoleculeCorrespondence,
+        #[case] input: Deltas,
+    ) {
+        assert_eq!(input.try_map(&delta_correspondence), None);
+    }
+
+    #[rstest]
+    #[should_panic(expected = "correspondence must cover every delta reference")]
+    fn test_deltas_map_error(delta_correspondence: MoleculeCorrespondence) {
+        let _ = Deltas::from_iter([
+            Delta::Atom(AtomDelta::Add {
+                id: AtomId(0),
+                attributes: AtomForm::from_element(Element::C),
+            }),
+            Delta::Bond(BondDelta::ModifyField {
+                id: BondId(2),
+                change: BondFieldChange::Order {
+                    old: NumForm::Lit(1),
+                    new: NumForm::Lit(2),
+                },
+            }),
+        ])
+        .map(&delta_correspondence);
     }
 
     #[rstest]

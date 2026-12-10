@@ -146,6 +146,12 @@ Delta.inverse() and each entity delta's inverse() return an independent immutabl
 leaving the source usable. Retained entity forms remain read-only. Inversion preserves the Rust
 operation: it does not normalize payloads or check applicability against a molecule.
 
+`ReactionSpan.reverse()` returns an independent `ReactionSpan` with its `lhs` and `rhs` sides
+swapped within the same union frame, leaving the receiver unchanged and preserving union-frame
+entity ids and order (unlike `Reaction.reverse()`, which compacts and re-anchors to the product).
+Low-level union-frame entry extraction (`ReactionSpan::into_entries`) and delta correspondence
+transport (`Delta`, `Deltas`, and per-entity `*Delta` `map`/`try_map`) remain Rust-only.
+
 ### Immutable owned value
 
 An immutable owned value represents data rather than a mutable identity. Its public fields cannot

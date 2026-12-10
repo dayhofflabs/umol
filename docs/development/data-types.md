@@ -1034,6 +1034,14 @@ Unused correspondence entries need not be matched. Predicates and frame position
 Edit handle resolution is separate: it uses only the entities referenced by the edited constraint,
 not a molecule-wide correspondence.
 
+Delta reference transport follows the same `MoleculeCorrespondence` contract across all nine
+per-entity `*Delta` enums, `Delta`, and `Deltas`. `try_map(self, &MoleculeCorrespondence)` maps
+every referenced owner id, bond or overlay participant, stereo site and ligand anchor, and
+constraint reference, returning `None` if any referenced entity has no image; `map` asserts that
+same coverage. Unreferenced entities need not have images, and payloads, participant sequence
+order, `StereoLigandKind` (including virtual ligands), and `Deltas` entry order are preserved
+without normalization.
+
 When a higher-level operation moves molecular data with coordinated graph-core and graph-IR maps,
 both must derive from the same operation witness: the graph-core mapping transports topology and
 relation participants, while the IR mapping transports references to owned entity rows. Do not
@@ -1233,8 +1241,13 @@ span must contain both objects of the span. Consequently:
 - `ReactionSpan::from_entries` asserts the same invariant for trusted producers;
 - both entry constructors preserve an explicitly supplied `Modified` tag, including one whose
   sides are `normalized_eq`;
+- `ReactionSpan::into_entries(self)` decomposes a span back into `ReactionSpanEntries` in
+  union-frame id order without normalizing redundant `Modified` variants or entity ordering,
+  reading each bond's ascending endpoint pair from the underlying graph so
+  `ReactionSpan::from_entries(span.clone().into_entries()) == span`;
 - parsing accepts only entries that construct an actual two-sided span;
-- `ReactionSpan::lhs`, `rhs`, `to_reaction`, and `correspondence` are infallible;
+- `ReactionSpan::lhs`, `rhs`, `to_reaction`, `correspondence`, `reverse`, and `into_entries` are
+  infallible;
 - projection retains every entity and constraint present on the selected side and remaps its
   references without repair or silent loss.
 
@@ -1268,6 +1281,13 @@ position-sensitive relation data, stereo frames, and all constraint references. 
 normalize, repair, project, or reanchor the span implicitly. The asserted route panics when its
 documented producer contract is violated; the checked route returns `None` only for a component-count mismatch. The published source and remapped result are closed by construction and are not
 rechecked.
+
+Span side reversal operates directly in the union frame: `EntitySpan::reverse`,
+`ConstraintSpan::reverse`, and `ReactionSpan::reverse(self)` swap `L` and `R` (`Added` ↔
+`Removed`, `Modified` sides swapped, `Unchanged` preserved) as exact involutions while preserving
+union-frame entity ids, ordering, and redundant `Modified` variants. Unlike `Reaction::reverse`,
+`ReactionSpan::reverse` does not reanchor to `rhs`; `Reaction::reverse` delegates to
+`to_reaction_span()?.reverse().to_reaction()`.
 
 Canonicalization constructs an LHS-anchored remapping and applies this ordinary remapping
 operation. It does not maintain a second canonicalization-only transport path. For
@@ -1303,7 +1323,7 @@ This keeps fallibility at the representation boundary. `Reaction::reverse`, reac
 composition, and reaction fingerprints retain their operation-specific result surfaces; an
 internal route through `Reaction::to_reaction_span` does not require side projection itself to
 become fallible. Python checked construction reports invalid span entries as `ValueError`, while
-`lhs`, `rhs`, and `to_reaction` return their values directly.
+`lhs`, `rhs`, `reverse`, and `to_reaction` return their values directly.
 
 ## Review questions
 

@@ -274,6 +274,11 @@ impl ReactionSpan {
         MoleculeCorrespondence::from_rust(self.0.correspondence())
     }
 
+    /// Return this reaction span with its lhs and rhs sides swapped within the same union frame.
+    fn reverse(&self) -> Self {
+        Self::from_rust(self.0.clone().reverse())
+    }
+
     /// Recover the reaction rule represented by this span.
     fn to_reaction(&self, py: Python<'_>) -> PyResult<Reaction> {
         Reaction::from_rust(py, self.0.to_reaction())
@@ -985,6 +990,35 @@ mod tests {
         );
 
         assert_eq!(span.correspondence().to_rust(), &expected);
+    }
+
+    #[rstest]
+    fn test_reaction_span_reverse() {
+        let original: GraphIrReactionSpan = concat!(
+            r#"{:atoms [{:add "O"} {:remove "F"} {:modify ["C" "N"]} "Cl"] "#,
+            r#":bonds [{:add [0 2 :single]} {:remove [1 2 :single]} {:modify [2 3 [:single :double]]}]}"#,
+        )
+        .parse()
+        .unwrap();
+        let expected: GraphIrReactionSpan = concat!(
+            r#"{:atoms [{:remove "O"} {:add "F"} {:modify ["N" "C"]} "Cl"] "#,
+            r#":bonds [{:remove [0 2 :single]} {:add [1 2 :single]} {:modify [2 3 [:double :single]]}]}"#,
+        )
+        .parse()
+        .unwrap();
+        let span = ReactionSpan::from_rust(original.clone());
+
+        let reversed = span.reverse();
+
+        assert_eq!(reversed.to_rust(), &expected);
+        assert_eq!(span.to_rust(), &original);
+        assert_eq!(reversed.lhs().to_rust(), span.rhs().to_rust());
+        assert_eq!(reversed.rhs().to_rust(), span.lhs().to_rust());
+        assert_eq!(
+            reversed.correspondence().to_rust(),
+            &span.correspondence().to_rust().reverse()
+        );
+        assert_eq!(reversed.reverse(), span);
     }
 
     #[rstest]
