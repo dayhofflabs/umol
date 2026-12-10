@@ -252,7 +252,7 @@ subitems carrying their own `#[rstest]` or property tests.
 
 ### Stage S1 — Span reversal and entry extraction (`umol-graph-ir`)
 
-- **S1a** (`umol-graph-ir/src/ir/span.rs`) — **additive (green)** `[dep: none]`
+- **S1a** *(done)* (`umol-graph-ir/src/ir/span.rs`) — **additive (green)** `[dep: none]`
   - Add `pub fn reverse(self) -> Self` on `EntitySpan<T>` and `ConstraintSpan`.
   - Add `#[rstest]` unit tests in `span.rs` covering every `EntitySpan` and `ConstraintSpan`
     variant and exact involution.

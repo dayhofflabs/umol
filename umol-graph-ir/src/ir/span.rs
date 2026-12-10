@@ -56,6 +56,18 @@ impl<T> EntitySpan<T> {
         }
     }
 
+    /// Swap the lhs (`L`) and rhs (`R`) sides of this span.
+    ///
+    /// `Unchanged` is preserved, `Added` and `Removed` swap, and `Modified` swaps `lhs` and `rhs`.
+    pub fn reverse(self) -> Self {
+        match self {
+            Self::Unchanged(value) => Self::Unchanged(value),
+            Self::Removed(value) => Self::Added(value),
+            Self::Modified { lhs, rhs } => Self::Modified { lhs: rhs, rhs: lhs },
+            Self::Added(value) => Self::Removed(value),
+        }
+    }
+
     /// Carry every present side through `f`, declining if any side declines.
     ///
     /// A `Modified` span applies the same `f` to both sides, which is what makes one selected frame
@@ -193,6 +205,17 @@ impl ConstraintSpan {
         }
     }
 
+    /// Swap the lhs (`L`) and rhs (`R`) sides of this constraint span.
+    ///
+    /// `Unchanged` is preserved and `Added` and `Removed` swap.
+    pub fn reverse(self) -> Self {
+        match self {
+            Self::Unchanged(value) => Self::Unchanged(value),
+            Self::Added(value) => Self::Removed(value),
+            Self::Removed(value) => Self::Added(value),
+        }
+    }
+
     pub(crate) fn collect_frame_action_domain(&self, domain: &mut ConstraintFrameActionDomain) {
         match self {
             Self::Unchanged(constraint) | Self::Added(constraint) | Self::Removed(constraint) => {
@@ -317,6 +340,24 @@ mod tests {
     #[case::removed(EntitySpan::Removed(7), None)]
     fn test_entity_span_rhs(#[case] state: EntitySpan<i32>, #[case] expected: Option<&i32>) {
         assert_eq!(state.rhs(), expected);
+    }
+
+    #[rstest]
+    #[case::unchanged(EntitySpan::Unchanged(5), EntitySpan::Unchanged(5))]
+    #[case::removed(EntitySpan::Removed(7), EntitySpan::Added(7))]
+    #[case::modified(
+        EntitySpan::Modified { lhs: 1, rhs: 2 },
+        EntitySpan::Modified { lhs: 2, rhs: 1 },
+    )]
+    #[case::modified_equal(
+        EntitySpan::Modified { lhs: 3, rhs: 3 },
+        EntitySpan::Modified { lhs: 3, rhs: 3 },
+    )]
+    #[case::added(EntitySpan::Added(9), EntitySpan::Removed(9))]
+    fn test_entity_span_reverse(#[case] span: EntitySpan<i32>, #[case] expected: EntitySpan<i32>) {
+        let reversed = span.clone().reverse();
+        assert_eq!(reversed, expected);
+        assert_eq!(reversed.reverse(), span);
     }
 
     #[rstest]
@@ -540,6 +581,46 @@ mod tests {
         expected_color.hash(&mut expected_hash);
         assert_eq!(actual_hash.finish(), expected_hash.finish());
         assert_eq!(input, original);
+    }
+
+    #[rstest]
+    #[case::unchanged(
+        ConstraintSpan::Unchanged(Constraint::Atom(
+            AtomId(0),
+            AtomConstraintForm::Valence(NumForm::Lit(4)),
+        )),
+        ConstraintSpan::Unchanged(Constraint::Atom(
+            AtomId(0),
+            AtomConstraintForm::Valence(NumForm::Lit(4)),
+        ))
+    )]
+    #[case::added(
+        ConstraintSpan::Added(Constraint::Atom(
+            AtomId(1),
+            AtomConstraintForm::Degree(NumForm::Lit(2)),
+        )),
+        ConstraintSpan::Removed(Constraint::Atom(
+            AtomId(1),
+            AtomConstraintForm::Degree(NumForm::Lit(2)),
+        ))
+    )]
+    #[case::removed(
+        ConstraintSpan::Removed(Constraint::Atom(
+            AtomId(2),
+            AtomConstraintForm::Valence(NumForm::lit_set([3])),
+        )),
+        ConstraintSpan::Added(Constraint::Atom(
+            AtomId(2),
+            AtomConstraintForm::Valence(NumForm::lit_set([3])),
+        )),
+    )]
+    fn test_constraint_span_reverse(
+        #[case] span: ConstraintSpan,
+        #[case] expected: ConstraintSpan,
+    ) {
+        let reversed = span.clone().reverse();
+        assert_eq!(reversed, expected);
+        assert_eq!(reversed.reverse(), span);
     }
 
     #[rstest]
