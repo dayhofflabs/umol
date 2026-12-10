@@ -17,9 +17,10 @@ use umol_graph_ir::ir::{
 };
 
 use crate::strategies::{
-    constraint_strategy, element_strategy, materializable_reaction_strategy,
-    molecule_entries_strategy, molecule_entries_structurally_unambiguous_strategy,
-    overlay_reaction_strategy, reaction_strategy, with_normalized_constraints, ConstraintCounts,
+    comprehensive_reaction_strategy, constraint_strategy, element_strategy,
+    materializable_reaction_strategy, molecule_entries_strategy,
+    molecule_entries_structurally_unambiguous_strategy, overlay_reaction_strategy,
+    reaction_strategy, with_normalized_constraints, ConstraintCounts,
 };
 
 #[path = "span/canonicalize.rs"]
@@ -696,5 +697,43 @@ proptest! {
 
         prop_assert_eq!(&normalized, &span);
         prop_assert_eq!(normalized_twice, normalized);
+    }
+
+    /// Direct `Molecule::difference_to` agrees identically with `ReactionSpan::superimpose`
+    /// lowered via `to_reaction` across all entity kinds, overlays, stereo frames, and constraints.
+    #[test]
+    fn test_molecule_difference_to_matches_superimpose_to_reaction(
+        entries in reaction_span_entries_strategy(),
+    ) {
+        let span = ReactionSpan::try_from_entries(entries)
+            .map_err(|error| TestCaseError::fail(format!("generated entries were invalid: {error}")))?;
+        let lhs = span.lhs();
+        let rhs = span.rhs();
+        let correspondence = span.correspondence();
+        let expected = ReactionSpan::superimpose(&lhs, &rhs, &correspondence)
+            .map(|rebuilt| rebuilt.to_reaction().into_parts().1);
+        prop_assert_eq!(lhs.difference_to(&rhs, &correspondence), expected);
+    }
+
+    /// Reversing the span correspondence also preserves agreement between `difference_to` and
+    /// `superimpose` lowered to deltas, including non-identity right-hand frames and constraints.
+    #[test]
+    fn test_molecule_difference_to_matches_superimpose_reversed(
+        reaction in comprehensive_reaction_strategy(),
+    ) {
+        let Ok(span) = reaction.to_reaction_span() else {
+            return Ok(());
+        };
+        let lhs = span.lhs();
+        let rhs = span.rhs();
+        let correspondence = span.correspondence();
+        let forward_expected = ReactionSpan::superimpose(&lhs, &rhs, &correspondence)
+            .map(|rebuilt| rebuilt.to_reaction().into_parts().1);
+        prop_assert_eq!(lhs.difference_to(&rhs, &correspondence), forward_expected);
+
+        let reversed = correspondence.reverse();
+        let reverse_expected = ReactionSpan::superimpose(&rhs, &lhs, &reversed)
+            .map(|rebuilt| rebuilt.to_reaction().into_parts().1);
+        prop_assert_eq!(rhs.difference_to(&lhs, &reversed), reverse_expected);
     }
 }

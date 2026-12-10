@@ -6,19 +6,16 @@
 //! a `Molecule`. `Modified` (a preserved entity relabeled across the reaction) is the
 //! relabeling-DPO reading: the entity persists in `K`, its label resolved per side.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
-use std::hash::Hash;
 use std::mem;
 use std::sync::Arc;
 
 use strum::EnumCount;
 use thiserror::Error;
-use umol_graph_core::{
-    Correspondence, EdgeId, FixedRelationSet, FixedVarBirelationSet, Graph, GraphCorrespondence,
-    GraphError, NodeId, RelationId, VarRelationSet,
-};
+use umol_graph_core::{Correspondence, EdgeId, Graph, GraphError};
 use umol_perm::{DynPermutation, Permutation};
 
 use super::aromatic::{
@@ -472,21 +469,946 @@ impl ReactionSpan {
     }
 }
 
-/// R id → union id for one entity set: a matched right id reuses its left partner; a
-/// right-unmatched id is appended after the left set's ids.
-fn union_map<Id: Copy + Ord + Hash + From<usize>>(
+/// Dense R id → union id vector for one entity kind: matched right ids reuse their left partner;
+/// right-unmatched ids are appended in ascending order after the left count.
+fn union_ids<Id: Copy + Ord + From<usize> + Into<usize>>(
     correspondence: &Correspondence<Id>,
     left_count: usize,
-) -> HashMap<Id, Id> {
-    let mut map: HashMap<Id, Id> = correspondence
-        .matched_pairs()
-        .iter()
-        .map(|&(l, r)| (r, l))
-        .collect();
-    for (offset, &r) in correspondence.right_unmatched().iter().enumerate() {
-        map.insert(r, Id::from(left_count + offset));
+) -> Vec<Id> {
+    let right_count = correspondence.right_count();
+    let mut ids = vec![Id::from(0); right_count];
+    let mut matched = vec![false; right_count];
+    for &(left, right) in correspondence.matched_pairs() {
+        let index: usize = right.into();
+        ids[index] = left;
+        matched[index] = true;
     }
-    map
+    let mut next_id = left_count;
+    for (index, &is_matched) in matched.iter().enumerate() {
+        if !is_matched {
+            ids[index] = Id::from(next_id);
+            next_id += 1;
+        }
+    }
+    ids
+}
+
+enum AlignmentTarget<'a> {
+    Span(&'a mut ReactionSpanEntries),
+    Deltas(&'a mut Deltas),
+}
+
+fn align_sides(
+    lhs: &Molecule,
+    rhs: &Molecule,
+    correspondence: &MoleculeCorrespondence,
+    target: &mut AlignmentTarget<'_>,
+) -> Option<()> {
+    if !correspondence.is_compatible(lhs, rhs) {
+        return None;
+    }
+
+    let atoms_corr = correspondence.atoms();
+    let bonds_corr = correspondence.bonds();
+    let lhs_atom_count = lhs.atoms().count();
+    let lhs_bond_count = lhs.bonds().count();
+    let atom_union = union_ids(atoms_corr, lhs_atom_count);
+    let bond_union = union_ids(bonds_corr, lhs_bond_count);
+
+    // Atoms
+    let atom_pairs = atoms_corr.matched_pairs();
+    let mut atom_cursor = 0usize;
+    if let AlignmentTarget::Span(entries) = target {
+        entries
+            .atoms
+            .reserve(lhs_atom_count + (rhs.atoms().count() - atom_pairs.len()));
+    }
+    for i in 0..lhs_atom_count {
+        let id = AtomId(i as u32);
+        let lhs_attr = lhs.atom(id).attributes();
+        let rhs_id = atom_pairs.get(atom_cursor).and_then(|&(l, r)| {
+            if l == id {
+                atom_cursor += 1;
+                Some(r)
+            } else {
+                None
+            }
+        });
+        match rhs_id {
+            Some(r) => {
+                let rhs_attr = rhs.atom(r).attributes();
+                if lhs_attr.normalized_eq(rhs_attr) {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries.atoms.push(EntitySpan::Unchanged(lhs_attr.clone()));
+                    }
+                } else {
+                    match target {
+                        AlignmentTarget::Span(entries) => {
+                            entries.atoms.push(EntitySpan::Modified {
+                                lhs: lhs_attr.clone(),
+                                rhs: rhs_attr.clone(),
+                            });
+                        }
+                        AlignmentTarget::Deltas(deltas) => {
+                            for delta in AtomDelta::diff(id, lhs_attr, rhs_attr) {
+                                deltas.push(Delta::Atom(delta));
+                            }
+                        }
+                    }
+                }
+            }
+            None => match target {
+                AlignmentTarget::Span(entries) => {
+                    entries.atoms.push(EntitySpan::Removed(lhs_attr.clone()));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::Atom(AtomDelta::Remove {
+                        id,
+                        attributes: lhs_attr.clone(),
+                    }));
+                }
+            },
+        }
+    }
+    if atom_pairs.len() < atoms_corr.right_count() {
+        for (offset, r) in atoms_corr.right_unmatched().into_iter().enumerate() {
+            let id = AtomId((lhs_atom_count + offset) as u32);
+            let rhs_attr = rhs.atom(r).attributes();
+            match target {
+                AlignmentTarget::Span(entries) => {
+                    entries.atoms.push(EntitySpan::Added(rhs_attr.clone()));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::Atom(AtomDelta::Add {
+                        id,
+                        attributes: rhs_attr.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Bonds
+    let bond_pairs = bonds_corr.matched_pairs();
+    let mut bond_cursor = 0usize;
+    if let AlignmentTarget::Span(entries) = target {
+        entries
+            .bonds
+            .reserve(lhs_bond_count + (rhs.bonds().count() - bond_pairs.len()));
+    }
+    for i in 0..lhs_bond_count {
+        let id = BondId(i as u32);
+        let [a, b] = lhs.raw_graph().edge_endpoints(EdgeId(i as u32));
+        let first = AtomId::from(a);
+        let second = AtomId::from(b);
+        let lhs_attr = lhs.bond(id).attributes();
+        let rhs_id = bond_pairs.get(bond_cursor).and_then(|&(l, r)| {
+            if l == id {
+                bond_cursor += 1;
+                Some(r)
+            } else {
+                None
+            }
+        });
+        match rhs_id {
+            Some(r) => {
+                let rhs_attr = rhs.bond(r).attributes();
+                if lhs_attr.normalized_eq(rhs_attr) {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries.bonds.push((
+                            first,
+                            second,
+                            EntitySpan::Unchanged(lhs_attr.clone()),
+                        ));
+                    }
+                } else {
+                    match target {
+                        AlignmentTarget::Span(entries) => {
+                            entries.bonds.push((
+                                first,
+                                second,
+                                EntitySpan::Modified {
+                                    lhs: lhs_attr.clone(),
+                                    rhs: rhs_attr.clone(),
+                                },
+                            ));
+                        }
+                        AlignmentTarget::Deltas(deltas) => {
+                            for delta in BondDelta::diff(id, lhs_attr, rhs_attr) {
+                                deltas.push(Delta::Bond(delta));
+                            }
+                        }
+                    }
+                }
+            }
+            None => match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .bonds
+                        .push((first, second, EntitySpan::Removed(lhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::Bond(BondDelta::Remove {
+                        id,
+                        atoms: [first, second],
+                        attributes: lhs_attr.clone(),
+                    }));
+                }
+            },
+        }
+    }
+    if bond_pairs.len() < bonds_corr.right_count() {
+        for (offset, r) in bonds_corr.right_unmatched().into_iter().enumerate() {
+            let [ra, rb] = rhs.raw_graph().edge_endpoints(EdgeId(r.index() as u32));
+            let a = atom_union[ra.index()];
+            let b = atom_union[rb.index()];
+            let (first, second) = if a <= b { (a, b) } else { (b, a) };
+            if first != second
+                && first.index() < lhs_atom_count
+                && second.index() < lhs_atom_count
+                && lhs.bonds().of(first, second).is_some()
+            {
+                return None;
+            }
+            let id = BondId((lhs_bond_count + offset) as u32);
+            let rhs_attr = rhs.bond(r).attributes();
+            match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .bonds
+                        .push((first, second, EntitySpan::Added(rhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::Bond(BondDelta::Add {
+                        id,
+                        atoms: [first, second],
+                        attributes: rhs_attr.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Dative bonds
+    let dative_corr = correspondence.dative_bonds();
+    let dative_pairs = dative_corr.matched_pairs();
+    let mut dative_cursor = 0usize;
+    let lhs_dative_count = lhs.dative_bonds().count();
+    for view in lhs.dative_bonds().iter() {
+        let id = view.id();
+        let lhs_attr = view.attributes();
+        let rhs_id = dative_pairs.get(dative_cursor).and_then(|&(l, r)| {
+            if l == id {
+                dative_cursor += 1;
+                Some(r)
+            } else {
+                None
+            }
+        });
+        match rhs_id {
+            Some(r) => {
+                let rhs_attr = rhs.dative_bond(r).attributes();
+                if lhs_attr.normalized_eq(rhs_attr) {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries.dative.push((
+                            view.donor_ids().collect(),
+                            view.acceptor_id(),
+                            EntitySpan::Unchanged(lhs_attr.clone()),
+                        ));
+                    }
+                } else {
+                    match target {
+                        AlignmentTarget::Span(entries) => {
+                            entries.dative.push((
+                                view.donor_ids().collect(),
+                                view.acceptor_id(),
+                                EntitySpan::Modified {
+                                    lhs: lhs_attr.clone(),
+                                    rhs: rhs_attr.clone(),
+                                },
+                            ));
+                        }
+                        AlignmentTarget::Deltas(deltas) => {
+                            for delta in DativeBondDelta::diff(id, lhs_attr, rhs_attr) {
+                                deltas.push(Delta::DativeBond(delta));
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                let donors = view.donor_ids().collect();
+                let acceptor = view.acceptor_id();
+                match target {
+                    AlignmentTarget::Span(entries) => {
+                        entries.dative.push((
+                            donors,
+                            acceptor,
+                            EntitySpan::Removed(lhs_attr.clone()),
+                        ));
+                    }
+                    AlignmentTarget::Deltas(deltas) => {
+                        deltas.push(Delta::DativeBond(DativeBondDelta::Remove {
+                            id,
+                            donors,
+                            acceptor,
+                            attributes: lhs_attr.clone(),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    if dative_pairs.len() < dative_corr.right_count() {
+        for (offset, r) in dative_corr.right_unmatched().into_iter().enumerate() {
+            let id = DativeBondId((lhs_dative_count + offset) as u32);
+            let view = rhs.dative_bond(r);
+            let acceptor = atom_union[view.acceptor_id().index()];
+            let donors: Vec<AtomId> = view.donor_ids().map(|a| atom_union[a.index()]).collect();
+            let rhs_attr = view.attributes();
+            match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .dative
+                        .push((donors, acceptor, EntitySpan::Added(rhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::DativeBond(DativeBondDelta::Add {
+                        id,
+                        donors,
+                        acceptor,
+                        attributes: rhs_attr.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Aromatic systems
+    let aromatic_corr = correspondence.aromatic_systems();
+    let aromatic_pairs = aromatic_corr.matched_pairs();
+    let mut aromatic_cursor = 0usize;
+    let lhs_aromatic_count = lhs.aromatic_systems().count();
+    for view in lhs.aromatic_systems().iter() {
+        let id = view.id();
+        let lhs_attr = view.attributes();
+        let rhs_id = aromatic_pairs.get(aromatic_cursor).and_then(|&(l, r)| {
+            if l == id {
+                aromatic_cursor += 1;
+                Some(r)
+            } else {
+                None
+            }
+        });
+        match rhs_id {
+            Some(r) => {
+                let rhs_view = rhs.aromatic_system(r);
+                let rhs_attr: Cow<'_, AromaticSystemForm> = if view
+                    .atom_ids()
+                    .eq(rhs_view.atom_ids().map(|a| atom_union[a.index()]))
+                {
+                    Cow::Borrowed(rhs_view.attributes())
+                } else {
+                    let lhs_frame: Vec<AtomId> = view.atom_ids().collect();
+                    let rhs_frame: Vec<AtomId> =
+                        rhs_view.atom_ids().map(|a| atom_union[a.index()]).collect();
+                    let action = DynPermutation::between(&rhs_frame, &lhs_frame)?;
+                    Cow::Owned(rhs_view.attributes().clone().reframe_by(&action)?)
+                };
+                if lhs_attr.normalized_eq(rhs_attr.as_ref()) {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries.aromatic.push((
+                            view.atom_ids().collect(),
+                            EntitySpan::Unchanged(lhs_attr.clone()),
+                        ));
+                    }
+                } else {
+                    match target {
+                        AlignmentTarget::Span(entries) => {
+                            entries.aromatic.push((
+                                view.atom_ids().collect(),
+                                EntitySpan::Modified {
+                                    lhs: lhs_attr.clone(),
+                                    rhs: rhs_attr.into_owned(),
+                                },
+                            ));
+                        }
+                        AlignmentTarget::Deltas(deltas) => {
+                            for delta in AromaticSystemDelta::diff(id, lhs_attr, rhs_attr.as_ref())
+                            {
+                                deltas.push(Delta::AromaticSystem(delta));
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                let atoms = view.atom_ids().collect();
+                match target {
+                    AlignmentTarget::Span(entries) => {
+                        entries
+                            .aromatic
+                            .push((atoms, EntitySpan::Removed(lhs_attr.clone())));
+                    }
+                    AlignmentTarget::Deltas(deltas) => {
+                        deltas.push(Delta::AromaticSystem(AromaticSystemDelta::Remove {
+                            id,
+                            atoms,
+                            attributes: lhs_attr.clone(),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    if aromatic_pairs.len() < aromatic_corr.right_count() {
+        for (offset, r) in aromatic_corr.right_unmatched().into_iter().enumerate() {
+            let id = AromaticSystemId((lhs_aromatic_count + offset) as u32);
+            let view = rhs.aromatic_system(r);
+            let atoms: Vec<AtomId> = view.atom_ids().map(|a| atom_union[a.index()]).collect();
+            let rhs_attr = view.attributes();
+            match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .aromatic
+                        .push((atoms, EntitySpan::Added(rhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::AromaticSystem(AromaticSystemDelta::Add {
+                        id,
+                        atoms,
+                        attributes: rhs_attr.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Multicenter bonds
+    let multicenter_corr = correspondence.multicenter_bonds();
+    let multicenter_pairs = multicenter_corr.matched_pairs();
+    let mut multicenter_cursor = 0usize;
+    let lhs_multicenter_count = lhs.multicenter_bonds().count();
+    for view in lhs.multicenter_bonds().iter() {
+        let id = view.id();
+        let lhs_attr = view.attributes();
+        let rhs_id = multicenter_pairs
+            .get(multicenter_cursor)
+            .and_then(|&(l, r)| {
+                if l == id {
+                    multicenter_cursor += 1;
+                    Some(r)
+                } else {
+                    None
+                }
+            });
+        match rhs_id {
+            Some(r) => {
+                let rhs_view = rhs.multicenter_bond(r);
+                let rhs_attr: Cow<'_, MulticenterBondForm> = if view
+                    .atom_ids()
+                    .eq(rhs_view.atom_ids().map(|a| atom_union[a.index()]))
+                {
+                    Cow::Borrowed(rhs_view.attributes())
+                } else {
+                    let lhs_frame: Vec<AtomId> = view.atom_ids().collect();
+                    let rhs_frame: Vec<AtomId> =
+                        rhs_view.atom_ids().map(|a| atom_union[a.index()]).collect();
+                    let action = DynPermutation::between(&rhs_frame, &lhs_frame)?;
+                    Cow::Owned(rhs_view.attributes().clone().reframe_by(&action)?)
+                };
+                if lhs_attr.normalized_eq(rhs_attr.as_ref()) {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries.multicenter.push((
+                            view.atom_ids().collect(),
+                            EntitySpan::Unchanged(lhs_attr.clone()),
+                        ));
+                    }
+                } else {
+                    match target {
+                        AlignmentTarget::Span(entries) => {
+                            entries.multicenter.push((
+                                view.atom_ids().collect(),
+                                EntitySpan::Modified {
+                                    lhs: lhs_attr.clone(),
+                                    rhs: rhs_attr.into_owned(),
+                                },
+                            ));
+                        }
+                        AlignmentTarget::Deltas(deltas) => {
+                            for delta in MulticenterBondDelta::diff(id, lhs_attr, rhs_attr.as_ref())
+                            {
+                                deltas.push(Delta::MulticenterBond(delta));
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                let atoms = view.atom_ids().collect();
+                match target {
+                    AlignmentTarget::Span(entries) => {
+                        entries
+                            .multicenter
+                            .push((atoms, EntitySpan::Removed(lhs_attr.clone())));
+                    }
+                    AlignmentTarget::Deltas(deltas) => {
+                        deltas.push(Delta::MulticenterBond(MulticenterBondDelta::Remove {
+                            id,
+                            atoms,
+                            attributes: lhs_attr.clone(),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    if multicenter_pairs.len() < multicenter_corr.right_count() {
+        for (offset, r) in multicenter_corr.right_unmatched().into_iter().enumerate() {
+            let id = MulticenterBondId((lhs_multicenter_count + offset) as u32);
+            let view = rhs.multicenter_bond(r);
+            let atoms: Vec<AtomId> = view.atom_ids().map(|a| atom_union[a.index()]).collect();
+            let rhs_attr = view.attributes();
+            match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .multicenter
+                        .push((atoms, EntitySpan::Added(rhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::MulticenterBond(MulticenterBondDelta::Add {
+                        id,
+                        atoms,
+                        attributes: rhs_attr.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Noncovalent bonds
+    let noncovalent_corr = correspondence.noncovalent_bonds();
+    let noncovalent_pairs = noncovalent_corr.matched_pairs();
+    let mut noncovalent_cursor = 0usize;
+    let lhs_noncovalent_count = lhs.noncovalent_bonds().count();
+    for view in lhs.noncovalent_bonds().iter() {
+        let id = view.id();
+        let atoms = view.atom_ids();
+        let lhs_attr = view.attributes();
+        let rhs_id = noncovalent_pairs
+            .get(noncovalent_cursor)
+            .and_then(|&(l, r)| {
+                if l == id {
+                    noncovalent_cursor += 1;
+                    Some(r)
+                } else {
+                    None
+                }
+            });
+        match rhs_id {
+            Some(r) => {
+                let rhs_attr = rhs.noncovalent_bond(r).attributes();
+                if lhs_attr.normalized_eq(rhs_attr) {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries
+                            .noncovalent
+                            .push((atoms, EntitySpan::Unchanged(lhs_attr.clone())));
+                    }
+                } else {
+                    match target {
+                        AlignmentTarget::Span(entries) => {
+                            entries.noncovalent.push((
+                                atoms,
+                                EntitySpan::Modified {
+                                    lhs: lhs_attr.clone(),
+                                    rhs: rhs_attr.clone(),
+                                },
+                            ));
+                        }
+                        AlignmentTarget::Deltas(deltas) => {
+                            for delta in NoncovalentBondDelta::diff(id, lhs_attr, rhs_attr) {
+                                deltas.push(Delta::NoncovalentBond(delta));
+                            }
+                        }
+                    }
+                }
+            }
+            None => match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .noncovalent
+                        .push((atoms, EntitySpan::Removed(lhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::NoncovalentBond(NoncovalentBondDelta::Remove {
+                        id,
+                        atoms,
+                        attributes: lhs_attr.clone(),
+                    }));
+                }
+            },
+        }
+    }
+    if noncovalent_pairs.len() < noncovalent_corr.right_count() {
+        for (offset, r) in noncovalent_corr.right_unmatched().into_iter().enumerate() {
+            let id = NoncovalentBondId((lhs_noncovalent_count + offset) as u32);
+            let view = rhs.noncovalent_bond(r);
+            let [first, second] = view.atom_ids();
+            let atoms = [atom_union[first.index()], atom_union[second.index()]];
+            let rhs_attr = view.attributes();
+            match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .noncovalent
+                        .push((atoms, EntitySpan::Added(rhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::NoncovalentBond(NoncovalentBondDelta::Add {
+                        id,
+                        atoms,
+                        attributes: rhs_attr.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Stereo atoms
+    let stereo_atom_corr = correspondence.stereo_atoms();
+    let stereo_atom_pairs = stereo_atom_corr.matched_pairs();
+    let mut stereo_atom_cursor = 0usize;
+    let lhs_stereo_atom_count = lhs.stereo_atoms().count();
+    for view in lhs.stereo_atoms().iter() {
+        let id = view.id();
+        let lhs_frame = view.ligand_ids();
+        let lhs_attr = view.attributes();
+        let rhs_id = stereo_atom_pairs
+            .get(stereo_atom_cursor)
+            .and_then(|&(l, r)| {
+                if l == id {
+                    stereo_atom_cursor += 1;
+                    Some(r)
+                } else {
+                    None
+                }
+            });
+        match rhs_id {
+            Some(r) => {
+                let rhs_view = rhs.stereo_atom(r);
+                let rhs_ligands = rhs_view.ligand_ids();
+                let same_frame = lhs_frame.len() == rhs_ligands.len()
+                    && lhs_frame.iter().zip(rhs_ligands).all(|(l, r)| {
+                        l.kind == r.kind && l.atom_id == atom_union[r.atom_id.index()]
+                    });
+                let rhs_attr: Cow<'_, StereoAtomForm> = if same_frame {
+                    Cow::Borrowed(rhs_view.attributes())
+                } else {
+                    let rhs_frame: Vec<StereoLigand> = rhs_ligands
+                        .iter()
+                        .map(|l| StereoLigand::new(atom_union[l.atom_id.index()], l.kind))
+                        .collect();
+                    let action = Permutation::between(&rhs_frame, lhs_frame)?;
+                    Cow::Owned(rhs_view.attributes().clone().reframe_by(&action)?)
+                };
+                if lhs_attr.normalized_eq(rhs_attr.as_ref()) {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries.stereo_atoms.push((
+                            view.site_id(),
+                            lhs_frame.to_vec(),
+                            EntitySpan::Unchanged(lhs_attr.clone()),
+                        ));
+                    }
+                } else {
+                    check_span_stereo_kind(
+                        Entity::StereoAtom(id),
+                        lhs_attr.configuration.kind(),
+                        rhs_attr.configuration.kind(),
+                    )
+                    .ok()?;
+                    match target {
+                        AlignmentTarget::Span(entries) => {
+                            entries.stereo_atoms.push((
+                                view.site_id(),
+                                lhs_frame.to_vec(),
+                                EntitySpan::Modified {
+                                    lhs: lhs_attr.clone(),
+                                    rhs: rhs_attr.into_owned(),
+                                },
+                            ));
+                        }
+                        AlignmentTarget::Deltas(deltas) => {
+                            for delta in StereoAtomDelta::diff(id, lhs_attr, rhs_attr.as_ref()) {
+                                deltas.push(Delta::StereoAtom(delta));
+                            }
+                        }
+                    }
+                }
+            }
+            None => match target {
+                AlignmentTarget::Span(entries) => {
+                    entries.stereo_atoms.push((
+                        view.site_id(),
+                        lhs_frame.to_vec(),
+                        EntitySpan::Removed(lhs_attr.clone()),
+                    ));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::StereoAtom(StereoAtomDelta::Remove {
+                        id,
+                        site: view.site_id(),
+                        ligands: lhs_frame.to_vec(),
+                        attributes: lhs_attr.clone(),
+                    }));
+                }
+            },
+        }
+    }
+    if stereo_atom_pairs.len() < stereo_atom_corr.right_count() {
+        for (offset, r) in stereo_atom_corr.right_unmatched().into_iter().enumerate() {
+            let id = StereoAtomId((lhs_stereo_atom_count + offset) as u32);
+            let view = rhs.stereo_atom(r);
+            let site = atom_union[view.site_id().index()];
+            let ligands: Vec<StereoLigand> = view
+                .ligand_ids()
+                .iter()
+                .map(|l| StereoLigand::new(atom_union[l.atom_id.index()], l.kind))
+                .collect();
+            let rhs_attr = view.attributes();
+            match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .stereo_atoms
+                        .push((site, ligands, EntitySpan::Added(rhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::StereoAtom(StereoAtomDelta::Add {
+                        id,
+                        site,
+                        ligands,
+                        attributes: rhs_attr.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Stereo bonds
+    let stereo_bond_corr = correspondence.stereo_bonds();
+    let stereo_bond_pairs = stereo_bond_corr.matched_pairs();
+    let mut stereo_bond_cursor = 0usize;
+    let lhs_stereo_bond_count = lhs.stereo_bonds().count();
+    for view in lhs.stereo_bonds().iter() {
+        let id = view.id();
+        let lhs_frame = view.ligand_ids();
+        let lhs_attr = view.attributes();
+        let rhs_id = stereo_bond_pairs
+            .get(stereo_bond_cursor)
+            .and_then(|&(l, r)| {
+                if l == id {
+                    stereo_bond_cursor += 1;
+                    Some(r)
+                } else {
+                    None
+                }
+            });
+        match rhs_id {
+            Some(r) => {
+                let rhs_view = rhs.stereo_bond(r);
+                let rhs_ligands = rhs_view.ligand_ids();
+                let same_frame = lhs_frame.len() == rhs_ligands.len()
+                    && lhs_frame.iter().zip(rhs_ligands).all(|(l, r)| {
+                        l.kind == r.kind && l.atom_id == atom_union[r.atom_id.index()]
+                    });
+                let rhs_attr: Cow<'_, StereoBondForm> = if same_frame {
+                    Cow::Borrowed(rhs_view.attributes())
+                } else {
+                    let rhs_frame: Vec<StereoLigand> = rhs_ligands
+                        .iter()
+                        .map(|l| StereoLigand::new(atom_union[l.atom_id.index()], l.kind))
+                        .collect();
+                    let action = Permutation::between(&rhs_frame, lhs_frame)?;
+                    Cow::Owned(rhs_view.attributes().clone().reframe_by(&action)?)
+                };
+                if lhs_attr.normalized_eq(rhs_attr.as_ref()) {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries.stereo_bonds.push((
+                            view.site_id(),
+                            lhs_frame.to_vec(),
+                            EntitySpan::Unchanged(lhs_attr.clone()),
+                        ));
+                    }
+                } else {
+                    check_span_stereo_kind(
+                        Entity::StereoBond(id),
+                        lhs_attr.configuration.kind(),
+                        rhs_attr.configuration.kind(),
+                    )
+                    .ok()?;
+                    match target {
+                        AlignmentTarget::Span(entries) => {
+                            entries.stereo_bonds.push((
+                                view.site_id(),
+                                lhs_frame.to_vec(),
+                                EntitySpan::Modified {
+                                    lhs: lhs_attr.clone(),
+                                    rhs: rhs_attr.into_owned(),
+                                },
+                            ));
+                        }
+                        AlignmentTarget::Deltas(deltas) => {
+                            for delta in StereoBondDelta::diff(id, lhs_attr, rhs_attr.as_ref()) {
+                                deltas.push(Delta::StereoBond(delta));
+                            }
+                        }
+                    }
+                }
+            }
+            None => match target {
+                AlignmentTarget::Span(entries) => {
+                    entries.stereo_bonds.push((
+                        view.site_id(),
+                        lhs_frame.to_vec(),
+                        EntitySpan::Removed(lhs_attr.clone()),
+                    ));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::StereoBond(StereoBondDelta::Remove {
+                        id,
+                        site: view.site_id(),
+                        ligands: lhs_frame.to_vec(),
+                        attributes: lhs_attr.clone(),
+                    }));
+                }
+            },
+        }
+    }
+    if stereo_bond_pairs.len() < stereo_bond_corr.right_count() {
+        for (offset, r) in stereo_bond_corr.right_unmatched().into_iter().enumerate() {
+            let id = StereoBondId((lhs_stereo_bond_count + offset) as u32);
+            let view = rhs.stereo_bond(r);
+            let site = bond_union[view.site_id().index()];
+            let ligands: Vec<StereoLigand> = view
+                .ligand_ids()
+                .iter()
+                .map(|l| StereoLigand::new(atom_union[l.atom_id.index()], l.kind))
+                .collect();
+            let rhs_attr = view.attributes();
+            match target {
+                AlignmentTarget::Span(entries) => {
+                    entries
+                        .stereo_bonds
+                        .push((site, ligands, EntitySpan::Added(rhs_attr.clone())));
+                }
+                AlignmentTarget::Deltas(deltas) => {
+                    deltas.push(Delta::StereoBond(StereoBondDelta::Add {
+                        id,
+                        site,
+                        ligands,
+                        attributes: rhs_attr.clone(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Molecule constraints
+    if !lhs.raw_constraints().is_empty() || !rhs.raw_constraints().is_empty() {
+        let lhs_constraints: BTreeSet<Constraint> = lhs
+            .constraints()
+            .iter()
+            .cloned()
+            .map(Normalize::normalize)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        let rhs_constraints: BTreeSet<Constraint> = if rhs.raw_constraints().is_empty() {
+            BTreeSet::new()
+        } else {
+            let union_correspondence = MoleculeCorrespondence::new(
+                Correspondence::from_images(
+                    &atom_union,
+                    lhs_atom_count + (atoms_corr.right_count() - atom_pairs.len()),
+                ),
+                Correspondence::from_images(
+                    &bond_union,
+                    lhs_bond_count + (bonds_corr.right_count() - bond_pairs.len()),
+                ),
+                Correspondence::from_images(
+                    &union_ids(dative_corr, lhs_dative_count),
+                    lhs_dative_count + (dative_corr.right_count() - dative_pairs.len()),
+                ),
+                Correspondence::from_images(
+                    &union_ids(aromatic_corr, lhs_aromatic_count),
+                    lhs_aromatic_count + (aromatic_corr.right_count() - aromatic_pairs.len()),
+                ),
+                Correspondence::from_images(
+                    &union_ids(multicenter_corr, lhs_multicenter_count),
+                    lhs_multicenter_count
+                        + (multicenter_corr.right_count() - multicenter_pairs.len()),
+                ),
+                Correspondence::from_images(
+                    &union_ids(noncovalent_corr, lhs_noncovalent_count),
+                    lhs_noncovalent_count
+                        + (noncovalent_corr.right_count() - noncovalent_pairs.len()),
+                ),
+                Correspondence::from_images(
+                    &union_ids(stereo_atom_corr, lhs_stereo_atom_count),
+                    lhs_stereo_atom_count
+                        + (stereo_atom_corr.right_count() - stereo_atom_pairs.len()),
+                ),
+                Correspondence::from_images(
+                    &union_ids(stereo_bond_corr, lhs_stereo_bond_count),
+                    lhs_stereo_bond_count
+                        + (stereo_bond_corr.right_count() - stereo_bond_pairs.len()),
+                ),
+            );
+            rhs.constraints()
+                .iter()
+                .cloned()
+                .map(|c| c.map(&union_correspondence))
+                .map(Normalize::normalize)
+                .collect::<Result<_, _>>()
+                .ok()?
+        };
+        for constraint in lhs_constraints.union(&rhs_constraints) {
+            match (
+                lhs_constraints.contains(constraint),
+                rhs_constraints.contains(constraint),
+            ) {
+                (true, true) => {
+                    if let AlignmentTarget::Span(entries) = target {
+                        entries
+                            .constraints
+                            .push(ConstraintSpan::Unchanged(constraint.clone()));
+                    }
+                }
+                (true, false) => match target {
+                    AlignmentTarget::Span(entries) => {
+                        entries
+                            .constraints
+                            .push(ConstraintSpan::Removed(constraint.clone()));
+                    }
+                    AlignmentTarget::Deltas(deltas) => {
+                        deltas.push(Delta::Constraint(ConstraintDelta::Remove(
+                            constraint.clone(),
+                        )));
+                    }
+                },
+                (false, true) => match target {
+                    AlignmentTarget::Span(entries) => {
+                        entries
+                            .constraints
+                            .push(ConstraintSpan::Added(constraint.clone()));
+                    }
+                    AlignmentTarget::Deltas(deltas) => {
+                        deltas.push(Delta::Constraint(ConstraintDelta::Add(constraint.clone())));
+                    }
+                },
+                (false, false) => unreachable!("union elements come from lhs or rhs"),
+            }
+        }
+    }
+
+    Some(())
 }
 
 /// Recover one entity-kind correspondence from its span column (union order): each `Unchanged`/`Modified`
@@ -516,9 +1438,9 @@ where
 
 impl Molecule {
     /// The deltas transforming `self` (`L`) into `rhs` (`R`) under the per-entity correspondence
-    /// `correspondence`: superimpose the two sides into a span, then read off its operational
-    /// reaction. Returns `None` when the correspondence is not compatible with the supplied
-    /// molecules.
+    /// `correspondence`, matching `ReactionSpan::superimpose(self, rhs, correspondence)` lowered to
+    /// its operational reaction. Returns `None` when the correspondence is not compatible with the
+    /// supplied molecules or the aligned sides do not form a valid span.
     ///
     /// # Semantic properties
     ///
@@ -531,12 +1453,14 @@ impl Molecule {
         rhs: &Molecule,
         correspondence: &MoleculeCorrespondence,
     ) -> Option<Deltas> {
-        Some(
-            ReactionSpan::superimpose(self, rhs, correspondence)?
-                .to_reaction()
-                .into_parts()
-                .1,
-        )
+        let mut deltas = Deltas::new();
+        align_sides(
+            self,
+            rhs,
+            correspondence,
+            &mut AlignmentTarget::Deltas(&mut deltas),
+        )?;
+        Some(deltas)
     }
 }
 
@@ -680,507 +1604,14 @@ impl ReactionSpan {
         rhs: &Molecule,
         correspondence: &MoleculeCorrespondence,
     ) -> Option<ReactionSpan> {
-        if !correspondence.is_compatible(lhs, rhs) {
-            return None;
-        }
-
-        let atoms_corr = correspondence.atoms();
-        let bonds_corr = correspondence.bonds();
-        let lhs_atom_count = lhs.atoms().count();
-        let lhs_bond_count = lhs.bonds().count();
-
-        // R id → union id per entity kind.
-        let atom_union: HashMap<AtomId, AtomId> = union_map(atoms_corr, lhs_atom_count);
-        let bond_union: HashMap<BondId, BondId> = union_map(bonds_corr, lhs_bond_count);
-        let participant_correspondence = GraphCorrespondence::new(
-            Correspondence::new(
-                atom_union
-                    .iter()
-                    .map(|(&source, &target)| (NodeId::from(source), NodeId::from(target)))
-                    .collect(),
-                rhs.atoms().count(),
-                lhs_atom_count + atoms_corr.right_unmatched().len(),
-            )
-            .expect("union assignment covers the right-side nodes injectively"),
-            Correspondence::new(
-                bond_union
-                    .iter()
-                    .map(|(&source, &target)| (EdgeId::from(source), EdgeId::from(target)))
-                    .collect(),
-                rhs.bonds().count(),
-                lhs_bond_count + bonds_corr.right_unmatched().len(),
-            )
-            .expect("union assignment covers the right-side edges injectively"),
-        );
-
-        let remapped_rhs_dative: FixedVarBirelationSet<NodeId, 1, NodeId, DativeBondForm> =
-            FixedVarBirelationSet::new(
-                rhs.dative_bonds()
-                    .iter()
-                    .map(|view| {
-                        (
-                            [NodeId::from(view.acceptor_id())],
-                            view.donor_ids().map(NodeId::from).collect(),
-                            view.attributes().clone(),
-                        )
-                    })
-                    .collect(),
-            )
-            .map(&participant_correspondence);
-        let remapped_rhs_aromatic: VarRelationSet<NodeId, AromaticSystemForm> =
-            VarRelationSet::new(
-                rhs.aromatic_systems()
-                    .iter()
-                    .map(|view| {
-                        (
-                            view.atom_ids().map(NodeId::from).collect(),
-                            view.attributes().clone(),
-                        )
-                    })
-                    .collect(),
-            )
-            .map(&participant_correspondence);
-        let remapped_rhs_multicenter: VarRelationSet<NodeId, MulticenterBondForm> =
-            VarRelationSet::new(
-                rhs.multicenter_bonds()
-                    .iter()
-                    .map(|view| {
-                        (
-                            view.atom_ids().map(NodeId::from).collect(),
-                            view.attributes().clone(),
-                        )
-                    })
-                    .collect(),
-            )
-            .map(&participant_correspondence);
-        let remapped_rhs_noncovalent: FixedRelationSet<NodeId, NoncovalentBondForm, 2> =
-            FixedRelationSet::new(
-                rhs.noncovalent_bonds()
-                    .iter()
-                    .map(|view| {
-                        let [first, second] = view.atom_ids();
-                        (
-                            [NodeId::from(first), NodeId::from(second)],
-                            view.attributes().clone(),
-                        )
-                    })
-                    .collect(),
-            )
-            .map(&participant_correspondence);
-        let remapped_rhs_stereo_atoms: FixedVarBirelationSet<
-            NodeId,
-            1,
-            StereoLigand,
-            StereoAtomForm,
-        > = FixedVarBirelationSet::new(
-            rhs.stereo_atoms()
-                .iter()
-                .map(|view| {
-                    (
-                        [NodeId::from(view.site_id())],
-                        view.ligand_ids().to_vec(),
-                        view.attributes().clone(),
-                    )
-                })
-                .collect(),
-        )
-        .map(&participant_correspondence);
-        let remapped_rhs_stereo_bonds: FixedVarBirelationSet<
-            EdgeId,
-            1,
-            StereoLigand,
-            StereoBondForm,
-        > = FixedVarBirelationSet::new(
-            rhs.stereo_bonds()
-                .iter()
-                .map(|view| {
-                    (
-                        [EdgeId::from(view.site_id())],
-                        view.ligand_ids().to_vec(),
-                        view.attributes().clone(),
-                    )
-                })
-                .collect(),
-        )
-        .map(&participant_correspondence);
-
-        // Atoms
-        let mut atoms: Vec<EntitySpan<AtomForm>> = Vec::new();
-        for i in 0..lhs_atom_count {
-            let lhs_attributes = lhs.atom(AtomId(i as u32)).attributes().clone();
-            let rhs_attributes = atoms_corr
-                .right_of(AtomId(i as u32))
-                .map(|r| rhs.atom(r).attributes().clone());
-            atoms.push(EntitySpan::superimpose(Some(lhs_attributes), rhs_attributes).unwrap());
-        }
-        for &r in &atoms_corr.right_unmatched() {
-            atoms.push(EntitySpan::Added(rhs.atom(r).attributes().clone()));
-        }
-
-        // Bonds
-        let mut bonds: Vec<(AtomId, AtomId, EntitySpan<BondForm>)> = Vec::new();
-        for i in 0..lhs_bond_count {
-            let [a, b] = lhs.raw_graph().edge_endpoints(EdgeId(i as u32));
-            let lhs_attributes = lhs.bond(BondId(i as u32)).attributes().clone();
-            let rhs_attributes = bonds_corr
-                .right_of(BondId(i as u32))
-                .map(|r| rhs.bond(r).attributes().clone());
-            bonds.push((
-                AtomId::from(a),
-                AtomId::from(b),
-                EntitySpan::superimpose(Some(lhs_attributes), rhs_attributes).unwrap(),
-            ));
-        }
-        for &r in &bonds_corr.right_unmatched() {
-            let [a, b] = rhs.raw_graph().edge_endpoints(EdgeId(r.index() as u32));
-            bonds.push((
-                atom_union[&AtomId::from(a)],
-                atom_union[&AtomId::from(b)],
-                EntitySpan::Added(rhs.bond(r).attributes().clone()),
-            ));
-        }
-
-        // Aromatic systems
-        let aromatic_corr = correspondence.aromatic_systems();
-        let mut aromatic: Vec<(Vec<AtomId>, EntitySpan<AromaticSystemForm>)> = Vec::new();
-        for view in lhs.aromatic_systems().iter() {
-            let participants: Vec<AtomId> = view.atom_ids().collect();
-            // The span carries one participant frame per entity, the lhs one, so the rhs form is
-            // restated into it before the two sides are compared.
-            let rhs_attributes = match aromatic_corr.right_of(view.id()) {
-                Some(id) => {
-                    let relation_id = RelationId::from(id);
-                    let rhs_frame: Vec<AtomId> = remapped_rhs_aromatic
-                        .participants(relation_id)
-                        .iter()
-                        .copied()
-                        .map(AtomId::from)
-                        .collect();
-                    let action = DynPermutation::between(&rhs_frame, &participants)?;
-                    Some(
-                        remapped_rhs_aromatic
-                            .data(relation_id)
-                            .clone()
-                            .reframe_by(&action)?,
-                    )
-                }
-                None => None,
-            };
-            aromatic.push((
-                participants,
-                EntitySpan::superimpose(Some(view.attributes().clone()), rhs_attributes).unwrap(),
-            ));
-        }
-        for &r in &aromatic_corr.right_unmatched() {
-            let relation_id = RelationId::from(r);
-            let participants = remapped_rhs_aromatic
-                .participants(relation_id)
-                .iter()
-                .copied()
-                .map(AtomId::from)
-                .collect();
-            aromatic.push((
-                participants,
-                EntitySpan::Added(remapped_rhs_aromatic.data(relation_id).clone()),
-            ));
-        }
-
-        // Multicenter bonds
-        let multicenter_corr = correspondence.multicenter_bonds();
-        let mut multicenter: Vec<(Vec<AtomId>, EntitySpan<MulticenterBondForm>)> = Vec::new();
-        for view in lhs.multicenter_bonds().iter() {
-            let participants: Vec<AtomId> = view.atom_ids().collect();
-            // The span carries one participant frame per entity, the lhs one, so the rhs form is
-            // restated into it before the two sides are compared.
-            let rhs_attributes = match multicenter_corr.right_of(view.id()) {
-                Some(id) => {
-                    let relation_id = RelationId::from(id);
-                    let rhs_frame: Vec<AtomId> = remapped_rhs_multicenter
-                        .participants(relation_id)
-                        .iter()
-                        .copied()
-                        .map(AtomId::from)
-                        .collect();
-                    let action = DynPermutation::between(&rhs_frame, &participants)?;
-                    Some(
-                        remapped_rhs_multicenter
-                            .data(relation_id)
-                            .clone()
-                            .reframe_by(&action)?,
-                    )
-                }
-                None => None,
-            };
-            multicenter.push((
-                participants,
-                EntitySpan::superimpose(Some(view.attributes().clone()), rhs_attributes).unwrap(),
-            ));
-        }
-        for &r in &multicenter_corr.right_unmatched() {
-            let relation_id = RelationId::from(r);
-            let participants = remapped_rhs_multicenter
-                .participants(relation_id)
-                .iter()
-                .copied()
-                .map(AtomId::from)
-                .collect();
-            multicenter.push((
-                participants,
-                EntitySpan::Added(remapped_rhs_multicenter.data(relation_id).clone()),
-            ));
-        }
-
-        // Noncovalent bonds
-        let noncovalent_corr = correspondence.noncovalent_bonds();
-        let mut noncovalent: Vec<([AtomId; 2], EntitySpan<NoncovalentBondForm>)> = Vec::new();
-        for view in lhs.noncovalent_bonds().iter() {
-            let [a, b] = view.atom_ids();
-            let rhs_attributes = noncovalent_corr
-                .right_of(view.id())
-                .map(|id| remapped_rhs_noncovalent.data(id.into()).clone());
-            noncovalent.push((
-                [a, b],
-                EntitySpan::superimpose(Some(view.attributes().clone()), rhs_attributes).unwrap(),
-            ));
-        }
-        for &r in &noncovalent_corr.right_unmatched() {
-            let relation_id = RelationId::from(r);
-            let &[first, second] = remapped_rhs_noncovalent.participants(relation_id);
-            noncovalent.push((
-                [AtomId::from(first), AtomId::from(second)],
-                EntitySpan::Added(remapped_rhs_noncovalent.data(relation_id).clone()),
-            ));
-        }
-
-        // Dative bonds
-        let dative_corr = correspondence.dative_bonds();
-        let mut dative: Vec<(Vec<AtomId>, AtomId, EntitySpan<DativeBondForm>)> = Vec::new();
-        for view in lhs.dative_bonds().iter() {
-            let acceptor = view.acceptor_id();
-            let donors = view.donor_ids().collect();
-            let rhs_attributes = dative_corr
-                .right_of(view.id())
-                .map(|id| remapped_rhs_dative.data(id.into()).clone());
-            dative.push((
-                donors,
-                acceptor,
-                EntitySpan::superimpose(Some(view.attributes().clone()), rhs_attributes).unwrap(),
-            ));
-        }
-        for &r in &dative_corr.right_unmatched() {
-            let relation_id = RelationId::from(r);
-            let acceptor = AtomId::from(remapped_rhs_dative.participants_1(relation_id)[0]);
-            let donors = remapped_rhs_dative
-                .participants_2(relation_id)
-                .iter()
-                .copied()
-                .map(AtomId::from)
-                .collect();
-            dative.push((
-                donors,
-                acceptor,
-                EntitySpan::Added(remapped_rhs_dative.data(relation_id).clone()),
-            ));
-        }
-
-        // Stereo atoms
-        let stereo_atom_corr = correspondence.stereo_atoms();
-        let mut stereo_atoms: Vec<(AtomId, Vec<StereoLigand>, EntitySpan<StereoAtomForm>)> =
-            Vec::new();
-        for view in lhs.stereo_atoms().iter() {
-            let lhs_frame = view.ligand_ids();
-            let rhs_attributes = match stereo_atom_corr.right_of(view.id()) {
-                Some(id) => {
-                    let relation_id = RelationId::from(id);
-                    let action = Permutation::between(
-                        remapped_rhs_stereo_atoms.participants_2(relation_id),
-                        lhs_frame,
-                    )?;
-                    Some(
-                        remapped_rhs_stereo_atoms
-                            .data(relation_id)
-                            .clone()
-                            .reframe_by(&action)?,
-                    )
-                }
-                None => None,
-            };
-            stereo_atoms.push((
-                view.site_id(),
-                view.ligand_ids().to_vec(),
-                EntitySpan::superimpose(Some(view.attributes().clone()), rhs_attributes).unwrap(),
-            ));
-        }
-        for &r in &stereo_atom_corr.right_unmatched() {
-            let relation_id = RelationId::from(r);
-            let site = AtomId::from(remapped_rhs_stereo_atoms.participants_1(relation_id)[0]);
-            let ligands = remapped_rhs_stereo_atoms
-                .participants_2(relation_id)
-                .to_vec();
-            stereo_atoms.push((
-                site,
-                ligands,
-                EntitySpan::Added(remapped_rhs_stereo_atoms.data(relation_id).clone()),
-            ));
-        }
-
-        // Stereo bonds
-        let stereo_bond_corr = correspondence.stereo_bonds();
-        let mut stereo_bonds: Vec<(BondId, Vec<StereoLigand>, EntitySpan<StereoBondForm>)> =
-            Vec::new();
-        for view in lhs.stereo_bonds().iter() {
-            let lhs_frame = view.ligand_ids();
-            let rhs_attributes = match stereo_bond_corr.right_of(view.id()) {
-                Some(id) => {
-                    let relation_id = RelationId::from(id);
-                    let action = Permutation::between(
-                        remapped_rhs_stereo_bonds.participants_2(relation_id),
-                        lhs_frame,
-                    )?;
-                    Some(
-                        remapped_rhs_stereo_bonds
-                            .data(relation_id)
-                            .clone()
-                            .reframe_by(&action)?,
-                    )
-                }
-                None => None,
-            };
-            stereo_bonds.push((
-                view.site_id(),
-                view.ligand_ids().to_vec(),
-                EntitySpan::superimpose(Some(view.attributes().clone()), rhs_attributes).unwrap(),
-            ));
-        }
-        for &r in &stereo_bond_corr.right_unmatched() {
-            let relation_id = RelationId::from(r);
-            let site = BondId::from(remapped_rhs_stereo_bonds.participants_1(relation_id)[0]);
-            let ligands = remapped_rhs_stereo_bonds
-                .participants_2(relation_id)
-                .to_vec();
-            stereo_bonds.push((
-                site,
-                ligands,
-                EntitySpan::Added(remapped_rhs_stereo_bonds.data(relation_id).clone()),
-            ));
-        }
-
-        // Constraints: R's remapped into the union frame, then set-diffed against L's.
-        let correspondence = MoleculeCorrespondence::new(
-            Correspondence::new(
-                atom_union
-                    .iter()
-                    .map(|(&left, &right)| (left, right))
-                    .collect(),
-                rhs.atoms().count(),
-                atoms.len(),
-            )
-            .expect("union assignment is injective and covers the right side"),
-            Correspondence::new(
-                bond_union
-                    .iter()
-                    .map(|(&left, &right)| (left, right))
-                    .collect(),
-                rhs.bonds().count(),
-                bonds.len(),
-            )
-            .expect("union assignment is injective and covers the right side"),
-            Correspondence::new(
-                union_map(dative_corr, lhs.dative_bonds().count())
-                    .iter()
-                    .map(|(&left, &right)| (left, right))
-                    .collect(),
-                rhs.dative_bonds().count(),
-                dative.len(),
-            )
-            .expect("union assignment is injective and covers the right side"),
-            Correspondence::new(
-                union_map(aromatic_corr, lhs.aromatic_systems().count())
-                    .iter()
-                    .map(|(&left, &right)| (left, right))
-                    .collect(),
-                rhs.aromatic_systems().count(),
-                aromatic.len(),
-            )
-            .expect("union assignment is injective and covers the right side"),
-            Correspondence::new(
-                union_map(multicenter_corr, lhs.multicenter_bonds().count())
-                    .iter()
-                    .map(|(&left, &right)| (left, right))
-                    .collect(),
-                rhs.multicenter_bonds().count(),
-                multicenter.len(),
-            )
-            .expect("union assignment is injective and covers the right side"),
-            Correspondence::new(
-                union_map(noncovalent_corr, lhs.noncovalent_bonds().count())
-                    .iter()
-                    .map(|(&left, &right)| (left, right))
-                    .collect(),
-                rhs.noncovalent_bonds().count(),
-                noncovalent.len(),
-            )
-            .expect("union assignment is injective and covers the right side"),
-            Correspondence::new(
-                union_map(stereo_atom_corr, lhs.stereo_atoms().count())
-                    .iter()
-                    .map(|(&left, &right)| (left, right))
-                    .collect(),
-                rhs.stereo_atoms().count(),
-                stereo_atoms.len(),
-            )
-            .expect("union assignment is injective and covers the right side"),
-            Correspondence::new(
-                union_map(stereo_bond_corr, lhs.stereo_bonds().count())
-                    .iter()
-                    .map(|(&left, &right)| (left, right))
-                    .collect(),
-                rhs.stereo_bonds().count(),
-                stereo_bonds.len(),
-            )
-            .expect("union assignment is injective and covers the right side"),
-        );
-        let lhs_constraints: BTreeSet<Constraint> = lhs
-            .constraints()
-            .iter()
-            .cloned()
-            .map(Normalize::normalize)
-            .collect::<Result<_, _>>()
-            .ok()?;
-        let rhs_constraints: BTreeSet<Constraint> = rhs
-            .constraints()
-            .iter()
-            .cloned()
-            .map(|c| c.map(&correspondence))
-            .map(Normalize::normalize)
-            .collect::<Result<_, _>>()
-            .ok()?;
-        let constraints = lhs_constraints
-            .union(&rhs_constraints)
-            .map(|constraint| {
-                match (
-                    lhs_constraints.contains(constraint),
-                    rhs_constraints.contains(constraint),
-                ) {
-                    (true, true) => ConstraintSpan::Unchanged(constraint.clone()),
-                    (true, false) => ConstraintSpan::Removed(constraint.clone()),
-                    _ => ConstraintSpan::Added(constraint.clone()),
-                }
-            })
-            .collect::<Vec<_>>();
-
-        ReactionSpan::try_from_entries(ReactionSpanEntries {
-            atoms,
-            bonds,
-            dative,
-            aromatic,
-            multicenter,
-            noncovalent,
-            stereo_atoms,
-            stereo_bonds,
-            constraints,
-        })
-        .ok()
+        let mut entries = ReactionSpanEntries::default();
+        align_sides(
+            lhs,
+            rhs,
+            correspondence,
+            &mut AlignmentTarget::Span(&mut entries),
+        )?;
+        ReactionSpan::try_from_entries(entries).ok()
     }
 
     /// Recover the per-entity-kind correspondence between the two side projections, forgetting the
@@ -2850,7 +3281,7 @@ mod tests {
 
     use rstest::*;
     use umol_chem::element::Element;
-    use umol_graph_core::{AutomorphismAlgorithm, GraphRemapping, Remapping};
+    use umol_graph_core::{AutomorphismAlgorithm, GraphRemapping, NodeId, Remapping};
     use umol_perm::MAX_DEGREE;
 
     use super::super::canonicalize::{Canonicalize, CanonicalizeContext};
@@ -7781,5 +8212,32 @@ mod tests {
                 },
             })])),
         );
+    }
+
+    #[test]
+    fn test_molecule_difference_to_rejects_parallel_unmatched_bond() {
+        let side = Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C),
+                AtomForm::from_element(Element::C),
+            ],
+            bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
+            ..Default::default()
+        });
+        let unmatched_bond = MoleculeCorrespondence::new(
+            Correspondence::identity(2),
+            Correspondence::new(Vec::new(), 1, 1).expect("empty pairing on 1-bond sides"),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+            Correspondence::empty(),
+        );
+        assert_eq!(
+            ReactionSpan::superimpose(&side, &side, &unmatched_bond),
+            None
+        );
+        assert_eq!(side.difference_to(&side, &unmatched_bond), None);
     }
 }
