@@ -267,7 +267,7 @@ subitems carrying their own `#[rstest]` or property tests.
     union-ID preservation on non-LHS-anchored spans, `lhs`/`rhs`/`correspondence` swap, all eight
     entity kinds and constraints) and `ReactionSpan::into_entries` (exact `from_entries` roundtrip,
     redundant `Modified` preservation, non-LHS-anchored ordering preservation).
-- **S1c** (`umol-graph-ir/tests/property/reaction/span.rs`) — **additive (green)** `[dep: S1b]`
+- **S1c** *(done)* (`umol-graph-ir/tests/property/reaction/span.rs`) — **additive (green)** `[dep: S1b]`
   - Add property tests verifying `ReactionSpan::reverse` involution, `lhs`/`rhs`/`correspondence`
     and `entity_counts` swap, `to_reaction` agreement with `Reaction::reverse`,
     `ReactionSpan::from_entries(span.clone().into_entries()) == span`, and commutation of `reverse`

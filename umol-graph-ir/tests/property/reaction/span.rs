@@ -736,4 +736,137 @@ proptest! {
             .map(|rebuilt| rebuilt.to_reaction().into_parts().1);
         prop_assert_eq!(rhs.difference_to(&lhs, &reversed), reverse_expected);
     }
+
+    /// `ReactionSpan::reverse` is an exact in-frame involution that swaps `lhs`/`rhs` projections
+    /// and correspondence, preserves union-frame graph structure and entity counts, and commutes
+    /// with dense union-frame remapping.
+    #[test]
+    fn test_reaction_span_reverse_involution_and_sides(
+        scenario in reaction_span_scenario_strategy(),
+    ) {
+        let span = scenario.span.remap(&scenario.first);
+        let reversed = span.clone().reverse();
+
+        prop_assert_eq!(reversed.clone().reverse(), span.clone());
+        prop_assert_eq!(reversed.lhs(), span.rhs());
+        prop_assert_eq!(reversed.rhs(), span.lhs());
+        prop_assert_eq!(reversed.correspondence(), span.correspondence().reverse());
+        prop_assert_eq!(reversed.entity_counts(), span.entity_counts());
+        prop_assert_eq!(reversed.graph(), span.graph());
+        prop_assert_eq!(
+            reversed.remap(&scenario.second),
+            span.remap(&scenario.second).reverse(),
+        );
+    }
+
+    /// Lowering a reversed reaction span to a reaction matches `Reaction::reverse` across all
+    /// materializable reactions (including overlays, stereo frames, and constraints).
+    #[test]
+    fn test_reaction_span_reverse_matches_reaction_reverse(
+        reaction in materializable_reaction_strategy(),
+    ) {
+        let span = reaction
+            .to_reaction_span()
+            .expect("generated reaction materializes a span");
+        let reversed = reaction
+            .reverse()
+            .expect("materializable generated reaction reverses");
+
+        prop_assert_eq!(span.reverse().to_reaction(), reversed);
+    }
+
+    /// Extracting `ReactionSpanEntries` and reconstructing via `try_from_entries` / `from_entries`
+    /// reproduces every reaction span (including non-lhs-anchored union frames) by exact
+    /// structural equality.
+    #[test]
+    fn test_reaction_span_into_entries_roundtrip(
+        scenario in reaction_span_scenario_strategy(),
+    ) {
+        let span = scenario.span.remap(&scenario.first);
+        let entries = span.clone().into_entries();
+
+        prop_assert_eq!(ReactionSpan::try_from_entries(entries.clone()), Ok(span.clone()));
+        prop_assert_eq!(ReactionSpan::from_entries(entries), span);
+    }
+
+    /// `ReactionSpan::reverse` commutes with `ReactionSpan::into_entries`: reversing the span and
+    /// extracting entries equals extracting entries and reversing every `EntitySpan` and
+    /// `ConstraintSpan` in place.
+    #[test]
+    fn test_reaction_span_reverse_commutes_with_into_entries(
+        scenario in reaction_span_scenario_strategy(),
+    ) {
+        let span = scenario.span.remap(&scenario.first);
+        let reversed = span.clone().reverse().into_entries();
+        let entries = span.into_entries();
+
+        prop_assert_eq!(
+            reversed.atoms,
+            entries.atoms.into_iter().map(EntitySpan::reverse).collect::<Vec<_>>(),
+        );
+        prop_assert_eq!(
+            reversed.bonds,
+            entries
+                .bonds
+                .into_iter()
+                .map(|(first, second, span)| (first, second, span.reverse()))
+                .collect::<Vec<_>>(),
+        );
+        prop_assert_eq!(
+            reversed.dative,
+            entries
+                .dative
+                .into_iter()
+                .map(|(donors, acceptor, span)| (donors, acceptor, span.reverse()))
+                .collect::<Vec<_>>(),
+        );
+        prop_assert_eq!(
+            reversed.aromatic,
+            entries
+                .aromatic
+                .into_iter()
+                .map(|(atoms, span)| (atoms, span.reverse()))
+                .collect::<Vec<_>>(),
+        );
+        prop_assert_eq!(
+            reversed.multicenter,
+            entries
+                .multicenter
+                .into_iter()
+                .map(|(atoms, span)| (atoms, span.reverse()))
+                .collect::<Vec<_>>(),
+        );
+        prop_assert_eq!(
+            reversed.noncovalent,
+            entries
+                .noncovalent
+                .into_iter()
+                .map(|(atoms, span)| (atoms, span.reverse()))
+                .collect::<Vec<_>>(),
+        );
+        prop_assert_eq!(
+            reversed.stereo_atoms,
+            entries
+                .stereo_atoms
+                .into_iter()
+                .map(|(site, ligands, span)| (site, ligands, span.reverse()))
+                .collect::<Vec<_>>(),
+        );
+        prop_assert_eq!(
+            reversed.stereo_bonds,
+            entries
+                .stereo_bonds
+                .into_iter()
+                .map(|(site, ligands, span)| (site, ligands, span.reverse()))
+                .collect::<Vec<_>>(),
+        );
+        prop_assert_eq!(
+            reversed.constraints,
+            entries
+                .constraints
+                .into_iter()
+                .map(ConstraintSpan::reverse)
+                .collect::<Vec<_>>(),
+        );
+    }
 }
