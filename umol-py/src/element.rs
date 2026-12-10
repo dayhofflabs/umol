@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use umol_chem::element::Element as ChemElement;
 
 /// A chemical element (periodic-table entry).
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Element(ChemElement);
 

@@ -18,7 +18,7 @@ use crate::reaction_span::ReactionSpan;
 use crate::remap::MoleculeRemapping;
 
 /// Operational configuration for aggregate canonicalization.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CanonicalizeConfig {
     automorphism_algorithm: AutomorphismAlgorithm,
@@ -40,11 +40,13 @@ impl CanonicalizeConfig {
         }
     }
 
+    /// Return the default canonicalization configuration.
     #[staticmethod]
     fn default() -> Self {
         Default::default()
     }
 
+    /// Automorphism algorithm used for canonical labeling.
     #[getter]
     fn automorphism_algorithm(&self) -> AutomorphismAlgorithm {
         self.automorphism_algorithm

@@ -31,7 +31,7 @@ use crate::spin::{UnpairedElectronsForm, UnpairedElectronsUpdate};
 
 /// Element expression: undetermined, a single element, a finite element set, a
 /// complement set (`!{…}`), or a variable with an optional membership restriction.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum ElementForm {
     Undetermined(),
     Lit(Element),
@@ -127,7 +127,7 @@ impl ElementForm {
 }
 
 /// Exact ground isotope mass: the natural isotopic mixture or a specific mass number.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy)]
 pub enum IsotopeMass {
     Natural(),
@@ -171,7 +171,7 @@ impl IsotopeMass {
 
 /// Isotope-mass expression: undetermined, the natural isotopic mixture, a single
 /// mass number, a finite mass set, or a variable with an optional mass-set restriction.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum IsotopeMassForm {
     Undetermined(),
     Natural(),
@@ -252,7 +252,7 @@ impl_py_lattice!(
 
 /// Attribute updates for an atom. Omitted scalar fields remain unchanged;
 /// constraints form a keyed update where undetermined values remove their key.
-#[pyclass(frozen, skip_from_py_object)]
+#[pyclass(frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone)]
 pub struct AtomUpdate(GraphIrAtomUpdate);
 
@@ -311,16 +311,19 @@ impl AtomUpdate {
         hash_rust(&self.to_rust())
     }
 
+    /// Element update, or `None` to leave unchanged.
     #[getter]
     fn element(&self) -> Option<ElementForm> {
         self.0.element.as_ref().map(ElementForm::from_rust)
     }
 
+    /// Isotope-mass update, or `None` to leave unchanged.
     #[getter]
     fn isotope_mass(&self) -> Option<IsotopeMassForm> {
         self.0.isotope_mass.as_ref().map(IsotopeMassForm::from_rust)
     }
 
+    /// Formal-charge update, or `None` to leave unchanged.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<Option<NumForm>> {
         self.0
@@ -330,6 +333,7 @@ impl AtomUpdate {
             .transpose()
     }
 
+    /// Implicit-hydrogen count update, or `None` to leave unchanged.
     #[getter]
     fn implicit_hydrogens(&self, py: Python<'_>) -> PyResult<Option<NumForm>> {
         self.0
@@ -339,6 +343,7 @@ impl AtomUpdate {
             .transpose()
     }
 
+    /// Lone-pair count update, or `None` to leave unchanged.
     #[getter]
     fn lone_pairs(&self, py: Python<'_>) -> PyResult<Option<NumForm>> {
         self.0
@@ -348,6 +353,7 @@ impl AtomUpdate {
             .transpose()
     }
 
+    /// Unpaired-electron and spin-multiplicity update.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsUpdate> {
         UnpairedElectronsUpdate::from_rust(py, &self.0.unpaired_electrons)
@@ -375,7 +381,7 @@ impl AtomUpdate {
 
 /// An atom: element, isotope, charge, implicit hydrogens, lone pairs, unpaired
 /// electrons, and atom-scope constraints.
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 pub struct AtomForm {
     value: GraphIrAtomForm,
     readonly: bool,
@@ -438,6 +444,7 @@ impl AtomForm {
         format!("AtomForm.parse('{}')", self.value)
     }
 
+    /// Chemical element.
     #[getter]
     fn element(&self) -> ElementForm {
         ElementForm::from_rust(&self.value.element)
@@ -449,6 +456,7 @@ impl AtomForm {
         Ok(())
     }
 
+    /// Isotope mass (natural mixture or explicit mass number).
     #[getter]
     fn isotope_mass(&self) -> IsotopeMassForm {
         IsotopeMassForm::from_rust(&self.value.isotope_mass)
@@ -460,6 +468,7 @@ impl AtomForm {
         Ok(())
     }
 
+    /// Formal charge on the atom.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<NumForm> {
         NumForm::from_rust(py, &self.value.charge)
@@ -471,6 +480,7 @@ impl AtomForm {
         Ok(())
     }
 
+    /// Implicit hydrogen count on the atom.
     #[getter]
     fn implicit_hydrogens(&self, py: Python<'_>) -> PyResult<NumForm> {
         NumForm::from_rust(py, &self.value.implicit_hydrogens)
@@ -482,6 +492,7 @@ impl AtomForm {
         Ok(())
     }
 
+    /// Lone-pair count on the atom.
     #[getter]
     fn lone_pairs(&self, py: Python<'_>) -> PyResult<NumForm> {
         NumForm::from_rust(py, &self.value.lone_pairs)
@@ -493,6 +504,7 @@ impl AtomForm {
         Ok(())
     }
 
+    /// Unpaired electrons and spin multiplicity on the atom.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsForm> {
         UnpairedElectronsForm::from_rust(py, &self.value.unpaired_electrons)
@@ -681,7 +693,7 @@ impl EntityForm for AtomForm {
 /// A view of one atom within a molecule: a handle to the molecule plus the atom's
 /// index. Field reads rebuild the transient Rust view; the molecule is never copied.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct AtomView {
     owner: Py<Molecule>,
     counter: u64,
@@ -717,6 +729,7 @@ impl AtomView {
 
 #[pymethods]
 impl AtomView {
+    /// Integer ID of this atom within its owning molecule.
     #[getter]
     fn id(&self, py: Python<'_>) -> PyResult<u32> {
         let molecule = self.owner.try_borrow(py)?;
@@ -737,6 +750,7 @@ impl AtomView {
         Ok(format!("AtomView(id={})", self.id.0))
     }
 
+    /// Chemical element.
     #[getter]
     fn element(&self, py: Python<'_>) -> PyResult<ElementForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -759,6 +773,7 @@ impl AtomView {
         Ok(())
     }
 
+    /// Isotope mass (natural mixture or explicit mass number).
     #[getter]
     fn isotope_mass(&self, py: Python<'_>) -> PyResult<IsotopeMassForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -781,6 +796,7 @@ impl AtomView {
         Ok(())
     }
 
+    /// Formal charge on the atom.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<NumForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -801,6 +817,7 @@ impl AtomView {
         Ok(())
     }
 
+    /// Implicit hydrogen count on the atom.
     #[getter]
     fn implicit_hydrogens(&self, py: Python<'_>) -> PyResult<NumForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -821,6 +838,7 @@ impl AtomView {
         Ok(())
     }
 
+    /// Lone-pair count on the atom.
     #[getter]
     fn lone_pairs(&self, py: Python<'_>) -> PyResult<NumForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -841,6 +859,7 @@ impl AtomView {
         Ok(())
     }
 
+    /// Unpaired electrons and spin multiplicity on the atom.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -1002,7 +1021,7 @@ fn resolve_atom_index(molecule: &GraphIrMolecule, index: isize) -> PyResult<Grap
 
 /// The atoms of a molecule, indexed by integer position.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct AtomViews {
     owner: Py<Molecule>,
     counter: u64,
@@ -1065,7 +1084,7 @@ impl AtomViews {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct AtomViewIter {
     owner: Py<Molecule>,
     counter: u64,

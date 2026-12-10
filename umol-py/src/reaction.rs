@@ -64,7 +64,7 @@ use crate::substructure::PreparedSubstructureHost;
 use crate::substructure::SubstructureHostLike;
 
 /// Algorithm used to enumerate common subgraphs during reaction composition.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReactionCompositionConfig {
     common_subgraph_enumeration_algorithm: CommonSubgraphEnumerationAlgorithm,
@@ -90,11 +90,13 @@ impl ReactionCompositionConfig {
         }
     }
 
+    /// Return the default reaction-composition configuration.
     #[staticmethod]
     fn default() -> Self {
         Default::default()
     }
 
+    /// Common-subgraph enumeration algorithm used to find reaction overlaps.
     #[getter]
     fn common_subgraph_enumeration_algorithm(&self) -> CommonSubgraphEnumerationAlgorithm {
         self.common_subgraph_enumeration_algorithm
@@ -125,7 +127,7 @@ impl ReactionCompositionConfig {
 }
 
 /// Algorithms and symmetry-reduction options used to enumerate matches for reaction application.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReactionApplicationConfig {
     match_algorithm: SubstructureMatchAlgorithm,
@@ -179,36 +181,43 @@ impl ReactionApplicationConfig {
         }
     }
 
+    /// Return the default reaction-application configuration.
     #[staticmethod]
     fn default() -> Self {
         Default::default()
     }
 
+    /// Strategy for combining topology and overlay matching.
     #[getter]
     fn match_algorithm(&self) -> SubstructureMatchAlgorithm {
         self.match_algorithm
     }
 
+    /// Subgraph-isomorphism solver algorithm.
     #[getter]
     fn subgraph_isomorphism_algorithm(&self) -> SubgraphIsomorphismAlgorithm {
         self.subgraph_isomorphism_algorithm
     }
 
+    /// Relevant-cycle algorithm used when reaction patterns carry ring predicates.
     #[getter]
     fn relevant_cycle_algorithm(&self) -> RelevantCycleEnumerationAlgorithm {
         self.relevant_cycle_algorithm
     }
 
+    /// Automorphism solver used when symmetry reduction is enabled.
     #[getter]
     fn automorphism_algorithm(&self) -> AutomorphismAlgorithm {
         self.automorphism_algorithm
     }
 
+    /// Whether to deduplicate reaction matches under pattern symmetry.
     #[getter]
     fn reduce_pattern_symmetry(&self) -> bool {
         self.reduce_pattern_symmetry
     }
 
+    /// Whether to deduplicate reaction matches under host symmetry.
     #[getter]
     fn reduce_host_symmetry(&self) -> bool {
         self.reduce_host_symmetry
@@ -268,7 +277,7 @@ impl ReactionApplicationConfig {
 /// Construction validates detached component snapshots. The live components may later be edited
 /// into an invalid combination; every operation that interprets the reaction validates a fresh
 /// snapshot and raises `ValueError` until the components are coherent again.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct Reaction {
     lhs: Py<Molecule>,
     deltas: Py<Deltas>,
@@ -701,7 +710,7 @@ impl Reaction {
 /// Validates reaction-wide application preconditions and normalizes deltas once at construction,
 /// snapshots the `Reaction`, and precompiles `reaction.lhs` under `config`. Mutating the source
 /// reaction after construction does not affect this prepared reaction.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 #[derive(Debug)]
 pub struct PreparedReaction(GraphIrPreparedReaction);
 
@@ -828,7 +837,7 @@ impl PreparedReaction {
 }
 
 /// One-shot application results with eager matching and lazy output construction.
-#[pyclass(skip_from_py_object)]
+#[pyclass(skip_from_py_object, module = "umol")]
 pub(crate) struct ReactionApplicationIter {
     inner: GraphIrReactionApplicationIter<GraphIrMolecule>,
 }
@@ -854,7 +863,7 @@ impl ReactionApplicationIter {
     }
 }
 
-#[pyclass(skip_from_py_object)]
+#[pyclass(skip_from_py_object, module = "umol")]
 pub(crate) struct TrackedReactionApplicationIter {
     inner: GraphIrReactionApplicationIter<(GraphIrMolecule, GraphIrMoleculeCorrespondence)>,
 }
@@ -885,7 +894,7 @@ impl TrackedReactionApplicationIter {
     }
 }
 
-#[pyclass(skip_from_py_object)]
+#[pyclass(skip_from_py_object, module = "umol")]
 pub(crate) struct ReactionApplicationToReactionIter {
     inner: GraphIrReactionApplicationIter<GraphIrReaction>,
 }
@@ -911,7 +920,7 @@ impl ReactionApplicationToReactionIter {
     }
 }
 
-#[pyclass(skip_from_py_object)]
+#[pyclass(skip_from_py_object, module = "umol")]
 pub(crate) struct ReactionApplicationToReactionSpanIter {
     inner: GraphIrReactionApplicationIter<GraphIrReactionSpan>,
 }
@@ -938,7 +947,7 @@ impl ReactionApplicationToReactionSpanIter {
 }
 
 /// One-shot product component collections derived lazily from reaction applications.
-#[pyclass(skip_from_py_object)]
+#[pyclass(skip_from_py_object, module = "umol")]
 pub(crate) struct ReactionProductsIter {
     inner: GraphIrReactionProductsIter,
 }

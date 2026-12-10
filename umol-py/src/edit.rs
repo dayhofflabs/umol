@@ -60,7 +60,7 @@ use crate::stereo::{
 };
 
 /// A same-kind creation ordinal in an edit sequence.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct New {
     index: usize,
@@ -279,7 +279,7 @@ impl<'py> IntoPyObject<'py> for HandleLike {
 }
 
 /// A handle-aware molecule constraint used by standalone edit entries.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstraintEdit(GraphIrConstraintEdit);
 
@@ -503,7 +503,7 @@ type StereoBondConstraintChange = (
 );
 
 /// One immutable host-specific molecule edit.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 #[allow(
     private_interfaces,
     reason = "PyO3 exposes Python field values through private coercion adapters"
@@ -2819,7 +2819,7 @@ fn resolve_edit_index(len: usize, index: isize) -> PyResult<usize> {
 /// A lazy iterator yielding independent copies of the batch's initial entries.
 ///
 /// Retains the batch until dropped, but excludes entries appended after creation.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct EditIter {
     owner: Py<Edits>,
     position: usize,
@@ -2854,7 +2854,7 @@ impl EditIter {
 /// Subsequent access raises ConsumedError; its iterators raise InvalidatedViewError.
 /// Entries already returned by indexing or iteration are independent values.
 /// copy() retains an independent batch for later use.
-#[pyclass]
+#[pyclass(module = "umol")]
 #[derive(Debug)]
 pub struct Edits {
     value: Option<GraphIrEdits>,
@@ -2873,6 +2873,7 @@ impl Edits {
         )
     }
 
+    /// Parse an edit sequence from the umol edits DSL.
     #[staticmethod]
     #[pyo3(signature = (text, *, defaults=None))]
     fn parse(text: &str, defaults: Option<MoleculeDefaults>) -> PyResult<Self> {
@@ -2940,6 +2941,7 @@ impl Edits {
         })
     }
 
+    /// Append an atom addition and return its creation handle.
     fn add_atom(&mut self, py: Python<'_>, attributes: Py<AtomForm>) -> PyResult<New> {
         let edits = self.to_rust_mut()?;
         Ok(New::from_rust(GraphIrEntityHandle::Atom(
@@ -2947,6 +2949,7 @@ impl Edits {
         )))
     }
 
+    /// Append a batch of atom additions and return their creation handles.
     fn add_atoms(&mut self, py: Python<'_>, atoms: Vec<Py<AtomForm>>) -> PyResult<Vec<New>> {
         let edits = self.to_rust_mut()?;
         Ok(edits
@@ -2960,6 +2963,7 @@ impl Edits {
             .collect())
     }
 
+    /// Append a bond addition between `first` and `second` and return its creation handle.
     fn add_bond(
         &mut self,
         py: Python<'_>,
@@ -2975,6 +2979,7 @@ impl Edits {
         ))))
     }
 
+    /// Append a batch of bond additions and return their creation handles.
     fn add_bonds(&mut self, py: Python<'_>, bonds: Vec<BondAddition>) -> PyResult<Vec<New>> {
         let edits = self.to_rust_mut()?;
         Ok(edits
@@ -2991,6 +2996,7 @@ impl Edits {
             .collect())
     }
 
+    /// Append a dative-bond addition and return its creation handle.
     fn add_dative_bond(
         &mut self,
         py: Python<'_>,
@@ -3008,6 +3014,7 @@ impl Edits {
         )))
     }
 
+    /// Append a batch of dative-bond additions and return their creation handles.
     fn add_dative_bonds(
         &mut self,
         py: Python<'_>,
@@ -3027,6 +3034,7 @@ impl Edits {
             .collect())
     }
 
+    /// Append an aromatic-system addition and return its creation handle.
     fn add_aromatic_system(
         &mut self,
         py: Python<'_>,
@@ -3042,6 +3050,7 @@ impl Edits {
         )))
     }
 
+    /// Append a batch of aromatic-system additions and return their creation handles.
     fn add_aromatic_systems(
         &mut self,
         py: Python<'_>,
@@ -3060,6 +3069,7 @@ impl Edits {
             .collect())
     }
 
+    /// Append a multicenter-bond addition and return its creation handle.
     fn add_multicenter_bond(
         &mut self,
         py: Python<'_>,
@@ -3075,6 +3085,7 @@ impl Edits {
         )))
     }
 
+    /// Append a batch of multicenter-bond additions and return their creation handles.
     fn add_multicenter_bonds(
         &mut self,
         py: Python<'_>,
@@ -3093,6 +3104,7 @@ impl Edits {
             .collect())
     }
 
+    /// Append a noncovalent-bond addition and return its creation handle.
     fn add_noncovalent_bond(
         &mut self,
         py: Python<'_>,
@@ -3108,6 +3120,7 @@ impl Edits {
         )))
     }
 
+    /// Append a batch of noncovalent-bond additions and return their creation handles.
     fn add_noncovalent_bonds(
         &mut self,
         py: Python<'_>,
@@ -3126,6 +3139,7 @@ impl Edits {
             .collect())
     }
 
+    /// Append a stereo-atom addition and return its creation handle.
     fn add_stereo_atom(
         &mut self,
         py: Python<'_>,
@@ -3146,6 +3160,7 @@ impl Edits {
         )))
     }
 
+    /// Append a batch of stereo-atom additions and return their creation handles.
     fn add_stereo_atoms(
         &mut self,
         py: Python<'_>,
@@ -3168,6 +3183,7 @@ impl Edits {
             .collect())
     }
 
+    /// Append a stereo-bond addition and return its creation handle.
     fn add_stereo_bond(
         &mut self,
         py: Python<'_>,
@@ -3188,6 +3204,7 @@ impl Edits {
         )))
     }
 
+    /// Append a batch of stereo-bond additions and return their creation handles.
     fn add_stereo_bonds(
         &mut self,
         py: Python<'_>,
@@ -3210,6 +3227,7 @@ impl Edits {
             .collect())
     }
 
+    /// Append a strict topology removal requiring incident dependents to be removed explicitly.
     fn remove_topology(&mut self, atoms: Vec<HandleLike>, bonds: Vec<HandleLike>) -> PyResult<()> {
         let edits = self.to_rust_mut()?;
         edits.remove_topology(
@@ -3233,6 +3251,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append dative-bond removals with their expected endpoints and attributes.
     fn remove_dative_bonds(
         &mut self,
         py: Python<'_>,
@@ -3255,6 +3274,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append aromatic-system removals with their expected atoms and attributes.
     fn remove_aromatic_systems(
         &mut self,
         py: Python<'_>,
@@ -3276,6 +3296,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append multicenter-bond removals with their expected atoms and attributes.
     fn remove_multicenter_bonds(
         &mut self,
         py: Python<'_>,
@@ -3297,6 +3318,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append noncovalent-bond removals with their expected endpoints and attributes.
     fn remove_noncovalent_bonds(
         &mut self,
         py: Python<'_>,
@@ -3318,6 +3340,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append stereo-atom removals with their expected site, ligands, and attributes.
     fn remove_stereo_atoms(
         &mut self,
         py: Python<'_>,
@@ -3343,6 +3366,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append stereo-bond removals with their expected site, ligands, and attributes.
     fn remove_stereo_bonds(
         &mut self,
         py: Python<'_>,
@@ -3368,6 +3392,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append a molecule-level constraint addition.
     fn add_molecule_constraint(
         &mut self,
         py: Python<'_>,
@@ -3378,6 +3403,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append a molecule-level constraint removal.
     fn remove_molecule_constraint(
         &mut self,
         py: Python<'_>,
@@ -3388,6 +3414,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append atom element changes as `(handle, old, new)` tuples.
     fn modify_atom_elements(
         &mut self,
         py: Python<'_>,
@@ -3409,6 +3436,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append atom isotope-mass changes as `(handle, old, new)` tuples.
     fn modify_atom_isotope_masses(
         &mut self,
         py: Python<'_>,
@@ -3430,6 +3458,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append atom formal-charge changes as `(handle, old, new)` tuples.
     fn modify_atom_charges(
         &mut self,
         py: Python<'_>,
@@ -3451,6 +3480,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append atom implicit-hydrogen changes as `(handle, old, new)` tuples.
     fn modify_atom_implicit_hydrogens(
         &mut self,
         py: Python<'_>,
@@ -3472,6 +3502,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append atom lone-pair changes as `(handle, old, new)` tuples.
     fn modify_atom_lone_pairs(
         &mut self,
         py: Python<'_>,
@@ -3493,6 +3524,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append atom unpaired-electron changes as `(handle, old, new)` tuples.
     fn modify_atom_unpaired_electrons(
         &mut self,
         py: Python<'_>,
@@ -3518,6 +3550,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append atom constraint changes for `key` as `(handle, old, new)` tuples.
     fn modify_atom_constraints(
         &mut self,
         py: Python<'_>,
@@ -3543,6 +3576,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append bond-order changes as `(handle, old, new)` tuples.
     fn modify_bond_orders(
         &mut self,
         py: Python<'_>,
@@ -3564,6 +3598,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append bond formal-charge changes as `(handle, old, new)` tuples.
     fn modify_bond_charges(
         &mut self,
         py: Python<'_>,
@@ -3585,6 +3620,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append bond unpaired-electron changes as `(handle, old, new)` tuples.
     fn modify_bond_unpaired_electrons(
         &mut self,
         py: Python<'_>,
@@ -3610,6 +3646,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append bond constraint changes for `key` as `(handle, old, new)` tuples.
     fn modify_bond_constraints(
         &mut self,
         py: Python<'_>,
@@ -3635,6 +3672,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append dative-bond order changes as `(handle, old, new)` tuples.
     fn modify_dative_bond_orders(
         &mut self,
         py: Python<'_>,
@@ -3656,6 +3694,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append dative-bond constraint changes for `key` as `(handle, old, new)` tuples.
     fn modify_dative_bond_constraints(
         &mut self,
         py: Python<'_>,
@@ -3681,6 +3720,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append aromatic-system pi-electron changes as `(handle, old, new)` tuples.
     fn modify_aromatic_system_electrons(
         &mut self,
         py: Python<'_>,
@@ -3702,6 +3742,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append aromatic-system formal-charge changes as `(handle, old, new)` tuples.
     fn modify_aromatic_system_charges(
         &mut self,
         py: Python<'_>,
@@ -3723,6 +3764,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append aromatic-system unpaired-electron changes as `(handle, old, new)` tuples.
     fn modify_aromatic_system_unpaired_electrons(
         &mut self,
         py: Python<'_>,
@@ -3748,6 +3790,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append aromatic-system constraint changes for `key` as `(handle, old, new)` tuples.
     fn modify_aromatic_system_constraints(
         &mut self,
         py: Python<'_>,
@@ -3773,6 +3816,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append multicenter-bond electron-count changes as `(handle, old, new)` tuples.
     fn modify_multicenter_bond_electrons(
         &mut self,
         py: Python<'_>,
@@ -3794,6 +3838,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append multicenter-bond formal-charge changes as `(handle, old, new)` tuples.
     fn modify_multicenter_bond_charges(
         &mut self,
         py: Python<'_>,
@@ -3815,6 +3860,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append multicenter-bond unpaired-electron changes as `(handle, old, new)` tuples.
     fn modify_multicenter_bond_unpaired_electrons(
         &mut self,
         py: Python<'_>,
@@ -3840,6 +3886,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append multicenter-bond constraint changes for `key` as `(handle, old, new)` tuples.
     fn modify_multicenter_bond_constraints(
         &mut self,
         py: Python<'_>,
@@ -3865,6 +3912,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append noncovalent-bond kind changes as `(handle, old, new)` tuples.
     fn modify_noncovalent_bond_kinds(
         &mut self,
         py: Python<'_>,
@@ -3890,6 +3938,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append noncovalent-bond constraint changes for `key` as `(handle, old, new)` tuples.
     fn modify_noncovalent_bond_constraints(
         &mut self,
         py: Python<'_>,
@@ -3915,6 +3964,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append stereo-atom configuration changes as `(handle, old, new)` tuples.
     fn modify_stereo_atom_configurations(
         &mut self,
         py: Python<'_>,
@@ -3940,6 +3990,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append stereo-atom constraint changes for `key` as `(handle, old, new)` tuples.
     #[pyo3(signature = (kind, key, changes))]
     fn modify_stereo_atom_constraints(
         &mut self,
@@ -3968,6 +4019,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append stereo-bond configuration changes as `(handle, old, new)` tuples.
     fn modify_stereo_bond_configurations(
         &mut self,
         py: Python<'_>,
@@ -3993,6 +4045,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append stereo-bond constraint changes for `key` as `(handle, old, new)` tuples.
     #[pyo3(signature = (kind, key, changes))]
     fn modify_stereo_bond_constraints(
         &mut self,
@@ -4021,6 +4074,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append field modifications derived from `current` and `update` for atom `id`.
     fn update_atom(
         &mut self,
         py: Python<'_>,
@@ -4035,6 +4089,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append field modifications derived from `current` and `update` for bond `id`.
     fn update_bond(
         &mut self,
         py: Python<'_>,
@@ -4049,6 +4104,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append field modifications derived from `current` and `update` for dative bond `id`.
     fn update_dative_bond(
         &mut self,
         py: Python<'_>,
@@ -4067,6 +4123,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append field modifications derived from `current` and `update` for aromatic system `id`.
     fn update_aromatic_system(
         &mut self,
         py: Python<'_>,
@@ -4085,6 +4142,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append field modifications derived from `current` and `update` for multicenter bond `id`.
     fn update_multicenter_bond(
         &mut self,
         py: Python<'_>,
@@ -4103,6 +4161,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append field modifications derived from `current` and `update` for noncovalent bond `id`.
     fn update_noncovalent_bond(
         &mut self,
         py: Python<'_>,
@@ -4121,6 +4180,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append field modifications derived from `current` and `update` for stereo atom `id`.
     fn update_stereo_atom(
         &mut self,
         py: Python<'_>,
@@ -4139,6 +4199,7 @@ impl Edits {
         Ok(())
     }
 
+    /// Append field modifications derived from `current` and `update` for stereo bond `id`.
     fn update_stereo_bond(
         &mut self,
         py: Python<'_>,

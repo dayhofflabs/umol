@@ -8,7 +8,7 @@ use crate::convert::{hash_rust, variant_repr};
 use crate::lattice::impl_py_lattice;
 
 /// A boolean expression: undetermined, or a literal `True` / `False`.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum BooleanForm {
     Undetermined(),
     Lit(bool),

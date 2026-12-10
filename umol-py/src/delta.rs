@@ -90,7 +90,7 @@ macro_rules! field_change {
         }
     ) => {
         $(#[$meta])*
-        #[pyclass(frozen)]
+        #[pyclass(frozen, module = "umol")]
         pub enum $name {
             $(
                 $variant {
@@ -468,7 +468,7 @@ impl StereoBondFieldChange {
 }
 
 /// A resolved edit to one atom.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum AtomDelta {
     Add {
         id: u32,
@@ -585,7 +585,7 @@ impl AtomDelta {
 }
 
 /// A resolved edit to one covalent bond.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum BondDelta {
     Add {
         id: u32,
@@ -734,7 +734,7 @@ impl BondDelta {
 }
 
 /// A resolved edit to one dative bond.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum DativeBondDelta {
     Add {
         id: u32,
@@ -908,7 +908,7 @@ impl DativeBondDelta {
 }
 
 /// A resolved edit to one aromatic system.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum AromaticSystemDelta {
     Add {
         id: u32,
@@ -1075,7 +1075,7 @@ impl AromaticSystemDelta {
 }
 
 /// A resolved edit to one multicenter bond.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum MulticenterBondDelta {
     Add {
         id: u32,
@@ -1245,7 +1245,7 @@ impl MulticenterBondDelta {
 }
 
 /// A resolved edit to one noncovalent bond.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum NoncovalentBondDelta {
     Add {
         id: u32,
@@ -1415,7 +1415,7 @@ impl NoncovalentBondDelta {
 }
 
 /// A resolved edit to one atom-centered stereo element.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum StereoAtomDelta {
     Add {
         id: u32,
@@ -1602,7 +1602,7 @@ impl StereoAtomDelta {
 }
 
 /// A resolved edit to one bond-centered stereo element.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum StereoBondDelta {
     Add {
         id: u32,
@@ -1642,6 +1642,8 @@ impl StereoBondDelta {
         };
         entity_delta_repr(slf.bind(py).as_any(), "StereoBondDelta", variant, fields)
     }
+
+    /// Return the inverse resolved edit.
     fn inverse(&self, py: Python<'_>) -> PyResult<Py<Self>> {
         into_py_variant(
             py,
@@ -1776,7 +1778,7 @@ impl StereoBondDelta {
 }
 
 /// A resolved edit adding or removing a molecule constraint.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum ConstraintDelta {
     Add { constraint: Py<Constraint> },
     Remove { constraint: Py<Constraint> },
@@ -1832,7 +1834,7 @@ impl ConstraintDelta {
 }
 
 /// One resolved edit from any localized-topology entity kind.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum Delta {
     Atom(Py<AtomDelta>),
     Bond(Py<BondDelta>),
@@ -2002,7 +2004,7 @@ fn resolve_delta_index(len: usize, index: isize) -> PyResult<usize> {
 /// A lazy iterator yielding independent copies of the batch's initial entries.
 ///
 /// Retains the batch until dropped, but excludes entries appended after creation.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct DeltaIter {
     owner: Py<Deltas>,
     position: usize,
@@ -2030,7 +2032,7 @@ impl DeltaIter {
 }
 
 /// Resolved deltas in insertion order. Mutable, value-equal, and unhashable.
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 #[derive(Debug, PartialEq)]
 pub struct Deltas(GraphIrDeltas);
 

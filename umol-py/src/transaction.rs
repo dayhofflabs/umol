@@ -21,7 +21,7 @@ use crate::molecule::Molecule;
 /// Clone edits a working copy; Journal records undo while editing the receiver.
 /// Rejection or failure restores the receiver under normalized equality, preserving
 /// participant order.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RollbackMethod {
     Clone,
@@ -38,7 +38,7 @@ impl RollbackMethod {
 }
 
 /// An owning molecule editor, consumed by publication.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct MoleculeEditor {
     inner: Option<GraphIrMoleculeEditor>,
 }

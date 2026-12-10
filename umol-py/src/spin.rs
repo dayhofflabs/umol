@@ -14,7 +14,7 @@ use crate::lattice::impl_py_lattice;
 use crate::num::{NumForm, NumLike};
 
 /// Exact unpaired-electron count and spin multiplicity without physical validation.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UnpairedElectrons(ChemUnpairedElectrons);
 
@@ -28,11 +28,13 @@ impl UnpairedElectrons {
         })
     }
 
+    /// Number of unpaired electrons.
     #[getter]
     fn count(&self) -> i64 {
         self.0.count
     }
 
+    /// Spin multiplicity (`2S + 1`).
     #[getter]
     fn multiplicity(&self) -> i64 {
         self.0.multiplicity
@@ -58,7 +60,7 @@ impl UnpairedElectrons {
 }
 
 /// A physically valid unpaired-electron count and spin multiplicity.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpinState(ChemSpinState);
 
@@ -75,11 +77,13 @@ impl SpinState {
         .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
+    /// Number of unpaired electrons.
     #[getter]
     fn unpaired_electrons(&self) -> u8 {
         self.0.unpaired_electrons()
     }
 
+    /// Spin multiplicity (`2S + 1`).
     #[getter]
     fn multiplicity(&self) -> u8 {
         self.0.multiplicity().into()
@@ -106,10 +110,12 @@ impl SpinState {
 }
 
 /// Unpaired-electron count and multiplicity as independent value fields.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct UnpairedElectronsForm {
+    /// Unpaired-electron count form.
     #[pyo3(get)]
     count: Py<NumForm>,
+    /// Spin-multiplicity (`2S + 1`) form.
     #[pyo3(get)]
     multiplicity: Py<NumForm>,
 }
@@ -184,7 +190,7 @@ impl_py_lattice!(
 ///
 /// `None` leaves a component unchanged. A `NumForm`, including
 /// `NumForm.Undetermined()`, sets that component exactly.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct UnpairedElectronsUpdate {
     count: Option<Py<NumForm>>,
     multiplicity: Option<Py<NumForm>>,
@@ -208,11 +214,13 @@ impl UnpairedElectronsUpdate {
         )
     }
 
+    /// Unpaired-electron count update, or `None` to leave unchanged.
     #[getter]
     fn count(&self, py: Python<'_>) -> Option<Py<NumForm>> {
         self.count.as_ref().map(|value| value.clone_ref(py))
     }
 
+    /// Spin-multiplicity update, or `None` to leave unchanged.
     #[getter]
     fn multiplicity(&self, py: Python<'_>) -> Option<Py<NumForm>> {
         self.multiplicity.as_ref().map(|value| value.clone_ref(py))

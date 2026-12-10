@@ -71,8 +71,9 @@ Git mutations remain author-controlled unless expressly delegated. After the
 release changes and author-owned documentation are merged, create and push the
 matching `vX.Y.Z` tag. Manually dispatch .github/workflows/release.yml with that
 existing tag. It verifies the version, runs the gates, packages and publishes
-workspace crates in dependency order, publishes Python distributions and creates
-the GitHub release with those distributions attached.
+workspace crates in dependency order, publishes Python distributions, publishes
+the Python documentation to GitHub Pages and creates the GitHub release with
+those distributions attached.
 
 Verify the workflow result and the published crate, Python and GitHub artifacts.
 Preparing files or passing local tests is not evidence that publication occurred.

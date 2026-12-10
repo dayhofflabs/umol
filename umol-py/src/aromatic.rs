@@ -23,7 +23,7 @@ use crate::num::{NumForm, NumLike};
 use crate::spin::{UnpairedElectronsForm, UnpairedElectronsUpdate};
 
 /// Attribute updates for an aromatic system.
-#[pyclass(frozen, skip_from_py_object)]
+#[pyclass(frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone)]
 pub struct AromaticSystemUpdate(GraphIrAromaticSystemUpdate);
 
@@ -75,11 +75,13 @@ impl AromaticSystemUpdate {
         hash_rust(&self.to_rust())
     }
 
+    /// Per-atom π-electron count update, or `None` to leave unchanged.
     #[getter]
     fn electrons(&self) -> Option<ElectronCountsForm> {
         self.0.electrons.as_ref().map(ElectronCountsForm::from_rust)
     }
 
+    /// Formal-charge update on the aromatic system, or `None` to leave unchanged.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<Option<NumForm>> {
         self.0
@@ -89,6 +91,7 @@ impl AromaticSystemUpdate {
             .transpose()
     }
 
+    /// Unpaired-electron and spin-multiplicity update on the aromatic system.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsUpdate> {
         UnpairedElectronsUpdate::from_rust(py, &self.0.unpaired_electrons)
@@ -117,7 +120,7 @@ impl AromaticSystemUpdate {
 /// unpaired electrons, and aromatic-system-scope constraints. The member atoms are
 /// the participants of the owning molecule's aromatic relation (the view half); the
 /// `electrons` vector is positional, aligned to that atom order.
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 pub struct AromaticSystemForm {
     value: GraphIrAromaticSystemForm,
     readonly: bool,
@@ -188,6 +191,7 @@ impl AromaticSystemForm {
         Ok(())
     }
 
+    /// Formal charge on the aromatic system.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<NumForm> {
         NumForm::from_rust(py, &self.value.charge)
@@ -199,6 +203,7 @@ impl AromaticSystemForm {
         Ok(())
     }
 
+    /// Unpaired electrons and spin multiplicity on the aromatic system.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsForm> {
         UnpairedElectronsForm::from_rust(py, &self.value.unpaired_electrons)
@@ -236,11 +241,13 @@ impl AromaticSystemForm {
         Ok(())
     }
 
+    /// Whether this form is read-only.
     #[getter]
     fn readonly(&self) -> bool {
         self.readonly
     }
 
+    /// Return an independent writable copy of this aromatic-system form.
     fn copy(&self) -> Self {
         Self::from_rust(self.to_rust().clone())
     }
@@ -314,7 +321,7 @@ impl_py_lattice!(
 /// never copied. The member atom indices are read-only topology; the electrons,
 /// charge, unpaired electrons, and constraints are the mutable system value.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct AromaticSystemView {
     owner: Py<Molecule>,
     counter: u64,
@@ -335,6 +342,7 @@ impl AromaticSystemView {
 
 #[pymethods]
 impl AromaticSystemView {
+    /// Integer ID of this aromatic system within its owning molecule.
     #[getter]
     fn id(&self, py: Python<'_>) -> PyResult<u32> {
         let molecule = self.owner.try_borrow(py)?;
@@ -401,6 +409,7 @@ impl AromaticSystemView {
         Ok(())
     }
 
+    /// Formal charge on the aromatic system.
     #[getter]
     fn charge(&self, py: Python<'_>) -> PyResult<NumForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -430,6 +439,7 @@ impl AromaticSystemView {
         Ok(())
     }
 
+    /// Unpaired electrons and spin multiplicity on the aromatic system.
     #[getter]
     fn unpaired_electrons(&self, py: Python<'_>) -> PyResult<UnpairedElectronsForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -550,7 +560,7 @@ fn resolve_aromatic_system_index(
 
 /// The aromatic systems of a molecule, indexed by integer position.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct AromaticSystemViews {
     owner: Py<Molecule>,
     counter: u64,
@@ -657,7 +667,7 @@ impl AromaticSystemViews {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct AromaticSystemViewIter {
     owner: Py<Molecule>,
     counter: u64,

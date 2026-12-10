@@ -17,7 +17,7 @@ use crate::correspondence::MoleculeCorrespondence;
 use crate::error::metadata_error;
 
 /// A typed numerical identifier for one of the eight molecule entity kinds.
-#[pyclass(frozen, from_py_object)]
+#[pyclass(frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Entity {
     Atom(u32),
@@ -105,7 +105,7 @@ impl Entity {
 /// The metadata may be detached from its molecule for transport, but
 /// `Molecule.render_with_metadata` checks that every keyword still names an
 /// entity present in the molecule.
-#[pyclass(eq, from_py_object)]
+#[pyclass(eq, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoleculeMetadata(GraphIrMoleculeMetadata);
 
@@ -166,7 +166,7 @@ impl MoleculeMetadata {
 /// Combined lookup searches delta metadata before lhs metadata. Rendering
 /// checks that lhs keywords name lhs entities and delta keywords name entities
 /// introduced by matching add deltas.
-#[pyclass(eq, from_py_object)]
+#[pyclass(eq, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionMetadata(GraphIrReactionMetadata);
 

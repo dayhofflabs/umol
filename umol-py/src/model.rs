@@ -19,7 +19,7 @@ use crate::convert::TupleItems;
 use crate::element::Element;
 
 /// Semantic configuration for connectivity, valence, aromaticity, and stereo perception.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChemistryModel(GraphChemistryModel);
 
@@ -41,26 +41,31 @@ impl ChemistryModel {
         })
     }
 
+    /// Return the default chemistry model.
     #[staticmethod]
     fn default() -> Self {
         Self::from_rust(GraphChemistryModel::default())
     }
 
+    /// Connectivity requirements for molecule conformance.
     #[getter]
     fn connectivity(&self) -> ConnectivityModel {
         ConnectivityModel::from_rust(&self.0.connectivity)
     }
 
+    /// Valence candidate source and tie-break policy.
     #[getter]
     fn valence(&self) -> ValenceModel {
         ValenceModel::from_rust(&self.0.valence)
     }
 
+    /// Aromaticity perception scope, rule, and tie-break policy.
     #[getter]
     fn aromaticity(&self) -> AromaticityModel {
         AromaticityModel::from_rust(&self.0.aromaticity)
     }
 
+    /// Stereochemistry perception model.
     #[getter]
     fn stereo(&self) -> StereoModel {
         StereoModel::from_rust(&self.0.stereo)
@@ -91,7 +96,7 @@ impl ChemistryModel {
 }
 
 /// Elements eligible for a chemistry-model operation.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ElementScope {
     /// Every element is eligible.

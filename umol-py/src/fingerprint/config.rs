@@ -18,7 +18,7 @@ use crate::algorithm::{
 use crate::ring::RingConfig;
 
 /// Number of graph-refinement rounds: fixed or until stabilization.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefinementRounds {
     #[pyo3(constructor = (*, rounds))]
@@ -66,7 +66,7 @@ impl RefinementRounds {
 }
 
 /// Frozen hashing recipe for Weisfeiler-Lehman refinement fingerprints.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WlHashScheme {
     Xxh3SortedWidth64V1(),
@@ -107,7 +107,7 @@ impl WlHashScheme {
 }
 
 /// Frozen hashing recipe for extended-connectivity fingerprints.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EcfpHashScheme {
     Xxh3Width64V1(),
@@ -148,7 +148,7 @@ impl EcfpHashScheme {
 }
 
 /// Configuration for hashed molecular fingerprint generation.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HashedFingerprintConfig {
     #[pyo3(constructor = (*, radius=2, ring_config=RingConfig::default()))]
@@ -236,7 +236,7 @@ impl HashedFingerprintConfig {
 }
 
 /// Configuration for the fixed-width pattern fingerprint.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PatternFingerprintConfig {
     width: usize,
@@ -273,21 +273,25 @@ impl PatternFingerprintConfig {
         })
     }
 
+    /// Bit width of the generated pattern fingerprint.
     #[getter]
     fn width(&self) -> usize {
         self.width
     }
 
+    /// Strategy for combining topology and overlay matching.
     #[getter]
     fn match_algorithm(&self) -> SubstructureMatchAlgorithm {
         self.match_algorithm
     }
 
+    /// Subgraph-isomorphism solver algorithm.
     #[getter]
     fn subgraph_isomorphism_algorithm(&self) -> SubgraphIsomorphismAlgorithm {
         self.subgraph_isomorphism_algorithm
     }
 
+    /// Relevant-cycle algorithm used for ring predicates in pattern fragments.
     #[getter]
     fn relevant_cycle_algorithm(&self) -> RelevantCycleEnumerationAlgorithm {
         self.relevant_cycle_algorithm
@@ -336,7 +340,7 @@ impl PatternFingerprintConfig {
 }
 
 /// Configuration for exact structural-feature generation.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StructuralFingerprintConfig {
     max_bonds: u32,
@@ -365,16 +369,19 @@ impl StructuralFingerprintConfig {
         }
     }
 
+    /// Maximum bond count of enumerated connected subgraphs.
     #[getter]
     fn max_bonds(&self) -> u32 {
         self.max_bonds
     }
 
+    /// Algorithm used to enumerate connected subgraphs.
     #[getter]
     fn subgraph_enumeration_algorithm(&self) -> SubgraphEnumerationAlgorithm {
         self.subgraph_enumeration_algorithm
     }
 
+    /// Automorphism algorithm used to canonicalize enumerated subgraphs.
     #[getter]
     fn automorphism_algorithm(&self) -> AutomorphismAlgorithm {
         self.automorphism_algorithm
@@ -420,7 +427,7 @@ impl StructuralFingerprintConfig {
 }
 
 /// Configuration for combining molecular features across a reaction.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReactionCombinedFingerprintConfig {
     #[pyo3(constructor = (*, molecule))]

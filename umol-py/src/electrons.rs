@@ -11,7 +11,7 @@ use crate::lattice::impl_py_lattice;
 
 /// A per-member-atom electron-count vector: undetermined, or a concrete sequence of
 /// counts positionally aligned to the owning entity's atoms.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum ElectronCountsForm {
     Undetermined(),
     Lit(TupleItems<Vec<i64>>),

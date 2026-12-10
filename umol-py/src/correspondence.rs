@@ -43,7 +43,7 @@ correspondence_ids!(
 );
 
 /// A read-only partial bijection between two integer id spaces.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Correspondence(GraphCoreCorrespondence<usize>);
 
@@ -191,7 +191,7 @@ impl Correspondence {
 }
 
 /// A read-only correspondence across every molecule entity kind.
-#[pyclass(eq, frozen, skip_from_py_object)]
+#[pyclass(eq, frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoleculeCorrespondence(GraphIrMoleculeCorrespondence);
 

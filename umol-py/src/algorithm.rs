@@ -15,7 +15,7 @@ use umol_graph_core::{
 use umol_graph_ir::ir::SubstructureMatchAlgorithm as GraphIrSubstructureMatchAlgorithm;
 
 /// Algorithm used to find graph automorphisms.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutomorphismAlgorithm {
     Nauty(),
@@ -61,7 +61,7 @@ impl AutomorphismAlgorithm {
 }
 
 /// Algorithm used to enumerate every common subgraph.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommonSubgraphEnumerationAlgorithm {
     ModularProductBacktracking(),
@@ -117,7 +117,7 @@ impl CommonSubgraphEnumerationAlgorithm {
 }
 
 /// Algorithm used to label connected components.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectedComponentsAlgorithm {
     Bfs(),
@@ -159,7 +159,7 @@ impl ConnectedComponentsAlgorithm {
 }
 
 /// Algorithm used to enumerate every simple cycle.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimpleCycleEnumerationAlgorithm {
     ReadTarjan(),
@@ -197,7 +197,7 @@ impl SimpleCycleEnumerationAlgorithm {
 }
 
 /// Algorithm used to enumerate relevant cycles.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelevantCycleEnumerationAlgorithm {
     Vismara(),
@@ -235,7 +235,7 @@ impl RelevantCycleEnumerationAlgorithm {
 }
 
 /// Algorithm used to find a maximum independent set.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaximumIndependentSetAlgorithm {
     BranchAndBound(),
@@ -277,7 +277,7 @@ impl MaximumIndependentSetAlgorithm {
 }
 
 /// Algorithm used to find a maximum matching during kekulization.
-#[pyclass(frozen, from_py_object)]
+#[pyclass(frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaximumMatchingAlgorithm {
     Edmonds(),
@@ -319,7 +319,7 @@ impl MaximumMatchingAlgorithm {
 }
 
 /// Algorithm used to enumerate connected subgraphs.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubgraphEnumerationAlgorithm {
     Esu(),
@@ -361,7 +361,7 @@ impl SubgraphEnumerationAlgorithm {
 }
 
 /// Algorithm used to enumerate subgraph-isomorphism matches.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubgraphIsomorphismAlgorithm {
     Vf2Rdkit(),
@@ -415,7 +415,7 @@ impl SubgraphIsomorphismAlgorithm {
 }
 
 /// Strategy used to match molecule structure and overlays.
-#[pyclass(from_py_object)]
+#[pyclass(from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubstructureMatchAlgorithm {
     GraphAndOverlays(),

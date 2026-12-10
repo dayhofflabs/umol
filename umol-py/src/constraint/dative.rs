@@ -24,7 +24,7 @@ use crate::num::{NumForm, NumLike};
 /// The key (identity) of a dative bond constraint, for keyed lookup. The
 /// ring-membership key carries its ring scope; all other keys are the bare
 /// discriminant.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum DativeBondConstraintKey {
     Aromatic(),
     RingMembership(Py<RingScope>),
@@ -79,7 +79,7 @@ impl DativeBondConstraintKey {
 
 /// A dative-bond-scope constraint: the aromatic flag or a ring membership of a
 /// single dative bond.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum DativeBondConstraintForm {
     Aromatic(Py<BooleanForm>),
     RingMembership(Py<RingMembershipForm>),
@@ -230,7 +230,7 @@ impl DativeBondConstraintsLike {
 
 /// The dative-bond-scope constraints on a dative bond, in kind-sorted order.
 /// Mutable, hence value-equal but unhashable (matching `DativeBondForm`).
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 #[derive(PartialEq)]
 pub struct DativeBondConstraintsForm(GraphIrDativeBondConstraintsForm);
 
@@ -571,7 +571,7 @@ pub(crate) enum DativeBondConstraintsStorage {
 /// Semantic readings return independent normal values; None is bottom.
 /// Derivation, evidence, and comparisons require molecule context.
 /// Views obtained from DativeBondUpdate are read-only; writes raise TypeError.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct DativeBondConstraintsView {
     pub(crate) storage: DativeBondConstraintsStorage,
 }
@@ -1021,7 +1021,7 @@ pub(crate) enum DativeBondRingSizeStorage {
 /// A subscriptable view of a dative bond's sized-ring membership counts.
 /// `proxy[size]` reads, `proxy[size] = count` sets, and `del proxy[size]` removes.
 /// The proxy retains its owner. Writes raise TypeError for DativeBondUpdate owners.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct DativeBondRingSizeCounts {
     pub(crate) storage: DativeBondRingSizeStorage,
 }
@@ -1165,7 +1165,7 @@ pub(crate) fn ring_sizes(
     })
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct DativeBondRingSizeIter {
     sizes: IntoIter<u8>,
 }
@@ -1181,7 +1181,7 @@ impl DativeBondRingSizeIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct DativeBondConstraintIter {
     entries: IntoIter<Py<DativeBondConstraintForm>>,
 }
@@ -1197,7 +1197,7 @@ impl DativeBondConstraintIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct DativeBondConstraintKeyIter {
     keys: IntoIter<Py<DativeBondConstraintKey>>,
 }
@@ -1213,7 +1213,7 @@ impl DativeBondConstraintKeyIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct DativeBondConstraintItemsIter {
     items: IntoIter<(Py<DativeBondConstraintKey>, Py<DativeBondConstraintForm>)>,
 }

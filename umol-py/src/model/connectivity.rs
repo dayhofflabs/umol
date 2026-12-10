@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use umol_graph::ops::validate::ConnectivityModel as GraphConnectivityModel;
 
 /// Connectivity requirements used by molecule conformance validation.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectivityModel(GraphConnectivityModel);
 
@@ -35,46 +35,55 @@ impl ConnectivityModel {
         })
     }
 
+    /// Return the default connectivity model.
     #[staticmethod]
     fn default() -> Self {
         Self(GraphConnectivityModel::default())
     }
 
+    /// Whether disconnected atom/bond components are permitted.
     #[getter]
     fn allow_disconnected(&self) -> bool {
         self.0.allow_disconnected
     }
 
+    /// Whether dative bonds may span disconnected localized components.
     #[getter]
     fn allow_disconnected_dative(&self) -> bool {
         self.0.allow_disconnected_dative
     }
 
+    /// Whether aromatic systems may span disconnected localized components.
     #[getter]
     fn allow_disconnected_aromatic(&self) -> bool {
         self.0.allow_disconnected_aromatic
     }
 
+    /// Whether multicenter bonds may span disconnected localized components.
     #[getter]
     fn allow_disconnected_multicenter(&self) -> bool {
         self.0.allow_disconnected_multicenter
     }
 
+    /// Whether noncovalent bonds may span disconnected localized components.
     #[getter]
     fn allow_disconnected_noncovalent(&self) -> bool {
         self.0.allow_disconnected_noncovalent
     }
 
+    /// Whether stereo atoms may reference ligands across disconnected components.
     #[getter]
     fn allow_disconnected_stereo_atom(&self) -> bool {
         self.0.allow_disconnected_stereo_atom
     }
 
+    /// Whether stereo bonds may reference ligands across disconnected components.
     #[getter]
     fn allow_disconnected_stereo_bond(&self) -> bool {
         self.0.allow_disconnected_stereo_bond
     }
 
+    /// Whether molecule-scope constraints may span disconnected components.
     #[getter]
     fn allow_disconnected_constraints(&self) -> bool {
         self.0.allow_disconnected_constraints

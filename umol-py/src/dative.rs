@@ -28,7 +28,7 @@ use crate::molecule::Molecule;
 use crate::num::{NumForm, NumLike};
 
 /// Attribute updates for a dative bond.
-#[pyclass(frozen, skip_from_py_object)]
+#[pyclass(frozen, skip_from_py_object, module = "umol")]
 #[derive(Clone)]
 pub struct DativeBondUpdate(GraphIrDativeBondUpdate);
 
@@ -74,6 +74,7 @@ impl DativeBondUpdate {
         hash_rust(&self.to_rust())
     }
 
+    /// Dative bond-order update, or `None` to leave unchanged.
     #[getter]
     fn order(&self, py: Python<'_>) -> PyResult<Option<NumForm>> {
         self.0
@@ -103,7 +104,7 @@ impl DativeBondUpdate {
 }
 
 /// A dative bond: order and bond-scope constraints.
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 pub struct DativeBondForm {
     value: GraphIrDativeBondForm,
     readonly: bool,
@@ -154,6 +155,7 @@ impl DativeBondForm {
         format!("DativeBondForm.parse('{}')", self.value)
     }
 
+    /// Dative bond order (number of donated electron pairs).
     #[getter]
     fn order(&self, py: Python<'_>) -> PyResult<NumForm> {
         NumForm::from_rust(py, &self.value.order)
@@ -187,11 +189,13 @@ impl DativeBondForm {
         Ok(())
     }
 
+    /// Whether this form is read-only.
     #[getter]
     fn readonly(&self) -> bool {
         self.readonly
     }
 
+    /// Return an independent writable copy of this dative-bond form.
     fn copy(&self) -> Self {
         Self::from_rust(self.to_rust().clone())
     }
@@ -265,7 +269,7 @@ impl_py_lattice!(
 /// copied. The acceptor and donor atom indices are read-only topology; the order
 /// and constraints are the mutable bond value.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct DativeBondView {
     owner: Py<Molecule>,
     counter: u64,
@@ -286,6 +290,7 @@ impl DativeBondView {
 
 #[pymethods]
 impl DativeBondView {
+    /// Integer ID of this dative bond within its owning molecule.
     #[getter]
     fn id(&self, py: Python<'_>) -> PyResult<u32> {
         let molecule = self.owner.try_borrow(py)?;
@@ -345,6 +350,7 @@ impl DativeBondView {
         Ok(format!("DativeBondView(id={})", self.id.0))
     }
 
+    /// Dative bond order (number of donated electron pairs).
     #[getter]
     fn order(&self, py: Python<'_>) -> PyResult<NumForm> {
         let molecule = self.owner.try_borrow(py)?;
@@ -440,7 +446,7 @@ fn resolve_dative_bond_index(
 
 /// The dative bonds of a molecule, indexed by integer position.
 /// Whole-molecule mutation invalidates this accessor; ordinary attribute changes remain visible.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct DativeBondViews {
     owner: Py<Molecule>,
     counter: u64,
@@ -545,7 +551,7 @@ impl DativeBondViews {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct DativeBondViewIter {
     owner: Py<Molecule>,
     counter: u64,

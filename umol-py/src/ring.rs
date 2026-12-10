@@ -19,7 +19,7 @@ use crate::molecule::Molecule;
 use crate::num::NumForm;
 
 /// Which cycles constitute the ring set.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RingSetKind {
     Simple,
@@ -50,11 +50,13 @@ impl RingSetKind {
 }
 
 /// Ring-set semantics and maximum ring size. Fields are independently writable.
-#[pyclass(eq, from_py_object)]
+#[pyclass(eq, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RingModel {
+    /// Ring-set definition to perceive.
     #[pyo3(get, set)]
     kind: RingSetKind,
+    /// Maximum ring size to enumerate.
     #[pyo3(get, set)]
     max_ring_size: usize,
 }
@@ -70,6 +72,7 @@ impl RingModel {
         }
     }
 
+    /// Return an independent copy of this ring model.
     fn copy(&self) -> Self {
         *self
     }
@@ -92,7 +95,7 @@ impl RingModel {
 }
 
 /// Algorithms used to compute each supported ring-set kind.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RingConfig(GraphIrRingConfig);
 
@@ -117,11 +120,13 @@ impl RingConfig {
         })
     }
 
+    /// Algorithm used when perceiving simple cycles.
     #[getter]
     fn simple_cycle_algorithm(&self) -> SimpleCycleEnumerationAlgorithm {
         SimpleCycleEnumerationAlgorithm::from_rust(self.0.simple_cycle_algorithm)
     }
 
+    /// Algorithm used when perceiving relevant cycles.
     #[getter]
     fn relevant_cycle_algorithm(&self) -> RelevantCycleEnumerationAlgorithm {
         RelevantCycleEnumerationAlgorithm::from_rust(self.0.relevant_cycle_algorithm)
@@ -155,7 +160,7 @@ impl RingConfig {
 }
 
 /// Topological relation between two rings.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RingRelation {
     Identical,
@@ -202,7 +207,7 @@ impl RingRelation {
 
 /// An owned ring connection, or a read-only edge borrowed from a RingGraph.
 /// Use copy() to obtain an independent writable connection.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct RingConnection {
     storage: RingConnectionStorage,
 }
@@ -249,6 +254,7 @@ impl RingConnection {
         }
     }
 
+    /// First ring id in this connection.
     #[getter]
     fn first(&self, py: Python<'_>) -> PyResult<u32> {
         self.read(py, |value| value.first.0)
@@ -260,6 +266,7 @@ impl RingConnection {
         Ok(())
     }
 
+    /// Second ring id in this connection.
     #[getter]
     fn second(&self, py: Python<'_>) -> PyResult<u32> {
         self.read(py, |value| value.second.0)
@@ -271,6 +278,7 @@ impl RingConnection {
         Ok(())
     }
 
+    /// Topological relation between the two rings.
     #[getter]
     fn relation(&self, py: Python<'_>) -> PyResult<RingRelation> {
         self.read(py, |value| RingRelation::from_rust(value.relation))
@@ -282,11 +290,13 @@ impl RingConnection {
         Ok(())
     }
 
+    /// Whether this connection is a read-only edge borrowed from a RingGraph.
     #[getter]
     fn readonly(&self) -> bool {
         matches!(self.storage, RingConnectionStorage::Graph { .. })
     }
 
+    /// Return an independent writable copy of this connection.
     fn copy(&self, py: Python<'_>) -> PyResult<Self> {
         self.read(py, |value| Self {
             storage: RingConnectionStorage::Owned(*value),
@@ -309,7 +319,7 @@ impl RingConnection {
 }
 
 /// An independently owned graph of ring relations, produced by RingSet.graph().
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub struct RingGraph(GraphIrRingGraph);
 
 #[pymethods]
@@ -320,6 +330,7 @@ impl RingGraph {
         RingConnections { owner: slf }
     }
 
+    /// Return connected `(ring_id, relation)` pairs for `ring`.
     fn neighbors(&self, ring: u32) -> Vec<(u32, RingRelation)> {
         self.0
             .neighbors(GraphIrRingId(ring))
@@ -328,10 +339,12 @@ impl RingGraph {
             .collect()
     }
 
+    /// Return the topological relation between two rings.
     fn relation(&self, first: u32, second: u32) -> RingRelation {
         RingRelation::from_rust(self.0.relation(GraphIrRingId(first), GraphIrRingId(second)))
     }
 
+    /// Return an independent copy of this ring graph.
     fn copy(&self) -> Self {
         Self(self.0.clone())
     }
@@ -341,7 +354,7 @@ impl RingGraph {
     }
 }
 
-#[pyclass(sequence, frozen)]
+#[pyclass(sequence, frozen, module = "umol")]
 struct RingConnections {
     owner: Py<RingGraph>,
 }
@@ -370,7 +383,7 @@ impl RingConnections {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct RingConnectionIter {
     edges: Py<RingConnections>,
     position: usize,
@@ -395,7 +408,7 @@ impl RingConnectionIter {
 
 /// Owned ring topology, independent of the molecule used to perceive it.
 /// Obtain a set by consuming RingViews with into_ring_set().
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub struct RingSet(GraphIrRingSet);
 
 impl RingSet {
@@ -406,11 +419,13 @@ impl RingSet {
 
 #[pymethods]
 impl RingSet {
+    /// Ring-set kind used to perceive this set.
     #[getter]
     fn kind(&self) -> RingSetKind {
         RingSetKind::from_rust(self.0.kind())
     }
 
+    /// Maximum ring size used to perceive this set.
     #[getter]
     fn max_ring_size(&self) -> usize {
         self.0.max_ring_size()
@@ -428,6 +443,7 @@ impl RingSet {
         ))
     }
 
+    /// Return a view of the ring with the given id, or None if absent.
     fn get(slf: Py<Self>, py: Python<'_>, id: u32) -> PyResult<Option<RingView>> {
         let present = slf.try_borrow(py)?.0.get(GraphIrRingId(id)).is_some();
         Ok(present.then(|| RingView::new(RingOwner::Set(slf), GraphIrRingId(id))))
@@ -437,6 +453,7 @@ impl RingSet {
         self.0.get(GraphIrRingId(id)).is_some()
     }
 
+    /// Iterate over all ring ids in this set.
     fn ids(slf: Py<Self>) -> RingIdIter {
         RingIdIter {
             owner: RingOwner::Set(slf),
@@ -451,6 +468,7 @@ impl RingSet {
         }
     }
 
+    /// Return atom ids shared by two rings.
     fn shared_atoms(&self, first: u32, second: u32) -> Vec<u32> {
         self.0
             .shared_atoms(GraphIrRingId(first), GraphIrRingId(second))
@@ -459,6 +477,7 @@ impl RingSet {
             .collect()
     }
 
+    /// Return bond ids shared by two rings.
     fn shared_bonds(&self, first: u32, second: u32) -> Vec<u32> {
         self.0
             .shared_bonds(GraphIrRingId(first), GraphIrRingId(second))
@@ -467,25 +486,30 @@ impl RingSet {
             .collect()
     }
 
+    /// Return the topological relation between two rings.
     fn relation(&self, first: u32, second: u32) -> RingRelation {
         RingRelation::from_rust(self.0.relation(GraphIrRingId(first), GraphIrRingId(second)))
     }
 
+    /// Return whether two rings share a single spiro atom.
     fn are_spiro(&self, first: u32, second: u32) -> bool {
         self.0
             .are_spiro(GraphIrRingId(first), GraphIrRingId(second))
     }
 
+    /// Return whether two rings are fused along a single shared bond.
     fn are_fused(&self, first: u32, second: u32) -> bool {
         self.0
             .are_fused(GraphIrRingId(first), GraphIrRingId(second))
     }
 
+    /// Return whether two rings are bridged across a contiguous multi-bond path.
     fn are_bridged(&self, first: u32, second: u32) -> bool {
         self.0
             .are_bridged(GraphIrRingId(first), GraphIrRingId(second))
     }
 
+    /// Return ids of rings spiro-connected to `ring`.
     fn spiro_neighbors(&self, ring: u32) -> Vec<u32> {
         self.0
             .spiro_neighbors(GraphIrRingId(ring))
@@ -494,6 +518,7 @@ impl RingSet {
             .collect()
     }
 
+    /// Return ids of rings fused to `ring`.
     fn fused_neighbors(&self, ring: u32) -> Vec<u32> {
         self.0
             .fused_neighbors(GraphIrRingId(ring))
@@ -502,6 +527,7 @@ impl RingSet {
             .collect()
     }
 
+    /// Return ids of rings bridged to `ring`.
     fn bridged_neighbors(&self, ring: u32) -> Vec<u32> {
         self.0
             .bridged_neighbors(GraphIrRingId(ring))
@@ -510,6 +536,7 @@ impl RingSet {
             .collect()
     }
 
+    /// Return ids of all rings in the fused component containing `ring`.
     fn fused_component(&self, ring: u32) -> Vec<u32> {
         self.0
             .fused_component(GraphIrRingId(ring))
@@ -518,6 +545,7 @@ impl RingSet {
             .collect()
     }
 
+    /// Return all fused ring components as lists of ring ids.
     fn fused_components(&self) -> Vec<Vec<u32>> {
         self.0
             .fused_components()
@@ -526,18 +554,22 @@ impl RingSet {
             .collect()
     }
 
+    /// Return whether `atom` belongs to any ring in this set.
     fn contains_atom(&self, atom: u32) -> bool {
         self.0.contains_atom(GraphIrAtomId(atom))
     }
 
+    /// Return the size of the smallest ring containing `atom`, or None.
     fn atom_smallest_ring_size(&self, atom: u32) -> Option<usize> {
         self.0.atom_smallest_ring_size(GraphIrAtomId(atom))
     }
 
+    /// Return whether `bond` belongs to any ring in this set.
     fn contains_bond(&self, bond: u32) -> bool {
         self.0.contains_bond(GraphIrBondId(bond))
     }
 
+    /// Return the size of the smallest ring containing `bond`, or None.
     fn bond_smallest_ring_size(&self, bond: u32) -> Option<usize> {
         self.0.bond_smallest_ring_size(GraphIrBondId(bond))
     }
@@ -547,6 +579,7 @@ impl RingSet {
         RingGraph(self.0.graph())
     }
 
+    /// Return an independent copy of this ring set.
     fn copy(&self) -> Self {
         Self(self.0.clone())
     }
@@ -563,7 +596,7 @@ impl RingSet {
 
 /// Ring topology with a live molecule context.
 /// Consuming into_ring_set invalidates this view and all dependent accessors.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct RingViews {
     molecule: Py<Molecule>,
     counter: u64,
@@ -632,6 +665,7 @@ impl RingViews {
         })
     }
 
+    /// Ring-set kind used to perceive these rings.
     #[getter]
     fn kind(&self, py: Python<'_>) -> PyResult<RingSetKind> {
         self.read(py, "RingViews", |rings, _| {
@@ -639,6 +673,7 @@ impl RingViews {
         })
     }
 
+    /// Maximum ring size used to perceive these rings.
     #[getter]
     fn max_ring_size(&self, py: Python<'_>) -> PyResult<usize> {
         self.read(py, "RingViews", |rings, _| Ok(rings.max_ring_size()))
@@ -656,6 +691,7 @@ impl RingViews {
         ))
     }
 
+    /// Return a view of the ring with the given id, or None if absent.
     fn get(slf: Py<Self>, py: Python<'_>, id: u32) -> PyResult<Option<RingView>> {
         let present = slf.try_borrow(py)?.read(py, "RingViews", |rings, _| {
             Ok(rings.get(GraphIrRingId(id)).is_some())
@@ -669,6 +705,7 @@ impl RingViews {
         })
     }
 
+    /// Iterate over all ring ids in this view.
     fn ids(slf: Py<Self>, py: Python<'_>) -> PyResult<RingIdIter> {
         slf.try_borrow(py)?.read(py, "RingViews", |_, _| Ok(()))?;
         Ok(RingIdIter {
@@ -685,6 +722,7 @@ impl RingViews {
         })
     }
 
+    /// Return a ring-context view for the atom with id `id`.
     fn atom(slf: Py<Self>, py: Python<'_>, id: u32) -> PyResult<RingAtomView> {
         slf.try_borrow(py)?.read(py, "RingViews", |_, _| Ok(()))?;
         Ok(RingAtomView {
@@ -693,6 +731,7 @@ impl RingViews {
         })
     }
 
+    /// Return a ring-context view for the bond with id `id`.
     fn bond(slf: Py<Self>, py: Python<'_>, id: u32) -> PyResult<RingBondView> {
         slf.try_borrow(py)?.read(py, "RingViews", |_, _| Ok(()))?;
         Ok(RingBondView {
@@ -758,7 +797,7 @@ impl RingOwner {
 
 /// A single ring with read-only member sequences.
 /// The writable id labels this view; changing it does not change its members.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct RingView {
     owner: RingOwner,
     position: GraphIrRingId,
@@ -789,6 +828,7 @@ impl RingView {
 
 #[pymethods]
 impl RingView {
+    /// Writable label id for this ring view.
     #[getter]
     fn id(&self, py: Python<'_>) -> PyResult<u32> {
         self.read(py, |_| Ok(self.id.0))
@@ -801,6 +841,7 @@ impl RingView {
         Ok(())
     }
 
+    /// Read-only sequence of atom ids around this ring.
     #[getter]
     fn atoms(slf: Py<Self>, py: Python<'_>) -> PyResult<RingMembers> {
         slf.try_borrow(py)?.read(py, |_| Ok(()))?;
@@ -810,6 +851,7 @@ impl RingView {
         })
     }
 
+    /// Read-only sequence of bond ids around this ring.
     #[getter]
     fn bonds(slf: Py<Self>, py: Python<'_>) -> PyResult<RingMembers> {
         slf.try_borrow(py)?.read(py, |_| Ok(()))?;
@@ -823,10 +865,12 @@ impl RingView {
         self.read(py, |ring| Ok(ring.len()))
     }
 
+    /// Return whether this ring has zero members.
     fn is_empty(&self, py: Python<'_>) -> PyResult<bool> {
         self.read(py, |ring| Ok(ring.is_empty()))
     }
 
+    /// Return another view referencing the same ring with an independent label id.
     fn copy(&self, py: Python<'_>) -> PyResult<Self> {
         self.read(py, |_| {
             Ok(Self {
@@ -849,7 +893,7 @@ enum RingMemberKind {
     Bonds,
 }
 
-#[pyclass(sequence, frozen)]
+#[pyclass(sequence, frozen, module = "umol")]
 struct RingMembers {
     owner: Py<RingView>,
     kind: RingMemberKind,
@@ -880,7 +924,7 @@ impl RingMembers {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct RingMemberIter {
     members: Py<RingMembers>,
     position: usize,
@@ -904,7 +948,7 @@ impl RingMemberIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct RingIdIter {
     owner: RingOwner,
     position: usize,
@@ -940,7 +984,7 @@ enum RingIteration {
     },
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 struct RingViewIter {
     source: RingIteration,
     position: usize,
@@ -1005,7 +1049,7 @@ impl RingViewIter {
 }
 
 /// Ring readings for one atom, retaining the ring and molecule owners.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct RingAtomView {
     owner: Py<RingViews>,
     id: GraphIrAtomId,
@@ -1027,10 +1071,12 @@ impl RingAtomView {
 
 #[pymethods]
 impl RingAtomView {
+    /// Return whether this atom belongs to any ring in the view.
     fn is_in_ring(&self, py: Python<'_>) -> PyResult<bool> {
         self.read(py, |view| Ok(view.is_in_ring()))
     }
 
+    /// Iterate over ring views containing this atom.
     fn rings(&self, py: Python<'_>) -> PyResult<RingViewIter> {
         self.read(py, |_| Ok(()))?;
         Ok(RingViewIter {
@@ -1042,28 +1088,33 @@ impl RingAtomView {
         })
     }
 
+    /// Ring-membership count for this atom under `scope`.
     fn ring_membership(&self, py: Python<'_>, scope: &RingScope) -> PyResult<NumForm> {
         self.read(py, |view| {
             NumForm::from_rust(py, &view.ring_membership(scope.to_rust()))
         })
     }
 
+    /// Number of rings containing this atom.
     #[getter]
     fn ring_count(&self, py: Python<'_>) -> PyResult<NumForm> {
         self.read(py, |view| NumForm::from_rust(py, &view.ring_count()))
     }
 
+    /// Number of rings of size `size` containing this atom.
     fn ring_size_count(&self, py: Python<'_>, size: u8) -> PyResult<NumForm> {
         self.read(py, |view| {
             NumForm::from_rust(py, &view.ring_size_count(size))
         })
     }
 
+    /// Size of the smallest ring containing this atom, or None.
     #[getter]
     fn smallest_ring_size(&self, py: Python<'_>) -> PyResult<Option<usize>> {
         self.read(py, |view| Ok(view.smallest_ring_size()))
     }
 
+    /// Number of incident ring bonds on this atom.
     #[getter]
     fn ring_degree(&self, py: Python<'_>) -> PyResult<NumForm> {
         self.read(py, |view| NumForm::from_rust(py, &view.ring_degree()))
@@ -1085,7 +1136,7 @@ impl RingAtomView {
 }
 
 /// Ring readings for one bond, retaining the ring and molecule owners.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct RingBondView {
     owner: Py<RingViews>,
     id: GraphIrBondId,
@@ -1107,10 +1158,12 @@ impl RingBondView {
 
 #[pymethods]
 impl RingBondView {
+    /// Return whether this bond belongs to any ring in the view.
     fn is_in_ring(&self, py: Python<'_>) -> PyResult<bool> {
         self.read(py, |view| Ok(view.is_in_ring()))
     }
 
+    /// Iterate over ring views containing this bond.
     fn rings(&self, py: Python<'_>) -> PyResult<RingViewIter> {
         self.read(py, |_| Ok(()))?;
         Ok(RingViewIter {
@@ -1122,23 +1175,27 @@ impl RingBondView {
         })
     }
 
+    /// Ring-membership count for this bond under `scope`.
     fn ring_membership(&self, py: Python<'_>, scope: &RingScope) -> PyResult<NumForm> {
         self.read(py, |view| {
             NumForm::from_rust(py, &view.ring_membership(scope.to_rust()))
         })
     }
 
+    /// Number of rings containing this bond.
     #[getter]
     fn ring_count(&self, py: Python<'_>) -> PyResult<NumForm> {
         self.read(py, |view| NumForm::from_rust(py, &view.ring_count()))
     }
 
+    /// Number of rings of size `size` containing this bond.
     fn ring_size_count(&self, py: Python<'_>, size: u8) -> PyResult<NumForm> {
         self.read(py, |view| {
             NumForm::from_rust(py, &view.ring_size_count(size))
         })
     }
 
+    /// Size of the smallest ring containing this bond, or None.
     #[getter]
     fn smallest_ring_size(&self, py: Python<'_>) -> PyResult<Option<usize>> {
         self.read(py, |view| Ok(view.smallest_ring_size()))

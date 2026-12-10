@@ -12,7 +12,7 @@ use crate::algorithm::{ConnectedComponentsAlgorithm, MaximumIndependentSetAlgori
 use crate::ring::RingConfig;
 
 /// Algorithms used to perform aromaticity perception.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AromaticityConfig(GraphAromaticityConfig);
 
@@ -32,16 +32,19 @@ impl AromaticityConfig {
         })
     }
 
+    /// Ring-perception configuration used during aromaticity search.
     #[getter]
     fn ring_config(&self) -> RingConfig {
         RingConfig::from_rust(self.0.ring_config)
     }
 
+    /// Connected-components algorithm for candidate ring systems.
     #[getter]
     fn connected_components_algorithm(&self) -> ConnectedComponentsAlgorithm {
         ConnectedComponentsAlgorithm::from_rust(self.0.connected_components_algorithm)
     }
 
+    /// Maximum-independent-set algorithm for selecting disjoint aromatic systems.
     #[getter]
     fn maximum_independent_set_algorithm(&self) -> MaximumIndependentSetAlgorithm {
         MaximumIndependentSetAlgorithm::from_rust(self.0.maximum_independent_set_algorithm)
@@ -68,7 +71,7 @@ impl AromaticityConfig {
 }
 
 /// Ring-size and fused-ring search bounds for aromaticity perception.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RingLimits(GraphRingLimits);
 
@@ -92,26 +95,31 @@ impl RingLimits {
         })
     }
 
+    /// Minimum ring size considered for aromaticity.
     #[getter]
     fn min_ring_size(&self) -> usize {
         self.0.min_ring_size
     }
 
+    /// Maximum ring size considered for aromaticity.
     #[getter]
     fn max_ring_size(&self) -> usize {
         self.0.max_ring_size
     }
 
+    /// Whether unions of fused rings are evaluated as candidate aromatic systems.
     #[getter]
     fn include_unions(&self) -> bool {
         self.0.include_unions
     }
 
+    /// Maximum number of base rings combined in a single fused-ring union.
     #[getter]
     fn max_ring_count(&self) -> usize {
         self.0.max_ring_count
     }
 
+    /// Upper bound on total candidate ring unions enumerated.
     #[getter]
     fn max_unions(&self) -> usize {
         self.0.max_unions
@@ -144,7 +152,7 @@ impl RingLimits {
 }
 
 /// The aromaticity perception rule and its parameters.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum AromaticityRule {
     /// Hückel-rule aromaticity over rings within the configured limits.
@@ -204,7 +212,7 @@ impl AromaticityRule {
 }
 
 /// Disposal policy for structurally distinct valid aromatic assignments.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AromaticityTieBreak {
     /// No structural preference: structurally distinct survivors stay plural.
@@ -244,13 +252,16 @@ impl AromaticityTieBreak {
 
 /// Aromaticity model: the participating elements, the perception rule, and
 /// how structurally distinct valid assignments are disposed of.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct AromaticityModel {
+    /// Elements eligible to participate in aromatic systems.
     #[pyo3(get)]
     pub(crate) scope: ElementScope,
+    /// Aromaticity perception rule and parameters.
     #[pyo3(get)]
     pub(crate) rule: AromaticityRule,
+    /// Policy for disposing of structurally distinct valid aromatic assignments.
     #[pyo3(get)]
     pub(crate) tie_break: AromaticityTieBreak,
 }
@@ -267,16 +278,19 @@ impl AromaticityModel {
         }
     }
 
+    /// Daylight-style aromaticity preset.
     #[staticmethod]
     fn daylight() -> Self {
         Self::from_rust(&GraphAromaticityModel::daylight())
     }
 
+    /// MDL/CTfile aromaticity preset.
     #[staticmethod]
     fn mdl() -> Self {
         Self::from_rust(&GraphAromaticityModel::mdl())
     }
 
+    /// Permissive aromaticity preset accepting broader ring systems.
     #[staticmethod]
     fn permissive() -> Self {
         Self::from_rust(&GraphAromaticityModel::permissive())

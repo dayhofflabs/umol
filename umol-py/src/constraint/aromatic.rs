@@ -21,7 +21,7 @@ use crate::num::{NumForm, NumLike};
 
 /// The key (identity) of an aromatic-system constraint, for keyed lookup. The
 /// single key `ElectronCount` is the bare discriminant (no sub-key).
-#[pyclass]
+#[pyclass(module = "umol")]
 pub enum AromaticSystemConstraintKey {
     ElectronCount(),
 }
@@ -65,7 +65,7 @@ impl AromaticSystemConstraintKey {
 
 /// An aromatic-system-scope constraint: the asserted total π-electron count of the
 /// system (cross-checked against `sum(AromaticSystemForm::electrons)`).
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 pub enum AromaticSystemConstraintForm {
     ElectronCount(Py<NumForm>),
 }
@@ -221,7 +221,7 @@ impl AromaticSystemConstraintsLike {
 
 /// The aromatic-system-scope constraints on an aromatic system, in kind-sorted order.
 /// Mutable, hence value-equal but unhashable (matching `AromaticSystemForm`).
-#[pyclass(eq)]
+#[pyclass(eq, module = "umol")]
 #[derive(PartialEq)]
 pub struct AromaticSystemConstraintsForm(GraphIrAromaticSystemConstraintsForm);
 
@@ -527,7 +527,7 @@ pub(crate) enum AromaticSystemConstraintsStorage {
 /// Semantic readings return independent normal values; None is bottom.
 /// Derivation, evidence, and comparisons require molecule context.
 /// Views obtained from AromaticSystemUpdate are read-only; writes raise TypeError.
-#[pyclass]
+#[pyclass(module = "umol")]
 pub struct AromaticSystemConstraintsView {
     pub(crate) storage: AromaticSystemConstraintsStorage,
 }
@@ -916,7 +916,7 @@ impl AromaticSystemConstraintsView {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct AromaticSystemConstraintIter {
     entries: IntoIter<Py<AromaticSystemConstraintForm>>,
 }
@@ -932,7 +932,7 @@ impl AromaticSystemConstraintIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct AromaticSystemConstraintKeyIter {
     keys: IntoIter<Py<AromaticSystemConstraintKey>>,
 }
@@ -948,7 +948,7 @@ impl AromaticSystemConstraintKeyIter {
     }
 }
 
-#[pyclass]
+#[pyclass(module = "umol")]
 pub(crate) struct AromaticSystemConstraintItemsIter {
     items: IntoIter<(
         Py<AromaticSystemConstraintKey>,

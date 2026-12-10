@@ -22,7 +22,7 @@ use crate::molecule::Molecule;
 use crate::ring::RingConfig;
 
 /// Completion of unspecified isotope composition, independently of valence policy.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IsotopePolicy {
     Strict,
@@ -46,7 +46,7 @@ impl IsotopePolicy {
 }
 
 /// Whether resolution admits entities with an undetermined principal field or component.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WildcardPolicy {
     Strict,
@@ -70,7 +70,7 @@ impl WildcardPolicy {
 }
 
 /// Policy for an independently invalid aromatic constraint or entity.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AromaticityFailurePolicy {
     Error,
@@ -94,7 +94,7 @@ impl AromaticityFailurePolicy {
 }
 
 /// Policy for an independently invalid stereo constraint or entity.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StereoFailurePolicy {
     Error,
@@ -121,7 +121,7 @@ impl StereoFailurePolicy {
 }
 
 /// Search algorithm for joint atom completion and aromatic-system selection.
-#[pyclass(eq, hash, frozen, from_py_object)]
+#[pyclass(eq, hash, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AtomSelectionAlgorithm {
     FullDfs,
@@ -145,7 +145,7 @@ impl AtomSelectionAlgorithm {
 }
 
 /// Operational policy for aromaticity resolution.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AromaticityResolveConfig(GraphAromaticityResolveConfig);
 
@@ -167,21 +167,25 @@ impl AromaticityResolveConfig {
         })
     }
 
+    /// Aromaticity perception configuration (ring limits and algorithms).
     #[getter]
     fn perception(&self) -> AromaticityConfig {
         AromaticityConfig::from_rust(self.0.perception)
     }
 
+    /// Search algorithm for joint atom completion and aromatic-system selection.
     #[getter]
     fn atom_selection_algorithm(&self) -> AtomSelectionAlgorithm {
         AtomSelectionAlgorithm::from_rust(self.0.atom_selection_algorithm)
     }
 
+    /// Failure policy for an invalid aromatic valence constraint.
     #[getter]
     fn aromatic_valence_failure(&self) -> AromaticityFailurePolicy {
         AromaticityFailurePolicy::from_rust(self.0.aromatic_valence_failure)
     }
 
+    /// Failure policy for an invalid aromatic system entity.
     #[getter]
     fn aromatic_system_failure(&self) -> AromaticityFailurePolicy {
         AromaticityFailurePolicy::from_rust(self.0.aromatic_system_failure)
@@ -218,7 +222,7 @@ impl AromaticityResolveConfig {
 
 /// Ring-detection algorithms and policies for unrealizable stereo descriptions.
 /// Missing evidence for a required frame yields underdetermination. Mismatches are contradictory.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StereoResolveConfig(GraphStereoResolveConfig);
 
@@ -238,16 +242,19 @@ impl StereoResolveConfig {
         })
     }
 
+    /// Failure policy for an invalid stereo atom constraint or entity.
     #[getter]
     fn stereo_atom_failure(&self) -> StereoFailurePolicy {
         StereoFailurePolicy::from_rust(self.0.stereo_atom_failure)
     }
 
+    /// Failure policy for an invalid stereo bond constraint or entity.
     #[getter]
     fn stereo_bond_failure(&self) -> StereoFailurePolicy {
         StereoFailurePolicy::from_rust(self.0.stereo_bond_failure)
     }
 
+    /// Ring-perception configuration used during stereo resolution.
     #[getter]
     fn ring_config(&self) -> RingConfig {
         RingConfig::from_rust(self.0.ring_config)
@@ -282,7 +289,7 @@ impl StereoResolveConfig {
 }
 
 /// Operational policy for molecule resolution. Isotope completion and wildcard handling both default to Strict.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolveConfig(GraphResolveConfig);
 
@@ -304,26 +311,31 @@ impl ResolveConfig {
         })
     }
 
+    /// Return the default molecule-resolution configuration.
     #[staticmethod]
     fn default() -> Self {
         Self::from_rust(GraphResolveConfig::default())
     }
 
+    /// Isotope completion policy.
     #[getter]
     fn isotope(&self) -> IsotopePolicy {
         IsotopePolicy::from_rust(self.0.isotope)
     }
 
+    /// Aromaticity resolution policy and algorithms.
     #[getter]
     fn aromaticity(&self) -> AromaticityResolveConfig {
         AromaticityResolveConfig::from_rust(self.0.aromaticity)
     }
 
+    /// Stereochemistry resolution policy and ring configuration.
     #[getter]
     fn stereo(&self) -> StereoResolveConfig {
         StereoResolveConfig::from_rust(self.0.stereo)
     }
 
+    /// Policy for admitting or rejecting wildcard entities.
     #[getter]
     fn wildcards(&self) -> WildcardPolicy {
         WildcardPolicy::from_rust(self.0.wildcards)
@@ -823,7 +835,7 @@ mod tests {
 
 /// Read-only per-atom candidate sets from a resolution run: each entry maps
 /// an atom index to its surviving completions.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AtomCompletions(GraphAtomCompletions);
 
@@ -833,6 +845,7 @@ impl AtomCompletions {
         self.0.len()
     }
 
+    /// Whether no unresolved atoms remain in this table.
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -883,17 +896,19 @@ impl AtomCompletions {
 
 /// Read-only resolution report: the plural survivors and the recorded
 /// tie-break uses.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolveReport(GraphResolveReport);
 
 #[pymethods]
 impl ResolveReport {
+    /// Surviving candidate completions for atoms that remained unresolved.
     #[getter]
     pub(crate) fn unresolved(&self) -> AtomCompletions {
         AtomCompletions::from_rust(&self.0.unresolved)
     }
 
+    /// Atom IDs resolved by applying a valence tie-break rule.
     #[getter]
     pub(crate) fn tie_breaks(&self) -> TupleItems<Vec<u32>> {
         TupleItems(self.0.tie_breaks.iter().map(|atom| atom.0).collect())
@@ -915,7 +930,7 @@ impl ResolveReport {
 }
 
 /// Resolution contradiction: the chemistry model rejected the input.
-#[pyclass(eq, frozen, from_py_object)]
+#[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolveContradiction(GraphResolveContradiction);
 
@@ -937,7 +952,7 @@ impl ResolveContradiction {
 }
 
 /// The resolution outcome. Reports are returned separately by with_report methods.
-#[pyclass(frozen)]
+#[pyclass(frozen, module = "umol")]
 #[derive(Debug)]
 pub enum Solution {
     /// Resolution completed. molecule is the resolved copy for resolve and resolve_with_report,
