@@ -237,7 +237,7 @@ subitems carrying their own `#[rstest]` or property tests.
     `Remove`, `ModifyField`, and `ModifyConstraint`, virtual stereo ligands (`ImplicitHydrogen`,
     `LonePair`, `Virtual`), identity preservation, and missing-image `None` / `#[should_panic]`
     cases.
-- **S0b** (`umol-graph-ir/src/ir/delta.rs`) — **additive (green)** `[dep: S0a]`
+- **S0b** *(done)* (`umol-graph-ir/src/ir/delta.rs`) — **additive (green)** `[dep: S0a]`
   - Add `pub fn map(self, correspondence: &MoleculeCorrespondence) -> Self` and
     `pub fn try_map(self, correspondence: &MoleculeCorrespondence) -> Option<Self>` on `Delta`
     (9-arm delegation) and `Deltas` (order-preserving, non-normalizing `Option` collect).
