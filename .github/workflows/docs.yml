@@ -1,10 +1,22 @@
 name: Python documentation
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    paths:
+      - "umol-py/**"
+      - ".github/workflows/docs.yml"
   workflow_dispatch:
+    inputs:
+      checkout_ref:
+        description: Git ref to check out (defaults to the workflow branch)
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: Git ref to check out when called by another workflow
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -22,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"

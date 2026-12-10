@@ -220,6 +220,17 @@ jobs:
         with:
           packages-dir: dist
 
+  publish-docs:
+    name: Publish Python documentation
+    needs: [publish-pypi]
+    uses: ./.github/workflows/docs.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      checkout_ref: ${{ inputs.tag }}
+
   github-release:
     name: Create GitHub release
     needs: [publish-crates, publish-pypi, python-distributions]
