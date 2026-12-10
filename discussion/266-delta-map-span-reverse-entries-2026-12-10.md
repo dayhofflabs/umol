@@ -1,6 +1,6 @@
 # 266 — Delta correspondence transport and reaction-span reversal / entry extraction
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-10
 Relates: [168](168-api-hygiene-2026-07-27.md),
 [184](184-deltas-and-edits-2026-08-04.md),
@@ -285,7 +285,7 @@ subitems carrying their own `#[rstest]` or property tests.
 
 ### Stage S3 — Normative documentation and verification gate
 
-- **S3a** (`docs/development/data-types.md`, `docs/development/python-api.md`,
+- **S3a** *(done)* (`docs/development/data-types.md`, `docs/development/python-api.md`,
   `discussion/266-delta-map-span-reverse-entries-2026-12-10.md`, `discussion/000-status.md`) —
   **verification (green)** `[dep: S0c, S1c, S2a]`
   - Update `docs/development/data-types.md` (delta correspondence transport alongside constraint
