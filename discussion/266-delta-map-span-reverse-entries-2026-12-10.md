@@ -243,7 +243,7 @@ subitems carrying their own `#[rstest]` or property tests.
     (9-arm delegation) and `Deltas` (order-preserving, non-normalizing `Option` collect).
   - Add `#[rstest]` unit tests in `delta.rs` covering `Delta` and `Deltas` (empty collection,
     order and duplicate preservation, partial failure returning `None`, and `map` panic).
-- **S0c** (`umol-graph-ir/tests/property/delta.rs`) — **additive (green)** `[dep: S0b]`
+- **S0c** *(done)* (`umol-graph-ir/tests/property/delta.rs`) — **additive (green)** `[dep: S0b]`
   - Extend delta proptest strategies to cover all nine delta kinds (all six overlay delta kinds and
     virtual stereo ligands) and `Deltas`.
   - Add property tests verifying identity correspondence, `MoleculeCorrespondence::compose`
