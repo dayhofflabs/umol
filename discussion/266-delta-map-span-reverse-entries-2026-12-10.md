@@ -256,7 +256,7 @@ subitems carrying their own `#[rstest]` or property tests.
   - Add `pub fn reverse(self) -> Self` on `EntitySpan<T>` and `ConstraintSpan`.
   - Add `#[rstest]` unit tests in `span.rs` covering every `EntitySpan` and `ConstraintSpan`
     variant and exact involution.
-- **S1b** (`umol-graph-ir/src/ir/reaction_span.rs`) — **additive (green)** `[dep: S1a]`
+- **S1b** *(done)* (`umol-graph-ir/src/ir/reaction_span.rs`) — **additive (green)** `[dep: S1a]`
   - Add `pub fn reverse(self) -> Self` and `pub fn into_entries(self) -> ReactionSpanEntries` on
     `ReactionSpan`.
   - Retire private `fn reverse_sides(&self) -> Self`, `reverse_entity_span`, and

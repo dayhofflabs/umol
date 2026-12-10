@@ -260,6 +260,51 @@ impl ReactionSpan {
         Ok(span)
     }
 
+    /// Decompose this reaction span into flat [`ReactionSpanEntries`] in union-frame id order.
+    ///
+    /// Preserves union-frame entity ordering, supplied [`EntitySpan`] and [`ConstraintSpan`]
+    /// variants (including redundant `Modified`), and side values without normalization. Each bond
+    /// entry carries its undirected endpoint pair in ascending [`AtomId`] order as stored by the
+    /// underlying graph.
+    ///
+    /// # Semantic properties
+    ///
+    /// `ReactionSpan::from_entries(span.clone().into_entries()) == span` holds by exact structural
+    /// equality.
+    pub fn into_entries(self) -> ReactionSpanEntries {
+        let Self {
+            graph,
+            atoms,
+            bonds,
+            dative_bonds,
+            aromatic_systems,
+            multicenter_bonds,
+            noncovalent_bonds,
+            stereo_atoms,
+            stereo_bonds,
+            constraints,
+        } = self;
+        let bonds = Arc::unwrap_or_clone(bonds)
+            .into_iter()
+            .enumerate()
+            .map(|(index, span)| {
+                let [first, second] = graph.edge_endpoints(EdgeId(index as u32));
+                (AtomId(first.0), AtomId(second.0), span)
+            })
+            .collect();
+        ReactionSpanEntries {
+            atoms: Arc::unwrap_or_clone(atoms),
+            bonds,
+            dative: dative_bonds.into_entries(),
+            aromatic: aromatic_systems.into_entries(),
+            multicenter: multicenter_bonds.into_entries(),
+            noncovalent: noncovalent_bonds.into_entries(),
+            stereo_atoms: stereo_atoms.into_entries(),
+            stereo_bonds: stereo_bonds.into_entries(),
+            constraints: Arc::unwrap_or_clone(constraints),
+        }
+    }
+
     /// Check the representation invariants required to interpret both sides of this span.
     ///
     /// Union-frame references and bond-endpoint uniqueness are established by checked construction.
@@ -1716,64 +1761,75 @@ impl ReactionSpan {
         ]
     }
 
-    fn reverse_sides(&self) -> Self {
-        let dative_bonds = self
-            .dative_bonds
-            .clone()
+    /// Swap the lhs (`L`) and rhs (`R`) sides of this span within its union frame.
+    ///
+    /// Preserves union-frame entity ids, entity ordering, and redundant `Modified` variants without
+    /// re-anchoring to `rhs` (unlike [`Reaction::reverse`], which compacts and re-anchors to the
+    /// product).
+    ///
+    /// # Semantic properties
+    ///
+    /// Exact involution: `span.clone().reverse().reverse() == span`. For `reversed =
+    /// span.clone().reverse()`, `reversed.lhs() == span.rhs()`, `reversed.rhs() == span.lhs()`,
+    /// `reversed.correspondence() == span.correspondence().reverse()`, and
+    /// `reversed.entity_counts() == span.entity_counts()`.
+    pub fn reverse(self) -> Self {
+        let Self {
+            graph,
+            atoms,
+            bonds,
+            dative_bonds,
+            aromatic_systems,
+            multicenter_bonds,
+            noncovalent_bonds,
+            stereo_atoms,
+            stereo_bonds,
+            constraints,
+        } = self;
+
+        let dative_bonds = dative_bonds
             .into_entries()
             .into_iter()
-            .map(|(donors, acceptor, span)| (donors, acceptor, reverse_entity_span(span)))
+            .map(|(donors, acceptor, span)| (donors, acceptor, span.reverse()))
             .collect();
-        let aromatic_systems = self
-            .aromatic_systems
-            .clone()
+        let aromatic_systems = aromatic_systems
             .into_entries()
             .into_iter()
-            .map(|(atoms, span)| (atoms, reverse_entity_span(span)))
+            .map(|(atoms, span)| (atoms, span.reverse()))
             .collect();
-        let multicenter_bonds = self
-            .multicenter_bonds
-            .clone()
+        let multicenter_bonds = multicenter_bonds
             .into_entries()
             .into_iter()
-            .map(|(atoms, span)| (atoms, reverse_entity_span(span)))
+            .map(|(atoms, span)| (atoms, span.reverse()))
             .collect();
-        let noncovalent_bonds = self
-            .noncovalent_bonds
-            .clone()
+        let noncovalent_bonds = noncovalent_bonds
             .into_entries()
             .into_iter()
-            .map(|(atoms, span)| (atoms, reverse_entity_span(span)))
+            .map(|(atoms, span)| (atoms, span.reverse()))
             .collect();
-        let stereo_atoms = self
-            .stereo_atoms
-            .clone()
+        let stereo_atoms = stereo_atoms
             .into_entries()
             .into_iter()
-            .map(|(site, ligands, span)| (site, ligands, reverse_entity_span(span)))
+            .map(|(site, ligands, span)| (site, ligands, span.reverse()))
             .collect();
-        let stereo_bonds = self
-            .stereo_bonds
-            .clone()
+        let stereo_bonds = stereo_bonds
             .into_entries()
             .into_iter()
-            .map(|(site, ligands, span)| (site, ligands, reverse_entity_span(span)))
+            .map(|(site, ligands, span)| (site, ligands, span.reverse()))
             .collect();
 
         Self {
-            graph: self.graph.clone(),
+            graph,
             atoms: Arc::new(
-                self.atoms
-                    .iter()
-                    .cloned()
-                    .map(reverse_entity_span)
+                Arc::unwrap_or_clone(atoms)
+                    .into_iter()
+                    .map(EntitySpan::reverse)
                     .collect(),
             ),
             bonds: Arc::new(
-                self.bonds
-                    .iter()
-                    .cloned()
-                    .map(reverse_entity_span)
+                Arc::unwrap_or_clone(bonds)
+                    .into_iter()
+                    .map(EntitySpan::reverse)
                     .collect(),
             ),
             dative_bonds: DativeBondSpans::new(dative_bonds),
@@ -1783,10 +1839,9 @@ impl ReactionSpan {
             stereo_atoms: StereoAtomSpans::new(stereo_atoms),
             stereo_bonds: StereoBondSpans::new(stereo_bonds),
             constraints: Arc::new(
-                self.constraints
-                    .iter()
-                    .cloned()
-                    .map(reverse_constraint_span)
+                Arc::unwrap_or_clone(constraints)
+                    .into_iter()
+                    .map(ConstraintSpan::reverse)
                     .collect(),
             ),
         }
@@ -2498,23 +2553,6 @@ fn entity_side<T>(span: &EntitySpan<T>, side: Side) -> Option<&T> {
     match side {
         Side::Left => span.lhs(),
         Side::Right => span.rhs(),
-    }
-}
-
-fn reverse_entity_span<T>(span: EntitySpan<T>) -> EntitySpan<T> {
-    match span {
-        EntitySpan::Unchanged(value) => EntitySpan::Unchanged(value),
-        EntitySpan::Modified { lhs, rhs } => EntitySpan::Modified { lhs: rhs, rhs: lhs },
-        EntitySpan::Added(value) => EntitySpan::Removed(value),
-        EntitySpan::Removed(value) => EntitySpan::Added(value),
-    }
-}
-
-fn reverse_constraint_span(span: ConstraintSpan) -> ConstraintSpan {
-    match span {
-        ConstraintSpan::Unchanged(value) => ConstraintSpan::Unchanged(value),
-        ConstraintSpan::Added(value) => ConstraintSpan::Removed(value),
-        ConstraintSpan::Removed(value) => ConstraintSpan::Added(value),
     }
 }
 
@@ -3271,7 +3309,7 @@ impl Reaction {
     /// re-anchored to the product's (compacted) id space. `reverse().to_reaction_span()` swaps the
     /// sides of `self`'s span. `Err(Contradiction)` if the deltas are inconsistent.
     pub fn reverse(&self) -> Result<Reaction, Contradiction> {
-        Ok(self.to_reaction_span()?.reverse_sides().to_reaction())
+        Ok(self.to_reaction_span()?.reverse().to_reaction())
     }
 }
 
@@ -3535,42 +3573,10 @@ mod tests {
             }),
         );
 
-        let reversed = span.reverse_sides();
+        let reversed = span.clone().reverse();
         assert_eq!(reversed.lhs(), span.rhs());
         assert_eq!(reversed.rhs(), span.lhs());
-        assert_eq!(reversed.reverse_sides(), span);
-    }
-
-    #[rstest]
-    #[case::unchanged(EntitySpan::Unchanged(1), EntitySpan::Unchanged(1))]
-    #[case::modified(
-        EntitySpan::Modified { lhs: 1, rhs: 2 },
-        EntitySpan::Modified { lhs: 2, rhs: 1 },
-    )]
-    #[case::added(EntitySpan::Added(1), EntitySpan::Removed(1))]
-    #[case::removed(EntitySpan::Removed(1), EntitySpan::Added(1))]
-    fn test_reverse_entity_span(#[case] input: EntitySpan<i32>, #[case] expected: EntitySpan<i32>) {
-        assert_eq!(reverse_entity_span(input), expected);
-    }
-
-    #[rstest]
-    #[case::unchanged(
-        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected)),
-        ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Connected))
-    )]
-    #[case::added(
-        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected)),
-        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected))
-    )]
-    #[case::removed(
-        ConstraintSpan::Removed(Constraint::Molecule(MoleculeConstraint::Connected)),
-        ConstraintSpan::Added(Constraint::Molecule(MoleculeConstraint::Connected))
-    )]
-    fn test_reverse_constraint_span(
-        #[case] input: ConstraintSpan,
-        #[case] expected: ConstraintSpan,
-    ) {
-        assert_eq!(reverse_constraint_span(input), expected);
+        assert_eq!(reversed.reverse(), span);
     }
 
     #[rstest]
@@ -3706,6 +3712,301 @@ mod tests {
                 rhs: StereoBondForm::default(),
             }
         );
+    }
+
+    #[rstest]
+    fn test_reaction_span_into_entries(#[values(false, true)] shared: bool) {
+        let input = ReactionSpanEntries {
+            atoms: vec![
+                EntitySpan::Added(AtomForm::from_element(Element::O)),
+                EntitySpan::Removed(AtomForm::from_element(Element::F)),
+                EntitySpan::Modified {
+                    lhs: AtomForm::from_element(Element::C),
+                    rhs: AtomForm::from_element(Element::N),
+                },
+                EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                EntitySpan::Unchanged(AtomForm::from_element(Element::Cl)),
+            ],
+            bonds: vec![
+                (
+                    AtomId(2),
+                    AtomId(0),
+                    EntitySpan::Added(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(4),
+                    AtomId(3),
+                    EntitySpan::Unchanged(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(1),
+                    AtomId(2),
+                    EntitySpan::Removed(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(2),
+                    AtomId(3),
+                    EntitySpan::Modified {
+                        lhs: BondForm::from_order(1),
+                        rhs: BondForm::from_order(2),
+                    },
+                ),
+            ],
+            dative: vec![
+                (
+                    vec![AtomId(0)],
+                    AtomId(2),
+                    EntitySpan::Added(DativeBondForm::default().with_order(1)),
+                ),
+                (
+                    vec![AtomId(3)],
+                    AtomId(2),
+                    EntitySpan::Modified {
+                        lhs: DativeBondForm::default().with_order(1),
+                        rhs: DativeBondForm::default().with_order(2),
+                    },
+                ),
+            ],
+            aromatic: vec![
+                (
+                    vec![AtomId(0), AtomId(2), AtomId(3)],
+                    EntitySpan::Added(AromaticSystemForm::default().with_charge(-1)),
+                ),
+                (
+                    vec![AtomId(1), AtomId(2), AtomId(3)],
+                    EntitySpan::Removed(AromaticSystemForm::default().with_charge(1)),
+                ),
+            ],
+            multicenter: vec![(
+                vec![AtomId(2), AtomId(3), AtomId(4)],
+                EntitySpan::Modified {
+                    lhs: MulticenterBondForm::default().with_charge(1),
+                    rhs: MulticenterBondForm::default().with_charge(-1),
+                },
+            )],
+            noncovalent: vec![
+                (
+                    [AtomId(1), AtomId(4)],
+                    EntitySpan::Removed(
+                        NoncovalentBondForm::default().with_kind(NoncovalentBondKind::HydrogenBond),
+                    ),
+                ),
+                (
+                    [AtomId(3), AtomId(4)],
+                    EntitySpan::Unchanged(
+                        NoncovalentBondForm::default().with_kind(NoncovalentBondKind::Ionic),
+                    ),
+                ),
+            ],
+            stereo_atoms: vec![
+                (
+                    AtomId(2),
+                    vec![
+                        StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Added(StereoAtomForm::new(
+                        StereoKind::Tetrahedral,
+                        StereoCoset::Lit(0),
+                    )),
+                ),
+                (
+                    AtomId(3),
+                    vec![
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Modified {
+                        lhs: StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Lit(0)),
+                        rhs: StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Lit(1)),
+                    },
+                ),
+            ],
+            stereo_bonds: vec![(
+                BondId(1),
+                vec![
+                    StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                    StereoLigand::new(AtomId(3), StereoLigandKind::ImplicitHydrogen),
+                    StereoLigand::new(AtomId(4), StereoLigandKind::ImplicitHydrogen),
+                    StereoLigand::new(AtomId(4), StereoLigandKind::LonePair),
+                ],
+                EntitySpan::Unchanged(StereoBondForm::new(
+                    StereoKind::CisTrans,
+                    StereoCoset::Lit(0),
+                )),
+            )],
+            constraints: vec![
+                ConstraintSpan::Added(Constraint::Atom(
+                    AtomId(0),
+                    AtomConstraintForm::Valence(NumForm::Lit(2)),
+                )),
+                ConstraintSpan::Removed(Constraint::Atom(
+                    AtomId(1),
+                    AtomConstraintForm::Valence(NumForm::Lit(1)),
+                )),
+                ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(2),
+                    end: AtomId(3),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
+                })),
+            ],
+        };
+        let span = ReactionSpan::from_entries(input.clone());
+        let retained = shared.then(|| span.clone());
+
+        let extracted = span.into_entries();
+
+        assert_eq!(extracted.atoms, input.atoms);
+        assert_eq!(
+            extracted.bonds,
+            vec![
+                (
+                    AtomId(0),
+                    AtomId(2),
+                    EntitySpan::Added(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(3),
+                    AtomId(4),
+                    EntitySpan::Unchanged(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(1),
+                    AtomId(2),
+                    EntitySpan::Removed(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(2),
+                    AtomId(3),
+                    EntitySpan::Modified {
+                        lhs: BondForm::from_order(1),
+                        rhs: BondForm::from_order(2),
+                    },
+                ),
+            ]
+        );
+        assert_eq!(extracted.dative, input.dative);
+        assert_eq!(extracted.aromatic, input.aromatic);
+        assert_eq!(extracted.multicenter, input.multicenter);
+        assert_eq!(extracted.noncovalent, input.noncovalent);
+        assert_eq!(extracted.stereo_atoms, input.stereo_atoms);
+        assert_eq!(extracted.stereo_bonds, input.stereo_bonds);
+        assert_eq!(extracted.constraints, input.constraints);
+        assert_eq!(
+            ReactionSpan::from_entries(extracted),
+            ReactionSpan::from_entries(input.clone()),
+        );
+        assert_eq!(retained, shared.then(|| ReactionSpan::from_entries(input)));
+    }
+
+    #[rstest]
+    fn test_reaction_span_into_entries_raw() {
+        let empty = ReactionSpan::from_entries(ReactionSpanEntries::default());
+        let empty_entries = empty.clone().into_entries();
+        assert!(empty_entries.atoms.is_empty());
+        assert!(empty_entries.bonds.is_empty());
+        assert!(empty_entries.dative.is_empty());
+        assert!(empty_entries.aromatic.is_empty());
+        assert!(empty_entries.multicenter.is_empty());
+        assert!(empty_entries.noncovalent.is_empty());
+        assert!(empty_entries.stereo_atoms.is_empty());
+        assert!(empty_entries.stereo_bonds.is_empty());
+        assert!(empty_entries.constraints.is_empty());
+        assert_eq!(ReactionSpan::from_entries(empty_entries), empty);
+
+        let lhs_atom = AtomForm::from_element(Element::C).with_charge(NumForm::Lit(1));
+        let rhs_atom = AtomForm::from_element(Element::C).with_charge(NumForm::lit_set([1_i64]));
+        let input = ReactionSpanEntries {
+            atoms: vec![
+                EntitySpan::Modified {
+                    lhs: lhs_atom,
+                    rhs: rhs_atom,
+                },
+                EntitySpan::Unchanged(AtomForm::from_element(Element::O)),
+            ],
+            bonds: vec![(
+                AtomId(0),
+                AtomId(1),
+                EntitySpan::Modified {
+                    lhs: BondForm::default(),
+                    rhs: BondForm::default(),
+                },
+            )],
+            dative: vec![(
+                vec![AtomId(1)],
+                AtomId(0),
+                EntitySpan::Modified {
+                    lhs: DativeBondForm::default(),
+                    rhs: DativeBondForm::default(),
+                },
+            )],
+            aromatic: vec![(
+                vec![AtomId(0), AtomId(1)],
+                EntitySpan::Modified {
+                    lhs: AromaticSystemForm::default(),
+                    rhs: AromaticSystemForm::default(),
+                },
+            )],
+            multicenter: vec![(
+                vec![AtomId(0), AtomId(1)],
+                EntitySpan::Modified {
+                    lhs: MulticenterBondForm::default(),
+                    rhs: MulticenterBondForm::default(),
+                },
+            )],
+            noncovalent: vec![(
+                [AtomId(0), AtomId(1)],
+                EntitySpan::Modified {
+                    lhs: NoncovalentBondForm::default(),
+                    rhs: NoncovalentBondForm::default(),
+                },
+            )],
+            stereo_atoms: vec![(
+                AtomId(0),
+                vec![StereoLigand::new(AtomId(1), StereoLigandKind::Atom)],
+                EntitySpan::Modified {
+                    lhs: StereoAtomForm::default(),
+                    rhs: StereoAtomForm::default(),
+                },
+            )],
+            stereo_bonds: vec![(
+                BondId(0),
+                vec![
+                    StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+                    StereoLigand::new(AtomId(1), StereoLigandKind::ImplicitHydrogen),
+                    StereoLigand::new(AtomId(1), StereoLigandKind::LonePair),
+                ],
+                EntitySpan::Modified {
+                    lhs: StereoBondForm::default(),
+                    rhs: StereoBondForm::default(),
+                },
+            )],
+            constraints: vec![ConstraintSpan::Added(Constraint::Atom(
+                AtomId(0),
+                AtomConstraintForm::Valence(NumForm::lit_set([4])),
+            ))],
+        };
+        let span = ReactionSpan::from_entries(input.clone());
+        let extracted = span.clone().into_entries();
+
+        assert_eq!(extracted.atoms, input.atoms);
+        assert_eq!(extracted.bonds, input.bonds);
+        assert_eq!(extracted.dative, input.dative);
+        assert_eq!(extracted.aromatic, input.aromatic);
+        assert_eq!(extracted.multicenter, input.multicenter);
+        assert_eq!(extracted.noncovalent, input.noncovalent);
+        assert_eq!(extracted.stereo_atoms, input.stereo_atoms);
+        assert_eq!(extracted.stereo_bonds, input.stereo_bonds);
+        assert_eq!(extracted.constraints, input.constraints);
+        assert_eq!(ReactionSpan::from_entries(extracted), span);
     }
 
     #[rustfmt::skip]
@@ -6912,6 +7213,429 @@ mod tests {
             reaction.to_reaction_span().unwrap().entity_counts(),
             expected,
         );
+    }
+
+    #[rstest]
+    fn test_reaction_span_reverse(#[values(false, true)] shared: bool) {
+        let lhs_redundant = AtomForm::from_element(Element::C).with_charge(NumForm::Lit(1));
+        let rhs_redundant =
+            AtomForm::from_element(Element::C).with_charge(NumForm::lit_set([1_i64]));
+        let input = ReactionSpanEntries {
+            atoms: vec![
+                EntitySpan::Added(AtomForm::from_element(Element::O)),
+                EntitySpan::Removed(AtomForm::from_element(Element::F)),
+                EntitySpan::Modified {
+                    lhs: AtomForm::from_element(Element::C),
+                    rhs: AtomForm::from_element(Element::N),
+                },
+                EntitySpan::Modified {
+                    lhs: lhs_redundant.clone(),
+                    rhs: rhs_redundant.clone(),
+                },
+                EntitySpan::Unchanged(AtomForm::from_element(Element::Cl)),
+                EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+            ],
+            bonds: vec![
+                (
+                    AtomId(0),
+                    AtomId(2),
+                    EntitySpan::Added(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(3),
+                    AtomId(4),
+                    EntitySpan::Unchanged(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(1),
+                    AtomId(2),
+                    EntitySpan::Removed(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(2),
+                    AtomId(3),
+                    EntitySpan::Modified {
+                        lhs: BondForm::from_order(1),
+                        rhs: BondForm::from_order(2),
+                    },
+                ),
+            ],
+            dative: vec![
+                (
+                    vec![AtomId(0)],
+                    AtomId(2),
+                    EntitySpan::Added(DativeBondForm::default().with_order(1)),
+                ),
+                (
+                    vec![AtomId(1)],
+                    AtomId(2),
+                    EntitySpan::Removed(DativeBondForm::default().with_order(1)),
+                ),
+                (
+                    vec![AtomId(3)],
+                    AtomId(2),
+                    EntitySpan::Modified {
+                        lhs: DativeBondForm::default().with_order(1),
+                        rhs: DativeBondForm::default().with_order(2),
+                    },
+                ),
+            ],
+            aromatic: vec![
+                (
+                    vec![AtomId(0), AtomId(5)],
+                    EntitySpan::Added(AromaticSystemForm::default().with_charge(-1)),
+                ),
+                (
+                    vec![AtomId(2), AtomId(3), AtomId(4)],
+                    EntitySpan::Modified {
+                        lhs: AromaticSystemForm::default().with_charge(-1),
+                        rhs: AromaticSystemForm::default().with_charge(0),
+                    },
+                ),
+                (
+                    vec![AtomId(1), AtomId(5)],
+                    EntitySpan::Removed(AromaticSystemForm::default().with_charge(1)),
+                ),
+            ],
+            multicenter: vec![
+                (
+                    vec![AtomId(0), AtomId(2), AtomId(4)],
+                    EntitySpan::Added(MulticenterBondForm::default().with_charge(1)),
+                ),
+                (
+                    vec![AtomId(2), AtomId(3), AtomId(4)],
+                    EntitySpan::Modified {
+                        lhs: MulticenterBondForm::default().with_charge(1),
+                        rhs: MulticenterBondForm::default().with_charge(-1),
+                    },
+                ),
+            ],
+            noncovalent: vec![
+                (
+                    [AtomId(1), AtomId(4)],
+                    EntitySpan::Removed(
+                        NoncovalentBondForm::default().with_kind(NoncovalentBondKind::HydrogenBond),
+                    ),
+                ),
+                (
+                    [AtomId(2), AtomId(4)],
+                    EntitySpan::Modified {
+                        lhs: NoncovalentBondForm::default()
+                            .with_kind(NoncovalentBondKind::HydrogenBond),
+                        rhs: NoncovalentBondForm::default().with_kind(NoncovalentBondKind::Ionic),
+                    },
+                ),
+                (
+                    [AtomId(3), AtomId(4)],
+                    EntitySpan::Unchanged(
+                        NoncovalentBondForm::default().with_kind(NoncovalentBondKind::HydrogenBond),
+                    ),
+                ),
+            ],
+            stereo_atoms: vec![
+                (
+                    AtomId(2),
+                    vec![
+                        StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Added(StereoAtomForm::new(
+                        StereoKind::Tetrahedral,
+                        StereoCoset::Lit(0),
+                    )),
+                ),
+                (
+                    AtomId(3),
+                    vec![
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Modified {
+                        lhs: StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Lit(0)),
+                        rhs: StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Lit(1)),
+                    },
+                ),
+                (
+                    AtomId(2),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Removed(StereoAtomForm::new(
+                        StereoKind::Tetrahedral,
+                        StereoCoset::Lit(1),
+                    )),
+                ),
+            ],
+            stereo_bonds: vec![
+                (
+                    BondId(1),
+                    vec![
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(4), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(4), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Modified {
+                        lhs: StereoBondForm::new(StereoKind::CisTrans, StereoCoset::Lit(0)),
+                        rhs: StereoBondForm::new(StereoKind::CisTrans, StereoCoset::Lit(1)),
+                    },
+                ),
+                (
+                    BondId(0),
+                    vec![
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    EntitySpan::Added(StereoBondForm::new(
+                        StereoKind::CisTrans,
+                        StereoCoset::Lit(0),
+                    )),
+                ),
+            ],
+            constraints: vec![
+                ConstraintSpan::Added(Constraint::Atom(
+                    AtomId(0),
+                    AtomConstraintForm::Valence(NumForm::lit_set([2])),
+                )),
+                ConstraintSpan::Removed(Constraint::Atom(
+                    AtomId(1),
+                    AtomConstraintForm::Valence(NumForm::Lit(1)),
+                )),
+                ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(2),
+                    end: AtomId(3),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
+                })),
+            ],
+        };
+        let expected = ReactionSpan::from_entries(ReactionSpanEntries {
+            atoms: vec![
+                EntitySpan::Removed(AtomForm::from_element(Element::O)),
+                EntitySpan::Added(AtomForm::from_element(Element::F)),
+                EntitySpan::Modified {
+                    lhs: AtomForm::from_element(Element::N),
+                    rhs: AtomForm::from_element(Element::C),
+                },
+                EntitySpan::Modified {
+                    lhs: rhs_redundant,
+                    rhs: lhs_redundant,
+                },
+                EntitySpan::Unchanged(AtomForm::from_element(Element::Cl)),
+                EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+            ],
+            bonds: vec![
+                (
+                    AtomId(0),
+                    AtomId(2),
+                    EntitySpan::Removed(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(3),
+                    AtomId(4),
+                    EntitySpan::Unchanged(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(1),
+                    AtomId(2),
+                    EntitySpan::Added(BondForm::from_order(1)),
+                ),
+                (
+                    AtomId(2),
+                    AtomId(3),
+                    EntitySpan::Modified {
+                        lhs: BondForm::from_order(2),
+                        rhs: BondForm::from_order(1),
+                    },
+                ),
+            ],
+            dative: vec![
+                (
+                    vec![AtomId(0)],
+                    AtomId(2),
+                    EntitySpan::Removed(DativeBondForm::default().with_order(1)),
+                ),
+                (
+                    vec![AtomId(1)],
+                    AtomId(2),
+                    EntitySpan::Added(DativeBondForm::default().with_order(1)),
+                ),
+                (
+                    vec![AtomId(3)],
+                    AtomId(2),
+                    EntitySpan::Modified {
+                        lhs: DativeBondForm::default().with_order(2),
+                        rhs: DativeBondForm::default().with_order(1),
+                    },
+                ),
+            ],
+            aromatic: vec![
+                (
+                    vec![AtomId(0), AtomId(5)],
+                    EntitySpan::Removed(AromaticSystemForm::default().with_charge(-1)),
+                ),
+                (
+                    vec![AtomId(2), AtomId(3), AtomId(4)],
+                    EntitySpan::Modified {
+                        lhs: AromaticSystemForm::default().with_charge(0),
+                        rhs: AromaticSystemForm::default().with_charge(-1),
+                    },
+                ),
+                (
+                    vec![AtomId(1), AtomId(5)],
+                    EntitySpan::Added(AromaticSystemForm::default().with_charge(1)),
+                ),
+            ],
+            multicenter: vec![
+                (
+                    vec![AtomId(0), AtomId(2), AtomId(4)],
+                    EntitySpan::Removed(MulticenterBondForm::default().with_charge(1)),
+                ),
+                (
+                    vec![AtomId(2), AtomId(3), AtomId(4)],
+                    EntitySpan::Modified {
+                        lhs: MulticenterBondForm::default().with_charge(-1),
+                        rhs: MulticenterBondForm::default().with_charge(1),
+                    },
+                ),
+            ],
+            noncovalent: vec![
+                (
+                    [AtomId(1), AtomId(4)],
+                    EntitySpan::Added(
+                        NoncovalentBondForm::default().with_kind(NoncovalentBondKind::HydrogenBond),
+                    ),
+                ),
+                (
+                    [AtomId(2), AtomId(4)],
+                    EntitySpan::Modified {
+                        lhs: NoncovalentBondForm::default().with_kind(NoncovalentBondKind::Ionic),
+                        rhs: NoncovalentBondForm::default()
+                            .with_kind(NoncovalentBondKind::HydrogenBond),
+                    },
+                ),
+                (
+                    [AtomId(3), AtomId(4)],
+                    EntitySpan::Unchanged(
+                        NoncovalentBondForm::default().with_kind(NoncovalentBondKind::HydrogenBond),
+                    ),
+                ),
+            ],
+            stereo_atoms: vec![
+                (
+                    AtomId(2),
+                    vec![
+                        StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Removed(StereoAtomForm::new(
+                        StereoKind::Tetrahedral,
+                        StereoCoset::Lit(0),
+                    )),
+                ),
+                (
+                    AtomId(3),
+                    vec![
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Modified {
+                        lhs: StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Lit(1)),
+                        rhs: StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Lit(0)),
+                    },
+                ),
+                (
+                    AtomId(2),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Added(StereoAtomForm::new(
+                        StereoKind::Tetrahedral,
+                        StereoCoset::Lit(1),
+                    )),
+                ),
+            ],
+            stereo_bonds: vec![
+                (
+                    BondId(1),
+                    vec![
+                        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(4), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(4), StereoLigandKind::LonePair),
+                    ],
+                    EntitySpan::Modified {
+                        lhs: StereoBondForm::new(StereoKind::CisTrans, StereoCoset::Lit(1)),
+                        rhs: StereoBondForm::new(StereoKind::CisTrans, StereoCoset::Lit(0)),
+                    },
+                ),
+                (
+                    BondId(0),
+                    vec![
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(2), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    EntitySpan::Removed(StereoBondForm::new(
+                        StereoKind::CisTrans,
+                        StereoCoset::Lit(0),
+                    )),
+                ),
+            ],
+            constraints: vec![
+                ConstraintSpan::Removed(Constraint::Atom(
+                    AtomId(0),
+                    AtomConstraintForm::Valence(NumForm::lit_set([2])),
+                )),
+                ConstraintSpan::Added(Constraint::Atom(
+                    AtomId(1),
+                    AtomConstraintForm::Valence(NumForm::Lit(1)),
+                )),
+                ConstraintSpan::Unchanged(Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(2),
+                    end: AtomId(3),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::RangeFrom(1),
+                    ),
+                })),
+            ],
+        });
+        let original = ReactionSpan::from_entries(input.clone());
+        let source = ReactionSpan::from_entries(input.clone());
+        let retained = shared.then(|| source.clone());
+
+        let reversed = source.reverse();
+
+        assert_eq!(reversed, expected);
+        assert_eq!(reversed.lhs(), original.rhs());
+        assert_eq!(reversed.rhs(), original.lhs());
+        assert_eq!(
+            reversed.correspondence(),
+            original.correspondence().reverse()
+        );
+        assert_eq!(reversed.entity_counts(), original.entity_counts());
+        assert_eq!(reversed.reverse(), original);
+        assert_eq!(retained, shared.then(|| ReactionSpan::from_entries(input)));
     }
 
     #[rstest]
