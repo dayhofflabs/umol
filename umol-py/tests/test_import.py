@@ -549,6 +549,10 @@ def test_deferred_member(owner, name):
             "(self, /, other, *, config=None)",
         ),
         (
+            umol.ReactionSpan.reverse,
+            "(self, /)",
+        ),
+        (
             umol.ReactionSpan.canonicalize,
             "(self, /, *, config=None)",
         ),

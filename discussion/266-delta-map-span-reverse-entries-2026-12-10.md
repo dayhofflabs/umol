@@ -275,7 +275,7 @@ subitems carrying their own `#[rstest]` or property tests.
 
 ### Stage S2 — Python bindings (`umol-py`)
 
-- **S2a** (`umol-py/src/reaction_span.rs`, `umol-py/tests/test_reaction_span.py`,
+- **S2a** *(done)* (`umol-py/src/reaction_span.rs`, `umol-py/tests/test_reaction_span.py`,
   `umol-py/tests/test_import.py`) — **additive (green)** `[dep: S1b]`
   - Expose `ReactionSpan.reverse(&self) -> Self` in `umol-py/src/reaction_span.rs`.
   - Add Rust unit tests in `umol-py/src/reaction_span.rs` and pytest coverage in
