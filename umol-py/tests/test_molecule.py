@@ -632,7 +632,8 @@ def test_molecule_from_smiles_chemistry_model_aromaticity():
         connectivity=ChemistryModel.default().connectivity,
         valence=default.valence,
         aromaticity=AromaticityModel(
-            scope=ElementScope.Any(),
+            element_scope=ElementScope.Any(),
+            exocyclic_scope=ElementScope.Any(),
             rule=AromaticityRule.Hmo(stabilization_threshold=0.375),
         ),
         stereo=default.stereo,
@@ -783,7 +784,11 @@ def test_molecule_aromatize(localized_benzene, aromatic_benzene, method, kwargs)
         pytest.param(
             '{:atoms ["N#n" "C#h" "C#h" "C#h" "C#h" "C#h"] '
             ':bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [0 5 "1"]]}',
-            AromaticityModel(scope=ElementScope.Any(), rule=AromaticityRule.Clar()),
+            AromaticityModel(
+                element_scope=ElementScope.Any(),
+                exocyclic_scope=ElementScope.Any(),
+                rule=AromaticityRule.Clar(),
+            ),
             ContradictionError,
             "aromaticity contradiction: clar: non-benzenoid input: "
             "Clar model requires benzenoid input but non-carbon aromatic atoms are present",
@@ -1364,7 +1369,8 @@ def test_molecule_from_smiles_resolve_config(source, resolve_config, expected):
                     connectivity=ChemistryModel.default().connectivity,
                     valence=ChemistryModel.default().valence,
                     aromaticity=AromaticityModel(
-                        scope=ElementScope.Any(),
+                        element_scope=ElementScope.Any(),
+                        exocyclic_scope=ElementScope.Any(),
                         rule=AromaticityRule.Clar(),
                     ),
                     stereo=ChemistryModel.default().stereo,
@@ -1437,7 +1443,8 @@ def test_molecule_from_smiles_resolve_config(source, resolve_config, expected):
                         )
                     ),
                     aromaticity=AromaticityModel(
-                        scope=ElementScope.Any(),
+                        element_scope=ElementScope.Any(),
+                        exocyclic_scope=ElementScope.Any(),
                         rule=AromaticityRule.Hmo(stabilization_threshold=0.375),
                     ),
                     stereo=ChemistryModel.default().stereo,

@@ -1174,7 +1174,8 @@ def test_molecule_resolve_error(method, copying, rollback_method):
             )
         ),
         aromaticity=AromaticityModel(
-            scope=ElementScope.Any(),
+            element_scope=ElementScope.Any(),
+            exocyclic_scope=ElementScope.Any(),
             rule=AromaticityRule.Hmo(stabilization_threshold=0.5),
         ),
         stereo=default.stereo,

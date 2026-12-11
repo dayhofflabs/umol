@@ -1184,7 +1184,8 @@ def test_reaction_from_reaction_smiles_aromaticity_policy(source, expected):
                     connectivity=ChemistryModel.default().connectivity,
                     valence=ChemistryModel.default().valence,
                     aromaticity=AromaticityModel(
-                        scope=ElementScope.Any(),
+                        element_scope=ElementScope.Any(),
+                        exocyclic_scope=ElementScope.Any(),
                         rule=AromaticityRule.Clar(),
                     ),
                     stereo=ChemistryModel.default().stereo,
@@ -1263,7 +1264,8 @@ def test_reaction_from_reaction_smiles_aromaticity_policy(source, expected):
                         )
                     ),
                     aromaticity=AromaticityModel(
-                        scope=ElementScope.Any(),
+                        element_scope=ElementScope.Any(),
+                        exocyclic_scope=ElementScope.Any(),
                         rule=AromaticityRule.Hmo(stabilization_threshold=0.375),
                     ),
                     stereo=ChemistryModel.default().stereo,

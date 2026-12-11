@@ -874,7 +874,8 @@ mod tests {
             connectivity: ConnectivityModel::default(),
             valence: ValenceModel::counts(Cow::Borrowed(ValenceTable::default_table())),
             aromaticity: AromaticityModel {
-                scope: ElementScope::AllowList(vec![Element::C]),
+                element_scope: ElementScope::AllowList(vec![Element::C]),
+                exocyclic_scope: ElementScope::AllowList(vec![]),
                 rule: AromaticityRule::Hueckel {
                     ring_limits: RingLimits::default(),
                 },
@@ -1400,7 +1401,8 @@ mod tests {
     ) {
         let model = ChemistryModel {
             aromaticity: AromaticityModel {
-                scope: ElementScope::Any,
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
                 rule: AromaticityRule::Hmo {
                     stabilization_threshold,
                 },
@@ -1550,7 +1552,8 @@ mod tests {
             connectivity: ConnectivityModel::default(),
             valence,
             aromaticity: AromaticityModel {
-                scope: ElementScope::AllowList(vec![Element::C]),
+                element_scope: ElementScope::AllowList(vec![Element::C]),
+                exocyclic_scope: ElementScope::AllowList(vec![]),
                 rule: AromaticityRule::Hueckel {
                     ring_limits: RingLimits::default(),
                 },
@@ -2350,7 +2353,12 @@ mod tests {
             valence: ValenceModel::atom_typing(Cow::Owned(AtomTypeRegistry::from_atoms([atom_dsl!(
                     "C#c0#h0#n0#u0#s#v2#a2"
                 )]))),
-            aromaticity: AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+            aromaticity: AromaticityModel {
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
+                rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 },
+                tie_break: AromaticityTieBreak::Strict,
+            },
             ..ChemistryModel::default()
         },
         mol_dsl!(r#"{
@@ -2538,7 +2546,12 @@ mod tests {
 
     #[rstest]
     #[case::aromaticity(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
+            rule: AromaticityRule::Clar,
+            tie_break: AromaticityTieBreak::Strict,
+        },
         mol_dsl!(r#"{
             :atoms ["N#i*#c0#h#n0#u0#s#a2" "C#i=#c0#h#n0#u0#s#a"
                     "C#i=#c0#h#n0#u0#s#a" "C#i=#c0#h#n0#u0#s#a"
@@ -2564,7 +2577,12 @@ mod tests {
         ))
     )]
     #[case::stereo(
-        AromaticityModel { scope: ElementScope::AllowList(vec![Element::C]), rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel {
+            element_scope: ElementScope::AllowList(vec![Element::C]),
+            exocyclic_scope: ElementScope::AllowList(vec![]),
+            rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() },
+            tie_break: AromaticityTieBreak::Strict,
+        },
         mol_dsl!(r#"{
             :atoms ["C#i*#c0#h#n0#u0#s#a#T+" "C#i=#c0#h#n0#u0#s#a"
                     "C#i=#c0#h#n0#u0#s#a" "C#i=#c0#h#n0#u0#s#a"

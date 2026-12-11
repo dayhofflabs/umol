@@ -13,19 +13,25 @@ use umol_graph_ir::ir::{
     UnpairedElectronsForm,
 };
 
-use super::{bond_exclusions, ring_components};
+use super::{bond_exclusions, exocyclic_double_bonds_in_scope, ring_components};
 use crate::ops::model::{ElementScope, RingLimits};
 
 #[derive(Clone, Debug)]
 pub struct HueckelAromaticity {
     pub element_scope: ElementScope,
+    pub exocyclic_scope: ElementScope,
     pub ring_limits: RingLimits,
 }
 
 impl HueckelAromaticity {
-    pub fn new(element_scope: ElementScope, ring_limits: RingLimits) -> Self {
+    pub fn new(
+        element_scope: ElementScope,
+        exocyclic_scope: ElementScope,
+        ring_limits: RingLimits,
+    ) -> Self {
         Self {
             element_scope,
+            exocyclic_scope,
             ring_limits,
         }
     }
@@ -97,49 +103,83 @@ impl HueckelAromaticity {
         totals[2].is_some_and(|total| total >= 2)
     }
 
-    /// Perceive systems from the supplied rings and aromatic contributions.
-    /// NotAromatic excludes an atom; Aromatic(0) remains eligible.
+    /// Perceive systems from the supplied rings and candidate-scoped aromatic contributions.
+    /// `can_contribute` filters atoms eligible to participate in rings and unions;
+    /// `electrons_in` supplies each atom's contribution within a candidate member set.
+    /// `Aromatic(0)` contributions must satisfy `exocyclic_scope` (no cyclic or out-of-scope
+    /// exocyclic double-bond partner).
     /// Non-aromatic bonds exclude rings and unions containing both endpoints.
+    /// Ring unions are evaluated in ascending atom-count order and accepted only when
+    /// `4n+2` holds and the electron total strictly exceeds every accepted proper subset.
     /// A conflicting merged candidate is rejected without searching for another partition.
     ///
     /// # Assumes
     ///
     /// The ring set is contextually valid for the molecule: its atom and bond ids
     /// and ring incidence agree with the molecule.
-    pub(crate) fn recognize_from_rings<F>(
+    pub(crate) fn recognize_from_rings<C, E>(
         &self,
         molecule: &Molecule,
         rings: &RingSet,
-        electrons_at: &F,
+        can_contribute: &C,
+        electrons_in: &E,
     ) -> Vec<(Vec<AtomId>, AromaticSystemForm)>
     where
-        F: Fn(AtomId) -> AromaticValence,
+        C: Fn(AtomId) -> bool,
+        E: Fn(AtomId, &[AtomId]) -> AromaticValence,
     {
-        self.recognize_with_exclusions(molecule, rings, &bond_exclusions(molecule), electrons_at)
-    }
-
-    pub(super) fn recognize_with_exclusions<F>(
-        &self,
-        molecule: &Molecule,
-        rings: &RingSet,
-        excluded_bonds: &[[AtomId; 2]],
-        electrons_at: &F,
-    ) -> Vec<(Vec<AtomId>, AromaticSystemForm)>
-    where
-        F: Fn(AtomId) -> AromaticValence,
-    {
-        let mut aromatic_atom_sets = Vec::new();
-        self.visit_eligible_systems(
-            molecule,
-            rings,
-            excluded_bonds,
-            |atom| matches!(electrons_at(atom), AromaticValence::Aromatic(_)),
-            |atoms| {
-                if ring_electron_count(atoms, electrons_at).is_some_and(check_4n_plus_2) {
-                    aromatic_atom_sets.push(atoms.iter().copied().collect());
+        let excluded_bonds = bond_exclusions(molecule);
+        let eligible = self.eligible_rings(molecule, rings, &excluded_bonds, can_contribute);
+        let mut accepted: Vec<(HashSet<AtomId>, u32)> = Vec::new();
+        for &ring_id in &eligible {
+            let atoms = rings.get(ring_id).expect("ring id from this set").atoms();
+            if let Some(count) =
+                ring_electron_count(molecule, rings, &self.exocyclic_scope, atoms, electrons_in)
+            {
+                if check_4n_plus_2(count) {
+                    accepted.push((atoms.iter().copied().collect(), count));
                 }
-            },
-        );
+            }
+        }
+        if self.ring_limits.include_unions {
+            let mut unions: Vec<HashSet<AtomId>> = self
+                .enumerate_unions(rings, &eligible)
+                .into_iter()
+                .filter(|members| {
+                    !excluded_bonds
+                        .iter()
+                        .any(|[a, b]| members.contains(a) && members.contains(b))
+                })
+                .collect();
+            unions.sort_by_key(HashSet::len);
+            for members in unions {
+                let atoms: Vec<AtomId> = members.iter().copied().collect();
+                let Some(count) = ring_electron_count(
+                    molecule,
+                    rings,
+                    &self.exocyclic_scope,
+                    &atoms,
+                    electrons_in,
+                ) else {
+                    continue;
+                };
+                if !check_4n_plus_2(count) {
+                    continue;
+                }
+                let strictly_increases_subsets =
+                    accepted.iter().all(|(subset, subset_electrons)| {
+                        subset.len() >= members.len()
+                            || !subset.is_subset(&members)
+                            || count > *subset_electrons
+                    });
+                if strictly_increases_subsets {
+                    accepted.push((members, count));
+                }
+            }
+        }
+
+        let aromatic_atom_sets: Vec<HashSet<AtomId>> =
+            accepted.into_iter().map(|(atoms, _)| atoms).collect();
         let merged = merge_overlapping_aromatic_systems(aromatic_atom_sets);
 
         let mut candidates = Vec::new();
@@ -156,7 +196,18 @@ impl HueckelAromaticity {
             let mut electrons: Vec<i64> = Vec::with_capacity(atoms.len());
             let mut valid = true;
             for &atom in &atoms {
-                if let AromaticValence::Aromatic(e) = electrons_at(atom) {
+                if let AromaticValence::Aromatic(e) = electrons_in(atom, &atoms) {
+                    if e == 0
+                        && !exocyclic_double_bonds_in_scope(
+                            molecule,
+                            rings,
+                            &self.exocyclic_scope,
+                            atom,
+                        )
+                    {
+                        valid = false;
+                        break;
+                    }
                     electrons.push(e);
                 } else {
                     valid = false;
@@ -187,31 +238,41 @@ impl HueckelAromaticity {
         can_contribute: impl Fn(AtomId) -> bool,
     ) -> Vec<Vec<AtomId>> {
         let mut incomplete = Vec::new();
-        if missing.iter().any(|&atom| rings.contains_atom(atom)) {
-            self.visit_eligible_systems(
-                molecule,
-                rings,
-                &bond_exclusions(molecule),
-                |atom| missing.contains(&atom) || can_contribute(atom),
-                |atoms| {
-                    if atoms.iter().any(|atom| missing.contains(atom)) {
-                        incomplete.push(atoms.to_vec());
-                    }
-                },
-            );
+        if !missing.iter().any(|&atom| rings.contains_atom(atom)) {
+            return incomplete;
+        }
+        let excluded_bonds = bond_exclusions(molecule);
+        let eligible = self.eligible_rings(molecule, rings, &excluded_bonds, |atom| {
+            missing.contains(&atom) || can_contribute(atom)
+        });
+        for &ring_id in &eligible {
+            let atoms = rings.get(ring_id).expect("ring id from this set").atoms();
+            if atoms.iter().any(|atom| missing.contains(atom)) {
+                incomplete.push(atoms.to_vec());
+            }
+        }
+        if self.ring_limits.include_unions {
+            for members in self.enumerate_unions(rings, &eligible) {
+                if !excluded_bonds
+                    .iter()
+                    .any(|[a, b]| members.contains(a) && members.contains(b))
+                    && members.iter().any(|atom| missing.contains(atom))
+                {
+                    incomplete.push(members.into_iter().collect());
+                }
+            }
         }
         incomplete
     }
 
-    /// Visits the member sets allowed by topology, scope and bond assertions before electron counting.
-    fn visit_eligible_systems(
+    /// Rings allowed by size bounds, element scope, eligibility, and bond assertions.
+    fn eligible_rings(
         &self,
         molecule: &Molecule,
         rings: &RingSet,
         excluded_bonds: &[[AtomId; 2]],
         can_contribute: impl Fn(AtomId) -> bool,
-        mut visit: impl FnMut(&[AtomId]),
-    ) {
+    ) -> Vec<RingId> {
         let mut eligible = Vec::new();
         for ring in rings.iter() {
             let atoms = ring.atoms();
@@ -233,20 +294,9 @@ impl HueckelAromaticity {
             {
                 continue;
             }
-            visit(atoms);
             eligible.push(ring.id);
         }
-        if self.ring_limits.include_unions {
-            for members in self.enumerate_unions(rings, &eligible) {
-                if !excluded_bonds
-                    .iter()
-                    .any(|[a, b]| members.contains(a) && members.contains(b))
-                {
-                    let atoms: Vec<_> = members.into_iter().collect();
-                    visit(&atoms);
-                }
-            }
-        }
+        eligible
     }
 
     /// Connected ring unions for acceptance, walking rings that share at
@@ -325,15 +375,25 @@ fn check_4n_plus_2(electron_count: u32) -> bool {
     (electron_count - 2).is_multiple_of(4)
 }
 
-fn ring_electron_count<F>(ids: &[AtomId], electrons_at: &F) -> Option<u32>
+fn ring_electron_count<E>(
+    molecule: &Molecule,
+    rings: &RingSet,
+    exocyclic_scope: &ElementScope,
+    ids: &[AtomId],
+    electrons_in: &E,
+) -> Option<u32>
 where
-    F: Fn(AtomId) -> AromaticValence,
+    E: Fn(AtomId, &[AtomId]) -> AromaticValence,
 {
     let mut total: u32 = 0;
     for &id in ids {
-        let AromaticValence::Aromatic(electrons) = electrons_at(id) else {
+        let AromaticValence::Aromatic(electrons) = electrons_in(id, ids) else {
             return None;
         };
+        if electrons == 0 && !exocyclic_double_bonds_in_scope(molecule, rings, exocyclic_scope, id)
+        {
+            return None;
+        }
         total += electrons as u32;
     }
     Some(total)
@@ -469,6 +529,7 @@ mod tests {
                 Element::Se,
                 Element::As,
             ]),
+            ElementScope::AllowList(vec![Element::O, Element::N, Element::S, Element::Se]),
             RingLimits::default(),
         )
     }
@@ -476,6 +537,7 @@ mod tests {
     fn mdl_model() -> HueckelAromaticity {
         HueckelAromaticity::new(
             ElementScope::AllowList(vec![Element::C, Element::N]),
+            ElementScope::AllowList(vec![]),
             RingLimits {
                 min_ring_size: 6,
                 ..RingLimits::default()
@@ -484,7 +546,7 @@ mod tests {
     }
 
     fn permissive_model() -> HueckelAromaticity {
-        HueckelAromaticity::new(ElementScope::Any, RingLimits::default())
+        HueckelAromaticity::new(ElementScope::Any, ElementScope::Any, RingLimits::default())
     }
 
     #[fixture]
@@ -743,17 +805,19 @@ mod tests {
             )
             .into_ring_set();
         let model = daylight_model();
-        let aromatic_systems = model.recognize_from_rings(&molecule, &rings, &|v| match molecule
-            .atom(v)
-            .attributes()
-            .constraints
-            .aromatic_valence()
-        {
-            AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
-                AromaticValence::Aromatic(*n)
-            }
-            _ => AromaticValence::NotAromatic,
-        });
+        let electrons_at =
+            |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
+                AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
+                    AromaticValence::Aromatic(*n)
+                }
+                _ => AromaticValence::NotAromatic,
+            };
+        let aromatic_systems = model.recognize_from_rings(
+            &molecule,
+            &rings,
+            &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
+            &|v, _| electrons_at(v),
+        );
         assert_eq!(aromatic_systems.len(), 1);
         assert_eq!(aromatic_systems[0].0.len(), expected_atoms);
         assert_eq!(electron_total(&aromatic_systems[0]), expected_electrons);
@@ -778,17 +842,19 @@ mod tests {
                 RingConfig::default(),
             )
             .into_ring_set();
-        let aromatic_systems = model.recognize_from_rings(&molecule, &rings, &|v| match molecule
-            .atom(v)
-            .attributes()
-            .constraints
-            .aromatic_valence()
-        {
-            AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
-                AromaticValence::Aromatic(*n)
-            }
-            _ => AromaticValence::NotAromatic,
-        });
+        let electrons_at =
+            |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
+                AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
+                    AromaticValence::Aromatic(*n)
+                }
+                _ => AromaticValence::NotAromatic,
+            };
+        let aromatic_systems = model.recognize_from_rings(
+            &molecule,
+            &rings,
+            &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
+            &|v, _| electrons_at(v),
+        );
         assert!(aromatic_systems.is_empty());
     }
 
@@ -812,18 +878,19 @@ mod tests {
                 RingConfig::default(),
             )
             .into_ring_set();
-        let aromatic_systems =
-            daylight_model().recognize_from_rings(&molecule, &rings, &|v| match molecule
-                .atom(v)
-                .attributes()
-                .constraints
-                .aromatic_valence()
-            {
+        let electrons_at =
+            |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
                 AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
                     AromaticValence::Aromatic(*n)
                 }
                 _ => AromaticValence::NotAromatic,
-            });
+            };
+        let aromatic_systems = daylight_model().recognize_from_rings(
+            &molecule,
+            &rings,
+            &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
+            &|v, _| electrons_at(v),
+        );
 
         assert_eq!(
             aromatic_systems,
@@ -847,18 +914,19 @@ mod tests {
                 RingConfig::default(),
             )
             .into_ring_set();
-        let aromatic_systems =
-            permissive_model().recognize_from_rings(&borazine, &rings, &|v| match borazine
-                .atom(v)
-                .attributes()
-                .constraints
-                .aromatic_valence()
-            {
+        let electrons_at =
+            |v: AtomId| match borazine.atom(v).attributes().constraints.aromatic_valence() {
                 AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
                     AromaticValence::Aromatic(*n)
                 }
                 _ => AromaticValence::NotAromatic,
-            });
+            };
+        let aromatic_systems = permissive_model().recognize_from_rings(
+            &borazine,
+            &rings,
+            &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
+            &|v, _| electrons_at(v),
+        );
         assert_eq!(aromatic_systems.len(), 1);
         assert_eq!(aromatic_systems[0].0.len(), 6);
         assert_eq!(electron_total(&aromatic_systems[0]), 6);

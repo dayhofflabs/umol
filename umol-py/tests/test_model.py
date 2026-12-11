@@ -961,33 +961,53 @@ def test_aromaticity_tie_break_repr(tie_break, expected):
 
 
 def test_aromaticity_model_new():
-    scope = ElementScope.AllowList([Element("C"), Element("N")])
+    element_scope = ElementScope.AllowList([Element("C"), Element("N")])
+    exocyclic_scope = ElementScope.AllowList([Element("O")])
     rule = AromaticityRule.Hmo(stabilization_threshold=0.375)
     model = AromaticityModel(
-        scope=scope, rule=rule, tie_break=AromaticityTieBreak.MinElectronCount
+        element_scope=element_scope,
+        exocyclic_scope=exocyclic_scope,
+        rule=rule,
+        tie_break=AromaticityTieBreak.MinElectronCount,
     )
 
-    assert model.scope == scope
-    assert model.scope is not scope
+    assert model.element_scope == element_scope
+    assert model.element_scope is not element_scope
+    assert model.exocyclic_scope == exocyclic_scope
+    assert model.exocyclic_scope is not exocyclic_scope
     assert model.rule == rule
     assert model.rule is not rule
     assert model.tie_break == AromaticityTieBreak.MinElectronCount
     assert model == AromaticityModel(
-        scope=scope, rule=rule, tie_break=AromaticityTieBreak.MinElectronCount
-    )
-    assert model != AromaticityModel(scope=scope, rule=rule)
-    assert model != AromaticityModel(
-        scope=ElementScope.Any(),
+        element_scope=element_scope,
+        exocyclic_scope=exocyclic_scope,
         rule=rule,
         tie_break=AromaticityTieBreak.MinElectronCount,
     )
     assert model != AromaticityModel(
-        scope=scope,
+        element_scope=element_scope, exocyclic_scope=exocyclic_scope, rule=rule
+    )
+    assert model != AromaticityModel(
+        element_scope=ElementScope.Any(),
+        exocyclic_scope=exocyclic_scope,
+        rule=rule,
+        tie_break=AromaticityTieBreak.MinElectronCount,
+    )
+    assert model != AromaticityModel(
+        element_scope=element_scope,
+        exocyclic_scope=ElementScope.Any(),
+        rule=rule,
+        tie_break=AromaticityTieBreak.MinElectronCount,
+    )
+    assert model != AromaticityModel(
+        element_scope=element_scope,
+        exocyclic_scope=exocyclic_scope,
         rule=AromaticityRule.Hmo(stabilization_threshold=0.5),
         tie_break=AromaticityTieBreak.MinElectronCount,
     )
     assert model != AromaticityModel(
-        scope=scope,
+        element_scope=element_scope,
+        exocyclic_scope=exocyclic_scope,
         rule=AromaticityRule.Hueckel(ring_limits=RingLimits()),
         tie_break=AromaticityTieBreak.MinElectronCount,
     )
@@ -995,7 +1015,8 @@ def test_aromaticity_model_new():
 
 def test_aromaticity_model_new_default_tie_break():
     model = AromaticityModel(
-        scope=ElementScope.Any(),
+        element_scope=ElementScope.Any(),
+        exocyclic_scope=ElementScope.Any(),
         rule=AromaticityRule.Hueckel(ring_limits=RingLimits()),
     )
 
@@ -1005,7 +1026,9 @@ def test_aromaticity_model_new_default_tie_break():
 def test_aromaticity_model_new_error():
     with pytest.raises(TypeError):
         AromaticityModel(
-            ElementScope.Any(), AromaticityRule.Hueckel(ring_limits=RingLimits())
+            ElementScope.Any(),
+            ElementScope.Any(),
+            AromaticityRule.Hueckel(ring_limits=RingLimits()),
         )
 
 
@@ -1015,7 +1038,7 @@ def test_aromaticity_model_new_error():
         (
             AromaticityModel.daylight,
             AromaticityModel(
-                scope=ElementScope.AllowList(
+                element_scope=ElementScope.AllowList(
                     [
                         Element("C"),
                         Element("N"),
@@ -1025,6 +1048,9 @@ def test_aromaticity_model_new_error():
                         Element("As"),
                     ]
                 ),
+                exocyclic_scope=ElementScope.AllowList(
+                    [Element("O"), Element("N"), Element("S"), Element("Se")]
+                ),
                 rule=AromaticityRule.Hueckel(ring_limits=RingLimits()),
                 tie_break=AromaticityTieBreak.MinElectronCount,
             ),
@@ -1032,7 +1058,8 @@ def test_aromaticity_model_new_error():
         (
             AromaticityModel.mdl,
             AromaticityModel(
-                scope=ElementScope.AllowList([Element("C"), Element("N")]),
+                element_scope=ElementScope.AllowList([Element("C"), Element("N")]),
+                exocyclic_scope=ElementScope.AllowList([]),
                 rule=AromaticityRule.Hueckel(
                     ring_limits=RingLimits(min_ring_size=6)
                 ),
@@ -1042,7 +1069,8 @@ def test_aromaticity_model_new_error():
         (
             AromaticityModel.permissive,
             AromaticityModel(
-                scope=ElementScope.Any(),
+                element_scope=ElementScope.Any(),
+                exocyclic_scope=ElementScope.Any(),
                 rule=AromaticityRule.Hueckel(ring_limits=RingLimits()),
                 tie_break=AromaticityTieBreak.MinElectronCount,
             ),
@@ -1055,12 +1083,14 @@ def test_aromaticity_model_preset(preset, expected):
 
 def test_aromaticity_model_repr():
     model = AromaticityModel(
-        scope=ElementScope.AllowList([Element("C")]),
+        element_scope=ElementScope.AllowList([Element("C")]),
+        exocyclic_scope=ElementScope.AllowList([Element("O")]),
         rule=AromaticityRule.Hmo(stabilization_threshold=0.375),
     )
 
     assert repr(model) == (
-        "AromaticityModel(scope=ElementScope.AllowList([Element('C')]), "
+        "AromaticityModel(element_scope=ElementScope.AllowList([Element('C')]), "
+        "exocyclic_scope=ElementScope.AllowList([Element('O')]), "
         "rule=AromaticityRule.Hmo(stabilization_threshold=0.375), "
         "tie_break=AromaticityTieBreak.Strict)"
     )
@@ -1069,7 +1099,8 @@ def test_aromaticity_model_repr():
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("scope", ElementScope.AllowList([Element("C")])),
+        ("element_scope", ElementScope.AllowList([Element("C")])),
+        ("exocyclic_scope", ElementScope.AllowList([Element("O")])),
         ("rule", AromaticityRule.Hmo(stabilization_threshold=0.5)),
         ("tie_break", AromaticityTieBreak.MinElectronCount),
     ],
@@ -1405,7 +1436,8 @@ def test_chemistry_model_default():
 )
 def test_chemistry_model_new(valence):
     aromaticity = AromaticityModel(
-        scope=ElementScope.AllowList([Element("C")]),
+        element_scope=ElementScope.AllowList([Element("C")]),
+        exocyclic_scope=ElementScope.AllowList([]),
         rule=AromaticityRule.Clar(),
     )
     stereo = StereoModel(
@@ -1511,7 +1543,8 @@ def test_chemistry_model_equality(other):
                     )
                 ),
                 aromaticity=AromaticityModel(
-                    scope=ElementScope.Any(),
+                    element_scope=ElementScope.Any(),
+                    exocyclic_scope=ElementScope.Any(),
                     rule=AromaticityRule.Hmo(stabilization_threshold=0.375),
                 ),
                 stereo=StereoModel(
@@ -1525,7 +1558,8 @@ def test_chemistry_model_equality(other):
             "table=ValenceTable(entries={Element('C'): ValenceEntry("
             "target_covalences=[4], aromatic_valences=[], fallback_aromatic_valences=[])})), "
             "tie_break=ValenceTieBreak.Strict), aromaticity="
-            "AromaticityModel(scope=ElementScope.Any(), "
+            "AromaticityModel(element_scope=ElementScope.Any(), "
+            "exocyclic_scope=ElementScope.Any(), "
             "rule=AromaticityRule.Hmo(stabilization_threshold=0.375), "
             "tie_break=AromaticityTieBreak.Strict), "
             "stereo=StereoModel(kind_models={"

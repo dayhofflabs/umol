@@ -303,13 +303,14 @@ planned system violating physical electron/orbital conservation.
 
 #### System-scoped perception and transfer conservation
 
-Internal `AromaticityPerceiver::derive_from_rings` and `recognize_from_rings` accept two closures:
+Internal `AromaticityPerceiver::recognize_from_rings` and rule-level `recognize_from_rings`
+accept two closures (replacing the single-caller `recognize_with_exclusions` wrappers):
 
 - `can_contribute(atom) -> bool`: true for `Fixed(Aromatic(_))` and `RingDouble { .. }`.
 - `electrons_in(atom, members) -> AromaticValence`: returns `Fixed(v)` directly, and for
   `RingDouble { partner }` returns `Aromatic(1)` iff `partner ∈ members` (else `NotAromatic`).
 
-Existing `recognize` and `derive` pass constant wrappers over `electrons_at`.
+Existing `recognize`, `derive`, and `derive_from_rings` pass constant wrappers over `electrons_at`.
 
 This establishes one transfer-conservation invariant across all three rules: every atom
 contributing `Aromatic(1)` from a localized double bond `u=v` in a perceived system `S` has
@@ -329,7 +330,7 @@ contributing `Aromatic(1)` from a localized double bond `u=v` in a perceived sys
   carbon atoms, so Clar selects only sextets whose three localized double bonds lie inside `R`
   (preventing `ValenceMismatch` on asymmetric Kekulé naphthalene).
 
-After `derive_from_rings` returns the perceived systems, `derive_from_kekule` checks each newly
+After `recognize_from_rings` and `check_aromatic_systems` run, `derive_from_kekule` checks each newly
 perceived system's members against their asserted `#a` evidence and appends
 `AromaticityInconsistency::AromaticValenceMismatch` with prospective `AromaticSystemId` starting at
 `molecule.aromatic_systems().count()` when incompatible (stored systems are already checked via
@@ -466,7 +467,7 @@ is touched).
 
 ### S0 — Foundation primitive
 
-- **S0a — `AtomView::steric_number` (`umol-graph-ir/src/ir/view/atom.rs`)** — **additive (green)** `[dep: none]`
+- **S0a** *(done)* — `AtomView::steric_number` (`umol-graph-ir/src/ir/view/atom.rs`) — **additive (green)** `[dep: none]`
   - Add `pub fn steric_number(&self) -> Option<NumForm>` computing
     `total_degree + lone_pairs + dative_bonds` (the VSEPR $m + n$ steric number: bonded σ-domains
     plus lone pairs; Sidgwick & Powell, *Proc. R. Soc. Lond. A* **176**, 153–180, 1940; Gillespie &
@@ -484,12 +485,12 @@ is touched).
 One breaking public API surface (`AromaticityModel`, `HueckelAromaticity::new`,
 `HmoAromaticity::new`) paired with full Rust and Python caller migration in the same stage.
 
-- **S1a — `AromaticityModel` scopes and presets (`umol-graph/src/ops/model.rs`)** — **breaking (red→green in S1)** `[dep: none]`
+- **S1a** *(done)* — `AromaticityModel` scopes and presets (`umol-graph/src/ops/model.rs`) — **breaking (red→green in S1)** `[dep: none]`
   - Rename `AromaticityModel::scope` to `element_scope` and add `pub exocyclic_scope: ElementScope`.
   - Update presets: `daylight()` (`AllowList([O, N, S, Se])`), `mdl()` (`AllowList([])`),
     `permissive()` (`Any`).
   - Update unit tests in `umol-graph/src/ops/model.rs`.
-- **S1b — Perceiver exocyclic rule, Hückel union rule, system-scoped evaluation, and `derive_from_kekule` (`umol-graph/src/ops/aromaticity.rs`, `hueckel.rs`, `hmo.rs`, `clar.rs`)** — **breaking (red→green in S1)** `[dep: S0a, S1a]`
+- **S1b** *(done)* — Perceiver exocyclic rule, Hückel union rule, system-scoped evaluation, and `derive_from_kekule` (`umol-graph/src/ops/aromaticity.rs`, `hueckel.rs`, `hmo.rs`, `clar.rs`) — **breaking (red→green in S1)** `[dep: S0a, S1a]`
   - Add shared `pub(super)` `exocyclic_double_bonds_in_scope(molecule, rings, exocyclic_scope, atom)`
     in `ops/aromaticity.rs`.
   - Add `pub exocyclic_scope: ElementScope` and update `::new` on `HueckelAromaticity` and
@@ -499,12 +500,12 @@ One breaking public API surface (`AromaticityModel`, `HueckelAromaticity::new`,
   - Implement Hückel's union electron-increase rule in `HueckelAromaticity` (evaluate single rings
     first, then unions in ascending atom-count order; accept `U` only when `electrons(U) >
     electrons(A)` for every already-accepted proper subset `A ⊂ U`).
-  - Generalize `pub(crate)` `AromaticityPerceiver::{derive_from_rings, recognize_from_rings}` and
-    rule-level `recognize_from_rings` / `recognize_with_exclusions` to accept
-    `(can_contribute, electrons_in)` (Hückel builds `eligible` rings via `can_contribute` and
+  - Generalize `pub(crate)` `AromaticityPerceiver::recognize_from_rings` and rule-level
+    `recognize_from_rings` to accept `(can_contribute, electrons_in)` and retire the single-caller
+    `recognize_with_exclusions` wrappers (Hückel builds `eligible` rings via `can_contribute` and
     evaluates each candidate system via `electrons_in`; HMO prunes outside-partner atoms to a fixed
-    point; Clar requires `electrons_in(_, ring) == Aromatic(1)`). Preserve public `recognize` and
-    `derive` signatures via constant wrappers.
+    point; Clar requires `electrons_in(_, ring) == Aromatic(1)`). Preserve `recognize`, `derive`,
+    and `derive_from_rings` via constant wrappers.
   - Add `pub fn derive_from_kekule(&self, molecule: &Molecule, config: AromaticityConfig)` on
     `AromaticityPerceiver`, handling stored systems via `read_aromatic_valence` +
     `check_aromatic_bonds` + `check_aromatic_systems`, classifying non-stored ring atoms via
@@ -515,7 +516,7 @@ One breaking public API surface (`AromaticityModel`, `HueckelAromaticity::new`,
     `C=c1cccc[nH]1` under `daylight()` vs. `permissive()`, tropylium `C+` under `mdl()`),
     zero-electron union rejection (acenaphthenequinone), `2e` single rings (cyclopropenone, squaric
     acid), and `derive_from_kekule` across Hückel, HMO, and Clar.
-- **S1c — `AromaticityModel` caller migration across `umol-graph` and `umol-py`** — **restores green for S1** `[dep: S1a, S1b]`
+- **S1c** *(done)* — `AromaticityModel` caller migration across `umol-graph` and `umol-py` — **restores green for S1** `[dep: S1a, S1b]`
   - Migrate all `AromaticityModel` literals and tests in `umol-graph`
     (`ops/resolve.rs`, `ops/resolve/aromaticity.rs`, `ops/validate/aromaticity.rs`,
     `ops/transform/aromaticity/tests/aromatizer.rs`, `ingest.rs`, `parse.rs`,

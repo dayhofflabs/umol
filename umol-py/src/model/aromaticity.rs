@@ -250,14 +250,18 @@ impl AromaticityTieBreak {
     }
 }
 
-/// Aromaticity model: the participating elements, the perception rule, and
+/// Aromaticity model: the participating elements, allowed exocyclic double-bond
+/// partners for zero-electron ring contributions, the perception rule, and
 /// how structurally distinct valid assignments are disposed of.
 #[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct AromaticityModel {
     /// Elements eligible to participate in aromatic systems.
     #[pyo3(get)]
-    pub(crate) scope: ElementScope,
+    pub(crate) element_scope: ElementScope,
+    /// Acyclic double-bond partners permitted for zero-electron ring contributions.
+    #[pyo3(get)]
+    pub(crate) exocyclic_scope: ElementScope,
     /// Aromaticity perception rule and parameters.
     #[pyo3(get)]
     pub(crate) rule: AromaticityRule,
@@ -269,10 +273,16 @@ pub struct AromaticityModel {
 #[pymethods]
 impl AromaticityModel {
     #[new]
-    #[pyo3(signature = (*, scope, rule, tie_break=AromaticityTieBreak::Strict))]
-    fn new(scope: ElementScope, rule: AromaticityRule, tie_break: AromaticityTieBreak) -> Self {
+    #[pyo3(signature = (*, element_scope, exocyclic_scope, rule, tie_break=AromaticityTieBreak::Strict))]
+    fn new(
+        element_scope: ElementScope,
+        exocyclic_scope: ElementScope,
+        rule: AromaticityRule,
+        tie_break: AromaticityTieBreak,
+    ) -> Self {
         Self {
-            scope,
+            element_scope,
+            exocyclic_scope,
             rule,
             tie_break,
         }
@@ -298,8 +308,9 @@ impl AromaticityModel {
 
     pub(crate) fn __repr__(&self) -> String {
         format!(
-            "AromaticityModel(scope={}, rule={}, tie_break={})",
-            self.scope.__repr__(),
+            "AromaticityModel(element_scope={}, exocyclic_scope={}, rule={}, tie_break={})",
+            self.element_scope.__repr__(),
+            self.exocyclic_scope.__repr__(),
             self.rule.__repr__(),
             self.tie_break.__repr__(),
         )
@@ -309,7 +320,8 @@ impl AromaticityModel {
 impl AromaticityModel {
     pub(crate) fn from_rust(model: &GraphAromaticityModel) -> Self {
         Self {
-            scope: ElementScope::from_rust(&model.scope),
+            element_scope: ElementScope::from_rust(&model.element_scope),
+            exocyclic_scope: ElementScope::from_rust(&model.exocyclic_scope),
             rule: AromaticityRule::from_rust(&model.rule),
             tie_break: AromaticityTieBreak::from_rust(model.tie_break),
         }
@@ -321,7 +333,8 @@ impl AromaticityModel {
     )]
     pub(crate) fn to_rust(&self) -> GraphAromaticityModel {
         GraphAromaticityModel {
-            scope: self.scope.to_rust(),
+            element_scope: self.element_scope.to_rust(),
+            exocyclic_scope: self.exocyclic_scope.to_rust(),
             rule: self.rule.to_rust(),
             tie_break: self.tie_break.to_rust(),
         }
@@ -454,7 +467,7 @@ mod tests {
         assert_eq!(
             AromaticityModel::daylight(),
             AromaticityModel {
-                scope: ElementScope::AllowList {
+                element_scope: ElementScope::AllowList {
                     elements: TupleItems(vec![
                         ChemElement::C.into(),
                         ChemElement::N.into(),
@@ -462,6 +475,14 @@ mod tests {
                         ChemElement::S.into(),
                         ChemElement::Se.into(),
                         ChemElement::As.into(),
+                    ]),
+                },
+                exocyclic_scope: ElementScope::AllowList {
+                    elements: TupleItems(vec![
+                        ChemElement::O.into(),
+                        ChemElement::N.into(),
+                        ChemElement::S.into(),
+                        ChemElement::Se.into(),
                     ]),
                 },
                 rule: AromaticityRule::Hueckel {
@@ -477,8 +498,11 @@ mod tests {
         assert_eq!(
             AromaticityModel::mdl(),
             AromaticityModel {
-                scope: ElementScope::AllowList {
+                element_scope: ElementScope::AllowList {
                     elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
+                },
+                exocyclic_scope: ElementScope::AllowList {
+                    elements: TupleItems(vec![]),
                 },
                 rule: AromaticityRule::Hueckel {
                     ring_limits: RingLimits::new(6, 22, true, 6, 10_000)
@@ -493,7 +517,8 @@ mod tests {
         assert_eq!(
             AromaticityModel::permissive(),
             AromaticityModel {
-                scope: ElementScope::Any {},
+                element_scope: ElementScope::Any {},
+                exocyclic_scope: ElementScope::Any {},
                 rule: AromaticityRule::Hueckel {
                     ring_limits: RingLimits::new(3, 22, true, 6, 10_000)
                 },
@@ -504,20 +529,24 @@ mod tests {
 
     #[rstest]
     #[case::hueckel(
-        AromaticityModel { scope: ElementScope::Any {}, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::new(4, 18, false, 3, 2_000) }, tie_break: AromaticityTieBreak::Strict },
-        "AromaticityModel(scope=ElementScope.Any(), rule=AromaticityRule.Hueckel(ring_limits=RingLimits(min_ring_size=4, max_ring_size=18, include_unions=False, max_ring_count=3, max_unions=2000)), tie_break=AromaticityTieBreak.Strict)"
+        AromaticityModel { element_scope: ElementScope::Any {}, exocyclic_scope: ElementScope::Any {}, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::new(4, 18, false, 3, 2_000) }, tie_break: AromaticityTieBreak::Strict },
+        "AromaticityModel(element_scope=ElementScope.Any(), exocyclic_scope=ElementScope.Any(), rule=AromaticityRule.Hueckel(ring_limits=RingLimits(min_ring_size=4, max_ring_size=18, include_unions=False, max_ring_count=3, max_unions=2000)), tie_break=AromaticityTieBreak.Strict)"
     )]
     #[case::hmo(
-        AromaticityModel { scope: ElementScope::AllowList {
+        AromaticityModel { element_scope: ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
+            }, exocyclic_scope: ElementScope::AllowList {
+                elements: TupleItems(vec![ChemElement::O.into()]),
             }, rule: AromaticityRule::Hmo { stabilization_threshold: 0.375 }, tie_break: AromaticityTieBreak::MinElectronCount },
-        "AromaticityModel(scope=ElementScope.AllowList([Element('C'), Element('N')]), rule=AromaticityRule.Hmo(stabilization_threshold=0.375), tie_break=AromaticityTieBreak.MinElectronCount)"
+        "AromaticityModel(element_scope=ElementScope.AllowList([Element('C'), Element('N')]), exocyclic_scope=ElementScope.AllowList([Element('O')]), rule=AromaticityRule.Hmo(stabilization_threshold=0.375), tie_break=AromaticityTieBreak.MinElectronCount)"
     )]
     #[case::clar(
-        AromaticityModel { scope: ElementScope::AllowList {
+        AromaticityModel { element_scope: ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into()]),
+            }, exocyclic_scope: ElementScope::AllowList {
+                elements: TupleItems(vec![]),
             }, rule: AromaticityRule::Clar {}, tie_break: AromaticityTieBreak::Strict },
-        "AromaticityModel(scope=ElementScope.AllowList([Element('C')]), rule=AromaticityRule.Clar(), tie_break=AromaticityTieBreak.Strict)"
+        "AromaticityModel(element_scope=ElementScope.AllowList([Element('C')]), exocyclic_scope=ElementScope.AllowList([]), rule=AromaticityRule.Clar(), tie_break=AromaticityTieBreak.Strict)"
     )]
     fn test_aromaticity_model_repr(#[case] model: AromaticityModel, #[case] expected: &str) {
         assert_eq!(model.__repr__(), expected);
@@ -525,25 +554,29 @@ mod tests {
 
     #[rstest]
     #[case::hueckel(
-        GraphAromaticityModel { scope: GraphElementScope::Any, rule: GraphAromaticityRule::Hueckel { ring_limits: GraphRingLimits {
+        GraphAromaticityModel { element_scope: GraphElementScope::Any, exocyclic_scope: GraphElementScope::Any, rule: GraphAromaticityRule::Hueckel { ring_limits: GraphRingLimits {
                 min_ring_size: 4,
                 max_ring_size: 18,
                 include_unions: false,
                 max_ring_count: 3,
                 max_unions: 2_000,
             } }, tie_break: GraphAromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::Any {}, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::new(4, 18, false, 3, 2_000) }, tie_break: AromaticityTieBreak::Strict }
+        AromaticityModel { element_scope: ElementScope::Any {}, exocyclic_scope: ElementScope::Any {}, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::new(4, 18, false, 3, 2_000) }, tie_break: AromaticityTieBreak::Strict }
     )]
     #[case::hmo(
-        GraphAromaticityModel { scope: GraphElementScope::AllowList(vec![ChemElement::C, ChemElement::N]), rule: GraphAromaticityRule::Hmo { stabilization_threshold: 0.375 }, tie_break: GraphAromaticityTieBreak::MinElectronCount },
-        AromaticityModel { scope: ElementScope::AllowList {
+        GraphAromaticityModel { element_scope: GraphElementScope::AllowList(vec![ChemElement::C, ChemElement::N]), exocyclic_scope: GraphElementScope::AllowList(vec![ChemElement::O]), rule: GraphAromaticityRule::Hmo { stabilization_threshold: 0.375 }, tie_break: GraphAromaticityTieBreak::MinElectronCount },
+        AromaticityModel { element_scope: ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
+            }, exocyclic_scope: ElementScope::AllowList {
+                elements: TupleItems(vec![ChemElement::O.into()]),
             }, rule: AromaticityRule::Hmo { stabilization_threshold: 0.375 }, tie_break: AromaticityTieBreak::MinElectronCount }
     )]
     #[case::clar(
-        GraphAromaticityModel { scope: GraphElementScope::AllowList(vec![ChemElement::C]), rule: GraphAromaticityRule::Clar, tie_break: GraphAromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::AllowList {
+        GraphAromaticityModel { element_scope: GraphElementScope::AllowList(vec![ChemElement::C]), exocyclic_scope: GraphElementScope::AllowList(vec![]), rule: GraphAromaticityRule::Clar, tie_break: GraphAromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into()]),
+            }, exocyclic_scope: ElementScope::AllowList {
+                elements: TupleItems(vec![]),
             }, rule: AromaticityRule::Clar {}, tie_break: AromaticityTieBreak::Strict }
     )]
     fn test_aromaticity_model_from_rust(
@@ -555,8 +588,8 @@ mod tests {
 
     #[rstest]
     #[case::hueckel(
-        AromaticityModel { scope: ElementScope::Any {}, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::new(4, 18, false, 3, 2_000) }, tie_break: AromaticityTieBreak::Strict },
-        GraphAromaticityModel { scope: GraphElementScope::Any, rule: GraphAromaticityRule::Hueckel { ring_limits: GraphRingLimits {
+        AromaticityModel { element_scope: ElementScope::Any {}, exocyclic_scope: ElementScope::Any {}, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::new(4, 18, false, 3, 2_000) }, tie_break: AromaticityTieBreak::Strict },
+        GraphAromaticityModel { element_scope: GraphElementScope::Any, exocyclic_scope: GraphElementScope::Any, rule: GraphAromaticityRule::Hueckel { ring_limits: GraphRingLimits {
                 min_ring_size: 4,
                 max_ring_size: 18,
                 include_unions: false,
@@ -565,16 +598,20 @@ mod tests {
             } }, tie_break: GraphAromaticityTieBreak::Strict }
     )]
     #[case::hmo(
-        AromaticityModel { scope: ElementScope::AllowList {
+        AromaticityModel { element_scope: ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
+            }, exocyclic_scope: ElementScope::AllowList {
+                elements: TupleItems(vec![ChemElement::O.into()]),
             }, rule: AromaticityRule::Hmo { stabilization_threshold: 0.375 }, tie_break: AromaticityTieBreak::MinElectronCount },
-        GraphAromaticityModel { scope: GraphElementScope::AllowList(vec![ChemElement::C, ChemElement::N]), rule: GraphAromaticityRule::Hmo { stabilization_threshold: 0.375 }, tie_break: GraphAromaticityTieBreak::MinElectronCount }
+        GraphAromaticityModel { element_scope: GraphElementScope::AllowList(vec![ChemElement::C, ChemElement::N]), exocyclic_scope: GraphElementScope::AllowList(vec![ChemElement::O]), rule: GraphAromaticityRule::Hmo { stabilization_threshold: 0.375 }, tie_break: GraphAromaticityTieBreak::MinElectronCount }
     )]
     #[case::clar(
-        AromaticityModel { scope: ElementScope::AllowList {
+        AromaticityModel { element_scope: ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into()]),
+            }, exocyclic_scope: ElementScope::AllowList {
+                elements: TupleItems(vec![]),
             }, rule: AromaticityRule::Clar {}, tie_break: AromaticityTieBreak::Strict },
-        GraphAromaticityModel { scope: GraphElementScope::AllowList(vec![ChemElement::C]), rule: GraphAromaticityRule::Clar, tie_break: GraphAromaticityTieBreak::Strict }
+        GraphAromaticityModel { element_scope: GraphElementScope::AllowList(vec![ChemElement::C]), exocyclic_scope: GraphElementScope::AllowList(vec![]), rule: GraphAromaticityRule::Clar, tie_break: GraphAromaticityTieBreak::Strict }
     )]
     fn test_aromaticity_model_to_rust(
         #[case] model: AromaticityModel,

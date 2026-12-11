@@ -16,7 +16,7 @@ use umol_graph_ir::ir::{
 };
 use umol_params::quantum::ppp::van_catledge::VanCatledgeParams;
 
-use super::bond_exclusions;
+use super::{bond_exclusions, exocyclic_double_bonds_in_scope};
 use crate::ops::model::ElementScope;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -37,13 +37,19 @@ pub enum HmoError {
 #[derive(Clone, Debug)]
 pub struct HmoAromaticity {
     pub element_scope: ElementScope,
+    pub exocyclic_scope: ElementScope,
     pub stabilization_threshold: f64,
 }
 
 impl HmoAromaticity {
-    pub fn new(element_scope: ElementScope, stabilization_threshold: f64) -> Self {
+    pub fn new(
+        element_scope: ElementScope,
+        exocyclic_scope: ElementScope,
+        stabilization_threshold: f64,
+    ) -> Self {
         Self {
             element_scope,
+            exocyclic_scope,
             stabilization_threshold,
         }
     }
@@ -118,8 +124,10 @@ impl HmoAromaticity {
         true
     }
 
-    /// Perceive systems from the supplied rings and aromatic contributions.
-    /// NotAromatic excludes an atom; Aromatic(0) remains eligible.
+    /// Perceive systems from the supplied rings and candidate-scoped aromatic contributions.
+    /// `can_contribute` selects initial π-component candidates; each component is pruned to a
+    /// fixed point so every surviving member contributes within that component and every
+    /// `Aromatic(0)` member satisfies `exocyclic_scope`.
     /// Non-aromatic bonds separate components or restrict them to admissible rings.
     /// A recovered region still containing both endpoints is rejected before evaluation.
     ///
@@ -127,36 +135,19 @@ impl HmoAromaticity {
     ///
     /// The ring set is contextually valid for the molecule: its atom and bond ids
     /// and ring incidence agree with the molecule.
-    pub(crate) fn recognize_from_rings<F>(
+    pub(crate) fn recognize_from_rings<C, E>(
         &self,
         molecule: &Molecule,
         rings: &RingSet,
         connected_components_algorithm: ConnectedComponentsAlgorithm,
-        electrons_at: &F,
+        can_contribute: &C,
+        electrons_in: &E,
     ) -> Result<Vec<(Vec<AtomId>, AromaticSystemForm)>, HmoError>
     where
-        F: Fn(AtomId) -> AromaticValence,
+        C: Fn(AtomId) -> bool,
+        E: Fn(AtomId, &[AtomId]) -> AromaticValence,
     {
-        self.recognize_with_exclusions(
-            molecule,
-            rings,
-            connected_components_algorithm,
-            &bond_exclusions(molecule),
-            electrons_at,
-        )
-    }
-
-    pub(super) fn recognize_with_exclusions<F>(
-        &self,
-        molecule: &Molecule,
-        rings: &RingSet,
-        connected_components_algorithm: ConnectedComponentsAlgorithm,
-        excluded_bonds: &[[AtomId; 2]],
-        electrons_at: &F,
-    ) -> Result<Vec<(Vec<AtomId>, AromaticSystemForm)>, HmoError>
-    where
-        F: Fn(AtomId) -> AromaticValence,
-    {
+        let excluded_bonds = bond_exclusions(molecule);
         let pi_atoms: Vec<AtomId> = molecule
             .atoms()
             .iter()
@@ -168,7 +159,7 @@ impl HmoAromaticity {
                 if !self.is_element_supported(element) {
                     return None;
                 }
-                matches!(electrons_at(view.id()), AromaticValence::Aromatic(_)).then_some(view.id())
+                can_contribute(view.id()).then_some(view.id())
             })
             .collect();
 
@@ -194,7 +185,7 @@ impl HmoAromaticity {
             .collect();
         let components = Graph::new(pi_atoms.len(), &edges)
             .enumerate_connected_components(connected_components_algorithm);
-        let mut regions = Vec::new();
+        let mut pending = Vec::new();
         for component in components {
             let atoms: Vec<_> = component
                 .into_iter()
@@ -204,7 +195,7 @@ impl HmoAromaticity {
                 .iter()
                 .any(|[a, b]| atoms.contains(a) && atoms.contains(b))
             {
-                regions.push(atoms);
+                pending.push(atoms);
                 continue;
             }
             let mut edges: Vec<[u32; 2]> = rings
@@ -226,7 +217,7 @@ impl HmoAromaticity {
                 .collect();
             edges.sort_unstable();
             edges.dedup();
-            regions.extend(
+            pending.extend(
                 Graph::new(pi_atoms.len(), &edges)
                     .enumerate_connected_components(connected_components_algorithm)
                     .into_iter()
@@ -238,6 +229,54 @@ impl HmoAromaticity {
                             .collect::<Vec<_>>()
                     }),
             );
+        }
+
+        let mut regions = Vec::new();
+        while let Some(region) = pending.pop() {
+            let kept: Vec<AtomId> = region
+                .iter()
+                .copied()
+                .filter(|&atom| match electrons_in(atom, &region) {
+                    AromaticValence::Aromatic(0) => exocyclic_double_bonds_in_scope(
+                        molecule,
+                        rings,
+                        &self.exocyclic_scope,
+                        atom,
+                    ),
+                    AromaticValence::Aromatic(_) => true,
+                    AromaticValence::NotAromatic => false,
+                })
+                .collect();
+            if kept.len() == region.len() {
+                regions.push(kept);
+                continue;
+            }
+            if kept.len() < 3 {
+                continue;
+            }
+            let mut sub_positions = vec![None; molecule.atoms().count()];
+            for (index, atom) in kept.iter().enumerate() {
+                sub_positions[atom.index()] = Some(index as u32);
+            }
+            let sub_edges: Vec<[u32; 2]> = molecule
+                .bonds()
+                .iter()
+                .filter_map(|bond| {
+                    let [a, b] = bond.atom_ids();
+                    let pair = [sub_positions[a.index()]?, sub_positions[b.index()]?];
+                    (!excluded_bonds
+                        .iter()
+                        .any(|&pair| pair == [a, b] || pair == [b, a]))
+                    .then_some(pair)
+                })
+                .collect();
+            for sub in Graph::new(kept.len(), &sub_edges)
+                .enumerate_connected_components(connected_components_algorithm)
+            {
+                if sub.len() >= 3 {
+                    pending.push(sub.into_iter().map(|i| kept[i.index()]).collect());
+                }
+            }
         }
 
         let mut candidates = Vec::new();
@@ -253,8 +292,9 @@ impl HmoAromaticity {
                 continue;
             }
 
+            let component_electrons = |id| electrons_in(id, component);
             let result = self
-                .build_calculator(molecule, component, electrons_at)?
+                .build_calculator(molecule, component, &component_electrons)?
                 .solve();
 
             let de_per_electron = if result.electron_count > 0 {
@@ -269,7 +309,7 @@ impl HmoAromaticity {
 
                 let electrons: Vec<i64> = atoms
                     .iter()
-                    .map(|&id| electrons_at(id).valence_count())
+                    .map(|&id| electrons_in(id, component).valence_count())
                     .collect();
 
                 candidates.push((
@@ -535,6 +575,7 @@ mod tests {
     fn hmo_model() -> HmoAromaticity {
         HmoAromaticity::new(
             ElementScope::AllowList(vec![Element::C, Element::N, Element::O, Element::S]),
+            ElementScope::AllowList(vec![Element::O, Element::N, Element::S, Element::Se]),
             0.1,
         )
     }
@@ -603,7 +644,10 @@ mod tests {
     #[case::empty(vec![])]
     fn test_hmo_aromaticity_accepts_contributions(#[case] members: Vec<Vec<AromaticValence>>) {
         let members: Vec<&[AromaticValence]> = members.iter().map(Vec::as_slice).collect();
-        assert!(HmoAromaticity::new(ElementScope::Any, 0.0).accepts_contributions(&members));
+        assert!(
+            HmoAromaticity::new(ElementScope::Any, ElementScope::Any, 0.0)
+                .accepts_contributions(&members)
+        );
     }
 
     #[rstest]
@@ -671,17 +715,20 @@ mod tests {
                 RingConfig::default(),
             )
             .into_ring_set();
+        let electrons_at =
+            |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
+                AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
+                    AromaticValence::Aromatic(*n)
+                }
+                _ => AromaticValence::NotAromatic,
+            };
         let aromatic_systems = hmo_model
             .recognize_from_rings(
                 &molecule,
                 &ring_info,
                 ConnectedComponentsAlgorithm::Bfs,
-                &|v| match molecule.atom(v).attributes().constraints.aromatic_valence() {
-                    AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
-                        AromaticValence::Aromatic(*n)
-                    }
-                    _ => AromaticValence::NotAromatic,
-                },
+                &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
+                &|v, _| electrons_at(v),
             )
             .unwrap();
         assert_eq!(aromatic_systems.len(), expected_aromatic_systems);

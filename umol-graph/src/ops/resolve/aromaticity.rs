@@ -1379,7 +1379,8 @@ mod tests {
     #[fixture]
     fn aromaticity_model() -> AromaticityModel {
         AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -2400,7 +2401,7 @@ mod tests {
                 [6 7 "1#a"] [7 8 "1#a"] [8 9 "1#a"] [9 10 "1#a"] [10 11 "1#a"] [11 6 "1#a"]]}"#))]
     fn test_aromaticity_resolver_project(
         #[values(AromaticityModel::daylight(), AromaticityModel {
-            scope: ElementScope::AllowList(vec![]), ..AromaticityModel::daylight()
+            element_scope: ElementScope::AllowList(vec![]), ..AromaticityModel::daylight()
         })]
         model: AromaticityModel,
         #[case] mut molecule: Molecule,
@@ -2764,7 +2765,8 @@ mod tests {
             :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "1"]]}"#
         );
         let model = AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hmo {
                 stabilization_threshold: 0.0,
             },
@@ -3240,7 +3242,8 @@ mod tests {
         // all-pyrrolic 10); the electron component picks the smaller and
         // records the members, with no value key consulted.
         let model = AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -3315,7 +3318,8 @@ mod tests {
         // Keep policy admits the combination without a system alongside the full
         // ring; `MinElectronCount` realizes the full ring and records its members.
         let model = AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -3589,11 +3593,32 @@ mod tests {
 
     #[rstest]
     #[case::clar_heterocycle(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
+            rule: AromaticityRule::Clar,
+            tie_break: AromaticityTieBreak::Strict,
+        },
         mol_dsl_concrete!(r#"{:atoms ["N #h #a2" "C #h #a" "C #h #a" "C #h #a" "C #h #a"]
                               :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]]}"#),
         AromaticityContradiction::ClarNonBenzenoid(
             "Clar model requires benzenoid input but non-carbon aromatic atoms are present".to_string()
+        )
+    )]
+    #[case::pyridone_exocyclic_mdl(
+        AromaticityModel::mdl(),
+        mol_dsl_concrete!(r#"{:atoms ["C #a0" "C #h #a" "C #h #a" "C #h #a" "C #h #a" "N #h #a2" "O #n2"]
+                              :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]}"#),
+        AromaticityContradiction::Inconsistency(
+            AromaticityInconsistency::AromaticValenceFailure { atom: AtomId(0) }
+        )
+    )]
+    #[case::exocyclic_methylene_daylight(
+        AromaticityModel::daylight(),
+        mol_dsl_concrete!(r#"{:atoms ["C #a0" "C #h #a" "C #h #a" "C #h #a" "C #h #a" "N #h #a2" "C #h2"]
+                              :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]}"#),
+        AromaticityContradiction::Inconsistency(
+            AromaticityInconsistency::AromaticValenceFailure { atom: AtomId(0) }
         )
     )]
     #[case::aromatic_valence_failure(

@@ -559,7 +559,8 @@ proptest! {
         });
         let model = ChemistryModel {
             aromaticity: AromaticityModel {
-                scope: ElementScope::Any,
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
                 rule: match rule {
                     0 => AromaticityRule::Hueckel { ring_limits: RingLimits::default() },
                     1 => AromaticityRule::Hmo { stabilization_threshold: 0.1 },
@@ -631,7 +632,10 @@ proptest! {
         let mut model = ChemistryModel {
             valence: if typing { ValenceModel::default() } else { ValenceModel::smiles() },
             aromaticity: AromaticityModel {
-                scope: ElementScope::Any, rule, tie_break: aromaticity_tie_break,
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
+                rule,
+                tie_break: aromaticity_tie_break,
             },
             ..ChemistryModel::default()
         };

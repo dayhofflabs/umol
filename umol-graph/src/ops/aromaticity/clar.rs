@@ -62,8 +62,9 @@ impl ClarAromaticity {
         true
     }
 
-    /// Perceive systems from the supplied rings and aromatic contributions.
-    /// NotAromatic excludes an atom; Aromatic(0) remains eligible.
+    /// Perceive systems from the supplied rings and candidate-scoped aromatic contributions.
+    /// Each sextet requires six carbon atoms contributing `Aromatic(1)` within that ring.
+    /// Non-carbon atoms for which `can_contribute` holds are rejected as non-benzenoid.
     /// Non-aromatic bonds exclude sextets and separate selected regions.
     /// A region still containing both endpoints is rejected without another selection.
     ///
@@ -71,39 +72,22 @@ impl ClarAromaticity {
     ///
     /// The ring set is contextually valid for the molecule: its atom and bond ids
     /// and ring incidence agree with the molecule.
-    pub(crate) fn recognize_from_rings<F>(
+    pub(crate) fn recognize_from_rings<C, E>(
         &self,
         molecule: &Molecule,
         rings: &RingSet,
         maximum_independent_set_algorithm: MaximumIndependentSetAlgorithm,
-        electrons_at: &F,
+        can_contribute: &C,
+        electrons_in: &E,
     ) -> Result<Vec<(Vec<AtomId>, AromaticSystemForm)>, ClarError>
     where
-        F: Fn(AtomId) -> AromaticValence,
+        C: Fn(AtomId) -> bool,
+        E: Fn(AtomId, &[AtomId]) -> AromaticValence,
     {
-        self.recognize_with_exclusions(
-            molecule,
-            rings,
-            maximum_independent_set_algorithm,
-            &bond_exclusions(molecule),
-            electrons_at,
-        )
-    }
-
-    pub(super) fn recognize_with_exclusions<F>(
-        &self,
-        molecule: &Molecule,
-        rings: &RingSet,
-        maximum_independent_set_algorithm: MaximumIndependentSetAlgorithm,
-        excluded_bonds: &[[AtomId; 2]],
-        electrons_at: &F,
-    ) -> Result<Vec<(Vec<AtomId>, AromaticSystemForm)>, ClarError>
-    where
-        F: Fn(AtomId) -> AromaticValence,
-    {
+        let excluded_bonds = bond_exclusions(molecule);
         let has_non_benzenoid = molecule.atoms().iter().any(|view| {
             !matches!(view.attributes().element, ElementForm::Lit(Element::C))
-                && matches!(electrons_at(view.id()), AromaticValence::Aromatic(_))
+                && can_contribute(view.id())
         });
         if has_non_benzenoid {
             return Err(ClarError::NonBenzenoid(
@@ -118,14 +102,15 @@ impl ClarAromaticity {
                 let Some(cycle) = rings.get(i) else {
                     return false;
                 };
+                let atoms = cycle.atoms();
                 cycle.len() == 6
                     && !excluded_bonds
                         .iter()
-                        .any(|[a, b]| cycle.atoms().contains(a) && cycle.atoms().contains(b))
-                    && cycle.atoms().iter().all(|&id| {
+                        .any(|[a, b]| atoms.contains(a) && atoms.contains(b))
+                    && atoms.iter().all(|&id| {
                         let a = molecule.atom(id);
                         matches!(a.attributes().element, ElementForm::Lit(Element::C))
-                            && matches!(electrons_at(a.id()), AromaticValence::Aromatic(_))
+                            && electrons_in(a.id(), atoms) == AromaticValence::Aromatic(1)
                     })
             })
             .collect();
@@ -186,7 +171,7 @@ impl ClarAromaticity {
             atoms.sort_unstable();
             let electrons: Vec<i64> = atoms
                 .iter()
-                .map(|&id| electrons_at(id).valence_count())
+                .map(|&id| electrons_in(id, &atoms).valence_count())
                 .collect();
             aromatic_systems.push((
                 atoms,
@@ -385,6 +370,18 @@ mod tests {
     #[case::naphthalene(naphthalene(), 1, Some(6))]
     #[case::phenanthrene(phenanthrene(), 1, Some(12))]
     #[case::cyclohexane(make_ring(vec![plain(Element::C); 6]), 0, None)]
+    #[case::zero_electron_carbon(
+        make_ring(vec![
+            aromatic(Element::C, 0),
+            aromatic(Element::C, 1),
+            aromatic(Element::C, 1),
+            aromatic(Element::C, 1),
+            aromatic(Element::C, 1),
+            aromatic(Element::C, 1),
+        ]),
+        0,
+        None,
+    )]
     fn test_clar_aromaticity_recognize_from_rings(
         #[case] molecule: Molecule,
         #[case] expected_aromatic_systems: usize,
@@ -400,17 +397,20 @@ mod tests {
             )
             .into_ring_set();
         let model = ClarAromaticity;
+        let electrons_at =
+            |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
+                AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
+                    AromaticValence::Aromatic(*n)
+                }
+                _ => AromaticValence::NotAromatic,
+            };
         let aromatic_systems = model
             .recognize_from_rings(
                 &molecule,
                 &rings,
                 MaximumIndependentSetAlgorithm::BranchAndBound,
-                &|v| match molecule.atom(v).attributes().constraints.aromatic_valence() {
-                    AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
-                        AromaticValence::Aromatic(*n)
-                    }
-                    _ => AromaticValence::NotAromatic,
-                },
+                &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
+                &|v, _| electrons_at(v),
             )
             .unwrap();
         assert_eq!(aromatic_systems.len(), expected_aromatic_systems);
@@ -465,19 +465,20 @@ mod tests {
             )
             .into_ring_set();
         let model = ClarAromaticity;
+        let electrons_at =
+            |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
+                AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
+                    AromaticValence::Aromatic(*n)
+                }
+                _ => AromaticValence::NotAromatic,
+            };
         assert!(model
             .recognize_from_rings(
                 &molecule,
                 &rings,
                 MaximumIndependentSetAlgorithm::BranchAndBound,
-                &|v| {
-                    match molecule.atom(v).attributes().constraints.aromatic_valence() {
-                        AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
-                            AromaticValence::Aromatic(*n)
-                        }
-                        _ => AromaticValence::NotAromatic,
-                    }
-                },
+                &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
+                &|v, _| electrons_at(v),
             )
             .is_err());
     }

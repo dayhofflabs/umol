@@ -137,11 +137,13 @@ impl ValenceTieBreak {
     }
 }
 
-/// Aromaticity model: the participating elements, the perception rule, and
+/// Aromaticity model: the participating elements, allowed exocyclic double-bond
+/// partners for zero-electron ring contributions, the perception rule, and
 /// how structurally distinct valid assignments are disposed of.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AromaticityModel {
-    pub scope: ElementScope,
+    pub element_scope: ElementScope,
+    pub exocyclic_scope: ElementScope,
     pub rule: AromaticityRule,
     pub tie_break: AromaticityTieBreak,
 }
@@ -168,16 +170,23 @@ pub enum AromaticityRule {
 }
 
 impl AromaticityModel {
-    /// Daylight (SMILES) aromaticity scope: C, N, O, S, Se, As.
+    /// Daylight (SMILES) aromaticity scope: C, N, O, S, Se, As, with exocyclic
+    /// double-bond partners O, N, S, Se.
     pub fn daylight() -> Self {
         Self {
-            scope: ElementScope::AllowList(vec![
+            element_scope: ElementScope::AllowList(vec![
                 Element::C,
                 Element::N,
                 Element::O,
                 Element::S,
                 Element::Se,
                 Element::As,
+            ]),
+            exocyclic_scope: ElementScope::AllowList(vec![
+                Element::O,
+                Element::N,
+                Element::S,
+                Element::Se,
             ]),
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
@@ -186,10 +195,12 @@ impl AromaticityModel {
         }
     }
 
-    /// MDL (MOL/SDF) aromaticity scope: C and N only, minimum ring size 6.
+    /// MDL (MOL/SDF) aromaticity scope: C and N only, no exocyclic double-bond
+    /// zero-electron contributions, minimum ring size 6.
     pub fn mdl() -> Self {
         Self {
-            scope: ElementScope::AllowList(vec![Element::C, Element::N]),
+            element_scope: ElementScope::AllowList(vec![Element::C, Element::N]),
+            exocyclic_scope: ElementScope::AllowList(vec![]),
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits {
                     min_ring_size: 6,
@@ -200,10 +211,12 @@ impl AromaticityModel {
         }
     }
 
-    /// Permissive aromaticity scope: any element.
+    /// Permissive aromaticity scope: any ring element and any acyclic
+    /// exocyclic double-bond partner.
     pub fn permissive() -> Self {
         Self {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -409,7 +422,12 @@ mod tests {
         ..ChemistryModel::default()
     })]
     #[case::aromaticity(ChemistryModel {
-        aromaticity: AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+        aromaticity: AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
+            rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 },
+            tie_break: AromaticityTieBreak::Strict,
+        },
         ..ChemistryModel::default()
     })]
     #[case::stereo(ChemistryModel {
@@ -462,16 +480,46 @@ mod tests {
 
     #[rstest]
     #[case::hueckel(
-        AromaticityModel { scope: ElementScope::AllowList(vec![Element::C, Element::N]), rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::AllowList(vec![Element::C, Element::N]), rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel {
+            element_scope: ElementScope::AllowList(vec![Element::C, Element::N]),
+            exocyclic_scope: ElementScope::AllowList(vec![Element::O]),
+            rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() },
+            tie_break: AromaticityTieBreak::Strict,
+        },
+        AromaticityModel {
+            element_scope: ElementScope::AllowList(vec![Element::C, Element::N]),
+            exocyclic_scope: ElementScope::AllowList(vec![Element::O]),
+            rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() },
+            tie_break: AromaticityTieBreak::Strict,
+        },
     )]
     #[case::hmo(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
+            rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 },
+            tie_break: AromaticityTieBreak::Strict,
+        },
+        AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
+            rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 },
+            tie_break: AromaticityTieBreak::Strict,
+        },
     )]
     #[case::clar(
-        AromaticityModel { scope: ElementScope::AllowList(vec![Element::C]), rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::AllowList(vec![Element::C]), rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel {
+            element_scope: ElementScope::AllowList(vec![Element::C]),
+            exocyclic_scope: ElementScope::AllowList(vec![]),
+            rule: AromaticityRule::Clar,
+            tie_break: AromaticityTieBreak::Strict,
+        },
+        AromaticityModel {
+            element_scope: ElementScope::AllowList(vec![Element::C]),
+            exocyclic_scope: ElementScope::AllowList(vec![]),
+            rule: AromaticityRule::Clar,
+            tie_break: AromaticityTieBreak::Strict,
+        },
     )]
     fn test_aromaticity_model_eq(#[case] left: AromaticityModel, #[case] right: AromaticityModel) {
         assert_eq!(left, right);
@@ -479,35 +527,43 @@ mod tests {
 
     #[rstest]
     #[case::variant(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
     )]
-    #[case::hueckel_scope(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::AllowList(vec![Element::C]), rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+    #[case::hueckel_element_scope(
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::AllowList(vec![Element::C]), exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+    )]
+    #[case::hueckel_exocyclic_scope(
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::AllowList(vec![Element::O]), rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
     )]
     #[case::hueckel_ring_limits(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits {
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits {
                 min_ring_size: 4,
                 ..RingLimits::default()
             } }, tie_break: AromaticityTieBreak::Strict },
     )]
-    #[case::hmo_scope(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::AllowList(vec![Element::C]), rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+    #[case::hmo_element_scope(
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::AllowList(vec![Element::C]), exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+    )]
+    #[case::hmo_exocyclic_scope(
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::AllowList(vec![]), rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
     )]
     #[case::hmo_threshold(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.6 }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.6 }, tie_break: AromaticityTieBreak::Strict },
     )]
-    #[case::clar_scope(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::AllowList(vec![Element::C]), rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+    #[case::clar_element_scope(
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::AllowList(vec![Element::C]), exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
     )]
     #[case::tie_break(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::MinElectronCount },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel { element_scope: ElementScope::Any, exocyclic_scope: ElementScope::Any, rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::MinElectronCount },
     )]
     fn test_aromaticity_model_eq_difference(
         #[case] left: AromaticityModel,
@@ -521,13 +577,19 @@ mod tests {
         assert_eq!(
             AromaticityModel::daylight(),
             AromaticityModel {
-                scope: ElementScope::AllowList(vec![
+                element_scope: ElementScope::AllowList(vec![
                     Element::C,
                     Element::N,
                     Element::O,
                     Element::S,
                     Element::Se,
                     Element::As,
+                ]),
+                exocyclic_scope: ElementScope::AllowList(vec![
+                    Element::O,
+                    Element::N,
+                    Element::S,
+                    Element::Se,
                 ]),
                 rule: AromaticityRule::Hueckel {
                     ring_limits: RingLimits::default()
@@ -542,7 +604,8 @@ mod tests {
         assert_eq!(
             AromaticityModel::mdl(),
             AromaticityModel {
-                scope: ElementScope::AllowList(vec![Element::C, Element::N]),
+                element_scope: ElementScope::AllowList(vec![Element::C, Element::N]),
+                exocyclic_scope: ElementScope::AllowList(vec![]),
                 rule: AromaticityRule::Hueckel {
                     ring_limits: RingLimits {
                         min_ring_size: 6,
@@ -559,7 +622,8 @@ mod tests {
         assert_eq!(
             AromaticityModel::permissive(),
             AromaticityModel {
-                scope: ElementScope::Any,
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
                 rule: AromaticityRule::Hueckel {
                     ring_limits: RingLimits::default()
                 },
