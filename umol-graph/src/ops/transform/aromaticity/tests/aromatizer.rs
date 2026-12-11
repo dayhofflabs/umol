@@ -4,8 +4,8 @@ use umol_graph_core::{
     RelevantCycleEnumerationAlgorithm, SimpleCycleEnumerationAlgorithm,
 };
 use umol_graph_ir::ir::{
-    AromaticSystemId, AromaticValenceForm, AtomConstraintForm, AtomId, BondId, Molecule, NumForm,
-    RingConfig,
+    AromaticSystemId, AromaticValenceForm, AtomConstraintForm, AtomId, BondId, IsotopeMassForm,
+    Molecule, NumForm, RingConfig,
 };
 use umol_graph_ir::mol_dsl_concrete;
 
@@ -126,16 +126,16 @@ fn test_aromatizer_with_config() {
     {
         let mut molecule = mol_dsl_concrete!(r#"{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C#h" "*"]
             :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [5 0 "1"]]}"#);
-        molecule.atom_mut(AtomId(0)).attributes_mut().implicit_hydrogens = NumForm::Undetermined;
-        molecule.atom_mut(AtomId(0)).attributes_mut().lone_pairs = NumForm::Undetermined;
+        molecule.atom_mut(AtomId(0)).attributes_mut().charge = NumForm::Undetermined;
+        molecule.atom_mut(AtomId(0)).attributes_mut().isotope_mass = IsotopeMassForm::Undetermined;
         molecule
     },
     {
         let mut molecule = mol_dsl_concrete!(r#"{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C#h" "*"]
         :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]
         :aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[1,1,1,1,1,1]"}]}"#);
-        molecule.atom_mut(AtomId(0)).attributes_mut().implicit_hydrogens = NumForm::Undetermined;
-        molecule.atom_mut(AtomId(0)).attributes_mut().lone_pairs = NumForm::Undetermined;
+        molecule.atom_mut(AtomId(0)).attributes_mut().charge = NumForm::Undetermined;
+        molecule.atom_mut(AtomId(0)).attributes_mut().isotope_mass = IsotopeMassForm::Undetermined;
         molecule
     },
 )]
@@ -303,7 +303,7 @@ fn test_aromatizer_transform_identity(#[case] molecule: Molecule, #[case] model:
 #[case::later_aromatic_system_mismatch(
     mol_dsl_concrete!(r#"{
         :atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C#h"
-                "C#h" "C#h" "C#h#n" "C#h" "C#h" "C#h"]
+                "C#h" "C#h" "C#c+#h" "C#h" "C#h" "C#h"]
         :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [5 0 "1"]
                 [6 7 "2"] [7 8 "1"] [8 9 "2"] [9 10 "1"] [10 11 "2"] [11 6 "1"]]
     }"#),
@@ -311,7 +311,7 @@ fn test_aromatizer_transform_identity(#[case] molecule: Molecule, #[case] model:
     AromatizeError::ValenceInvariant {
         aromatic_system: AromaticSystemId(1),
         mismatch: ValenceMismatch::OrbitalCount {
-            atom_id: AtomId(8), orbital_count: 10, electron_count: 8,
+            atom_id: AtomId(8), orbital_count: 8, electron_count: 7,
         },
     },
 )]

@@ -531,7 +531,7 @@ One breaking public API surface (`AromaticityModel`, `HueckelAromaticity::new`,
 
 Non-breaking public API; the workspace stays green after each subitem.
 
-- **S2a — Delegate `Aromatizer` to `AromaticityPerceiver::derive_from_kekule` (`umol-graph/src/ops/transform/aromaticity.rs`)** — **additive/internal rewire (green)** `[dep: S1b]`
+- **S2a** *(done)* — Delegate `Aromatizer` to `AromaticityPerceiver::derive_from_kekule` (`umol-graph/src/ops/transform/aromaticity.rs`) — **additive/internal rewire (green)** `[dep: S1b]`
   - Replace `Aromatizer::plan_transform`'s perception logic and legacy
     `aromatic_systems().count() > 0` guard with
     `self.perceiver.derive_from_kekule(molecule, self.config)`, skipping already-stored systems

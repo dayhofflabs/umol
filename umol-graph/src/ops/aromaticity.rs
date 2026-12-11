@@ -911,10 +911,7 @@ pub(super) fn read_aromatic_valence(
 }
 
 /// Classify bottom aromatic-valence evidence from the contributing assertions and relations.
-pub(super) fn aromatic_valence_inconsistency(
-    molecule: &Molecule,
-    atom: AtomId,
-) -> AromaticityInconsistency {
+fn aromatic_valence_inconsistency(molecule: &Molecule, atom: AtomId) -> AromaticityInconsistency {
     let view = molecule.atom(atom);
     if view
         .constraints()
