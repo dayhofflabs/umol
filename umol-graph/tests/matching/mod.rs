@@ -38,12 +38,12 @@ fn test_aromaticity_perceiver_recognize_clar() {
         bonds,
         ..Default::default()
     });
-    let perception = AromaticityPerceiver::new(&AromaticityModel {
+    let perceiver = AromaticityPerceiver::new(&AromaticityModel {
         rule: AromaticityRule::Clar,
         ..AromaticityModel::daylight()
     });
     assert_eq!(
-        perception.recognize(
+        perceiver.recognize(
             &molecule,
             AromaticityConfig {
                 maximum_independent_set_algorithm: MaximumIndependentSetAlgorithm::BranchAndBound,

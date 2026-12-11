@@ -396,7 +396,7 @@ mod tests {
                 RingConfig::default(),
             )
             .into_ring_set();
-        let model = ClarAromaticity;
+        let clar = ClarAromaticity;
         let electrons_at =
             |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
                 AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
@@ -404,7 +404,7 @@ mod tests {
                 }
                 _ => AromaticValence::NotAromatic,
             };
-        let aromatic_systems = model
+        let aromatic_systems = clar
             .recognize_from_rings(
                 &molecule,
                 &rings,
@@ -464,7 +464,7 @@ mod tests {
                 RingConfig::default(),
             )
             .into_ring_set();
-        let model = ClarAromaticity;
+        let clar = ClarAromaticity;
         let electrons_at =
             |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
                 AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
@@ -472,7 +472,7 @@ mod tests {
                 }
                 _ => AromaticValence::NotAromatic,
             };
-        assert!(model
+        assert!(clar
             .recognize_from_rings(
                 &molecule,
                 &rings,

@@ -519,7 +519,7 @@ mod tests {
         })
     }
 
-    fn daylight_model() -> HueckelAromaticity {
+    fn daylight_hueckel() -> HueckelAromaticity {
         HueckelAromaticity::new(
             ElementScope::AllowList(vec![
                 Element::C,
@@ -534,7 +534,7 @@ mod tests {
         )
     }
 
-    fn mdl_model() -> HueckelAromaticity {
+    fn mdl_hueckel() -> HueckelAromaticity {
         HueckelAromaticity::new(
             ElementScope::AllowList(vec![Element::C, Element::N]),
             ElementScope::AllowList(vec![]),
@@ -545,7 +545,7 @@ mod tests {
         )
     }
 
-    fn permissive_model() -> HueckelAromaticity {
+    fn permissive_hueckel() -> HueckelAromaticity {
         HueckelAromaticity::new(ElementScope::Any, ElementScope::Any, RingLimits::default())
     }
 
@@ -727,7 +727,7 @@ mod tests {
         #[case] expected: bool,
     ) {
         let members: Vec<&[AromaticValence]> = members.iter().map(Vec::as_slice).collect();
-        assert_eq!(daylight_model().accepts_contributions(&members), expected);
+        assert_eq!(daylight_hueckel().accepts_contributions(&members), expected);
     }
 
     #[rstest]
@@ -743,7 +743,7 @@ mod tests {
             Aromatic(2),
             Aromatic(4),
         ];
-        let model = daylight_model();
+        let hueckel = daylight_hueckel();
         for encoding in 0..32usize.pow(count) {
             let members: Vec<Vec<AromaticValence>> = (0..count)
                 .map(|position| {
@@ -771,7 +771,7 @@ mod tests {
             let expected = totals.iter().any(|&total| total >= 2 && total % 4 == 2);
             let slices: Vec<&[AromaticValence]> = members.iter().map(Vec::as_slice).collect();
             assert_eq!(
-                model.accepts_contributions(&slices),
+                hueckel.accepts_contributions(&slices),
                 expected,
                 "{members:?}"
             );
@@ -804,7 +804,7 @@ mod tests {
                 RingConfig::default(),
             )
             .into_ring_set();
-        let model = daylight_model();
+        let hueckel = daylight_hueckel();
         let electrons_at =
             |v: AtomId| match molecule.atom(v).attributes().constraints.aromatic_valence() {
                 AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
@@ -812,7 +812,7 @@ mod tests {
                 }
                 _ => AromaticValence::NotAromatic,
             };
-        let aromatic_systems = model.recognize_from_rings(
+        let aromatic_systems = hueckel.recognize_from_rings(
             &molecule,
             &rings,
             &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
@@ -824,14 +824,14 @@ mod tests {
     }
 
     #[rstest]
-    #[case::cyclobutadiene(cyclobutadiene(), daylight_model())]
-    #[case::cyclohexane(cyclohexane(), daylight_model())]
-    #[case::cubane(cubane(), daylight_model())]
-    #[case::borazine_daylight(borazine(), daylight_model())]
-    #[case::pyrrole_mdl(pyrrole(), mdl_model())]
+    #[case::cyclobutadiene(cyclobutadiene(), daylight_hueckel())]
+    #[case::cyclohexane(cyclohexane(), daylight_hueckel())]
+    #[case::cubane(cubane(), daylight_hueckel())]
+    #[case::borazine_daylight(borazine(), daylight_hueckel())]
+    #[case::pyrrole_mdl(pyrrole(), mdl_hueckel())]
     fn test_hueckel_aromaticity_recognize_from_rings_non_aromatic(
         #[case] molecule: Molecule,
-        #[case] model: HueckelAromaticity,
+        #[case] hueckel: HueckelAromaticity,
     ) {
         let rings = molecule
             .rings(
@@ -849,7 +849,7 @@ mod tests {
                 }
                 _ => AromaticValence::NotAromatic,
             };
-        let aromatic_systems = model.recognize_from_rings(
+        let aromatic_systems = hueckel.recognize_from_rings(
             &molecule,
             &rings,
             &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
@@ -885,7 +885,7 @@ mod tests {
                 }
                 _ => AromaticValence::NotAromatic,
             };
-        let aromatic_systems = daylight_model().recognize_from_rings(
+        let aromatic_systems = daylight_hueckel().recognize_from_rings(
             &molecule,
             &rings,
             &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),
@@ -921,7 +921,7 @@ mod tests {
                 }
                 _ => AromaticValence::NotAromatic,
             };
-        let aromatic_systems = permissive_model().recognize_from_rings(
+        let aromatic_systems = permissive_hueckel().recognize_from_rings(
             &borazine,
             &rings,
             &|v| matches!(electrons_at(v), AromaticValence::Aromatic(_)),

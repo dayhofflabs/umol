@@ -66,7 +66,7 @@ pub enum AromatizeError {
 /// unreproduced stored system is an aromaticity contradiction.
 #[derive(Clone, Debug)]
 pub struct Aromatizer {
-    perception: AromaticityPerceiver,
+    perceiver: AromaticityPerceiver,
     config: AromaticityConfig,
 }
 
@@ -77,7 +77,7 @@ impl Aromatizer {
 
     pub fn with_config(model: &AromaticityModel, config: AromaticityConfig) -> Self {
         Self {
-            perception: AromaticityPerceiver::new(model),
+            perceiver: AromaticityPerceiver::new(model),
             config,
         }
     }
@@ -85,7 +85,7 @@ impl Aromatizer {
     fn plan_transform(&self, molecule: &Molecule) -> Result<Edits, AromatizeError> {
         let mut edits = Edits::new();
         let derivation = self
-            .perception
+            .perceiver
             .derive_from_kekule(molecule, self.config)?
             .into_decisive(AromatizeError::Underdetermined)?;
         if let Some(inconsistency) = derivation.inconsistencies.into_iter().next() {
@@ -217,7 +217,7 @@ impl Aromatizer {
                 }
             }
             for edit in self
-                .perception
+                .perceiver
                 .plan_aromatic_system(molecule, atoms, attributes)
             {
                 edits.push(edit);

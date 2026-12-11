@@ -14,7 +14,7 @@ use crate::ops::model::AromaticityModel;
 /// Validates aromatic systems and aromatic constraints against an aromaticity model.
 #[derive(Clone, Debug)]
 pub struct AromaticityConformanceValidator {
-    perception: AromaticityPerceiver,
+    perceiver: AromaticityPerceiver,
     config: AromaticityConfig,
 }
 
@@ -35,7 +35,7 @@ impl AromaticityConformanceValidator {
     /// Construct a validator with explicit aromaticity operation configuration.
     pub fn with_config(model: &AromaticityModel, config: AromaticityConfig) -> Self {
         Self {
-            perception: AromaticityPerceiver::new(model),
+            perceiver: AromaticityPerceiver::new(model),
             config,
         }
     }
@@ -49,7 +49,7 @@ impl AromaticityConformanceValidator {
         &self,
         molecule: &Molecule,
     ) -> Result<Solution<(), AromaticityConformanceContradiction>, AromaticityError> {
-        match self.perception.derive(molecule, self.config)? {
+        match self.perceiver.derive(molecule, self.config)? {
             Solution::Determined(derivation) => {
                 if let Some(&inconsistency) = derivation.inconsistencies.first() {
                     Ok(Solution::Contradictory(inconsistency.into()))

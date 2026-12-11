@@ -567,7 +567,7 @@ Non-breaking public API; the workspace stays green after each subitem.
 
 Internal naming alignment and normative-guide updates.
 
-- **S3a — Perceiver field, local, and variant-binding cleanup (`umol-graph/src/ops/{aromaticity.rs,aromaticity/{hueckel,hmo,clar}.rs,resolve/aromaticity.rs,validate/aromaticity.rs,transform/aromaticity.rs}`, `umol-graph/tests/matching/mod.rs`)** — **additive/internal refactor (green)** `[dep: S1b, S2a]`
+- **S3a** *(done)* — Perceiver field, local, and variant-binding cleanup (`umol-graph/src/ops/{aromaticity.rs,aromaticity/{hueckel,hmo,clar}.rs,resolve/aromaticity.rs,validate/aromaticity.rs,transform/aromaticity.rs}`, `umol-graph/tests/matching/mod.rs`) — **additive/internal refactor (green)** `[dep: S1b, S2a]`
   - Rename `perception: AromaticityPerceiver` fields and test locals/parameters to `perceiver`
     (leaving `AromaticityResolveConfig::perception: AromaticityConfig` unchanged).
   - Replace inconsistent `m` / `model` / `rule` variant bindings and `*_model` test fixtures with

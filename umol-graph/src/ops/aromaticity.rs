@@ -169,9 +169,9 @@ impl AromaticityPerceiver {
         can_contribute: impl Fn(AtomId) -> bool,
     ) -> Vec<BTreeSet<AtomId>> {
         match self {
-            Self::Hueckel(m) => m.candidate_components(molecule, rings, can_contribute),
-            Self::Hmo(m) => m.candidate_components(molecule, rings, can_contribute),
-            Self::Clar(m) => m.candidate_components(molecule, rings, can_contribute),
+            Self::Hueckel(hueckel) => hueckel.candidate_components(molecule, rings, can_contribute),
+            Self::Hmo(hmo) => hmo.candidate_components(molecule, rings, can_contribute),
+            Self::Clar(clar) => clar.candidate_components(molecule, rings, can_contribute),
         }
     }
 
@@ -186,9 +186,13 @@ impl AromaticityPerceiver {
         can_contribute: impl Fn(AtomId) -> bool,
     ) -> Vec<BTreeSet<AtomId>> {
         match self {
-            Self::Hueckel(m) => m.candidate_aromatic_systems(molecule, rings, atom, can_contribute),
-            Self::Hmo(m) => m.candidate_aromatic_systems(molecule, rings, atom, can_contribute),
-            Self::Clar(m) => m.candidate_aromatic_systems(molecule, rings, atom, can_contribute),
+            Self::Hueckel(hueckel) => {
+                hueckel.candidate_aromatic_systems(molecule, rings, atom, can_contribute)
+            }
+            Self::Hmo(hmo) => hmo.candidate_aromatic_systems(molecule, rings, atom, can_contribute),
+            Self::Clar(clar) => {
+                clar.candidate_aromatic_systems(molecule, rings, atom, can_contribute)
+            }
         }
     }
 
@@ -196,9 +200,9 @@ impl AromaticityPerceiver {
     /// pass the rule. HMO and Clar provide no contribution bound and return true.
     pub(crate) fn accepts_contributions(&self, members: &[&[AromaticValence]]) -> bool {
         match self {
-            Self::Hueckel(m) => m.accepts_contributions(members),
-            Self::Hmo(m) => m.accepts_contributions(members),
-            Self::Clar(m) => m.accepts_contributions(members),
+            Self::Hueckel(hueckel) => hueckel.accepts_contributions(members),
+            Self::Hmo(hmo) => hmo.accepts_contributions(members),
+            Self::Clar(clar) => clar.accepts_contributions(members),
         }
     }
 
@@ -805,7 +809,7 @@ impl AromaticityPerceiver {
 
     fn ring_request(&self) -> RingModel {
         let max_ring_size = match self {
-            Self::Hueckel(m) => m.ring_limits.max_ring_size,
+            Self::Hueckel(hueckel) => hueckel.ring_limits.max_ring_size,
             Self::Hmo(_) => 22,
             Self::Clar(_) => 6,
         };
@@ -1018,15 +1022,15 @@ mod tests {
         } else {
             ring_components
         };
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
             element_scope: ElementScope::Any,
             exocyclic_scope: ElementScope::Any,
             rule,
             tie_break: AromaticityTieBreak::Strict,
         });
-        let rings = perception.candidate_rings(&molecule, AromaticityConfig::default());
+        let rings = perceiver.candidate_rings(&molecule, AromaticityConfig::default());
         assert_eq!(
-            perception.candidate_components(&molecule, &rings, |atom| !excluded.contains(&atom.0)),
+            perceiver.candidate_components(&molecule, &rings, |atom| !excluded.contains(&atom.0)),
             expected
                 .into_iter()
                 .map(|atoms| atoms.into_iter().map(AtomId).collect::<BTreeSet<_>>())
@@ -1092,17 +1096,16 @@ mod tests {
             :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
                     [4 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 5 "1"] [9 10 "1"] [10 11 "1"]]}"#
         );
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
             element_scope: ElementScope::Any,
             exocyclic_scope: ElementScope::Any,
             rule,
             tie_break: AromaticityTieBreak::Strict,
         });
-        let rings = perception.candidate_rings(&molecule, AromaticityConfig::default());
+        let rings = perceiver.candidate_rings(&molecule, AromaticityConfig::default());
         assert_eq!(
-            perception
-                .candidate_aromatic_systems(&molecule, &rings, AtomId(atom), |atom| !excluded
-                    .contains(&atom.0)),
+            perceiver.candidate_aromatic_systems(&molecule, &rings, AtomId(atom), |atom| !excluded
+                .contains(&atom.0)),
             expected
                 .into_iter()
                 .map(|atoms| atoms.into_iter().map(AtomId).collect::<BTreeSet<_>>())
@@ -1155,7 +1158,7 @@ mod tests {
         // The selection relies on the perception contract: one decomposition
         // per input — pairwise-disjoint systems with sorted member lists, in
         // a deterministic order.
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
             element_scope: ElementScope::Any,
             exocyclic_scope: ElementScope::Any,
             rule,
@@ -1163,8 +1166,8 @@ mod tests {
         });
         let electrons = |_: AtomId| AromaticValence::Aromatic(1);
         let config = AromaticityConfig::default();
-        let rings = perception.candidate_rings(&molecule, config);
-        let Solution::Determined(first) = perception
+        let rings = perceiver.candidate_rings(&molecule, config);
+        let Solution::Determined(first) = perceiver
             .recognize_from_rings(
                 &molecule,
                 &rings,
@@ -1186,7 +1189,7 @@ mod tests {
                 }
             }
         }
-        let Solution::Determined(second) = perception
+        let Solution::Determined(second) = perceiver
             .recognize(&molecule, config, electrons)
             .unwrap()
         else {
@@ -1259,7 +1262,7 @@ mod tests {
                 (atoms, form)
             })
             .collect();
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
             element_scope: ElementScope::Any,
             exocyclic_scope: ElementScope::Any,
             rule,
@@ -1268,17 +1271,17 @@ mod tests {
         let config = AromaticityConfig::default();
         let electrons_at = |_| AromaticValence::Aromatic(1);
         assert_eq!(
-            perception.recognize(&molecule, config, electrons_at),
+            perceiver.recognize(&molecule, config, electrons_at),
             Ok(Solution::Determined(expected.clone())),
         );
-        let rings = perception.candidate_rings(&molecule, config);
+        let rings = perceiver.candidate_rings(&molecule, config);
         let can_contribute = |atom| matches!(electrons_at(atom), AromaticValence::Aromatic(_));
         let electrons_in = |atom, _: &[AtomId]| electrons_at(atom);
-        let mut direct = match perception {
-            AromaticityPerceiver::Hueckel(rule) => {
-                rule.recognize_from_rings(&molecule, &rings, &can_contribute, &electrons_in)
+        let mut direct = match perceiver {
+            AromaticityPerceiver::Hueckel(hueckel) => {
+                hueckel.recognize_from_rings(&molecule, &rings, &can_contribute, &electrons_in)
             }
-            AromaticityPerceiver::Hmo(rule) => rule
+            AromaticityPerceiver::Hmo(hmo) => hmo
                 .recognize_from_rings(
                     &molecule,
                     &rings,
@@ -1287,7 +1290,7 @@ mod tests {
                     &electrons_in,
                 )
                 .unwrap(),
-            AromaticityPerceiver::Clar(rule) => rule
+            AromaticityPerceiver::Clar(clar) => clar
                 .recognize_from_rings(
                     &molecule,
                     &rings,
@@ -1533,10 +1536,10 @@ mod tests {
     }
 
     fn run_full(
-        perception: &AromaticityPerceiver,
+        perceiver: &AromaticityPerceiver,
         molecule: &mut Molecule,
     ) -> Solution<(), AromaticityContradiction> {
-        let outcome = perception
+        let outcome = perceiver
             .recognize(molecule, AromaticityConfig::default(), |v| {
                 match molecule.atom(v).attributes().constraints.aromatic_valence() {
                     AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
@@ -1550,9 +1553,7 @@ mod tests {
             Solution::Determined(aromatic_systems) => {
                 let edits: Edits = aromatic_systems
                     .into_iter()
-                    .flat_map(|(atoms, form)| {
-                        perception.plan_aromatic_system(molecule, atoms, form)
-                    })
+                    .flat_map(|(atoms, form)| perceiver.plan_aromatic_system(molecule, atoms, form))
                     .collect();
                 *molecule = mem::take(molecule).apply(edits).unwrap();
                 Solution::Determined(())
@@ -2141,7 +2142,7 @@ mod tests {
         #[case] mut molecule: Molecule,
         #[case] expected: Molecule,
     ) {
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
             element_scope: ElementScope::AllowList(vec![Element::C]),
             exocyclic_scope: ElementScope::AllowList(vec![]),
             rule: AromaticityRule::Hueckel {
@@ -2149,21 +2150,21 @@ mod tests {
             },
             tie_break: AromaticityTieBreak::Strict,
         });
-        let solution = run_full(&perception, &mut molecule);
+        let solution = run_full(&perceiver, &mut molecule);
         assert_eq!(solution, Solution::Determined(()));
         assert_eq!(molecule, expected);
     }
 
     #[rstest]
     fn test_aromaticity_perceiver_clar_heterocycle() {
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
             element_scope: ElementScope::Any,
             exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Clar,
             tie_break: AromaticityTieBreak::Strict,
         });
         let mut molecule = pyrrole();
-        let solution = run_full(&perception, &mut molecule);
+        let solution = run_full(&perceiver, &mut molecule);
         assert!(matches!(
             solution,
             Solution::Contradictory(AromaticityContradiction::ClarNonBenzenoid(_))
@@ -2315,10 +2316,10 @@ mod tests {
         #[case] aromatic_systems: Vec<(Vec<AtomId>, AromaticSystemForm)>,
         #[case] expected: Molecule,
     ) {
-        let perception = AromaticityPerceiver::new(&AromaticityModel::daylight());
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel::daylight());
         let edits: Edits = aromatic_systems
             .into_iter()
-            .flat_map(|(atoms, form)| perception.plan_aromatic_system(&molecule, atoms, form))
+            .flat_map(|(atoms, form)| perceiver.plan_aromatic_system(&molecule, atoms, form))
             .collect();
         let molecule = molecule.apply(edits).unwrap();
         assert_eq!(molecule, expected);
@@ -2326,7 +2327,7 @@ mod tests {
 
     #[rstest]
     fn test_aromaticity_perceiver_hueckel_no_aromatic_atom() {
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
             element_scope: ElementScope::AllowList(vec![Element::C]),
             exocyclic_scope: ElementScope::AllowList(vec![]),
             rule: AromaticityRule::Hueckel {
@@ -2343,7 +2344,7 @@ mod tests {
             bonds,
             ..Default::default()
         });
-        let solution = run_full(&perception, &mut molecule);
+        let solution = run_full(&perceiver, &mut molecule);
         assert!(matches!(solution, Solution::Determined(())));
         assert_eq!(molecule.aromatic_systems().count(), 0);
         let any_aromatic = molecule.bonds().iter().any(|view| {

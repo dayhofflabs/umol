@@ -559,26 +559,25 @@ mod tests {
         })
     }
 
-    fn solve_hmo(model: &HmoAromaticity, molecule: &Molecule) -> HmoOutput {
+    fn solve_hmo(hmo: &HmoAromaticity, molecule: &Molecule) -> HmoOutput {
         let atoms: Vec<AtomId> = molecule.atoms().ids().collect();
-        model
-            .build_calculator(molecule, &atoms, &|v| match molecule
-                .atom(v)
-                .attributes()
-                .constraints
-                .aromatic_valence()
-            {
-                AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
-                    AromaticValence::Aromatic(*n)
-                }
-                _ => AromaticValence::NotAromatic,
-            })
-            .unwrap()
-            .solve()
+        hmo.build_calculator(molecule, &atoms, &|v| match molecule
+            .atom(v)
+            .attributes()
+            .constraints
+            .aromatic_valence()
+        {
+            AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
+                AromaticValence::Aromatic(*n)
+            }
+            _ => AromaticValence::NotAromatic,
+        })
+        .unwrap()
+        .solve()
     }
 
     #[fixture]
-    fn hmo_model() -> HmoAromaticity {
+    fn hmo() -> HmoAromaticity {
         HmoAromaticity::new(
             ElementScope::AllowList(vec![Element::C, Element::N, Element::O, Element::S]),
             ElementScope::AllowList(vec![Element::O, Element::N, Element::S, Element::Se]),
@@ -663,11 +662,11 @@ mod tests {
     #[case::pyridine(pyridine(), 2.614)]
     #[case::pyrrole(pyrrole(), 2.200)]
     fn test_hmo_aromaticity_delocalization_energy(
-        hmo_model: HmoAromaticity,
+        hmo: HmoAromaticity,
         #[case] molecule: Molecule,
         #[case] expected_de: f64,
     ) {
-        let result = solve_hmo(&hmo_model, &molecule);
+        let result = solve_hmo(&hmo, &molecule);
         assert!(approx_eq!(
             f64,
             result.delocalization_energy,
@@ -680,13 +679,13 @@ mod tests {
     #[case::benzene(benzene(), 6, 0.667, 0.667)]
     #[case::azulene(azulene(), 11, 0.401, 0.664)]
     fn test_hmo_aromaticity_bond_orders(
-        hmo_model: HmoAromaticity,
+        hmo: HmoAromaticity,
         #[case] molecule: Molecule,
         #[case] expected_count: usize,
         #[case] expected_min: f64,
         #[case] expected_max: f64,
     ) {
-        let result = solve_hmo(&hmo_model, &molecule);
+        let result = solve_hmo(&hmo, &molecule);
         assert_eq!(result.bond_orders.len(), expected_count);
         let min = result
             .bond_orders
@@ -718,7 +717,7 @@ mod tests {
         None,
     )]
     fn test_hmo_aromaticity_recognize_from_rings(
-        hmo_model: HmoAromaticity,
+        hmo: HmoAromaticity,
         #[case] molecule: Molecule,
         #[case] expected_aromatic_systems: usize,
         #[case] expected_atoms: Option<usize>,
@@ -739,7 +738,7 @@ mod tests {
                 }
                 _ => AromaticValence::NotAromatic,
             };
-        let aromatic_systems = hmo_model
+        let aromatic_systems = hmo
             .recognize_from_rings(
                 &molecule,
                 &ring_info,
@@ -753,8 +752,8 @@ mod tests {
     }
 
     #[rstest]
-    fn test_hmo_aromaticity_output(hmo_model: HmoAromaticity, benzene: Molecule) {
-        let output = solve_hmo(&hmo_model, &benzene);
+    fn test_hmo_aromaticity_output(hmo: HmoAromaticity, benzene: Molecule) {
+        let output = solve_hmo(&hmo, &benzene);
 
         assert_eq!(output.bond_orders.len(), 6);
         let min_bo = output
@@ -779,9 +778,9 @@ mod tests {
     }
 
     #[rstest]
-    fn test_hmo_aromaticity_hamiltonian(hmo_model: HmoAromaticity, pyridine: Molecule) {
+    fn test_hmo_aromaticity_hamiltonian(hmo: HmoAromaticity, pyridine: Molecule) {
         let atoms: Vec<AtomId> = pyridine.atoms().ids().collect();
-        let calc = hmo_model
+        let calc = hmo
             .build_calculator(&pyridine, &atoms, &|v| match pyridine
                 .atom(v)
                 .attributes()
