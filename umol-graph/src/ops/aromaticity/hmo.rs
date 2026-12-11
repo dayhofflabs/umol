@@ -78,6 +78,7 @@ impl HmoAromaticity {
             .filter(|atom| can_contribute(atom.id()))
             .map(|atom| atom.id())
             .collect();
+        let excluded_bonds = bond_exclusions(molecule);
         let edges: Vec<[u32; 2]> = molecule
             .bonds()
             .iter()
@@ -96,9 +97,12 @@ impl HmoAromaticity {
             .into_iter()
             .map(|atoms| atoms.into_iter().map(AtomId::from).collect::<BTreeSet<_>>())
             .filter(|atoms| {
-                atoms
-                    .iter()
-                    .any(|atom| pi_atoms.contains(atom) && rings.contains_atom(*atom))
+                rings.iter().any(|ring| {
+                    ring.atoms().iter().all(|atom| atoms.contains(atom))
+                        && !excluded_bonds
+                            .iter()
+                            .any(|[a, b]| ring.atoms().contains(a) && ring.atoms().contains(b))
+                })
             })
             .collect();
         components.sort();
@@ -287,8 +291,10 @@ impl HmoAromaticity {
             {
                 continue;
             }
-            let has_ring_atom = component.iter().any(|a| rings.contains_atom(*a));
-            if !has_ring_atom || component.len() < 3 {
+            let has_ring = rings
+                .iter()
+                .any(|ring| ring.atoms().iter().all(|atom| component.contains(atom)));
+            if !has_ring || component.len() < 3 {
                 continue;
             }
 
@@ -700,6 +706,17 @@ mod tests {
     #[case::benzene(benzene(), 1, Some(6))]
     #[case::naphthalene(naphthalene(), 1, Some(10))]
     #[case::cyclobutadiene(cyclobutadiene(), 0, None)]
+    #[case::broken_ring_diene(
+        make_ring(vec![
+            (AtomForm::from_element(Element::C), None),
+            aromatic(Element::C, 1),
+            aromatic(Element::C, 1),
+            aromatic(Element::C, 1),
+            aromatic(Element::C, 1),
+        ]),
+        0,
+        None,
+    )]
     fn test_hmo_aromaticity_recognize_from_rings(
         hmo_model: HmoAromaticity,
         #[case] molecule: Molecule,

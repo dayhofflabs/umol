@@ -10,14 +10,19 @@
 //! Aromatizer additions must agree with open atom evidence and exclude non-aromatic
 //! bonds. Independent carbon skeletons with disjoint localized double bonds and
 //! hydrogens completing valence four exercise all three aromaticity rules, both
-//! unasserted and carrying one varied atom and bond assertion.
+//! unasserted and carrying one varied atom and bond assertion, asserting valence
+//! invariant conformance on every aromatized output. Valence-valid Kekulé
+//! heteroatom skeletons with optional exocyclic double bonds separately check
+//! transfer conservation across Hückel presets, HMO, and Clar, ensuring no
+//! valence-invariant error occurs on valid Kekulé inputs.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence};
 use umol_chem::element::Element;
-use umol_graph::ops::model::{AromaticityModel, AromaticityRule, RingLimits};
+use umol_graph::ops::aromaticity::{AromaticityContradiction, AromaticityError};
+use umol_graph::ops::model::{AromaticityModel, AromaticityRule, ElementScope, RingLimits};
 use umol_graph::ops::transform::{
-    Aromatizer, ChargeDelocalizer, KekulizeConfig, KekulizeError, Kekulizer,
+    AromatizeError, Aromatizer, ChargeDelocalizer, KekulizeConfig, KekulizeError, Kekulizer,
     MaximumMatchingAlgorithm, Transformer,
 };
 use umol_graph::ops::validate::ValenceInvariantsValidator;
@@ -86,6 +91,10 @@ proptest! {
         });
         for input in [unasserted, asserted] {
             if let Ok(output) = transformer.transform(input.clone()) {
+                prop_assert_eq!(
+                    ValenceInvariantsValidator.validate(&output),
+                    Ok(Solution::Determined(()))
+                );
                 for system in output.aromatic_systems().iter() {
                     let ElectronCountsForm::Lit(electrons) = &system.attributes().electrons else {
                         return Err(TestCaseError::fail("new system has nonliteral electron counts"));
@@ -236,6 +245,182 @@ proptest! {
                 prop_assert_eq!(borrowed, source);
             }
             Err(error) => return Err(TestCaseError::fail(format!("unexpected planning error: {error}"))),
+        }
+    }
+
+    #[test]
+    fn test_aromatizer_transform_valence(
+        skeleton in aromatic_skeleton(),
+        element_choices in prop::collection::vec(0usize..4, 12),
+        bond_start in any::<prop::sample::Index>(),
+        double_flags in prop::collection::vec(any::<bool>(), 15),
+        exo_choices in prop::collection::vec(0usize..8, 12),
+        model_index in 0usize..6,
+    ) {
+        let base = skeleton.molecule();
+        let ring_atoms = base.atoms().count();
+        let degrees: Vec<usize> = base.atoms().iter().map(|atom| atom.neighbors().count()).collect();
+        let elements: Vec<Element> = (0..ring_atoms)
+            .map(|i| {
+                if degrees[i] >= 3 {
+                    match element_choices[i] % 2 {
+                        0 => Element::C,
+                        _ => Element::N,
+                    }
+                } else {
+                    match element_choices[i] {
+                        0 => Element::C,
+                        1 => Element::N,
+                        2 => Element::O,
+                        _ => Element::S,
+                    }
+                }
+            })
+            .collect();
+
+        let base_bonds: Vec<[AtomId; 2]> = base.bonds().iter().map(|bond| bond.atom_ids()).collect();
+        let bond_count = base_bonds.len();
+        let start = bond_start.index(bond_count);
+        let mut has_double = vec![false; ring_atoms];
+        let mut bond_orders = vec![1u8; bond_count];
+        for (offset, &want_double) in double_flags.iter().enumerate().take(bond_count) {
+            let idx = (start + offset) % bond_count;
+            if !want_double {
+                continue;
+            }
+            let [a, b] = base_bonds[idx];
+            let can_double = |id: AtomId| {
+                !has_double[id.index()]
+                    && match elements[id.index()] {
+                        Element::C => degrees[id.index()] <= 3,
+                        Element::N => degrees[id.index()] == 2,
+                        _ => false,
+                    }
+            };
+            if can_double(a) && can_double(b) {
+                has_double[a.index()] = true;
+                has_double[b.index()] = true;
+                bond_orders[idx] = 2;
+            }
+        }
+
+        let mut bond_order_sum: Vec<i64> = degrees.iter().map(|&d| d as i64).collect();
+        for (idx, &[a, b]) in base_bonds.iter().enumerate() {
+            if bond_orders[idx] == 2 {
+                bond_order_sum[a.index()] += 1;
+                bond_order_sum[b.index()] += 1;
+            }
+        }
+
+        let mut entries = MoleculeEntries::default();
+        for &element in &elements {
+            entries.atoms.push(AtomForm::from_element(element).into_concrete());
+        }
+        for (idx, &[a, b]) in base_bonds.iter().enumerate() {
+            entries.bonds.push((a, b, BondForm::from_order(bond_orders[idx]).into_concrete()));
+        }
+        for i in 0..ring_atoms {
+            if degrees[i] != 2 || has_double[i] {
+                continue;
+            }
+            let partner = match (elements[i], exo_choices[i]) {
+                (Element::C, 0) => Some(AtomForm::from_element(Element::O).with_lone_pairs(2)),
+                (Element::C, 1) => Some(
+                    AtomForm::from_element(Element::N)
+                        .with_implicit_hydrogens(1)
+                        .with_lone_pairs(1),
+                ),
+                (Element::C, 2) => Some(AtomForm::from_element(Element::S).with_lone_pairs(2)),
+                (Element::C, 3) => {
+                    Some(AtomForm::from_element(Element::C).with_implicit_hydrogens(2))
+                }
+                (Element::S, 0) => Some(AtomForm::from_element(Element::O).with_lone_pairs(2)),
+                _ => None,
+            };
+            if let Some(partner_atom) = partner {
+                let partner_id = AtomId(entries.atoms.len() as u32);
+                entries.atoms.push(partner_atom.into_concrete());
+                entries.bonds.push((
+                    AtomId(i as u32),
+                    partner_id,
+                    BondForm::from_order(2).into_concrete(),
+                ));
+                bond_order_sum[i] += 2;
+            }
+        }
+        for i in 0..ring_atoms {
+            let (h, lp) = match elements[i] {
+                Element::C => (4 - bond_order_sum[i], 0),
+                Element::N => (3 - bond_order_sum[i], 1),
+                Element::O => (2 - bond_order_sum[i], 2),
+                Element::S => (0, if bond_order_sum[i] == 4 { 1 } else { 2 }),
+                _ => unreachable!(),
+            };
+            entries.atoms[i].implicit_hydrogens = NumForm::Lit(h);
+            entries.atoms[i].lone_pairs = NumForm::Lit(lp);
+        }
+
+        let source = Molecule::from_entries(entries);
+        prop_assert_eq!(
+            ValenceInvariantsValidator.validate(&source),
+            Ok(Solution::Determined(()))
+        );
+
+        let model = match model_index {
+            0 => AromaticityModel::daylight(),
+            1 => AromaticityModel::mdl(),
+            2 => AromaticityModel::permissive(),
+            3 => AromaticityModel {
+                rule: AromaticityRule::Hmo { stabilization_threshold: 0.1 },
+                ..AromaticityModel::daylight()
+            },
+            4 => AromaticityModel {
+                exocyclic_scope: ElementScope::AllowList(vec![]),
+                rule: AromaticityRule::Hmo { stabilization_threshold: 0.1 },
+                ..AromaticityModel::daylight()
+            },
+            _ => AromaticityModel {
+                rule: AromaticityRule::Clar,
+                ..AromaticityModel::daylight()
+            },
+        };
+        let transformer = Aromatizer::new(&model);
+        let mut borrowed = source.clone();
+        match transformer.transform(source.clone()) {
+            Ok(output) => {
+                prop_assert_eq!(transformer.transform_into(&mut borrowed), Ok(()));
+                prop_assert_eq!(&borrowed, &output);
+                prop_assert_eq!(
+                    ValenceInvariantsValidator.validate(&output),
+                    Ok(Solution::Determined(()))
+                );
+                for id in source.atoms().ids() {
+                    let before = source.atom(id);
+                    let after = output.atom(id);
+                    prop_assert_eq!(after.charge(), before.charge());
+                    prop_assert_eq!(after.implicit_hydrogens(), before.implicit_hydrogens());
+                    prop_assert_eq!(after.unpaired_electrons(), before.unpaired_electrons());
+                }
+            }
+            Err(error) => {
+                let allowed = match model.rule {
+                    AromaticityRule::Hueckel { .. } => false,
+                    AromaticityRule::Hmo { .. } => matches!(
+                        error,
+                        AromatizeError::Setup(AromaticityError::HmoMissingParameters(_))
+                            | AromatizeError::Contradiction(
+                                AromaticityContradiction::HmoInvalidInput(_)
+                            )
+                    ),
+                    AromaticityRule::Clar => matches!(
+                        error,
+                        AromatizeError::Contradiction(AromaticityContradiction::ClarNonBenzenoid(_))
+                    ),
+                };
+                prop_assert!(allowed, "unexpected aromatize error {error:?} under {model:?}");
+                prop_assert_eq!(transformer.transform_into(&mut borrowed), Err(error));
+                prop_assert_eq!(borrowed, source);
+            }
         }
     }
 }

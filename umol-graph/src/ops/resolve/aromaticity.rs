@@ -1554,8 +1554,8 @@ mod tests {
     #[case::excluded(AromaticityModel::permissive(), "*#a!", AromaticityFailurePolicy::Error,
         Solution::Contradictory(AromaticityInconsistency::AromaticValenceFailure { atom: AtomId(1) }.into()))]
     #[case::hmo(AromaticityModel { rule: AromaticityRule::Hmo { stabilization_threshold: 0.0 }, ..AromaticityModel::permissive() },
-        "*#a1", AromaticityFailurePolicy::Error, Solution::Contradictory(AromaticityContradiction::HmoInvalidInput(
-            "open-shell pi-system (odd electron count) not supported by HMO".to_string())))]
+        "*#a1", AromaticityFailurePolicy::Error,
+        Solution::Contradictory(AromaticityInconsistency::AromaticValenceFailure { atom: AtomId(0) }.into()))]
     #[case::clar(AromaticityModel { rule: AromaticityRule::Clar, ..AromaticityModel::permissive() },
         "*#a1", AromaticityFailurePolicy::Error, Solution::Contradictory(AromaticityContradiction::ClarNonBenzenoid(
             "Clar model requires benzenoid input but non-carbon aromatic atoms are present".to_string())))]

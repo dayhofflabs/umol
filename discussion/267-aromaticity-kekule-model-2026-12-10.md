@@ -324,7 +324,9 @@ contributing `Aromatic(1)` from a localized double bond `u=v` in a perceived sys
   or loses a partner.
 - **HMO:** connected π-components over `can_contribute` atoms in `element_scope` are pruned to a
   fixed point by removing any atom whose `electrons_in(atom, component)` is `NotAromatic` (or fails
-  `exocyclic_double_bonds_in_scope`) and re-splitting disconnected fragments. Every surviving
+  `exocyclic_double_bonds_in_scope`) and re-splitting disconnected fragments, retaining only
+  components that contain a complete ring from `rings` (matching `candidate_components`, so acyclic
+  polyene remnants after excluding a ring atom are not evaluated as aromatic). Every surviving
   component preserves `v ∈ S`.
 - **Clar:** each candidate 6-ring `R` checks `electrons_in(atom, R) == Aromatic(1)` for all 6
   carbon atoms, so Clar selects only sextets whose three localized double bonds lie inside `R`
@@ -363,7 +365,7 @@ Expected `Aromatizer` system sizes:
 | Molecule | SMILES | `daylight()` | `mdl()` | `permissive()` | `Hmo` (`daylight` scope) | `Clar` |
 | --- | --- | --- | --- | --- | --- | --- |
 | `6,7-dihydropteridine` | `C1=NC=NC2=NCCN=C12` | `[]` | `[]` | `[]` | 8-atom ring π-component (valid valence) | `ClarNonBenzenoid` |
-| Quinonoid dihydropterin lactim | `N=C1N=C(O)C2=NCCN=C2N1` | `[]` | `[]` | `[]` | valid valence | `ClarNonBenzenoid` |
+| Quinonoid dihydropterin lactim | `N=C1N=C(O)C2=NCCN=C2N1` | `[]` | `[]` | `[]` | `HmoMissingParameters` (`(C,0)`); `[]` when `exocyclic_scope = []` | `ClarNonBenzenoid` |
 | Fluoranthene | `C1=CC=C2C3=CC=CC4=CC=CC(=C43)C2=C1` | `[6, 10]` | `[6, 10]` | `[6, 10]` | `[16]` | `[12]` (2 sextets) |
 | Fluorenone | `O=C1C2=CC=CC=C2C3=CC=CC=C13` | `[6, 6]` | `[6, 6]` | `[6, 6]` | `HmoMissingParameters` (`(C,0)`) | `[12]` (2 sextets) |
 | Acenaphthenequinone | `O=C1C(=O)C2=CC=CC3=CC=CC1=C32` | `[10]` | `[10]` | `[10]` | `HmoMissingParameters` (`(C,0)`) | `[6]` |
@@ -539,7 +541,10 @@ Non-breaking public API; the workspace stays green after each subitem.
   - Keep `Aromatizer`'s owned struct, constructors (`new(&AromaticityModel)`,
     `with_config(&AromaticityModel, AromaticityConfig)`), `Transform::aromatize{,_into}`, and
     Python `Molecule.aromatize{,_into}` unchanged.
-- **S2b — Reference cases, property tests, and Python regression tests (`umol-graph/src/ops/transform/aromaticity/tests/aromatizer.rs`, `umol-graph/tests/property/transform/aromaticity.rs`, `umol-py/tests/test_molecule.py`)** — **additive (green)** `[dep: S1c, S2a]`
+- **S2b** *(done)* — Reference cases, property tests, and Python regression tests (`umol-graph/src/ops/transform/aromaticity/tests/aromatizer.rs`, `umol-graph/src/ops/aromaticity/hmo.rs`, `umol-graph/src/ops/resolve/aromaticity.rs`, `umol-graph/tests/property/transform/aromaticity.rs`, `umol-py/tests/test_molecule.py`) — **additive (green)** `[dep: S1c, S2a]`
+  - Fixed `HmoAromaticity::{candidate_components, recognize_from_rings}` to require a complete ring
+    from `rings` inside each evaluated component (preventing acyclic polyene remnants after ring-atom
+    exclusion from being marked aromatic) and updated `test_aromaticity_resolver_plan_resolve_wildcard::hmo`.
   - Add unit tests in `ops/transform/aromaticity/tests/aromatizer.rs` covering every reference case
     in §2.6 (`6,7-dihydropteridine`, quinonoid dihydropterin lactim, fluoranthene across
     Hückel/HMO/Clar, fluorenone, acenaphthenequinone, heptafulvalene, heptafulvene, 2-pyridone,

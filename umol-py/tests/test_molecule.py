@@ -755,18 +755,102 @@ def test_molecule_resolve_with_report_default_model():
 
 
 @pytest.mark.parametrize("method", ["aromatize", "aromatize_into"])
-@pytest.mark.parametrize("kwargs", [{}, {"config": AromaticityConfig()}])
-def test_molecule_aromatize(localized_benzene, aromatic_benzene, method, kwargs):
-    original = localized_benzene.copy()
+@pytest.mark.parametrize(
+    "source,model,kwargs,expected",
+    [
+        pytest.param(
+            '{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C#h"] '
+            ':bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [0 5 "1"]]}',
+            AromaticityModel.daylight(),
+            {},
+            '{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C#h"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [0 5 "1"]] '
+            ':aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[1,1,1,1,1,1]"}]}',
+            id="benzene-daylight",
+        ),
+        pytest.param(
+            '{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C#h"] '
+            ':bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [0 5 "1"]]}',
+            AromaticityModel.daylight(),
+            {"config": AromaticityConfig()},
+            '{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C#h"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [0 5 "1"]] '
+            ':aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[1,1,1,1,1,1]"}]}',
+            id="benzene-daylight-config",
+        ),
+        pytest.param(
+            '{:atoms ["O#n2" "C" "C#h" "C#h" "C#h" "C#h" "N#h#n"] '
+            ':bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [5 6 "1"] [6 1 "1"]]}',
+            AromaticityModel.daylight(),
+            {},
+            '{:atoms ["O#n2" "C" "C#h" "C#h" "C#h" "C#h" "N#h"] '
+            ':bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"] [6 1 "1"]] '
+            ':aromatic-systems [{:atoms [1 2 3 4 5 6] :attrs "[0,1,1,1,1,2]"}]}',
+            id="pyridone-daylight",
+        ),
+        pytest.param(
+            '{:atoms ["C#h2" "C" "C#h" "C#h" "C#h" "C#h" "C#h" "C#h"] '
+            ':bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [5 6 "1"] [6 7 "2"] [7 1 "1"]]}',
+            AromaticityModel.permissive(),
+            {},
+            '{:atoms ["C#h2" "C" "C#h" "C#h" "C#h" "C#h" "C#h" "C#h"] '
+            ':bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"] [6 7 "1"] [7 1 "1"]] '
+            ':aromatic-systems [{:atoms [1 2 3 4 5 6 7] :attrs "[0,1,1,1,1,1,1]"}]}',
+            id="heptafulvene-permissive",
+        ),
+        pytest.param(
+            '{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C" "C" "C#h" "C#h" "C#h" "C#h" "C#h"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [5 6 "1"] '
+            '[6 7 "2"] [7 8 "1"] [8 9 "2"] [9 10 "1"] [10 11 "2"] [11 6 "1"]] '
+            ':aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[1,1,1,1,1,1]"}]}',
+            AromaticityModel.daylight(),
+            {},
+            '{:atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C" "C" "C#h" "C#h" "C#h" "C#h" "C#h"] '
+            ':bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [5 6 "1"] '
+            '[6 7 "1"] [7 8 "1"] [8 9 "1"] [9 10 "1"] [10 11 "1"] [11 6 "1"]] '
+            ':aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[1,1,1,1,1,1]"} '
+            '{:atoms [6 7 8 9 10 11] :attrs "[1,1,1,1,1,1]"}]}',
+            id="mixed-biphenyl-daylight",
+        ),
+    ],
+)
+def test_molecule_aromatize(method, source, model, kwargs, expected):
+    molecule = Molecule.parse(source, defaults=MoleculeDefaults.concrete())
+    expected_molecule = Molecule.parse(expected, defaults=MoleculeDefaults.concrete())
+    original = molecule.copy()
 
-    result = getattr(localized_benzene, method)(AromaticityModel.daylight(), **kwargs)
+    result = getattr(molecule, method)(model, **kwargs)
 
     if method == "aromatize":
-        assert result == aromatic_benzene
-        assert localized_benzene == original
+        assert result == expected_molecule
+        assert molecule == original
     else:
         assert result is None
-        assert localized_benzene == aromatic_benzene
+        assert molecule == expected_molecule
+
+
+@pytest.mark.parametrize("method", ["aromatize", "aromatize_into"])
+@pytest.mark.parametrize(
+    "smiles,model",
+    [
+        pytest.param("C1=NC=NC2=NCCN=C12", AromaticityModel.daylight(), id="dihydropteridine-daylight"),
+        pytest.param("C1=NC=NC2=NCCN=C12", AromaticityModel.mdl(), id="dihydropteridine-mdl"),
+        pytest.param("O=C1C=CC=CN1", AromaticityModel.mdl(), id="pyridone-mdl"),
+        pytest.param("C=C1C=CC=CC=C1", AromaticityModel.daylight(), id="heptafulvene-daylight"),
+    ],
+)
+def test_molecule_aromatize_identity(method, smiles, model):
+    molecule = Molecule.from_smiles(smiles)
+    original = molecule.copy()
+
+    result = getattr(molecule, method)(model)
+
+    if method == "aromatize":
+        assert result == original
+        assert molecule == original
+    else:
+        assert result is None
+        assert molecule == original
 
 
 @pytest.mark.parametrize("method", ["aromatize", "aromatize_into"])
