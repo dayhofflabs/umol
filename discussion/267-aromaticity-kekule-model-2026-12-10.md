@@ -1,6 +1,6 @@
 # 267 — Explicit aromaticity model and Kekulé perception
 
-Status: Proposed
+Status: In Progress
 Date: 2026-12-10
 Relates: [058](058-aromaticity-perception-2026-03-11.md),
 [247](247-aromatic-system-bonds-2026-11-16.md),
