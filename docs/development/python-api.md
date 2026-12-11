@@ -7,16 +7,20 @@ strategy and PyO3 implementation are not themselves part of that contract. A Pyt
 able to tell from a type and operation whether a value is immutable, independently mutable, or a
 live accessor into another object.
 
-The public Rust API defines the operations and contracts to preserve. Every difference in Python
-requires a specific justification, without exceptions: exposed types and methods, names, semantics,
-construction, lifecycle, ownership, aliasing, failure behavior, and copying. The binding may omit
-Rust APIs or adapt call syntax for a concrete usability reason; it must not invent domain
-operations. Existing code, tests, documentation, and prior acceptance do not justify a deviation.
+The public Rust API defines the operations and contracts to preserve, not an obligation to expose
+every Rust symbol in Python. Adding a type or method to `umol-py` requires a concrete Python use
+case; low-level IR plumbing, internal carriers, and symmetry-only wrappers remain Rust-only by
+default. For every surface Python does expose, every difference from Rust requires a specific
+justification, without exceptions: names, semantics, construction, lifecycle, ownership, aliasing,
+failure behavior, and copying. The binding may adapt call syntax for a concrete usability reason;
+it must not invent domain operations. Existing code, tests, documentation, and prior acceptance do
+not justify either an unmotivated binding or an unjustified deviation.
 
-For each deviation, identify the public Rust counterpart, the precise difference, the concrete
-Python requirement, and the evidence supporting the chosen adaptation. Claims that PyO3 or the
-Python ABI requires a design need evidence for the relevant version and code path. An unexplained
-or unreviewed difference remains unresolved; familiarity and passing tests do not establish parity.
+For each behavioral or surface deviation on an exposed symbol, identify the public Rust
+counterpart, the precise difference, the concrete Python requirement, and the evidence supporting
+the chosen adaptation. Claims that PyO3 or the Python ABI requires a design need evidence for the
+relevant version and code path. An unexplained or unreviewed difference remains unresolved;
+familiarity and passing tests do not establish parity.
 
 Cloning and snapshots require the same justification. State what is copied and why, distinguishing
 shared ownership from copying owned data and subsequent copy-on-write costs. Examine whether

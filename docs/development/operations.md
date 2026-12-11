@@ -12,6 +12,12 @@ the data identified by their contract; removing entities uses ordinary reference
 Validators establish their named predicate and its prerequisites, not other validators' predicates.
 Within that scope, an established contradiction takes precedence over uncertainty elsewhere.
 
+Chemistry-dependent decisions — element, charge, valence, electron-contribution, and stereogenic
+eligibility rules — belong in explicit chemistry models (`ChemistryModel`, `ValenceModel`,
+`AromaticityModel`, `StereoModel`), never in hardcoded element or charge tables inside perceivers,
+transforms, algorithms, or consumers. Pre-existing hardcoded chemistry tables are defects to flag,
+not precedent to emulate.
+
 ### Outcomes
 
 For operations using Result<Solution<T, C, U>, E>:

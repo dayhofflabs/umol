@@ -316,3 +316,5 @@ the statuses recorded here remain authoritative.
 | [264-iupac-acs-depiction-style-2026-12-03.md](264-iupac-acs-depiction-style-2026-12-03.md)                       | Completed     | 2026-12-03   | |
 | [265-release-0-12-preparation-2026-12-09.md](265-release-0-12-preparation-2026-12-09.md)                         | Completed     | 2026-12-09   | |
 | [266-delta-map-span-reverse-entries-2026-12-10.md](266-delta-map-span-reverse-entries-2026-12-10.md)             | Completed     | 2026-12-10   | |
+| [267-aromaticity-kekule-model-2026-12-10.md](267-aromaticity-kekule-model-2026-12-10.md)                         | Proposed      | 2026-12-11   | Design and staged implementation plan settled; implementation pending. |
+| [268-stereo-model-perception-2026-12-10.md](268-stereo-model-perception-2026-12-10.md)                           | Proposed      | 2026-12-10   | Design settled; staged implementation plan and implementation pending. |
