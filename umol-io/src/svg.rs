@@ -2419,6 +2419,7 @@ mod tests {
         let item = DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(0.0, 0.0),
             base: Point2D::new(1.0, 0.0),
+            continuation: None,
             kind,
             references: vec![DepictionReference::Molecule(Entity::Bond(BondId(3)))],
         });
@@ -2444,6 +2445,7 @@ mod tests {
         let wedge = WedgeItem {
             tip: Point2D::new(0.0, 0.0),
             base: Point2D::new(length, 0.0),
+            continuation: None,
             kind: WedgeKind::Hashed,
             references: Vec::new(),
         };
@@ -2516,12 +2518,14 @@ mod tests {
             DepictionItem::Wedge(WedgeItem {
                 tip: first_tip,
                 base: apex,
+                continuation: None,
                 kind: WedgeKind::Solid,
                 references: vec![DepictionReference::Molecule(Entity::Bond(BondId(0)))],
             }),
             DepictionItem::Wedge(WedgeItem {
                 tip: second_tip,
                 base: apex,
+                continuation: None,
                 kind: WedgeKind::Solid,
                 references: vec![DepictionReference::Molecule(Entity::Bond(BondId(1)))],
             }),
@@ -2593,12 +2597,14 @@ mod tests {
             DepictionItem::Wedge(WedgeItem {
                 tip: first_tip,
                 base: apex,
+                continuation: None,
                 kind: WedgeKind::Solid,
                 references: Vec::new(),
             }),
             DepictionItem::Wedge(WedgeItem {
                 tip: second_tip,
                 base: apex,
+                continuation: None,
                 kind: WedgeKind::Solid,
                 references: Vec::new(),
             }),
@@ -2630,12 +2636,14 @@ mod tests {
             DepictionItem::Wedge(WedgeItem {
                 tip: first_tip,
                 base: apex,
+                continuation: None,
                 kind: WedgeKind::Solid,
                 references: Vec::new(),
             }),
             DepictionItem::Wedge(WedgeItem {
                 tip: second_tip,
                 base: apex,
+                continuation: None,
                 kind: WedgeKind::Solid,
                 references: Vec::new(),
             }),
@@ -2663,6 +2671,7 @@ mod tests {
         DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(-1.0, 0.0),
             base: Point2D::new(0.0, 0.5),
+            continuation: None,
             kind: WedgeKind::Solid,
             references: Vec::new(),
         }),
@@ -2671,12 +2680,14 @@ mod tests {
         DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(-1.0, 0.0),
             base: Point2D::new(0.0, 0.5),
+            continuation: None,
             kind: WedgeKind::Solid,
             references: Vec::new(),
         }),
         DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(1.0, 0.0),
             base: Point2D::new(0.0, 0.5),
+            continuation: None,
             kind: WedgeKind::Hashed,
             references: Vec::new(),
         }),
@@ -2685,18 +2696,21 @@ mod tests {
         DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(-1.0, 0.0),
             base: Point2D::new(0.0, 0.5),
+            continuation: None,
             kind: WedgeKind::Solid,
             references: Vec::new(),
         }),
         DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(1.0, 0.0),
             base: Point2D::new(0.0, 0.5),
+            continuation: None,
             kind: WedgeKind::Solid,
             references: Vec::new(),
         }),
         DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(0.0, -1.0),
             base: Point2D::new(0.0, 0.5),
+            continuation: None,
             kind: WedgeKind::Solid,
             references: Vec::new(),
         }),

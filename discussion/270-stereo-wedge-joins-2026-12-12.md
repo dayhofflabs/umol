@@ -44,12 +44,12 @@ All changes are internal to `umol-io`. Each subitem includes its own `#[rstest]`
   `hashed_wedge_bend` (Th0) and 2.435 µs for `solid_wedge_bend` (Th1) with
   `cargo bench --locked -p umol-io --features depiction --bench svg`
   (Rust 1.99.1, aarch64-apple-darwin).
-- [ ] **S0b** (`src/depict.rs`, `src/depict/molecule.rs`) — **breaking (red→green)** `[dep: S0a]`
-  Carry the optional far endpoint of the continuation on WedgeItem. In `molecule::depict`,
-  use the unlabeled base atom's two incident bonds. The other bond must be a plain single
-  bond after wedge selection. Update WedgeItem literals in both modules, `src/depict/reaction.rs`
-  and `src/svg.rs` together. Exclude terminal, labeled and branched bases, multiple bonds and
-  other wedges. Test that coincident unrelated atoms cannot supply a continuation.
+- [x] **S0b** (`src/depict.rs`, `src/depict/molecule.rs`) — **breaking (red→green)** `[dep: S0a]`
+  After wedge selection, `molecule::depict` records the far endpoint in `WedgeItem.continuation`
+  only when the base is unlabeled and its sole other bond is a plain single bond. Bond IDs
+  distinguish incident bonds even when unrelated atoms coincide. Tests cover both bond
+  directions, terminal, labeled and branched bases, multiple and nonliteral bond orders,
+  shared wedge bases and preservation of the endpoint in reaction items.
 
 ### S1 — Render the junction
 

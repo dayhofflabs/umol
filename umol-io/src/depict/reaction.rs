@@ -277,6 +277,7 @@ mod tests {
         let wedge = DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(1.0, 2.0),
             base: Point2D::new(3.0, 4.0),
+            continuation: Some(Point2D::new(5.0, 3.0)),
             kind: WedgeKind::Hashed,
             references: vec![
                 DepictionReference::Molecule(Entity::Bond(BondId(2))),
@@ -294,6 +295,7 @@ mod tests {
             DepictionItem::Wedge(WedgeItem {
                 tip: Point2D::new(1.0, 2.0),
                 base: Point2D::new(3.0, 4.0),
+                continuation: Some(Point2D::new(5.0, 3.0)),
                 kind: WedgeKind::Hashed,
                 references: vec![
                     DepictionReference::ReactionLhs(Entity::Bond(BondId(2))),
