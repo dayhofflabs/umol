@@ -736,7 +736,7 @@ and tests within each subitem so every stage ends green).
     subdomains (emulating atom + overlay incidence and disjoint symmetric components), wide
     (`> 128`) graphs, agreement with `map` when all moved nodes are matched, composition, and
     commutativity with `stabilize`.
-- **S0d** (`umol-graph-core/tests/property/subgraph_isomorphism.rs`) — **additive (green)** `[dep: S0c]`
+- **S0d** *(done)* (`umol-graph-core/tests/property/subgraph_isomorphism.rs`) — **additive (green)** `[dep: S0c]`
   - Add property tests validating:
     - `TargetSymmetry::stabilize` exact orbit and subgroup equivalence against colored
       `TargetSymmetry::from_graph`, order/duplicate invariance, composability

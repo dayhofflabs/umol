@@ -318,4 +318,4 @@ the statuses recorded here remain authoritative.
 | [266-delta-map-span-reverse-entries-2026-12-10.md](266-delta-map-span-reverse-entries-2026-12-10.md)             | Completed     | 2026-12-10   | |
 | [267-aromaticity-kekule-model-2026-12-10.md](267-aromaticity-kekule-model-2026-12-10.md)                         | Completed     | 2026-12-11   | |
 | [268-stereo-model-perception-2026-12-10.md](268-stereo-model-perception-2026-12-10.md)                           | Completed     | 2026-12-11   | |
-| [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | In Progress   | 2026-12-11   | `S0a`–`S0c` (`stabilize`, `map`, `restrict`) done; next: `S0d` (core property suite). |
+| [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | In Progress   | 2026-12-11   | Stage `S0` (`S0a`–`S0d`) done; next: `S1a` (`HostSymmetry`). |
