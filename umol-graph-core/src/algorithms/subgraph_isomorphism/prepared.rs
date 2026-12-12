@@ -332,10 +332,9 @@ impl PreparedSubgraphQuery {
     ///
     /// When query symmetry constraints and/or `target_symmetry` are supplied, emits exactly one
     /// canonical representative per orbit ordered lexicographically along `(Reverse(deg(q)), q)`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `target_symmetry` is `Some(sym)` and `sym.node_count() != target.node_count()`.
+    /// `target_symmetry` must describe `target` (or a valid subgroup of its automorphisms) for
+    /// meaningful orbit reduction; pairing a mismatched or non-automorphism `target_symmetry` with
+    /// `target` never panics and has no specified semantic result.
     ///
     /// # Semantic properties
     ///
@@ -393,9 +392,8 @@ impl PreparedSubgraphQuery {
     /// Return whether at least one subgraph isomorphism of this prepared query exists in `target`,
     /// reusing `scratch`.
     ///
-    /// # Panics
-    ///
-    /// Panics if `target_symmetry` is `Some(sym)` and `sym.node_count() != target.node_count()`.
+    /// `target_symmetry` must describe `target` for meaningful orbit reduction; pairing a
+    /// mismatched `target_symmetry` never panics and has no specified semantic result.
     pub fn has_match<P>(
         &self,
         target: &PreparedSubgraphTarget,
@@ -415,9 +413,8 @@ impl PreparedSubgraphQuery {
     /// Return the first subgraph isomorphism of this prepared query in `target` as a
     /// [`Correspondence`], or `None` if no match exists, reusing `scratch`.
     ///
-    /// # Panics
-    ///
-    /// Panics if `target_symmetry` is `Some(sym)` and `sym.node_count() != target.node_count()`.
+    /// `target_symmetry` must describe `target` for meaningful orbit reduction; pairing a
+    /// mismatched `target_symmetry` never panics and has no specified semantic result.
     pub fn first_match<P>(
         &self,
         target: &PreparedSubgraphTarget,
@@ -439,9 +436,8 @@ impl PreparedSubgraphQuery {
     /// Count every subgraph isomorphism of this prepared query in `target` without materializing
     /// embeddings, reusing `scratch`.
     ///
-    /// # Panics
-    ///
-    /// Panics if `target_symmetry` is `Some(sym)` and `sym.node_count() != target.node_count()`.
+    /// `target_symmetry` must describe `target` for meaningful orbit reduction; pairing a
+    /// mismatched `target_symmetry` never panics and has no specified semantic result.
     pub fn count_matches<P>(
         &self,
         target: &PreparedSubgraphTarget,
@@ -1077,15 +1073,86 @@ mod tests {
     #[case::ray_kirsch(SubgraphIsomorphismAlgorithm::RayKirsch)]
     #[case::bitset_ri(SubgraphIsomorphismAlgorithm::BitsetRi)]
     #[case::glasgow(SubgraphIsomorphismAlgorithm::Glasgow)]
-    #[should_panic(expected = "target symmetry node count must match")]
-    fn test_prepared_subgraph_query_visit_matches_error(#[case] alg: SubgraphIsomorphismAlgorithm) {
+    fn test_prepared_subgraph_query_mismatched_target_symmetry(
+        #[case] alg: SubgraphIsomorphismAlgorithm,
+    ) {
         use super::super::ClosureSubgraphIsomorphismPredicate;
+        use crate::algorithms::automorphism::AutomorphismAlgorithm;
 
-        let pt = PreparedSubgraphTarget::new(&Graph::new(3, &[[0, 1], [1, 2]]));
-        let pq = PreparedSubgraphQuery::new(&Graph::new(0, &[]), alg);
-        let wrong_sym = TargetSymmetry::trivial(4);
+        let target = Graph::new(3, &[[0, 1], [1, 2]]);
+        let pt = PreparedSubgraphTarget::new(&target);
+        let empty_q = PreparedSubgraphQuery::new(&Graph::new(0, &[]), alg);
+        let edge_q = PreparedSubgraphQuery::new(&Graph::new(2, &[[0, 1]]), alg);
+
+        let smaller_sym = TargetSymmetry::from_graph(
+            &Graph::new(2, &[[0, 1]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
+        let larger_sym = TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
+        let non_aut_sym = TargetSymmetry::from_graph(
+            &Graph::new(3, &[[0, 1], [1, 2], [2, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
+
         let mut scratch = SubgraphIsomorphismScratch::new();
         let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
-        let _ = pq.has_match(&pt, Some(&wrong_sym), &mut pred, &mut scratch);
+
+        // Mismatched node count (smaller or larger) degrades safely to unreduced matching across
+        // all four methods and both empty and non-empty queries.
+        for wrong_sym in [&smaller_sym, &larger_sym] {
+            assert!(empty_q.has_match(&pt, Some(wrong_sym), &mut pred, &mut scratch));
+            assert_eq!(
+                empty_q.count_matches(&pt, Some(wrong_sym), &mut pred, &mut scratch),
+                1
+            );
+            assert!(empty_q
+                .first_match(&pt, Some(wrong_sym), &mut pred, &mut scratch)
+                .is_some());
+
+            let mut visited = 0u64;
+            let _: ControlFlow<()> =
+                edge_q.visit_matches(&pt, Some(wrong_sym), &mut pred, &mut scratch, |_| {
+                    visited += 1;
+                    ControlFlow::Continue(())
+                });
+            assert_eq!(visited, 4);
+            assert_eq!(
+                edge_q.count_matches(&pt, Some(wrong_sym), &mut pred, &mut scratch),
+                4
+            );
+            assert!(edge_q.has_match(&pt, Some(wrong_sym), &mut pred, &mut scratch));
+            assert!(edge_q
+                .first_match(&pt, Some(wrong_sym), &mut pred, &mut scratch)
+                .is_some());
+        }
+
+        // Same node count with non-automorphism never panics and stays internally consistent.
+        let mut visited = 0u64;
+        let _: ControlFlow<()> =
+            edge_q.visit_matches(&pt, Some(&non_aut_sym), &mut pred, &mut scratch, |_| {
+                visited += 1;
+                ControlFlow::Continue(())
+            });
+        let count = edge_q.count_matches(&pt, Some(&non_aut_sym), &mut pred, &mut scratch);
+        assert_eq!(visited, count);
+        assert_eq!(
+            edge_q.has_match(&pt, Some(&non_aut_sym), &mut pred, &mut scratch),
+            count > 0
+        );
+        assert_eq!(
+            edge_q
+                .first_match(&pt, Some(&non_aut_sym), &mut pred, &mut scratch)
+                .is_some(),
+            count > 0
+        );
     }
 }

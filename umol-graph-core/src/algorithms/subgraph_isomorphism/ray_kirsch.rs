@@ -355,13 +355,7 @@ fn solve_prepared<const COUNT_ONLY: bool, B, P: SubgraphIsomorphismPredicate>(
 ) -> ControlFlow<B> {
     let target = prepared_target.graph();
     let query = prepared_query.graph();
-    if let Some(ts) = target_sym {
-        assert_eq!(
-            ts.node_count(),
-            target.node_count(),
-            "target symmetry node count must match the prepared target graph"
-        );
-    }
+    let target_sym = target_sym.filter(|ts| ts.node_count() == target.node_count());
 
     let n1 = query.node_count();
     let n2 = target.node_count();

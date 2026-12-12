@@ -809,7 +809,7 @@ and tests within each subitem so every stage ends green).
   - Rename `QuerySymmetryConstraints::none` and `TargetSymmetry::none` to `trivial`.
   - Migrate all call sites across `umol-graph-core` (8 existing sites plus `S0` code/tests) and
     `umol-graph-ir` (`S1a`), restoring green within the subitem.
-- **S2b** (`umol-graph-core/src/algorithms/subgraph_isomorphism/{prepared,bitset_ri,glasgow,vf2_rdkit,ray_kirsch}.rs`,
+- **S2b** *(done)* (`umol-graph-core/src/algorithms/subgraph_isomorphism/{prepared,bitset_ri,glasgow,vf2_rdkit,ray_kirsch}.rs`,
   `umol-graph-core/tests/property/subgraph_isomorphism.rs`) — **breaking (red→green)** `[dep: S2a]`
   - Remove the panicking `assert_eq!(ts.node_count(), target.node_count(), ...)` in
     `solve_prepared` across all four engines (`bitset_ri`, `glasgow`, `vf2_rdkit`, `ray_kirsch`),

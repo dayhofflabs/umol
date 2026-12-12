@@ -318,4 +318,4 @@ the statuses recorded here remain authoritative.
 | [266-delta-map-span-reverse-entries-2026-12-10.md](266-delta-map-span-reverse-entries-2026-12-10.md)             | Completed     | 2026-12-10   | |
 | [267-aromaticity-kekule-model-2026-12-10.md](267-aromaticity-kekule-model-2026-12-10.md)                         | Completed     | 2026-12-11   | |
 | [268-stereo-model-perception-2026-12-10.md](268-stereo-model-perception-2026-12-10.md)                           | Completed     | 2026-12-11   | |
-| [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | In Progress   | 2026-12-11   | Stages `S0`–`S1` and `S2a` done; next: `S2b` (`PreparedSubgraphQuery` provenance). |
+| [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | In Progress   | 2026-12-11   | Stages `S0`–`S2` done; next: `S3a` (normative docs, verification gate, closeout). |

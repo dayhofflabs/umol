@@ -32,8 +32,9 @@
 //!    `TargetSymmetry::from_graph` across `TrailIr` and `Nauty`, validating
 //!    order/duplicate invariance, composability, identity, `Correspondence::compose`
 //!    compatibility, orbit-invariance characterization, commutativity with
-//!    `stabilize`, exact error boundaries, and four-engine `PreparedSubgraphQuery`
-//!    canonical orbit-representative parity after stabilize + map.
+//!    `stabilize`, exact error boundaries, four-engine `PreparedSubgraphQuery`
+//!    canonical orbit-representative parity after stabilize + map, and panic-free
+//!    mismatched-`TargetSymmetry` provenance across all four engines.
 
 #[path = "subgraph_isomorphism/exhaustive.rs"]
 mod exhaustive;
@@ -2807,6 +2808,72 @@ proptest! {
                         &ctx,
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_prepared_subgraph_query_mismatched_target_symmetry_panic_free(
+        target in labeled_graph(0, 6, 2, 2),
+        foreign in labeled_graph(0, 6, 2, 2),
+        query in masked_query(0, 4, 2, 2),
+        pattern_sym in any::<bool>(),
+    ) {
+        let mut auto_scratch = AutomorphismScratch::new();
+        let foreign_sym = TargetSymmetry::from_graph_with_scratch(
+            &foreign.graph,
+            |v| foreign.node_labels[v.index()],
+            |e| foreign.edge_labels[e.index()],
+            AutomorphismAlgorithm::TrailIr,
+            &mut auto_scratch,
+        );
+        let q_sym = pattern_sym.then(|| {
+            QuerySymmetryConstraints::from_graph_with_scratch(
+                &query.graph,
+                |q| query.node_masks[q.index()],
+                |qe| query.edge_masks[qe.index()],
+                AutomorphismAlgorithm::TrailIr,
+                &mut auto_scratch,
+            )
+        });
+        let prepared_target = PreparedSubgraphTarget::new(&target.graph);
+        let mut scratch = SubgraphIsomorphismScratch::new();
+        let size_differs = foreign.graph.node_count() != target.graph.node_count();
+
+        for &alg in &CORE_ALGORITHMS {
+            let mut pq = PreparedSubgraphQuery::new(&query.graph, alg);
+            if let Some(ref sym) = q_sym {
+                pq = pq.with_symmetry(sym.clone());
+            }
+            let mut pred = BitsetMaskPredicate::new(&query, &target, EdgeHookMode::Mixed);
+            let mut visited: Vec<Vec<usize>> = Vec::new();
+            let _: ControlFlow<()> =
+                pq.visit_matches(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch, |emb| {
+                    visited.push(emb.iter().map(|n| n.index()).collect());
+                    ControlFlow::Continue(())
+                });
+            let count = pq.count_matches(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+            let has = pq.has_match(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+            let first = pq.first_match(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+
+            prop_assert_eq!(visited.len() as u64, count);
+            prop_assert_eq!(has, count > 0);
+            prop_assert_eq!(first.is_some(), has);
+
+            if size_differs {
+                let mut unred: Vec<Vec<usize>> = Vec::new();
+                let _: ControlFlow<()> =
+                    pq.visit_matches(&prepared_target, None, &mut pred, &mut scratch, |emb| {
+                        unred.push(emb.iter().map(|n| n.index()).collect());
+                        ControlFlow::Continue(())
+                    });
+                visited.sort();
+                unred.sort();
+                prop_assert_eq!(visited, unred);
+                prop_assert_eq!(
+                    count,
+                    pq.count_matches(&prepared_target, None, &mut pred, &mut scratch)
+                );
             }
         }
     }
