@@ -8,10 +8,12 @@
 //! connectivity carried by overlays.
 
 mod prepared;
+mod symmetry;
 
 use std::ops::ControlFlow;
 
 pub use prepared::{PreparedSubstructureHost, PreparedSubstructurePattern};
+pub use symmetry::{HostSymmetry, HostSymmetryMapError};
 use umol_graph_core::{
     AutomorphismAlgorithm, Correspondence, RelevantCycleEnumerationAlgorithm,
     SubgraphIsomorphismAlgorithm,

@@ -135,8 +135,8 @@ pub use stereo::{
     TetrahedralConfiguration, TetrahedralStereoForm, Topicity,
 };
 pub use substructure::{
-    PreparedSubstructureHost, PreparedSubstructurePattern, SubstructureMatchAlgorithm,
-    SubstructureMatchConfig,
+    HostSymmetry, HostSymmetryMapError, PreparedSubstructureHost, PreparedSubstructurePattern,
+    SubstructureMatchAlgorithm, SubstructureMatchConfig,
 };
 pub use traits::{
     AsLit, EntityPatch, FrameTransport, FromIr, IntoIr, Lattice, Normalize, Reframe, ReframeKind,

@@ -750,7 +750,7 @@ and tests within each subitem so every stage ends green).
 
 ### Stage S1 — Strategy-independent `HostSymmetry` and explicit-symmetry substructure matching (`umol-graph-ir`)
 
-- **S1a** (`umol-graph-ir/src/ir/substructure/symmetry.rs`,
+- **S1a** *(done)* (`umol-graph-ir/src/ir/substructure/symmetry.rs`,
   `umol-graph-ir/src/ir/substructure.rs`, `umol-graph-ir/src/ir.rs`) — **additive (green)** `[dep: S0c]`
   - Add `HostSymmetry` (`Arc<HostSymmetryInner>` with `counts: [usize; 5]`,
     `constitution: TargetSymmetry`, lazy `atom: OnceLock<TargetSymmetry>` via
@@ -841,13 +841,7 @@ and tests within each subitem so every stage ends green).
   - Inspect full diff and Symbol Diff across all visibilities; mark completed subitems and close
     out Doc 269 and `discussion/000-status.md`.
 
-### Critical path and deferrable follow-ups
+### Critical path
 
 - **Critical path:** `S0a → S0b → S0c → S1a → S1b → S1c → S3a` (with `S0d` parallel after `S0c`
   and `S2a → S2b` parallel with `S1b`–`S1c` after `S1a`).
-- **Deferrable follow-ups (out of scope):**
-  - Wire `experimental/template` (`umol-template`) onto `PreparedSubstructureHost::{symmetry,
-    trivial_symmetry, with_symmetry}` and `HostSymmetry::{stabilize, map}`.
-  - Coordinate any future symmetry-carrier unification with
-    [260](260-graph-symmetry-restructuring-2026-11-30.md) and config updates with
-    [259](259-algorithm-config-policy-2026-11-29.md).
