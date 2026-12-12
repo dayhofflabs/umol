@@ -57,14 +57,14 @@ Add one derived reading to `AtomView` in `umol-graph-ir/src/ir/view/atom.rs` (al
 
 ```rust
 /// VSEPR electron-domain count (steric number, `m + n` in AX_mE_n):
-/// `total_degree + lone_pairs + dative_bonds`.
+/// `total_degree + lone_pairs + dative_degree`.
 /// Unpaired electrons are excluded (treated as half-domains in VSEPR) and checked separately.
 /// Collapses to `Undetermined` if a normalized term is non-`Lit`; contradiction is `None`.
 pub fn steric_number(&self) -> Option<NumForm>
 ```
 
-where `total_degree = degree + implicit_hydrogens + multicenter_degree` and `dative_bonds` is the
-count of incident dative bonds (`self.molecule.dative_bonds().incident(self.id).count()`).
+where `total_degree = degree + implicit_hydrogens + multicenter_degree` and `dative_degree` is the
+count of incident dative bonds (`self.dative_bonds().len()`).
 Literature basis: Sidgwick & Powell (*Proc. R. Soc. Lond. A* **176**, 153–180, 1940), Gillespie &
 Nyholm (*Q. Rev. Chem. Soc.* **11**, 339–380, 1957), Gillespie (*Molecular Geometry*, 1972), and
 Gillespie & Hargittai (*The VSEPR Model of Molecular Geometry*, 1991).

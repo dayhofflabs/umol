@@ -174,6 +174,11 @@ impl<'a> AtomView<'a> {
         accepted_pairs(self.molecule, self.id)
     }
 
+    /// Count of incident dative bonds, each weighted 1. Always `Lit`.
+    pub fn dative_degree(&self) -> NumForm {
+        NumForm::Lit(self.dative_bonds().len() as i64)
+    }
+
     /// Electron contribution from the aromatic system this atom belongs to.
     /// `NumForm::Lit(0)` if the atom is not in any aromatic system;
     /// `Undetermined` if the system's per-atom electron count is non-`Lit` or missing.
@@ -265,16 +270,12 @@ impl<'a> AtomView<'a> {
     }
 
     /// VSEPR electron-domain count (steric number, `m + n` in AX_mE_n):
-    /// `total_degree + lone_pairs + dative_bonds`.
+    /// `total_degree + lone_pairs + dative_degree`.
     ///
     /// Unpaired electrons are excluded (treated as half-domains in VSEPR) and checked separately.
     /// Collapses to `Undetermined` if a normalized term is non-`Lit`; contradiction is `None`.
     pub fn steric_number(&self) -> Option<NumForm> {
-        Some(
-            self.total_degree()?
-                + read_num(self.lone_pairs())?
-                + NumForm::Lit(self.dative_bonds().len() as i64),
-        )
+        Some(self.total_degree()? + read_num(self.lone_pairs())? + self.dative_degree())
     }
 
     pub fn is_in_dative_bond(&self) -> bool {
@@ -1338,6 +1339,38 @@ mod tests {
             molecule.atom(AtomId(0)).constraints().multicenter_valence(),
             &MulticenterValenceForm::Multicenter(NumForm::Lit(2)),
         );
+    }
+
+    #[rstest]
+    #[case::none(mol_dsl!(r#"{:atoms ["C" "N"] :bonds [[0 1 "1"]]}"#), AtomId(0), NumForm::Lit(0))]
+    #[case::donor(
+        mol_dsl!(r#"{:atoms ["N#h3" "B#h3"] :bonds [] :dative-bonds [{:donors [0] :acceptor 1 :attrs "1"}]}"#),
+        AtomId(0),
+        NumForm::Lit(1),
+    )]
+    #[case::acceptor(
+        mol_dsl!(r#"{:atoms ["N#h3" "B#h3"] :bonds [] :dative-bonds [{:donors [0] :acceptor 1 :attrs "1"}]}"#),
+        AtomId(1),
+        NumForm::Lit(1),
+    )]
+    #[case::multiple(
+        mol_dsl!(r#"{:atoms ["Pt" "N#h3" "N#h3"] :bonds []
+            :dative-bonds [{:donors [1] :acceptor 0 :attrs "1"}
+                           {:donors [2] :acceptor 0 :attrs "1"}]}"#),
+        AtomId(0),
+        NumForm::Lit(2),
+    )]
+    #[case::higher_order(
+        mol_dsl!(r#"{:atoms ["N" "B"] :bonds [] :dative-bonds [{:donors [0] :acceptor 1 :attrs "2"}]}"#),
+        AtomId(1),
+        NumForm::Lit(1),
+    )]
+    fn test_atom_view_dative_degree(
+        #[case] mol: Molecule,
+        #[case] atom: AtomId,
+        #[case] expected: NumForm,
+    ) {
+        assert_eq!(mol.atom(atom).dative_degree(), expected);
     }
 
     #[rstest]

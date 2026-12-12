@@ -1,6 +1,6 @@
 # 267 — Explicit aromaticity model and Kekulé perception
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-10
 Relates: [058](058-aromaticity-perception-2026-03-11.md),
 [247](247-aromatic-system-bonds-2026-11-16.md),
@@ -227,7 +227,7 @@ Python `Molecule.aromatize{,_into}` keep their `&AromaticityModel` signatures un
 
 Checking all 46 `#a` entries in `default-registry.toml`, local Kekulé π-eligibility reduces to one
 element-agnostic planarity condition using `AtomView::steric_number`
-(`total_degree + lone_pairs + dative_bonds`, defined in §4 S0a and
+(`total_degree + lone_pairs + dative_degree`, defined in §4 S0a and
 [268](268-stereo-model-perception-2026-12-10.md)): after contributing `0`, `1`, or `2` π-electrons
 to one perpendicular `p_z` orbital, the atom retains exactly **3 in-plane domains** (trigonal-planar
 `sp²` geometry).
@@ -413,7 +413,8 @@ cleanly.)*
 
 ### `umol-graph-ir`
 
-- Additive public API: `AtomView::steric_number(&self) -> Option<NumForm>` (shared with
+- Additive public API: `AtomView::dative_degree(&self) -> NumForm` and
+  `AtomView::steric_number(&self) -> Option<NumForm>` (shared with
   [268](268-stereo-model-perception-2026-12-10.md); Rust-only).
 
 ### `umol-graph`
@@ -470,8 +471,9 @@ is touched).
 ### S0 — Foundation primitive
 
 - **S0a** *(done)* — `AtomView::steric_number` (`umol-graph-ir/src/ir/view/atom.rs`) — **additive (green)** `[dep: none]`
-  - Add `pub fn steric_number(&self) -> Option<NumForm>` computing
-    `total_degree + lone_pairs + dative_bonds` (the VSEPR $m + n$ steric number: bonded σ-domains
+  - Add `pub fn dative_degree(&self) -> NumForm` (incident dative-bond count) and
+    `pub fn steric_number(&self) -> Option<NumForm>` computing
+    `total_degree + lone_pairs + dative_degree` (the VSEPR $m + n$ steric number: bonded σ-domains
     plus lone pairs; Sidgwick & Powell, *Proc. R. Soc. Lond. A* **176**, 153–180, 1940; Gillespie &
     Nyholm, *Q. Rev. Chem. Soc.* **11**, 339–380, 1957; Gillespie, *Molecular Geometry*, 1972;
     Gillespie & Hargittai, *The VSEPR Model of Molecular Geometry*, 1991; unpaired electrons are
@@ -572,7 +574,7 @@ Internal naming alignment and normative-guide updates.
     (leaving `AromaticityResolveConfig::perception: AromaticityConfig` unchanged).
   - Replace inconsistent `m` / `model` / `rule` variant bindings and `*_model` test fixtures with
     `hueckel` / `hmo` / `clar` or `perceiver`.
-- **S3b — Normative documentation updates (`docs/development/{operations,python-api,nomenclature}.md`)** — **additive (green)** `[dep: S2b, S3a]`
+- **S3b** *(done)* — Normative documentation updates (`docs/development/{operations,python-api,nomenclature}.md`) — **additive (green)** `[dep: S2b, S3a]`
   - Update `operations.md` for `AromaticityModel::{element_scope, exocyclic_scope}`,
     `AromaticityPerceiver::derive_from_kekule`, `Aromatizer`'s stored-system handling (replacing
     the blanket no-op description), and steric-number Kekulé perception.

@@ -405,6 +405,9 @@ on these transformers. Python exposes named Molecule methods and their configura
 model is an explicitly supplied AromaticityModel for aromatization or StereoModel for stereo
 addition/removal. node_order is an explicit sequence of atom indices determining the localization
 order. The methods do not choose a model or compute an order.
+AromaticityModel accepts keyword-only element_scope, exocyclic_scope, rule, and optional tie_break
+(defaulting to AromaticityTieBreak.Strict), exposing all four as read-only properties alongside the
+daylight(), mdl(), and permissive() presets; both scopes are required ElementScope values.
 Omitting config, or passing None, selects the corresponding Rust Default: AromaticityConfig for
 aromatization, KekulizeConfig for kekulization, and AddStereoConfig or RemoveStereoConfig for
 stereo addition/removal. Omitting selection, or passing None, selects the unrestricted Rust Default:
