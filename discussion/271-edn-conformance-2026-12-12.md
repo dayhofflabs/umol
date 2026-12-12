@@ -808,12 +808,27 @@ editing them. The plan does not introduce a second reader API.
 
 ### S2 — Tokens and output
 
-- **S2a · Breaking** [dep: S1a] In `parser.rs` and `streaming.rs`, enforce
-  Decisions 3–5 on whole numeric and character tokens, including `read_i64`.
-  Check the integer part before exponent or suffix processing. Cover `0e1`
-  and `-0E+2`, leading zeros with and without `bignum`, malformed suffixes,
-  adjacency to quotes and backslashes, and incomplete character names or
-  escapes. Test inside collections and before yielding the first iterator item.
+- **S2a · Breaking** [dep: S1a] **Completed.** The [tree reader](../umol-edn/src/parser.rs)
+  and the native stream's `read_i64` share a number scanner. It checks the integer
+  part before the fraction, exponent or suffix and the complete spelling before
+  feature support. Numbers and all three character forms use the same token
+  boundaries (Decisions 3–5). [Token tests](../umol-edn/tests/tokens.rs) check
+  adjacency, signed zero, suffixes and UTF-8 offsets at top level and in
+  vectors. Both iterators reject malformed tokens before yielding a prefix.
+  The S1b sibling fixture now separates `2` from the next `#_`, preserving
+  all 20,000 discards.
+
+  Temporary probes checked 52,782 short numeric spellings against an independent
+  grammar with and without `bignum`, all Unicode scalars as characters and
+  as possible token boundaries, and all 65,536 four-digit character escapes.
+
+  Two all-feature runs compared S1c (`1d33c2b5b`) and S2a in one process,
+  alternating the order over 32 pairs per input. The median decrease
+  within each run's pairs was 19% for the S0c vector tree and about 12.5%
+  for 1,024 calls to `read_i64` on repetitions of `1 2 3 -7 0 368 8877 11`.
+  For a single `+12345` followed by a space, the median change ranged
+  from −5.5% to +2.3%. All 47 allocation cases matched S1b in request count,
+  requested bytes and retained bytes. Peak live bytes varied by up to six.
 - **S2b · Breaking** [dep: S2a] Apply Decisions 6–10 to symbol, keyword and
   tag scanning and each qualified component. Decode UTF-8 scalars, preserve
   byte positions and retain the ASCII fast path. Check the category source,

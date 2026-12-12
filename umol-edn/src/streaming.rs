@@ -12,8 +12,8 @@ use std::str::{from_utf8, FromStr};
 
 use crate::error::{DeError, EdnError, ParseError};
 use crate::parser::{
-    is_symbol_char, is_symbol_start, parse_next, skip_ws_and_comments, validate_symbol,
-    ParseContext,
+    is_symbol_char, is_symbol_start, parse_next, scan_number, skip_ws_and_comments,
+    validate_symbol, ParseContext,
 };
 use crate::reader::default_config;
 
@@ -115,64 +115,6 @@ impl<'de> EdnStreamDeserializer<'de> {
         let s = &self.input[start..self.pos];
         validate_symbol(s, start)?;
         Ok(s)
-    }
-
-    fn parse_number_i64(&mut self) -> Result<i64, ParseError> {
-        let s = self.scan_number_str()?;
-        s.parse::<i64>().map_err(|_| ParseError::InvalidNumber {
-            offset: self.pos - s.len(),
-        })
-    }
-
-    fn scan_number_str(&mut self) -> Result<&'de str, ParseError> {
-        let start = self.pos;
-        let bytes = self.input.as_bytes();
-        // optional sign
-        if self.pos < bytes.len() && matches!(bytes[self.pos], b'+' | b'-') {
-            self.pos += 1;
-        }
-        // digits
-        if self.pos >= bytes.len() {
-            return Err(ParseError::UnexpectedEof { offset: self.pos });
-        }
-        if !bytes[self.pos].is_ascii_digit() {
-            return Err(ParseError::InvalidNumber { offset: start });
-        }
-        let digit_start = self.pos;
-        while self.pos < bytes.len() && bytes[self.pos].is_ascii_digit() {
-            self.pos += 1;
-        }
-        let digit_len = self.pos - digit_start;
-        let has_dot = self.pos < bytes.len() && bytes[self.pos] == b'.';
-        if digit_len > 1 && bytes[digit_start] == b'0' && !has_dot {
-            return Err(ParseError::InvalidNumber { offset: start });
-        }
-        // optional .digits
-        if has_dot {
-            self.pos += 1;
-            while self.pos < bytes.len() && bytes[self.pos].is_ascii_digit() {
-                self.pos += 1;
-            }
-        }
-        // optional exponent
-        if self.pos < bytes.len() && matches!(bytes[self.pos], b'e' | b'E') {
-            self.pos += 1;
-            if self.pos < bytes.len() && matches!(bytes[self.pos], b'+' | b'-') {
-                self.pos += 1;
-            }
-            while self.pos < bytes.len() && bytes[self.pos].is_ascii_digit() {
-                self.pos += 1;
-            }
-        }
-        // bignum suffix — reject without feature, leave for caller with feature
-        if self.pos < bytes.len() && matches!(bytes[self.pos], b'N' | b'M') {
-            #[cfg(not(feature = "bignum"))]
-            return Err(ParseError::UnsupportedFeature {
-                offset: start,
-                feature: "bignum",
-            });
-        }
-        Ok(&self.input[start..self.pos])
     }
 
     fn parse_string(&mut self) -> Result<Cow<'de, str>, ParseError> {
@@ -336,10 +278,21 @@ impl<'de> EdnStreamDeserializer<'de> {
         }
     }
 
-    /// Read a signed 64-bit integer.
+    /// Read an unsuffixed integer in the signed 64-bit range.
+    #[inline]
     pub fn read_i64(&mut self) -> Result<i64, ParseError> {
         self.skip_ws()?;
-        self.parse_number_i64()
+        let offset = self.pos;
+        let rest = self
+            .input
+            .get(offset..)
+            .ok_or(ParseError::InvalidUtf8 { offset })?;
+        let token = scan_number(rest, offset)?;
+        let value = token
+            .parse()
+            .map_err(|_| ParseError::InvalidNumber { offset })?;
+        self.pos += token.len();
+        Ok(value)
     }
 
     /// Skip an arbitrary EDN value at the current position.
@@ -662,6 +615,7 @@ mod tests {
         let mut d = EdnStreamDeserializer::new("é 1");
         d.consume_byte(0xc3).unwrap();
         assert_eq!(d.peek_byte(), Ok(Some(0xa9)));
+        assert_eq!(d.read_i64(), Err(ParseError::InvalidUtf8 { offset: 1 }));
         assert_eq!(
             d.read_skip_value(),
             Err(ParseError::InvalidUtf8 { offset: 1 })

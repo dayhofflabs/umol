@@ -3,11 +3,9 @@
 use std::borrow::Cow;
 
 use memchr::memchr2;
-use winnow::ascii::digit1;
-use winnow::combinator::opt;
 use winnow::error::ErrMode;
 use winnow::stream::{Location, Stream};
-use winnow::token::{any, literal, one_of, take_while};
+use winnow::token::{any, one_of, take_while};
 use winnow::{LocatingSlice, Parser};
 
 use crate::collections::{EdnMap, EdnSeq, EdnSet};
@@ -256,77 +254,101 @@ fn edn_keyword<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
 }
 
 #[inline]
-fn edn_number<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
-    let start = input.current_token_start();
-    let num_str: &str = (
-        opt(one_of(['+', '-'])),
-        digit1,
-        opt(('.', digit1)),
-        opt((one_of(['e', 'E']), opt(one_of(['+', '-'])), digit1)),
-    )
-        .take()
-        .parse_next(input)?;
+fn is_token_boundary(rest: &str) -> bool {
+    match rest.as_bytes().first() {
+        None | Some(b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'"' | b'\\' | b';') => true,
+        Some(&b) if b.is_ascii() => is_ws_byte(b),
+        Some(_) => is_ws(rest.chars().next().unwrap()),
+    }
+}
 
-    // Check for N/M suffix (bignum)
-    if matches!(peek_byte(input), Some(b'N') | Some(b'M')) {
-        let suffix = any.parse_next(input)?;
-
-        #[cfg(not(feature = "bignum"))]
-        {
-            let _ = suffix;
-            return Err(ErrMode::Cut(ParseError::UnsupportedFeature {
-                offset: start,
-                feature: "bignum",
-            }));
+/// Borrow one complete number, including its optional suffix.
+#[inline]
+pub(crate) fn scan_number(input: &str, offset: usize) -> Result<&str, ParseError> {
+    let bytes = input.as_bytes();
+    let invalid = || ParseError::InvalidNumber { offset };
+    let digits = |mut pos: usize| {
+        let start = pos;
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
         }
+        (pos > start).then_some(pos).ok_or_else(invalid)
+    };
 
-        #[cfg(feature = "bignum")]
-        {
-            let is_float = memchr::memchr3(b'.', b'e', b'E', num_str.as_bytes()).is_some();
-            return if suffix == 'N' {
-                if is_float {
-                    Err(ErrMode::Cut(ParseError::InvalidNumber { offset: start }))
-                } else {
-                    let n: num_bigint::BigInt = num_str
-                        .parse()
-                        .map_err(|_| ErrMode::Cut(ParseError::InvalidNumber { offset: start }))?;
-                    Ok(Edn::BigInt(n))
-                }
-            } else {
-                let d: bigdecimal::BigDecimal = num_str
-                    .parse()
-                    .map_err(|_| ErrMode::Cut(ParseError::InvalidNumber { offset: start }))?;
-                Ok(Edn::BigDecimal(EdnBigDecimal::new(d)))
-            };
-        }
+    let start = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    if start == bytes.len() {
+        return Err(ParseError::UnexpectedEof {
+            offset: offset + start,
+        });
+    }
+    let integer_end = digits(start)?;
+    if integer_end - start > 1 && bytes[start] == b'0' {
+        return Err(invalid());
+    }
+    if is_token_boundary(&input[integer_end..]) {
+        return Ok(&input[..integer_end]);
     }
 
-    // Reject leading zeros (007 is invalid, 0 is fine).
-    let digits = num_str.trim_start_matches(['+', '-']);
-    if digits.len() > 1 && digits.starts_with('0') && !digits.starts_with("0.") {
-        return Err(ErrMode::Cut(ParseError::InvalidNumber { offset: start }));
+    let mut pos = integer_end;
+    if bytes.get(pos) == Some(&b'.') {
+        pos = digits(pos + 1)?;
+    }
+    if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+        pos += 1;
+        if matches!(bytes.get(pos), Some(b'+' | b'-')) {
+            pos += 1;
+        }
+        pos = digits(pos)?;
+    }
+    if bytes.get(pos) == Some(&b'N') && pos != integer_end {
+        return Err(invalid());
+    }
+    let suffix = matches!(bytes.get(pos), Some(b'N' | b'M'));
+    pos += usize::from(suffix);
+    if !is_token_boundary(&input[pos..]) {
+        return Err(invalid());
+    }
+    #[cfg(not(feature = "bignum"))]
+    if suffix {
+        return Err(ParseError::UnsupportedFeature {
+            offset,
+            feature: "bignum",
+        });
+    }
+    Ok(&input[..pos])
+}
+
+#[inline]
+fn edn_number<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
+    let offset = input.current_token_start();
+    let num_str = scan_number(rest(input), offset).map_err(ErrMode::Cut)?;
+    input.next_slice(num_str.len());
+    let invalid = || ErrMode::Cut(ParseError::InvalidNumber { offset });
+
+    #[cfg(feature = "bignum")]
+    {
+        if let Some(s) = num_str.strip_suffix('N') {
+            return s.parse().map(Edn::BigInt).map_err(|_| invalid());
+        }
+        if let Some(s) = num_str.strip_suffix('M') {
+            let d = s.parse().map_err(|_| invalid())?;
+            return Ok(Edn::BigDecimal(EdnBigDecimal::new(d)));
+        }
     }
 
     if memchr::memchr3(b'.', b'e', b'E', num_str.as_bytes()).is_some() {
-        let f: f64 = num_str
-            .parse()
-            .map_err(|_| ErrMode::Cut(ParseError::InvalidNumber { offset: start }))?;
+        let f: f64 = num_str.parse().map_err(|_| invalid())?;
         if !f.is_finite() {
-            return Err(ErrMode::Cut(ParseError::InvalidNumber { offset: start }));
+            return Err(invalid());
         }
         Ok(Edn::Float(f))
     } else {
         match num_str.parse::<i64>() {
             Ok(n) => Ok(Edn::Int(n)),
             #[cfg(feature = "bignum")]
-            Err(_) => {
-                let n: num_bigint::BigInt = num_str
-                    .parse()
-                    .map_err(|_| ErrMode::Cut(ParseError::InvalidNumber { offset: start }))?;
-                Ok(Edn::BigInt(n))
-            }
+            Err(_) => num_str.parse().map(Edn::BigInt).map_err(|_| invalid()),
             #[cfg(not(feature = "bignum"))]
-            Err(_) => Err(ErrMode::Cut(ParseError::InvalidNumber { offset: start })),
+            Err(_) => Err(invalid()),
         }
     }
 }
@@ -435,92 +457,46 @@ fn edn_string<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
 fn edn_char<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
         let _ = '\\'.parse_next(input)?;
-        let char_offset = input.current_token_start();
+        let offset = input.current_token_start();
+        let invalid = || ErrMode::Cut(ParseError::InvalidCharLiteral { offset });
         let s = rest(input);
-        let bytes = s.as_bytes();
+        let first = s
+            .chars()
+            .next()
+            .ok_or(ErrMode::Cut(ParseError::UnexpectedEof { offset }))?;
+        if is_ws(first) {
+            return Err(invalid());
+        }
+        if is_token_boundary(&s[first.len_utf8()..]) {
+            input.next_slice(first.len_utf8());
+            return Ok(Edn::Char(first));
+        }
 
-        // Fast path: single character followed by non-symbol-char or EOF.
-        if let Some(&_first) = bytes.first() {
-            let second = bytes.get(1).copied();
-            let single_char = second.is_none()
-                || !is_symbol_char(second.unwrap() as char)
-                || is_ws_byte(second.unwrap());
-            if single_char {
-                let c = s.chars().next().unwrap();
-                if is_ws(c) {
-                    return Err(ErrMode::Cut(ParseError::InvalidCharLiteral {
-                        offset: char_offset,
-                    }));
-                }
-                let _ = any.parse_next(input)?;
-                return Ok(Edn::Char(c));
-            }
+        let (ch, len) = if first == 'u' {
+            let hex = s
+                .get(1..5)
+                .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(invalid)?;
+            let cp = u32::from_str_radix(hex, 16).map_err(|_| invalid())?;
+            (char::from_u32(cp).ok_or_else(invalid)?, 5)
         } else {
-            return Err(ErrMode::Cut(ParseError::UnexpectedEof {
-                offset: char_offset,
-            }));
+            const NAMED: &[(&str, char)] = &[
+                ("newline", '\n'),
+                ("return", '\r'),
+                ("space", ' '),
+                ("tab", '\t'),
+            ];
+            let &(name, ch) = NAMED
+                .iter()
+                .find(|(name, _)| s.starts_with(name))
+                .ok_or_else(invalid)?;
+            (ch, name.len())
+        };
+        if !is_token_boundary(&s[len..]) {
+            return Err(invalid());
         }
-
-        // Unicode escape \uNNNN — only reached when \u is followed by symbol chars.
-        if bytes[0] == b'u' {
-            let _ = 'u'.parse_next(input)?;
-            let hex: &str = take_while(4..=4, |c: char| c.is_ascii_hexdigit())
-                .parse_next(input)
-                .map_err(|_: E| {
-                    ErrMode::Cut(ParseError::InvalidCharLiteral {
-                        offset: char_offset,
-                    })
-                })?;
-            let cp = u32::from_str_radix(hex, 16).map_err(|_| {
-                ErrMode::Cut(ParseError::InvalidCharLiteral {
-                    offset: char_offset,
-                })
-            })?;
-            let ch = char::from_u32(cp).ok_or(ErrMode::Cut(ParseError::InvalidCharLiteral {
-                offset: char_offset,
-            }))?;
-            return Ok(Edn::Char(ch));
-        }
-
-        // Named characters
-        const NAMED: &[(&str, char)] = &[
-            ("newline", '\n'),
-            ("return", '\r'),
-            ("space", ' '),
-            ("tab", '\t'),
-        ];
-
-        for &(name, ch) in NAMED {
-            if let Some(after) = s.strip_prefix(name) {
-                let terminates = after.is_empty()
-                    || after
-                        .as_bytes()
-                        .first()
-                        .is_none_or(|&b| !is_symbol_char(b as char) || is_ws_byte(b));
-                if terminates {
-                    let _ = literal(name).parse_next(input)?;
-                    return Ok(Edn::Char(ch));
-                }
-            }
-        }
-
-        // Multi-byte but not a recognized named char — error.
-        // (Single chars were handled by the fast path above.)
-        let c = s.chars().next().unwrap();
-        if is_ws(c) {
-            return Err(ErrMode::Cut(ParseError::InvalidCharLiteral {
-                offset: char_offset,
-            }));
-        }
-        let _ = any.parse_next(input)?;
-        if let Some(&next) = rest(input).as_bytes().first() {
-            if is_symbol_char(next as char) && !is_ws_byte(next) {
-                return Err(ErrMode::Cut(ParseError::InvalidCharLiteral {
-                    offset: char_offset,
-                }));
-            }
-        }
-        Ok(Edn::Char(c))
+        input.next_slice(len);
+        Ok(Edn::Char(ch))
     }
 }
 

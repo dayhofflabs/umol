@@ -21,6 +21,9 @@ fn separators() -> [char; 26] {
 
 #[rstest]
 #[case::list(&["(", "f", "x", ")"], Edn::List(vec![Edn::symbol("f"), Edn::symbol("x")].into()))]
+#[case::numbers(&["[", "+0E-01", "-8", r"\λ", "]"], Edn::Vector(vec![
+    Edn::Float(0.0), Edn::Int(-8), Edn::Char('λ'),
+].into()))]
 #[case::vector(&["[", r"\a", r"\space", r"\u002C", "]"], Edn::Vector(vec![
     Edn::Char('a'), Edn::Char(' '), Edn::Char(','),
 ].into()))]

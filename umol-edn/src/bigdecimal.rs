@@ -1,10 +1,7 @@
 //! Owned EDN arbitrary-precision decimal wrapper.
 //!
-//! `EdnBigDecimal` is a newtype around [`bigdecimal::BigDecimal`] that adds
-//! `Eq`. The upstream crate omits `Eq` despite `BigDecimal` having no
-//! NaN-like values (reflexivity holds); its `Hash` impl normalizes trailing
-//! zeros before hashing, consistent with `PartialEq`, so the `Eq` + `Hash`
-//! contract is satisfied.
+//! `EdnBigDecimal` wraps [`bigdecimal::BigDecimal`] for EDN numbers with an
+//! `M` suffix. It derives equality and hashing from the wrapped value.
 //!
 //! Under the `serde` feature, `Serialize` emits `1.5M` syntax via the
 //! `BIGDECIMAL_TOKEN` newtype-struct trick when routed through

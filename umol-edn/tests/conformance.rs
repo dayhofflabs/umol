@@ -76,14 +76,13 @@ fn test_read_string_with_whitespace(#[case] whitespace: &str) {
 #[case::file_separator('\u{001C}')]
 fn test_read_string_with_whitespace_error(#[case] c: char) {
     let input = format!("1{c}");
-    let expected = ParseError::TrailingContent { offset: 1 };
+    let expected = ParseError::InvalidNumber { offset: 0 };
     assert_eq!(
         parse(&input).unwrap_err(),
         EdnError::Parse(expected.clone())
     );
     let mut reader = EdnStreamDeserializer::new(&input);
-    assert_eq!(reader.read_i64().unwrap(), 1);
-    assert_eq!(reader.expect_eof().unwrap_err(), expected);
+    assert_eq!(reader.read_i64(), Err(expected));
 }
 
 #[test]

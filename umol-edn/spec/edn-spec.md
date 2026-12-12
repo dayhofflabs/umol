@@ -41,6 +41,12 @@ whitespace.
 Whitespace separates tokens and is otherwise insignificant. Leading and trailing
 whitespace around values is ignored.
 
+A number or character literal ends at whitespace, a collection delimiter
+(`(`, `)`, `[`, `]`, `{`, `}`), a comment (`;`), or end of input. The reader
+also treats an opening double quote (`"`) and a character-literal backslash
+(`\`) as delimiters. Neither `#` nor `:` ends a number or character literal.
+For example, `[1 #_ 2]` yields `[1]`, while `[1#_ 2]` is invalid.
+
 **Ambiguity resolution:** The informal EDN specification does not enumerate
 whitespace. The narrow ASCII set in the
 [proposed grammar](https://github.com/edn-format/edn/issues/56) excluded form feed;
@@ -77,35 +83,47 @@ These are case-sensitive. `Nil`, `TRUE`, etc. are symbols, not literals.
 
 ## 5. Integers
 
-Grammar: `[+-]? digit+`
+At the start of a value, an ASCII digit or a sign immediately followed by an
+ASCII digit starts a number. The entire token must match the numeric grammar
+before the reader yields a value. For example, `123abc`, `1-2`, `1:foo` and
+`1e+` each produce `InvalidNumber` at the start of the token, even inside a
+collection or when reading one value at a time.
 
-Parsed as signed 64-bit integer (`i64`). Overflow is an error without the
-`bignum` feature; with `bignum`, overflow silently promotes to
-`Edn::BigInt(num_bigint::BigInt)`.
+An integer matches `[+-]?(0|[1-9][0-9]*)` with an optional `N` suffix.
+The same leading-zero rule applies to the integer part of every number.
+`0`, `-0` and `0e1` are valid. `007`, `007N`, `007M` and `00.5M` are invalid.
 
-The `N` suffix (`42N`) requests arbitrary-precision. Without the `bignum`
-feature this is an error. With `bignum`, parsed as `Edn::BigInt`. The `N`
-suffix is only valid on integers; `3.14N` is rejected.
+The reader validates the spelling before checking feature support. A well-formed
+number with an `N` or `M` suffix requires the `bignum` feature. Without it,
+the reader returns `UnsupportedFeature`. An invalid suffix such as the `N` in
+`3.14N` or `1e2N` produces `InvalidNumber` in either build.
 
-No integer other than 0 may begin with 0. Leading zeros (`007`) are rejected.
+The tree reader represents unsuffixed integers as `i64`. Overflow is an error
+unless `bignum` is enabled, in which case it promotes the value to `Edn::BigInt`.
+An `N` suffix always selects `Edn::BigInt` with that feature. The native stream's
+`read_i64` accepts only unsuffixed integers in the `i64` range.
 
 ## 6. Floating-point numbers
 
-Grammar: `[+-]? digit+ ('.' digit+)? ([eE] [+-]? digit+)?`
+After the signed integer part, a number may have a fraction (`\.[0-9]+`),
+an exponent (`[eE][+-]?[0-9]+`), or both in that order. Each requires at least
+one ASCII digit. Leading zeros are permitted in the fraction and exponent.
 
-A number containing `.` or `e`/`E` is a float. Parsed as `f64`.
+An unsuffixed number with a fraction or exponent must parse to a finite `f64`.
+`-0.0` and `-0E+2` both preserve the sign bit of negative zero.
 
-The `M` suffix (`3.14M`) requests arbitrary-precision decimal. Without the
-`bignum` feature this is an error. With `bignum`, parsed as
-`Edn::BigDecimal(EdnBigDecimal)`, a newtype over `bigdecimal::BigDecimal`
-that adds `Eq`. The `M` suffix is valid on both floats and integers (`42M`
-produces a `BigDecimal` with integer value).
-
-`-0.0` is valid and distinct from `0.0` at the bit level.
+With `bignum`, an `M` suffix selects an arbitrary-precision decimal for any
+of these forms, including integers. For example, `3M`, `3.0M` and `3e0M` all
+produce `Edn::BigDecimal` values. The payload type `EdnBigDecimal` wraps
+`bigdecimal::BigDecimal`.
 
 ## 7. Strings
 
-Delimited by `"`. Supports escape sequences:
+Double quotes delimit a string on both sides. Whitespace is optional next
+to either quote. For example, `{:name"Ada"}` and `{:name "Ada"}` represent the
+same map. Both `["a""b"]` and `[1"x"]` contain two values.
+
+The reader supports the following escape sequences.
 
 | Escape   | Character                         |
 | -------- | --------------------------------- |
@@ -137,9 +155,15 @@ Preceded by `\`. Forms:
 | Named: `\tab`     | tab (0x09)             |
 | Unicode: `\uNNNN` | 4 hex digits           |
 
-A character literal must be followed by a non-symbol character, whitespace, or
-end of input. `\abc` is an error (multi-character sequence that isn't a named
-character).
+A single character is one Unicode scalar, including a delimiter such as
+`\]` or `\;`. The literal `\u` denotes the letter `u`. A Unicode escape
+requires exactly four ASCII hexadecimal digits and must denote a scalar,
+so `\uD800` is invalid.
+
+All three forms require a token boundary as defined in section 1.
+`\ab`, `\λb`, `\spaceb` and `\u0061b` are invalid. In `[\a b]` the space
+separates the character from the symbol. In `[foo\a]`, `[1\a]`, `[:k\space]`
+and `[\a\b]` the backslash introducing the second value ends the first.
 
 A backslash followed directly by any whitespace character defined in section 1
 is invalid, including `\ ` and `\,`. These values use the named forms above or

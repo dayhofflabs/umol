@@ -118,7 +118,7 @@ fn test_read_string_discards() {
 fn test_read_string_siblings() {
     let discards = "#_ 1 ".repeat(10_000);
     let input = format!(
-        "{}{}2{}{}",
+        "{}{}2 {}{}",
         "[".repeat(127),
         discards,
         discards,
