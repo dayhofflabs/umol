@@ -7,6 +7,7 @@ Relates: [220](220-readable-depiction-2026-09-02.md),
 [228](228-svg-render-configuration-2026-09-15.md),
 [230](230-label-mask-extents-2026-09-29.md),
 [262](262-iupac-depiction-rules-2026-12-03.md),
+[270](270-stereo-wedge-joins-2026-12-12.md),
 [operations](../docs/development/operations.md)
 
 ## 1. Scope and provenance
