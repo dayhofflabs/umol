@@ -1,4 +1,8 @@
 //! Property-based tests for Edn.
+//!
+//! Whitespace insertion preserves the value at token boundaries. The vector
+//! uses one run around arbitrary integers. The map varies each run independently
+//! and checks that the same characters inside a string remain data.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -8,6 +12,9 @@ use proptest::prelude::*;
 use umol_edn::{
     read_string, Edn, EdnKeyword, EdnMap, EdnSeq, EdnSet, EdnStreamDeserializer, EdnSymbol,
 };
+
+const WHITESPACE: &str =
+    r"[\u0009-\u000D ,\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]{1,12}";
 
 const SYMBOL_START: &[char] = &[
     'a', 'b', 'c', 'z', 'A', 'B', 'Z', '.', '*', '+', '!', '-', '_', '?', '$', '%', '&', '=', '<',
@@ -239,16 +246,37 @@ proptest! {
     fn test_read_string_whitespace(
         first in any::<i64>(),
         second in any::<i64>(),
-        whitespace in r"[\u0009-\u000D ,\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]{1,12}",
+        whitespace in WHITESPACE,
     ) {
         let input = format!("{whitespace}[{first}{whitespace}{second}]{whitespace}");
-        let expected = Edn::Vector(vec![Edn::Int(first), Edn::Int(second)].into());
-        prop_assert_eq!(read_string(&input).unwrap(), expected);
+        let value = read_string(&input).unwrap();
+        prop_assert_eq!(value.as_vector().unwrap(), [Edn::Int(first), Edn::Int(second)]);
         let mut reader = EdnStreamDeserializer::new(&input);
         reader.consume_byte(b'[').unwrap();
         prop_assert_eq!(reader.read_i64().unwrap(), first);
         prop_assert_eq!(reader.read_i64().unwrap(), second);
         reader.consume_byte(b']').unwrap();
+        reader.expect_eof().unwrap();
+    }
+
+    #[test]
+    fn test_read_string_map_whitespace(runs in prop::array::uniform7(WHITESPACE)) {
+        let [open, key, contents, between, tag, payload, close] = runs;
+        let tagged = format!(r"#ex/mark{payload}\space");
+        let input = format!(r#"{{{open}:text{key}"{contents}"{between}:mark{tag}{tagged}{close}}}"#);
+        let expected = Edn::Map(EdnMap::from_iter([
+            (Edn::keyword("text"), Edn::string(&contents)),
+            (Edn::keyword("mark"), Edn::Tagged("ex/mark".into(), Box::new(Edn::Char(' ')))),
+        ]));
+        prop_assert_eq!(read_string(&input).unwrap(), expected);
+
+        let mut reader = EdnStreamDeserializer::new(&input);
+        reader.consume_byte(b'{').unwrap();
+        prop_assert_eq!(reader.read_keyword_name().unwrap(), "text");
+        prop_assert_eq!(reader.read_string().unwrap(), contents);
+        prop_assert_eq!(reader.read_keyword_name().unwrap(), "mark");
+        prop_assert_eq!(reader.read_value_slice().unwrap(), tagged);
+        reader.consume_byte(b'}').unwrap();
         reader.expect_eof().unwrap();
     }
 

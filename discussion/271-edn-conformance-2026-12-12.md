@@ -25,8 +25,8 @@ as a separate interpretation wherever the prose leaves a gap. The earlier
 The observations below refer to `0408bd76a`. The `umol-edn` tests passed with default
 features, `serde` alone and all features. Clippy passed for both EDN crates with all features
 and targets. The additional examples and allocation measurements came from temporary probes.
-The [Datalog examples](#datalog-examples) now have permanent tests. The review sampled
-consumers and feature combinations.
+The [Datalog examples](#datalog-examples) and [separator cases](../umol-edn/tests/whitespace.rs)
+now have permanent tests. The review sampled consumers and feature combinations.
 The [efficiency review](#efficiency-review) covers the cost of the decisions. The
 [implementation plan](#implementation-plan) gives their build order and verification.
 
@@ -63,10 +63,10 @@ opposite choices. Both characters are useful tests for distinguishing the two ru
 
 ### Evidence from umol-edn
 
-[Conformance tests](../umol-edn/tests/conformance.rs) cover all 25 Unicode whitespace
-characters and comma. The [property test](../umol-edn/tests/property.rs) varies whitespace
-around a vector and between two integers over 1,000 cases. The missing coverage concerns
-where separators occur and which reader or writer handles them.
+At the time of review, [conformance tests](../umol-edn/tests/conformance.rs) covered
+all 25 Unicode whitespace characters and comma. The [property test](../umol-edn/tests/property.rs)
+varied whitespace around a vector and between two integers over 1,000 cases.
+The probes below examined additional positions, readers and writers.
 
 | Observation | Evidence |
 | --- | --- |
@@ -643,11 +643,14 @@ editing them. The plan does not introduce a second reader API.
   payload, compact and pretty round trips, multi-form reading, iteration and source
   slices. With `serde`, the same forms exercise `DynEdn` conversion, iteration and
   both output formats.
-- **S0b · Additive** [dep: none] In `tests/property.rs` and reader tests, extend
-  passing separator cases across collection boundaries, map pairs, tags, strings
-  and character literals. Retain the whitespace insertion law and case count.
-  Add failing examples with their fixes. Keep negative controls such as U+001C
-  and a zero-width space outside the separator set.
+- **S0b · Additive** [dep: none] **Completed.** The default-build
+  [whitespace tests](../umol-edn/tests/whitespace.rs) exercise all 26 separators
+  in collections, map pairs, tags, discards, literals and multi-form input.
+  U+001C, U+200B and U+FEFF remain valid character data and fail as separators.
+  The [property tests](../umol-edn/tests/property.rs) retain the integer-vector
+  law and independently vary runs in a map containing a string and a tagged
+  character, with 1,000 cases per property. Trailing iterator input and compact
+  serde character output remain with their fixes in S1a and S2c.
 - **S0c · Additive** [dep: S0a] In `benches/parsing.rs` and `benches/memory.rs`,
   correct the serde labels. Check equal outputs before timing. Record a release
   baseline for Datalog, ASCII identifiers, small records, ignored fields,
