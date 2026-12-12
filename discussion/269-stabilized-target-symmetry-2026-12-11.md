@@ -720,7 +720,7 @@ and tests within each subitem so every stage ends green).
     graphs, and `PreparedSubgraphQuery::visit_matches` orbit-representative parity across
     `Vf2Rdkit`, `RayKirsch`, `BitsetRi`, and `Glasgow` with trivial and non-trivial
     `QuerySymmetryConstraints`.
-- **S0c** (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`,
+- **S0c** *(done)* (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`,
   `umol-graph-core/src/algorithms/subgraph_isomorphism.rs`, `umol-graph-core/src/lib.rs`) —
   **additive (green)** `[dep: S0b]`
   - Add `pub enum TargetSymmetryRestrictError { DomainMismatch { expected: usize, actual: usize },

@@ -30,6 +30,7 @@ pub use predicate::SubgraphIsomorphismPredicate;
 pub use prepared::{PreparedSubgraphQuery, PreparedSubgraphTarget, SubgraphIsomorphismScratch};
 pub use symmetry::{
     QuerySymmetryConstraints, SymmetryGeneratorError, TargetSymmetry, TargetSymmetryMapError,
+    TargetSymmetryRestrictError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

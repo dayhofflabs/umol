@@ -113,6 +113,32 @@ impl Display for TargetSymmetryMapError {
 
 impl Error for TargetSymmetryMapError {}
 
+/// Error returned when restricting a [`TargetSymmetry`] across a [`Correspondence`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetSymmetryRestrictError {
+    /// The correspondence's left node count does not equal the symmetry's node count.
+    DomainMismatch { expected: usize, actual: usize },
+    /// An orbit of the symmetry group splits across matched and unmatched left nodes.
+    SplitOrbit { representative: NodeId },
+}
+
+impl Display for TargetSymmetryRestrictError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::DomainMismatch { expected, actual } => write!(
+                f,
+                "correspondence left node count {actual} does not match target symmetry node count {expected}"
+            ),
+            Self::SplitOrbit { representative } => write!(
+                f,
+                "target symmetry orbit with representative {representative:?} is not invariant under correspondence domain"
+            ),
+        }
+    }
+}
+
+impl Error for TargetSymmetryRestrictError {}
+
 /// Deterministic query vertex priority `(Reverse(degree(q)), q)` shared across
 /// Grochow--Kellis query constraints, host stabilizer push-down, and double-orbit canonicality.
 pub(crate) fn query_priority_order(query: &Graph) -> Vec<u32> {
@@ -1119,6 +1145,63 @@ impl TargetSymmetry {
                     node: NodeId(v as u32),
                 });
             }
+        }
+
+        Ok(self.conjugate_matched(correspondence, &left_to_right))
+    }
+
+    /// Restrict this target symmetry to the matched left domain of `correspondence` and conjugate
+    /// it onto `0..correspondence.right_count()`, dropping orbits wholly outside the matched left
+    /// domain and fixing unmatched right nodes.
+    ///
+    /// Unlike [`Self::map`], moved nodes outside the matched left domain are permitted as long as
+    /// no orbit crosses between matched and unmatched left nodes (the matched left domain is a
+    /// union of orbits of `self`).
+    ///
+    /// Enforces structural domain compatibility and orbit invariance without re-verifying edge
+    /// preservation against a destination [`Graph`].
+    ///
+    /// # Errors
+    ///
+    /// - [`TargetSymmetryRestrictError::DomainMismatch`] if `correspondence.left_count() !=
+    ///   self.node_count()` (checked even when `self` is trivial).
+    /// - [`TargetSymmetryRestrictError::SplitOrbit`] with the smallest canonical orbit
+    ///   representative whose orbit contains both matched and unmatched left nodes.
+    ///
+    /// # Semantic properties
+    ///
+    /// - Agrees identically with [`Self::map`] whenever [`Self::map`] succeeds.
+    /// - Composes with [`Correspondence::compose`] on nested invariant domains and commutes with
+    ///   [`Self::stabilize`] on subsets of the matched left domain.
+    /// - Acceptance, reported [`TargetSymmetryRestrictError::SplitOrbit`] representative, orbits,
+    ///   and generated subgroup are invariant across [`AutomorphismAlgorithm`] variants.
+    pub fn restrict(
+        &self,
+        correspondence: &Correspondence<NodeId>,
+    ) -> Result<Self, TargetSymmetryRestrictError> {
+        if correspondence.left_count() != self.node_count {
+            return Err(TargetSymmetryRestrictError::DomainMismatch {
+                expected: self.node_count,
+                actual: correspondence.left_count(),
+            });
+        }
+        if self.is_trivial() {
+            return Ok(Self::none(correspondence.right_count()));
+        }
+
+        let mut left_to_right = vec![None; self.node_count];
+        for &(left, right) in correspondence.matched_pairs() {
+            left_to_right[left.index()] = Some(right.0);
+        }
+        let mut min_split_rep: Option<NodeId> = None;
+        for (v, right) in left_to_right.iter().enumerate() {
+            let rep = self.orbits[v];
+            if right.is_some() != left_to_right[rep.index()].is_some() {
+                min_split_rep = Some(min_split_rep.map_or(rep, |cur| cur.min(rep)));
+            }
+        }
+        if let Some(representative) = min_split_rep {
+            return Err(TargetSymmetryRestrictError::SplitOrbit { representative });
         }
 
         Ok(self.conjugate_matched(correspondence, &left_to_right))
@@ -3665,6 +3748,415 @@ mod tests {
                 assert_eq!(visited, expected_reps);
             }
         }
+    }
+
+    #[rstest]
+    #[case::coupled_involution_invariant_block(
+        TargetSymmetry::try_from_generators(
+            &Graph::new(4, &[[0, 1], [2, 3]]),
+            &[vec![NodeId(1), NodeId(0), NodeId(3), NodeId(2)]],
+        )
+        .unwrap(),
+        Correspondence::new(vec![(NodeId(0), NodeId(0)), (NodeId(1), NodeId(1))], 4, 2).unwrap(),
+        vec![NodeId(0), NodeId(0)],
+        2,
+    )]
+    #[case::two_triangles_with_overlay_pseudonodes(
+        TargetSymmetry::from_graph(
+            &Graph::new(
+                8,
+                &[
+                    [0, 1],
+                    [1, 2],
+                    [2, 0],
+                    [3, 4],
+                    [4, 5],
+                    [5, 3],
+                    [6, 0],
+                    [6, 1],
+                    [6, 2],
+                    [7, 3],
+                    [7, 4],
+                    [7, 5],
+                ],
+            ),
+            |n| if n.index() < 6 { 0u8 } else { 1u8 },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            (0..6u32).map(|v| (NodeId(v), NodeId(v))).collect(),
+            8,
+            6,
+        )
+        .unwrap(),
+        vec![NodeId(0); 6],
+        72,
+    )]
+    #[case::disjoint_component_extraction_reindexed(
+        TargetSymmetry::from_graph(
+            &Graph::new(6, &[[0, 1], [1, 2], [2, 0], [3, 4], [4, 5], [5, 3]]),
+            |n| if n.index() < 3 { 0u8 } else { 1u8 },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            vec![
+                (NodeId(3), NodeId(2)),
+                (NodeId(4), NodeId(0)),
+                (NodeId(5), NodeId(1)),
+            ],
+            6,
+            4,
+        )
+        .unwrap(),
+        vec![NodeId(0), NodeId(0), NodeId(0), NodeId(3)],
+        6,
+    )]
+    #[case::identity_projection_drop_to_trivial(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [2, 3]]),
+            |n| match n.index() {
+                0 => 0u8,
+                1 => 1,
+                _ => 2,
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(vec![(NodeId(0), NodeId(0)), (NodeId(1), NodeId(1))], 4, 2).unwrap(),
+        vec![NodeId(0), NodeId(1)],
+        1,
+    )]
+    #[case::empty_domain_non_trivial_to_trivial(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(vec![], 4, 3).unwrap(),
+        vec![NodeId(0), NodeId(1), NodeId(2)],
+        1,
+    )]
+    #[case::trivial_partial_correspondence(
+        TargetSymmetry::none(5),
+        Correspondence::new(vec![(NodeId(1), NodeId(0)), (NodeId(4), NodeId(2))], 5, 3).unwrap(),
+        vec![NodeId(0), NodeId(1), NodeId(2)],
+        1,
+    )]
+    fn test_target_symmetry_restrict(
+        #[case] sym: TargetSymmetry,
+        #[case] correspondence: Correspondence<NodeId>,
+        #[case] expected_orbits: Vec<NodeId>,
+        #[case] expected_order: usize,
+    ) {
+        let restricted = sym
+            .restrict(&correspondence)
+            .expect("matched left domain is a union of orbits");
+        assert_eq!(restricted.node_count(), correspondence.right_count());
+        assert_eq!(orbit_vector(&restricted), expected_orbits);
+        let distinct_orbits = expected_orbits
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len();
+        assert_eq!(restricted.orbit_count(), distinct_orbits);
+        assert_eq!(restricted.is_trivial(), expected_order == 1);
+
+        let group = generated_group(&restricted);
+        assert_eq!(group.len(), expected_order);
+
+        let right_count = correspondence.right_count();
+        let expected_group: BTreeSet<Vec<u32>> = generated_group(&sym)
+            .into_iter()
+            .map(|perm| {
+                let mut conj: Vec<u32> = (0..right_count as u32).collect();
+                for &(left, right) in correspondence.matched_pairs() {
+                    let img = NodeId(perm[left.index()]);
+                    if img != left {
+                        conj[right.index()] = correspondence.right_of(img).unwrap().0;
+                    }
+                }
+                conj
+            })
+            .collect();
+        assert_eq!(group, expected_group);
+    }
+
+    #[rstest]
+    fn test_target_symmetry_restrict_wide() {
+        let mut edges: Vec<[u32; 2]> = (0..70).map(|i| [2 * i, 2 * i + 1]).collect();
+        edges.extend_from_slice(&[
+            [140, 141],
+            [141, 142],
+            [142, 143],
+            [143, 140],
+            [144, 140],
+            [145, 141],
+            [146, 142],
+            [147, 143],
+        ]);
+        let graph = Graph::new(148, &edges);
+        let sym = TargetSymmetry::from_graph(
+            &graph,
+            |n| {
+                if n.index() < 140 {
+                    n.index() / 2
+                } else if n.index() < 144 {
+                    70
+                } else {
+                    71
+                }
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
+        assert_eq!(sym.orbit_count(), 72);
+
+        // Coupled nodes 144..148 move with C_4; `map` rejects dropping them while `restrict`
+        // projects cleanly onto 0..144.
+        let corr = Correspondence::new(
+            (0..144u32).map(|v| (NodeId(v), NodeId(v))).collect(),
+            148,
+            144,
+        )
+        .unwrap();
+        assert_eq!(
+            sym.map(&corr).unwrap_err(),
+            TargetSymmetryMapError::UnmatchedMovedNode { node: NodeId(144) }
+        );
+
+        let restricted = sym.restrict(&corr).unwrap();
+        assert_eq!(restricted.node_count(), 144);
+        assert_eq!(restricted.orbit_count(), 71);
+        assert!(!restricted.is_trivial());
+        for v in 140..144u32 {
+            assert_eq!(restricted.orbit_of(NodeId(v)), NodeId(140));
+        }
+        assert_eq!(
+            restricted.orbit_reps_words(),
+            &[
+                0x5555_5555_5555_5555u64,
+                0x5555_5555_5555_5555u64,
+                0x0000_0000_0000_1555u64,
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::trail_ir(AutomorphismAlgorithm::TrailIr)]
+    #[case::nauty(AutomorphismAlgorithm::Nauty)]
+    fn test_target_symmetry_restrict_laws(#[case] algorithm: AutomorphismAlgorithm) {
+        // Two disjoint triangles (0..3, 3..6) with overlay pseudonodes (6, 7) and fixed anchor 8.
+        let graph = Graph::new(
+            9,
+            &[
+                [0, 1],
+                [1, 2],
+                [2, 0],
+                [3, 4],
+                [4, 5],
+                [5, 3],
+                [6, 0],
+                [6, 1],
+                [6, 2],
+                [7, 3],
+                [7, 4],
+                [7, 5],
+            ],
+        );
+        let sym = TargetSymmetry::from_graph(
+            &graph,
+            |n| match n.index() {
+                0..=5 => 0u8,
+                6 | 7 => 1u8,
+                _ => 2u8,
+            },
+            |_| 0u8,
+            algorithm,
+        );
+
+        // 1. Composition on nested invariant domains: 0..9 -> {0..6, 8} (7 nodes) -> 0..6 (6 nodes).
+        let ab = Correspondence::new(
+            vec![
+                (NodeId(0), NodeId(5)),
+                (NodeId(1), NodeId(4)),
+                (NodeId(2), NodeId(3)),
+                (NodeId(3), NodeId(2)),
+                (NodeId(4), NodeId(1)),
+                (NodeId(5), NodeId(0)),
+                (NodeId(8), NodeId(6)),
+            ],
+            9,
+            7,
+        )
+        .unwrap();
+        let bc = Correspondence::new(
+            vec![
+                (NodeId(0), NodeId(0)),
+                (NodeId(1), NodeId(1)),
+                (NodeId(2), NodeId(2)),
+                (NodeId(3), NodeId(3)),
+                (NodeId(4), NodeId(4)),
+                (NodeId(5), NodeId(5)),
+            ],
+            7,
+            6,
+        )
+        .unwrap();
+        let ac = ab.compose(&bc).unwrap();
+        let step_composed = sym.restrict(&ab).unwrap().restrict(&bc).unwrap();
+        let direct = sym.restrict(&ac).unwrap();
+        assert_eq!(orbit_vector(&step_composed), orbit_vector(&direct));
+        assert_eq!(generated_group(&step_composed), generated_group(&direct));
+
+        // 2. Commutativity with `stabilize` on matched left vertices.
+        let fixed_left = [NodeId(0), NodeId(4)];
+        let fixed_right: Vec<NodeId> = fixed_left
+            .iter()
+            .map(|&v| ac.right_of(v).unwrap())
+            .collect();
+        let stab_then_restrict = sym.stabilize(&fixed_left).unwrap().restrict(&ac).unwrap();
+        let restrict_then_stab = sym.restrict(&ac).unwrap().stabilize(&fixed_right).unwrap();
+        assert_eq!(
+            orbit_vector(&stab_then_restrict),
+            orbit_vector(&restrict_then_stab)
+        );
+        assert_eq!(
+            generated_group(&stab_then_restrict),
+            generated_group(&restrict_then_stab)
+        );
+
+        // 3. Exact agreement with `map` when all moved nodes are matched.
+        let full_relabel = Correspondence::new(
+            (0..9u32).map(|v| (NodeId(v), NodeId(8 - v))).collect(),
+            9,
+            9,
+        )
+        .unwrap();
+        let via_map = sym.map(&full_relabel).unwrap();
+        let via_restrict = sym.restrict(&full_relabel).unwrap();
+        assert_eq!(orbit_vector(&via_restrict), orbit_vector(&via_map));
+        assert_eq!(generated_group(&via_restrict), generated_group(&via_map));
+    }
+
+    #[rstest]
+    #[case::domain_mismatch_trivial(
+        TargetSymmetry::none(4),
+        Correspondence::new(vec![], 3, 3).unwrap(),
+        TargetSymmetryRestrictError::DomainMismatch {
+            expected: 4,
+            actual: 3,
+        },
+    )]
+    #[case::domain_mismatch_non_trivial(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(vec![], 5, 5).unwrap(),
+        TargetSymmetryRestrictError::DomainMismatch {
+            expected: 4,
+            actual: 5,
+        },
+    )]
+    #[case::split_orbit_rep_matched_member_unmatched(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            vec![
+                (NodeId(0), NodeId(0)),
+                (NodeId(1), NodeId(1)),
+                (NodeId(2), NodeId(2)),
+            ],
+            4,
+            3,
+        )
+        .unwrap(),
+        TargetSymmetryRestrictError::SplitOrbit {
+            representative: NodeId(0),
+        },
+    )]
+    #[case::split_orbit_rep_unmatched_member_matched(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(vec![(NodeId(2), NodeId(0))], 4, 1).unwrap(),
+        TargetSymmetryRestrictError::SplitOrbit {
+            representative: NodeId(0),
+        },
+    )]
+    #[case::split_orbit_smallest_out_of_scan_order_trail_ir(
+        TargetSymmetry::from_graph(
+            &Graph::new(6, &[[0, 5], [2, 3]]),
+            |n| match n.index() {
+                0 | 5 => 0u8,
+                2 | 3 => 1u8,
+                1 => 2u8,
+                _ => 3u8,
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(vec![(NodeId(0), NodeId(0)), (NodeId(2), NodeId(1))], 6, 2).unwrap(),
+        TargetSymmetryRestrictError::SplitOrbit {
+            representative: NodeId(0),
+        },
+    )]
+    #[case::split_orbit_smallest_out_of_scan_order_nauty(
+        TargetSymmetry::from_graph(
+            &Graph::new(6, &[[0, 5], [2, 3]]),
+            |n| match n.index() {
+                0 | 5 => 0u8,
+                2 | 3 => 1u8,
+                1 => 2u8,
+                _ => 3u8,
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::Nauty,
+        ),
+        Correspondence::new(vec![(NodeId(0), NodeId(0)), (NodeId(2), NodeId(1))], 6, 2).unwrap(),
+        TargetSymmetryRestrictError::SplitOrbit {
+            representative: NodeId(0),
+        },
+    )]
+    #[case::split_orbit_wide(
+        TargetSymmetry::from_graph(
+            &Graph::new(140, &[[130, 131], [136, 137]]),
+            |n| match n.index() {
+                130 | 131 => 0u8,
+                136 | 137 => 1,
+                x => (2 + x) as u8,
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            vec![(NodeId(131), NodeId(0)), (NodeId(136), NodeId(1))],
+            140,
+            2,
+        )
+        .unwrap(),
+        TargetSymmetryRestrictError::SplitOrbit {
+            representative: NodeId(130),
+        },
+    )]
+    fn test_target_symmetry_restrict_error(
+        #[case] sym: TargetSymmetry,
+        #[case] correspondence: Correspondence<NodeId>,
+        #[case] expected: TargetSymmetryRestrictError,
+    ) {
+        assert_eq!(sym.restrict(&correspondence).unwrap_err(), expected);
     }
 
     #[rstest]
