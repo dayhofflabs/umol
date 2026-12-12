@@ -7,17 +7,24 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::panic::AssertUnwindSafe;
 use std::str::{from_utf8, FromStr};
 
 use crate::error::{DeError, EdnError, ParseError};
 use crate::parser::{
     is_symbol_char, is_symbol_start, parse_next, skip_ws_and_comments, validate_symbol,
+    ParseContext,
 };
 use crate::reader::default_config;
 
+/// A byte-level reader for EDN input. Consumed collection delimiters count
+/// toward the same nesting limit as discarded, skipped and sliced forms.
+/// Read tagged forms as whole values with [`Self::read_value_slice`] or
+/// [`Self::read_skip_value`].
 pub struct EdnStreamDeserializer<'de> {
     input: &'de str,
     pos: usize,
+    context: AssertUnwindSafe<ParseContext<'static>>,
     scratch: Vec<u8>,
 }
 
@@ -26,6 +33,8 @@ impl<'de> EdnStreamDeserializer<'de> {
         Self {
             input,
             pos: 0,
+            // The shared default registry contains only stateless built-in readers.
+            context: AssertUnwindSafe(ParseContext::new(default_config())),
             scratch: Vec::new(),
         }
     }
@@ -62,8 +71,10 @@ impl<'de> EdnStreamDeserializer<'de> {
             if !rest.starts_with("#_") {
                 break;
             }
+            let mut discard = *self.context;
+            discard.enter_scope(self.pos)?;
             self.pos += 2;
-            self.skip_value()?;
+            self.skip_value(discard)?;
         }
         Ok(())
     }
@@ -243,15 +254,13 @@ impl<'de> EdnStreamDeserializer<'de> {
         }
     }
 
-    fn skip_value(&mut self) -> Result<(), ParseError> {
+    fn skip_value(&mut self, context: ParseContext<'_>) -> Result<(), ParseError> {
         if !self.input.is_char_boundary(self.pos) {
             return Err(ParseError::InvalidUtf8 { offset: self.pos });
         }
-        parse_next(self.input, &mut self.pos, default_config())?.ok_or(
-            ParseError::UnexpectedEof {
-                offset: self.input.len(),
-            },
-        )?;
+        parse_next(self.input, &mut self.pos, context)?.ok_or(ParseError::UnexpectedEof {
+            offset: self.input.len(),
+        })?;
         Ok(())
     }
 }
@@ -271,26 +280,34 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     /// Skip whitespace and consume `expected`. Errors if it does not match.
+    #[inline]
     pub fn consume_byte(&mut self, expected: u8) -> Result<(), ParseError> {
-        self.skip_ws()?;
-        match self.peek() {
-            Some(b) if b == expected => {
-                self.pos += 1;
-                Ok(())
-            }
-            other => Err(unexpected_or_eof(self.pos, other)),
+        if self.try_consume_byte(expected)? {
+            Ok(())
+        } else {
+            Err(unexpected_or_eof(self.pos, self.peek()))
         }
     }
 
     /// Skip whitespace; consume `expected` if present, returning whether it matched.
+    #[inline]
     pub fn try_consume_byte(&mut self, expected: u8) -> Result<bool, ParseError> {
         self.skip_ws()?;
-        if self.peek() == Some(expected) {
-            self.pos += 1;
-            Ok(true)
-        } else {
-            Ok(false)
+        if self.peek() != Some(expected) {
+            return Ok(false);
         }
+        match expected {
+            b'#' if self.input.as_bytes().get(self.pos + 1) == Some(&b'{') => {
+                // Check the set at '#'. The following '{' commits the level.
+                let mut set = *self.context;
+                set.enter_scope(self.pos)?;
+            }
+            b'(' | b'[' | b'{' => self.context.enter_scope(self.pos)?,
+            b')' | b']' | b'}' => self.context.leave_scope(),
+            _ => {}
+        }
+        self.pos += 1;
+        Ok(true)
     }
 
     /// Read a keyword (`:foo`) at the current position; returns its name without `:`.
@@ -329,7 +346,7 @@ impl<'de> EdnStreamDeserializer<'de> {
 
     /// Skip an arbitrary EDN value at the current position.
     pub fn read_skip_value(&mut self) -> Result<(), ParseError> {
-        self.skip_value()
+        self.skip_value(*self.context)
     }
 
     /// Return the source slice spanning one EDN value at the current position.
@@ -338,7 +355,7 @@ impl<'de> EdnStreamDeserializer<'de> {
     pub fn read_value_slice(&mut self) -> Result<&'de str, ParseError> {
         self.skip_ws()?;
         let start = self.pos;
-        self.skip_value()?;
+        self.skip_value(*self.context)?;
         Ok(&self.input[start..self.pos])
     }
 

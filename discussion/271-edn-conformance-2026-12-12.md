@@ -775,12 +775,27 @@ editing them. The plan does not introduce a second reader API.
   All paths now locate EOF at byte 9 for `"é" #_ [`. Winnow treats `&str`
   as complete input. The `Incomplete` fallback uses the input length, tested
   separately from actual EOF in strings, escapes and other incomplete forms.
-- **S1b · Breaking** [dep: S1a] In `ParseCtx`, tag and discard dispatch and
-  the native stream, count open forms once across consumed delimiters, skips
-  and slices (Decisions 20–21). Release depth before the next sibling.
-  Test mixed nesting at 128 and 129, long sibling runs, nested and trailing
-  discards, a dangling `#_` and byte 9 for `"é" #_ [`. S3 separates built-in
-  validation from callbacks. S4 covers descent through derived fields.
+- **S1b · Breaking** [dep: S1a] **Completed.** `ParseContext` carries the
+  configuration and depth into each form. The native stream counts consumed
+  delimiters and passes the enclosing depth into skips and slices. Each
+  collection, tag or discard counts once until it finishes (Decisions 20–21).
+  [Depth tests](../umol-edn/tests/depth.rs) cover mixed nesting at 128,
+  the opening byte at 129, nested and trailing discards and 20,000 sibling
+  discards. The S1a boundary tests cover a dangling `#_` and byte 9 for
+  `"é" #_ [`. S3 separates built-in validation from callbacks. S4 covers
+  descent through derived fields.
+
+  The native stream grew from 48 to 64 bytes on Apple Silicon. Its context
+  uses `AssertUnwindSafe` to preserve the stream's unwind traits. This relies
+  on the shared default registry containing only stateless built-ins. Custom
+  registries have no such guarantee.
+
+  All 47 warmed allocation cases matched S1a in request count, requested
+  bytes and retained bytes. A temporary probe compared S1a (`ef56f85c0`)
+  and S1b in one process on the S0c inputs with all features. Two runs of
+  32 pairs alternated the order of the parsers. The median increase in time
+  within each run's pairs was 0.8–1.0% for vector tree construction and
+  1.7–2.3% for Datalog iteration.
 - **S1c · Breaking** [dep: S1a] In `streaming.rs`, measure the opening quote
   after skipping separators for `read_subgrammar` and `read_subgrammar_all`.
   Verify multibyte prefixes, escaped text and the offset after a discard.

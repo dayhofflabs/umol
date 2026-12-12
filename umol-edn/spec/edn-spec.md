@@ -5,7 +5,7 @@ This document clarifies the
 umol-edn implementation, resolving points where the original specification is
 ambiguous.
 
-## 0. Encoding
+## 0. Encoding and reader limits
 
 EDN input is UTF-8. In Rust this is enforced by the `&str` type — all public
 parsing entry points accept `&str`, which is guaranteed valid UTF-8 by the
@@ -14,6 +14,16 @@ language. There is no encoding detection or BOM handling.
 Parse offsets count UTF-8 bytes from zero in the original input, including
 preceding forms and separators. An unexpected end of input is at the byte
 length of the input.
+
+The umol-edn readers allow up to 128 simultaneously open forms. Each list,
+vector, map, set, tag or discard counts once. Scalars add no depth. A tag or
+discard stays open until its value is complete. For example, `#_ a #_ b c`
+reaches depth one and `#_ #_ a b c` reaches depth two. Both yield `c`.
+
+Opening a 129th form produces `RecursionLimit` at its first byte. For a set,
+tag or discard this is the `#`. The limit applies when reading input,
+including skipped values. It places no restriction on constructing `Edn`
+values directly.
 
 ## 1. Whitespace and commas
 

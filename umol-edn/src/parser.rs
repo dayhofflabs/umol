@@ -1,7 +1,6 @@
 //  Winnow-based EDN parser.
 
 use std::borrow::Cow;
-use std::cell::Cell;
 
 use memchr::memchr2;
 use winnow::ascii::digit1;
@@ -24,31 +23,28 @@ type PResult<T> = Result<T, E>;
 
 const MAX_DEPTH: u16 = 128;
 
-struct ParseCtx<'c> {
+#[derive(Clone, Copy)]
+pub(crate) struct ParseContext<'c> {
     config: &'c ParseConfig,
-    depth: Cell<u16>,
+    depth: u16,
 }
 
-impl<'c> ParseCtx<'c> {
-    fn new(config: &'c ParseConfig) -> Self {
-        Self {
-            config,
-            depth: Cell::new(MAX_DEPTH),
-        }
+impl<'c> ParseContext<'c> {
+    pub(crate) fn new(config: &'c ParseConfig) -> Self {
+        Self { config, depth: 0 }
     }
 
-    fn enter_scope(&self, offset: usize) -> PResult<()> {
-        let d = self
-            .depth
-            .get()
-            .checked_sub(1)
-            .ok_or(ErrMode::Cut(ParseError::RecursionLimit { offset }))?;
-        self.depth.set(d);
+    pub(crate) fn enter_scope(&mut self, offset: usize) -> Result<(), ParseError> {
+        if self.depth == MAX_DEPTH {
+            return Err(ParseError::RecursionLimit { offset });
+        }
+        self.depth += 1;
         Ok(())
     }
 
-    fn leave_scope(&self) {
-        self.depth.set(self.depth.get() + 1);
+    pub(crate) fn leave_scope(&mut self) {
+        // The byte reader can consume a closing delimiter in isolation.
+        self.depth = self.depth.saturating_sub(1);
     }
 }
 
@@ -74,16 +70,15 @@ fn is_ws_byte(b: u8) -> bool {
 pub(crate) fn parse_next<'a>(
     input: &'a str,
     pos: &mut usize,
-    config: &ParseConfig,
+    context: ParseContext<'_>,
 ) -> Result<Option<Edn<'a>>, ParseError> {
-    let ctx = ParseCtx::new(config);
     let mut located = LocatingSlice::new(input);
     located.next_slice(*pos);
-    skip_ws_and_discards(&mut located, &ctx).map_err(|e| unwrap_err(e, input.len()))?;
+    skip_ws_and_discards(&mut located, context).map_err(|e| unwrap_err(e, input.len()))?;
     let value = if rest(&located).is_empty() {
         None
     } else {
-        Some(edn_value_dispatch(&mut located, &ctx).map_err(|e| unwrap_err(e, input.len()))?)
+        Some(edn_value_dispatch(&mut located, context).map_err(|e| unwrap_err(e, input.len()))?)
     };
     *pos = located.current_token_start();
     Ok(value)
@@ -91,12 +86,12 @@ pub(crate) fn parse_next<'a>(
 
 /// Parse a single EDN value, rejecting trailing non-whitespace content.
 pub fn parse_value_strict<'a>(input: &'a str, config: &ParseConfig) -> Result<Edn<'a>, ParseError> {
-    let ctx = ParseCtx::new(config);
+    let context = ParseContext::new(config);
     let mut located = LocatingSlice::new(input);
-    let val = edn_value(&ctx)
+    let val = edn_value(context)
         .parse_next(&mut located)
         .map_err(|e| unwrap_err(e, input.len()))?;
-    skip_ws_and_discards(&mut located, &ctx).map_err(|e| unwrap_err(e, input.len()))?;
+    skip_ws_and_discards(&mut located, context).map_err(|e| unwrap_err(e, input.len()))?;
     if !rest(&located).is_empty() {
         return Err(ParseError::TrailingContent {
             offset: located.current_token_start(),
@@ -107,9 +102,10 @@ pub fn parse_value_strict<'a>(input: &'a str, config: &ParseConfig) -> Result<Ed
 
 /// Parse all EDN values from the input.
 pub fn parse_all<'a>(input: &'a str, config: &ParseConfig) -> Result<Vec<Edn<'a>>, ParseError> {
+    let context = ParseContext::new(config);
     let mut pos = 0;
     let mut values = Vec::new();
-    while let Some(val) = parse_next(input, &mut pos, config)? {
+    while let Some(val) = parse_next(input, &mut pos, context)? {
         values.push(val);
     }
     Ok(values)
@@ -143,7 +139,7 @@ pub(crate) fn skip_ws_and_comments(input: &str) -> &str {
     &input[pos..]
 }
 
-fn skip_ws_and_discards(input: &mut Input<'_>, ctx: &ParseCtx<'_>) -> PResult<()> {
+fn skip_ws_and_discards(input: &mut Input<'_>, context: ParseContext<'_>) -> PResult<()> {
     loop {
         let before = rest(input);
         let after = skip_ws_and_comments(before);
@@ -151,31 +147,37 @@ fn skip_ws_and_discards(input: &mut Input<'_>, ctx: &ParseCtx<'_>) -> PResult<()
         if !after.starts_with("#_") {
             return Ok(());
         }
+        let mut discard = context;
+        discard
+            .enter_scope(input.current_token_start())
+            .map_err(ErrMode::Cut)?;
         input.next_slice(2);
-        edn_value(ctx).parse_next(input)?;
+        edn_value(discard).parse_next(input)?;
     }
 }
 
-fn edn_value<'a, 'b>(ctx: &'b ParseCtx<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + 'b
-where
-    'a: 'b,
-{
+fn edn_value<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + '_ {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
-        skip_ws_and_discards(input, ctx)?;
-        edn_value_dispatch(input, ctx)
+        skip_ws_and_discards(input, context)?;
+        edn_value_dispatch(input, context)
     }
 }
 
-/// Dispatch to the correct value parser. Caller must skip whitespace first.
+/// Dispatch after skipping whitespace, comments and discards.
 #[inline(always)]
-fn edn_value_dispatch<'a>(input: &mut Input<'a>, ctx: &ParseCtx<'_>) -> PResult<Edn<'a>> {
+fn edn_value_dispatch<'a>(input: &mut Input<'a>, context: ParseContext<'_>) -> PResult<Edn<'a>> {
     let offset = input.current_token_start();
     let b = peek_byte(input).ok_or(ErrMode::Backtrack(ParseError::UnexpectedEof { offset }))?;
+    let nested = || -> PResult<_> {
+        let mut child = context;
+        child.enter_scope(offset).map_err(ErrMode::Cut)?;
+        Ok(child)
+    };
     match b {
-        b'(' => edn_list(ctx).parse_next(input),
-        b'[' => edn_vector(ctx).parse_next(input),
-        b'{' => edn_map(ctx).parse_next(input),
-        b'#' => edn_dispatch(ctx).parse_next(input),
+        b'(' => edn_list(nested()?).parse_next(input),
+        b'[' => edn_vector(nested()?).parse_next(input),
+        b'{' => edn_map(nested()?).parse_next(input),
+        b'#' => edn_dispatch(nested()?).parse_next(input),
         b':' => edn_keyword(input),
         b'"' => edn_string().parse_next(input),
         b'\\' => edn_char().parse_next(input),
@@ -522,16 +524,12 @@ fn edn_char<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
     }
 }
 
-fn edn_list<'a, 'b>(ctx: &'b ParseCtx<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + 'b
-where
-    'a: 'b,
-{
+fn edn_list<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + '_ {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
         let _ = '('.parse_next(input)?;
-        ctx.enter_scope(input.current_token_start())?;
         let mut items = EdnSeq::new();
         loop {
-            skip_ws_and_discards(input, ctx)?;
+            skip_ws_and_discards(input, context)?;
             match peek_byte(input) {
                 None => {
                     return Err(ErrMode::Cut(ParseError::UnexpectedEof {
@@ -540,25 +538,20 @@ where
                 }
                 Some(b')') => {
                     let _ = ')'.parse_next(input)?;
-                    ctx.leave_scope();
                     return Ok(Edn::List(items));
                 }
-                _ => items.push(edn_value_dispatch(input, ctx)?),
+                _ => items.push(edn_value_dispatch(input, context)?),
             }
         }
     }
 }
 
-fn edn_vector<'a, 'b>(ctx: &'b ParseCtx<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + 'b
-where
-    'a: 'b,
-{
+fn edn_vector<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + '_ {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
         let _ = '['.parse_next(input)?;
-        ctx.enter_scope(input.current_token_start())?;
         let mut items = EdnSeq::new();
         loop {
-            skip_ws_and_discards(input, ctx)?;
+            skip_ws_and_discards(input, context)?;
             match peek_byte(input) {
                 None => {
                     return Err(ErrMode::Cut(ParseError::UnexpectedEof {
@@ -567,25 +560,20 @@ where
                 }
                 Some(b']') => {
                     let _ = ']'.parse_next(input)?;
-                    ctx.leave_scope();
                     return Ok(Edn::Vector(items));
                 }
-                _ => items.push(edn_value_dispatch(input, ctx)?),
+                _ => items.push(edn_value_dispatch(input, context)?),
             }
         }
     }
 }
 
-fn edn_map<'a, 'b>(ctx: &'b ParseCtx<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + 'b
-where
-    'a: 'b,
-{
+fn edn_map<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + '_ {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
         let _ = '{'.parse_next(input)?;
-        ctx.enter_scope(input.current_token_start())?;
         let mut map = EdnMap::new();
         loop {
-            skip_ws_and_discards(input, ctx)?;
+            skip_ws_and_discards(input, context)?;
             match peek_byte(input) {
                 None => {
                     return Err(ErrMode::Cut(ParseError::UnexpectedEof {
@@ -594,15 +582,14 @@ where
                 }
                 Some(b'}') => {
                     let _ = '}'.parse_next(input)?;
-                    ctx.leave_scope();
                     return Ok(Edn::Map(map));
                 }
                 _ => {
                     let key_offset = input.current_token_start();
-                    let key = edn_value_dispatch(input, ctx)?;
-                    skip_ws_and_discards(input, ctx)?;
-                    let val = edn_value_dispatch(input, ctx)?;
-                    if ctx.config.duplicate_keys == DuplicateKeyPolicy::Error
+                    let key = edn_value_dispatch(input, context)?;
+                    skip_ws_and_discards(input, context)?;
+                    let val = edn_value_dispatch(input, context)?;
+                    if context.config.duplicate_keys == DuplicateKeyPolicy::Error
                         && map.contains_key(&key)
                     {
                         return Err(ErrMode::Cut(ParseError::DuplicateKey {
@@ -616,16 +603,12 @@ where
     }
 }
 
-fn edn_set<'a, 'b>(ctx: &'b ParseCtx<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + 'b
-where
-    'a: 'b,
-{
+fn edn_set<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + '_ {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
         let _ = '{'.parse_next(input)?;
-        ctx.enter_scope(input.current_token_start())?;
         let mut set = EdnSet::new();
         loop {
-            skip_ws_and_discards(input, ctx)?;
+            skip_ws_and_discards(input, context)?;
             match peek_byte(input) {
                 None => {
                     return Err(ErrMode::Cut(ParseError::UnexpectedEof {
@@ -634,33 +617,24 @@ where
                 }
                 Some(b'}') => {
                     let _ = '}'.parse_next(input)?;
-                    ctx.leave_scope();
                     return Ok(Edn::Set(set));
                 }
                 _ => {
-                    set.insert(edn_value_dispatch(input, ctx)?);
+                    set.insert(edn_value_dispatch(input, context)?);
                 }
             }
         }
     }
 }
 
-fn edn_dispatch<'a, 'b>(ctx: &'b ParseCtx<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + 'b
-where
-    'a: 'b,
-{
+fn edn_dispatch<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + '_ {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
         let _ = '#'.parse_next(input)?;
         let b = peek_byte(input).ok_or(ErrMode::Cut(ParseError::UnexpectedEof {
             offset: input.current_token_start(),
         }))?;
         match b {
-            b'{' => edn_set(ctx).parse_next(input),
-            b'_' => {
-                let _ = '_'.parse_next(input)?;
-                let _ = edn_value(ctx).parse_next(input)?;
-                edn_value(ctx).parse_next(input)
-            }
+            b'{' => edn_set(context).parse_next(input),
             _ => {
                 let offset = input.current_token_start();
                 let tag = raw_symbol(input)?;
@@ -670,9 +644,9 @@ where
 
                 // Reject bare (unqualified) tags unless registered or built-in.
                 // The serde path opts out via `allow_unknown_tags`.
-                if !ctx.config.allow_unknown_tags
+                if !context.config.allow_unknown_tags
                     && !tag.contains('/')
-                    && ctx.config.tag_readers.get(tag).is_none()
+                    && context.config.tag_readers.get(tag).is_none()
                     && !BUILTIN_TAGS.contains(&tag)
                 {
                     return Err(ErrMode::Cut(ParseError::InvalidTag {
@@ -681,9 +655,9 @@ where
                     }));
                 }
 
-                let val = edn_value(ctx).parse_next(input)?;
+                let val = edn_value(context).parse_next(input)?;
 
-                match ctx.config.tag_readers.get(tag) {
+                match context.config.tag_readers.get(tag) {
                     Some(reader) => reader(val).map_err(ErrMode::Cut),
                     None => Ok(Edn::Tagged(Cow::Borrowed(tag), Box::new(val))),
                 }
@@ -699,7 +673,6 @@ mod tests {
     use pretty_assertions::assert_eq;
     use rstest::rstest;
 
-    use super::MAX_DEPTH;
     use crate::collections::{EdnMap, EdnSet};
     use crate::config::{DuplicateKeyPolicy, ParseConfig};
     use crate::edn::{Edn, EdnKeyword};
@@ -1169,34 +1142,5 @@ mod tests {
     fn test_read_string_error_formfeed_backspace() {
         assert!(read_string("\\formfeed").is_err());
         assert!(read_string("\\backspace").is_err());
-    }
-
-    #[test]
-    fn test_read_string_depth_limit() {
-        let depth = MAX_DEPTH as usize;
-        let open: String = "[".repeat(depth + 1);
-        let close: String = "]".repeat(depth + 1);
-        let input = format!("{open}1{close}");
-        let err = read_string(&input).unwrap_err();
-        assert!(err.to_string().contains("recursion limit"), "{err}");
-    }
-
-    #[test]
-    fn test_read_string_at_depth_limit() {
-        let depth = MAX_DEPTH as usize;
-        let open: String = "[".repeat(depth);
-        let close: String = "]".repeat(depth);
-        let input = format!("{open}1{close}");
-        assert!(read_string(&input).is_ok());
-    }
-
-    #[test]
-    fn test_read_string_discard_depth_limit() {
-        // Deeply nested collections inside a discard are still caught.
-        let depth = MAX_DEPTH as usize;
-        let open: String = "[".repeat(depth + 1);
-        let close: String = "]".repeat(depth + 1);
-        let input = format!("[#_ {open}1{close} 2]");
-        assert!(read_string(&input).is_err());
     }
 }

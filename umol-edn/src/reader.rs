@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use crate::config::ParseConfig;
 use crate::edn::Edn;
 use crate::error::EdnError;
-use crate::parser::{parse_all, parse_next, parse_value_strict};
+use crate::parser::{parse_all, parse_next, parse_value_strict, ParseContext};
 
 pub(crate) fn default_config() -> &'static ParseConfig {
     static CONFIG: OnceLock<ParseConfig> = OnceLock::new();
@@ -63,7 +63,7 @@ impl<'a> Iterator for Reader<'a> {
         if self.pos == self.input.len() {
             return None;
         }
-        match parse_next(self.input, &mut self.pos, &self.config) {
+        match parse_next(self.input, &mut self.pos, ParseContext::new(&self.config)) {
             Ok(value) => value.map(Ok),
             Err(e) => {
                 self.pos = self.input.len();
