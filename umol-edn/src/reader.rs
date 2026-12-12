@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use crate::config::ParseConfig;
 use crate::edn::Edn;
 use crate::error::EdnError;
-use crate::parser::{parse_all, parse_value, parse_value_strict};
+use crate::parser::{parse_all, parse_next, parse_value_strict};
 
 pub(crate) fn default_config() -> &'static ParseConfig {
     static CONFIG: OnceLock<ParseConfig> = OnceLock::new();
@@ -33,22 +33,24 @@ pub fn read_all_with<'a>(input: &'a str, config: &ParseConfig) -> Result<Vec<Edn
 }
 
 /// Streaming iterator over EDN values in a string.
+///
+/// A parse error is reported once and ends iteration. Byte offsets refer
+/// to the original input, including all preceding forms.
 pub struct Reader<'a> {
-    remaining: &'a str,
+    input: &'a str,
+    pos: usize,
     config: ParseConfig,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(input: &'a str) -> Self {
-        Reader {
-            remaining: input,
-            config: ParseConfig::default(),
-        }
+        Self::with_config(input, ParseConfig::default())
     }
 
     pub fn with_config(input: &'a str, config: ParseConfig) -> Self {
         Reader {
-            remaining: input,
+            input,
+            pos: 0,
             config,
         }
     }
@@ -58,22 +60,13 @@ impl<'a> Iterator for Reader<'a> {
     type Item = Result<Edn<'a>, EdnError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // Skip whitespace/comments to check if we're at the end
-        let trimmed = self
-            .remaining
-            .trim_start_matches([' ', '\t', '\n', '\r', ',']);
-        if trimmed.is_empty() {
+        if self.pos == self.input.len() {
             return None;
         }
-        self.remaining = trimmed;
-
-        match parse_value(self.remaining, &self.config) {
-            Ok((val, rest)) => {
-                self.remaining = rest;
-                Some(Ok(val))
-            }
+        match parse_next(self.input, &mut self.pos, &self.config) {
+            Ok(value) => value.map(Ok),
             Err(e) => {
-                self.remaining = "";
+                self.pos = self.input.len();
                 Some(Err(e.into()))
             }
         }

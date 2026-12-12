@@ -177,13 +177,10 @@ impl<'a> ParserError<LocatingSlice<&'a str>> for ParseError {
 }
 
 /// Extract `ParseError` from `ErrMode<ParseError>`.
-pub(crate) fn unwrap_err(e: ErrMode<ParseError>) -> ParseError {
+pub(crate) fn unwrap_err(e: ErrMode<ParseError>, input_len: usize) -> ParseError {
     match e {
         ErrMode::Backtrack(e) | ErrMode::Cut(e) => e,
-        // Incomplete means the parser needs more input — treat as EOF.
-        // No precise offset is available from winnow's Incomplete variant;
-        // report 0 (callers that know the input length can improve this).
-        ErrMode::Incomplete(_) => ParseError::UnexpectedEof { offset: 0 },
+        ErrMode::Incomplete(_) => ParseError::UnexpectedEof { offset: input_len },
     }
 }
 
@@ -198,5 +195,21 @@ impl SerdeDeError for EdnError {
 impl SerdeSerError for EdnError {
     fn custom<T: fmt::Display>(msg: T) -> Self {
         EdnError::Ser(SerError::Custom(msg.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use winnow::error::{ErrMode, Needed};
+
+    use super::{unwrap_err, ParseError};
+
+    #[rstest]
+    #[case::incomplete(ErrMode::Incomplete(Needed::Unknown), ParseError::UnexpectedEof { offset: 9 })]
+    #[case::cut(ErrMode::Cut(ParseError::InvalidEscape { offset: 5 }), ParseError::InvalidEscape { offset: 5 })]
+    #[case::backtrack(ErrMode::Backtrack(ParseError::InvalidNumber { offset: 2 }), ParseError::InvalidNumber { offset: 2 })]
+    fn test_unwrap_err(#[case] error: ErrMode<ParseError>, #[case] expected: ParseError) {
+        assert_eq!(unwrap_err(error, 9), expected);
     }
 }

@@ -755,8 +755,8 @@ editing them. The plan does not introduce a second reader API.
   U+001C, U+200B and U+FEFF remain valid character data and fail as separators.
   The [property tests](../umol-edn/tests/property.rs) retain the integer-vector
   law and independently vary runs in a map containing a string and a tagged
-  character, with 1,000 cases per property. Trailing iterator input and compact
-  serde character output remain with their fixes in S1a and S2c.
+  character, with 1,000 cases per property. S1a covers trailing iterator input.
+  Compact serde character output remains with its fix in S2c.
 - **S0c · Additive** [dep: S0a] **Completed.** The [release baseline](#s0c-release-baseline)
   records timings, requested bytes, peak and retained heap for the reader,
   native conversions, tagged keys, enum shapes and serde. The benchmarks check
@@ -765,14 +765,16 @@ editing them. The plan does not introduce a second reader API.
 
 ### S1 — Form boundaries and source positions
 
-- **S1a · Breaking** [dep: S0b, S0c] In `parser.rs`, `reader.rs` and
-  `streaming.rs`, apply Decisions 1, 2 and 21. Use the same separator and
-  comment boundaries through strict trailing checks, `read_all`, `Reader`,
-  native lookahead and serde iteration. Preserve the input origin across
-  suffixes. Check the zero-offset fallback for incomplete input in `error.rs`
-  against actual EOF paths. Test all 26 separators, CR, LF, CRLF, NEL, U+2028, U+2029,
-  empty or comment-only input and trailing comments. An iterator reports
-  malformed input once and then stops.
+- **S1a · Breaking** [dep: S0b, S0c] **Completed.** The [tree reader](../umol-edn/src/parser.rs)
+  and [native stream](../umol-edn/src/streaming.rs) share the separator and
+  comment scan. CR, LF and CRLF end comments. NEL, U+2028 and U+2029 leave them
+  in effect. Strict trailing checks, `read_all`, `Reader`, native skips and
+  serde iteration retain the original byte positions (Decisions 1, 2 and 21).
+  [Boundary tests](../umol-edn/tests/whitespace.rs) cover all 26 separators,
+  empty input, comments, discards and one terminal parse error per iterator.
+  All paths now locate EOF at byte 9 for `"é" #_ [`. Winnow treats `&str`
+  as complete input. The `Incomplete` fallback uses the input length, tested
+  separately from actual EOF in strings, escapes and other incomplete forms.
 - **S1b · Breaking** [dep: S1a] In `ParseCtx`, tag and discard dispatch and
   the native stream, count open forms once across consumed delimiters, skips
   and slices (Decisions 20–21). Release depth before the next sibling.
@@ -821,8 +823,8 @@ editing them. The plan does not introduce a second reader API.
   behavior as well as parsing when moving checks out of registered handlers.
   Suppress callbacks throughout discarded forms, including nested tags.
   Test a live tag after a discarded one with a counting handler. Migrate
-  `InvalidInst` and `InvalidUuid` in `error.rs` together with their producers,
-  offset adjustment and matches. Check default, empty and overridden registries, qualified and
+  `InvalidInst` and `InvalidUuid` in `error.rs` together with their producers
+  and matches. Check default, empty and overridden registries, qualified and
   unqualified user tags, permissive mode, malformed and non-string payloads,
   canonical UUID syntax, callback counts, errors and nested discards. Verify
   original payload offsets after earlier forms and in skipped values.

@@ -11,6 +11,10 @@ EDN input is UTF-8. In Rust this is enforced by the `&str` type — all public
 parsing entry points accept `&str`, which is guaranteed valid UTF-8 by the
 language. There is no encoding detection or BOM handling.
 
+Parse offsets count UTF-8 bytes from zero in the original input, including
+preceding forms and separators. An unexpected end of input is at the byte
+length of the input.
+
 ## 1. Whitespace and commas
 
 Whitespace consists of characters with the Unicode `White_Space` property,
@@ -31,8 +35,10 @@ backslash. Rust's `char::is_whitespace` supplies the Unicode property.
 
 ## 2. Comments
 
-Line comments begin with `;` and extend to the end of the line (or end of
-input). They are equivalent to whitespace.
+Line comments begin with `;` and end at CR, LF, CRLF or end of input.
+CRLF counts as one line ending. Comments are equivalent to whitespace.
+NEL (U+0085), LINE SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029)
+separate tokens outside comments and remain part of the text inside a comment.
 
 ## 3. Discard
 
@@ -40,6 +46,12 @@ input). They are equivalent to whitespace.
 syntactically valid. `#_ #_ a b` discards both `a` and `b`. `#_` applied to a
 tagged literal discards the entire tagged form (e.g., `#_ #inst "2024"` discards
 the whole `#inst` form).
+
+Whitespace, comments and complete discards yield no values. When they exhaust
+the input, `read_all` and the iterators finish normally. The single-value
+reader requires one value and rejects any additional value. A dangling `#_`
+is an error even after a complete value. Both `Reader` and the serde iterator
+report a parse error once and then stop.
 
 ## 4. Nil, booleans
 
@@ -258,6 +270,7 @@ Summary of decisions on underspecified areas of the EDN spec:
 | Duplicate map keys                    | Configurable; error by default                | 13      |
 | `#_` nesting (`#_ #_ a b`)            | Each `#_` discards next form                  | 3       |
 | Whitespace definition                 | Unicode `White_Space` plus comma              | 1, 8    |
+| Comment termination                   | CR, LF, CRLF or end of input                 | 2       |
 | `#_` + tagged literal                 | Discards entire tagged form                   | 3       |
 | Leading zeros (`007`)                 | Rejected                                      | 5       |
 | `-0` / `-0.0`                         | Valid                                         | 5, 6    |

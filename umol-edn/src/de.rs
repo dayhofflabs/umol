@@ -762,6 +762,7 @@ mod tests {
     use crate::config::ParseConfig;
     use crate::de::{from_str, from_str_with, from_value};
     use crate::edn::{EdnKeyword, EdnSymbol};
+    use crate::error::ParseError;
     use crate::read_string;
     use crate::ser::to_string;
 
@@ -1029,14 +1030,15 @@ mod tests {
         assert!(results[2].is_err());
     }
 
-    #[test]
-    fn test_stream_deserializer_stops_after_error() {
-        let input = "1 [invalid 3";
-        let results: Vec<Result<i64, _>> = StreamDeserializer::new(input).collect();
-        // Reader sets remaining to "" on error, so only 2 items
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].as_ref().unwrap(), &1);
-        assert!(results[1].is_err());
+    #[rstest]
+    #[case::unclosed("1 [invalid 3", ParseError::UnexpectedEof { offset: 12 })]
+    #[case::invalid_then_valid("1 ;é\r] 3", ParseError::UnexpectedToken { offset: 6, found: ']' })]
+    #[case::discard("1 #_ ;tail", ParseError::UnexpectedEof { offset: 10 })]
+    fn test_stream_deserializer_next_error(#[case] input: &str, #[case] error: ParseError) {
+        let mut iter = StreamDeserializer::<i64>::new(input);
+        assert_eq!(iter.next(), Some(Ok(1)));
+        assert_eq!(iter.next(), Some(Err(EdnError::Parse(error))));
+        assert_eq!(iter.next(), None);
     }
 
     #[derive(Debug, Serialize, Deserialize, PartialEq)]

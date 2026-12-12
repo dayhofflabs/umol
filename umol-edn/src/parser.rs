@@ -70,32 +70,36 @@ fn is_ws_byte(b: u8) -> bool {
     matches!(b, b' ' | b'\t'..=b'\r' | b',')
 }
 
-/// Parse a single EDN value from the input, returning the value and remaining input.
-pub fn parse_value<'a>(
+/// Read one form at a byte position. Only a clean end of input yields None.
+pub(crate) fn parse_next<'a>(
     input: &'a str,
+    pos: &mut usize,
     config: &ParseConfig,
-) -> Result<(Edn<'a>, &'a str), ParseError> {
+) -> Result<Option<Edn<'a>>, ParseError> {
     let ctx = ParseCtx::new(config);
     let mut located = LocatingSlice::new(input);
-    ws_and_comments(&mut located, &ctx).map_err(unwrap_err)?;
-    let val = edn_value(&ctx)
-        .parse_next(&mut located)
-        .map_err(unwrap_err)?;
-    let remainder = rest(&located);
-    Ok((val, remainder))
+    located.next_slice(*pos);
+    skip_ws_and_discards(&mut located, &ctx).map_err(|e| unwrap_err(e, input.len()))?;
+    let value = if rest(&located).is_empty() {
+        None
+    } else {
+        Some(edn_value_dispatch(&mut located, &ctx).map_err(|e| unwrap_err(e, input.len()))?)
+    };
+    *pos = located.current_token_start();
+    Ok(value)
 }
 
 /// Parse a single EDN value, rejecting trailing non-whitespace content.
 pub fn parse_value_strict<'a>(input: &'a str, config: &ParseConfig) -> Result<Edn<'a>, ParseError> {
-    let (val, remaining) = parse_value(input, config)?;
     let ctx = ParseCtx::new(config);
-    let mut loc = LocatingSlice::new(remaining);
-    ws_and_comments(&mut loc, &ctx).map_err(unwrap_err)?;
-    let after = rest(&loc);
-    if !after.is_empty() {
-        let trailing_offset = input.len() - after.len();
+    let mut located = LocatingSlice::new(input);
+    let val = edn_value(&ctx)
+        .parse_next(&mut located)
+        .map_err(|e| unwrap_err(e, input.len()))?;
+    skip_ws_and_discards(&mut located, &ctx).map_err(|e| unwrap_err(e, input.len()))?;
+    if !rest(&located).is_empty() {
         return Err(ParseError::TrailingContent {
-            offset: trailing_offset,
+            offset: located.current_token_start(),
         });
     }
     Ok(val)
@@ -103,17 +107,9 @@ pub fn parse_value_strict<'a>(input: &'a str, config: &ParseConfig) -> Result<Ed
 
 /// Parse all EDN values from the input.
 pub fn parse_all<'a>(input: &'a str, config: &ParseConfig) -> Result<Vec<Edn<'a>>, ParseError> {
-    let ctx = ParseCtx::new(config);
-    let mut located = LocatingSlice::new(input);
+    let mut pos = 0;
     let mut values = Vec::new();
-    loop {
-        ws_and_comments(&mut located, &ctx).map_err(unwrap_err)?;
-        if peek_byte(&located).is_none() {
-            break;
-        }
-        let val = edn_value(&ctx)
-            .parse_next(&mut located)
-            .map_err(unwrap_err)?;
+    while let Some(val) = parse_next(input, &mut pos, config)? {
         values.push(val);
     }
     Ok(values)
@@ -123,22 +119,41 @@ pub(crate) fn is_ws(c: char) -> bool {
     c.is_whitespace() || c == ','
 }
 
-fn ws_and_comments<'a>(input: &mut Input<'a>, ctx: &ParseCtx<'_>) -> PResult<()> {
-    loop {
-        let _: PResult<_> = take_while(0.., is_ws).parse_next(input);
-        match peek_byte(input) {
-            Some(b';') => {
-                let _: PResult<_> = take_while(0.., |c: char| c != '\n').parse_next(input);
-                let _: PResult<_> = opt('\n').parse_next(input);
+#[inline]
+pub(crate) fn skip_ws_and_comments(input: &str) -> &str {
+    let bytes = input.as_bytes();
+    let mut pos = 0;
+    while let Some(&b) = bytes.get(pos) {
+        match b {
+            b';' => {
+                let comment = &bytes[pos..];
+                pos += memchr2(b'\r', b'\n', comment).unwrap_or(comment.len());
             }
-            Some(b'#') if rest(input).starts_with("#_") => {
-                let _: &str = "#_".parse_next(input)?;
-                let _ = edn_value(ctx).parse_next(input)?;
+            _ if is_ws_byte(b) => pos += 1,
+            _ if !b.is_ascii() => {
+                let c = input[pos..].chars().next().unwrap();
+                if !is_ws(c) {
+                    break;
+                }
+                pos += c.len_utf8();
             }
             _ => break,
         }
     }
-    Ok(())
+    &input[pos..]
+}
+
+fn skip_ws_and_discards(input: &mut Input<'_>, ctx: &ParseCtx<'_>) -> PResult<()> {
+    loop {
+        let before = rest(input);
+        let after = skip_ws_and_comments(before);
+        input.next_slice(before.len() - after.len());
+        if !after.starts_with("#_") {
+            return Ok(());
+        }
+        input.next_slice(2);
+        edn_value(ctx).parse_next(input)?;
+    }
 }
 
 fn edn_value<'a, 'b>(ctx: &'b ParseCtx<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + 'b
@@ -146,7 +161,7 @@ where
     'a: 'b,
 {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
-        ws_and_comments(input, ctx)?;
+        skip_ws_and_discards(input, ctx)?;
         edn_value_dispatch(input, ctx)
     }
 }
@@ -369,7 +384,7 @@ fn edn_string<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
                         .chars()
                         .next()
                         .ok_or(ErrMode::Cut(ParseError::UnexpectedEof {
-                            offset: esc_offset,
+                            offset: input.current_token_start(),
                         }))?;
                     let _ = any.parse_next(input)?;
                     match esc {
@@ -516,7 +531,7 @@ where
         ctx.enter_scope(input.current_token_start())?;
         let mut items = EdnSeq::new();
         loop {
-            ws_and_comments(input, ctx)?;
+            skip_ws_and_discards(input, ctx)?;
             match peek_byte(input) {
                 None => {
                     return Err(ErrMode::Cut(ParseError::UnexpectedEof {
@@ -543,7 +558,7 @@ where
         ctx.enter_scope(input.current_token_start())?;
         let mut items = EdnSeq::new();
         loop {
-            ws_and_comments(input, ctx)?;
+            skip_ws_and_discards(input, ctx)?;
             match peek_byte(input) {
                 None => {
                     return Err(ErrMode::Cut(ParseError::UnexpectedEof {
@@ -570,7 +585,7 @@ where
         ctx.enter_scope(input.current_token_start())?;
         let mut map = EdnMap::new();
         loop {
-            ws_and_comments(input, ctx)?;
+            skip_ws_and_discards(input, ctx)?;
             match peek_byte(input) {
                 None => {
                     return Err(ErrMode::Cut(ParseError::UnexpectedEof {
@@ -585,7 +600,7 @@ where
                 _ => {
                     let key_offset = input.current_token_start();
                     let key = edn_value_dispatch(input, ctx)?;
-                    ws_and_comments(input, ctx)?;
+                    skip_ws_and_discards(input, ctx)?;
                     let val = edn_value_dispatch(input, ctx)?;
                     if ctx.config.duplicate_keys == DuplicateKeyPolicy::Error
                         && map.contains_key(&key)
@@ -610,7 +625,7 @@ where
         ctx.enter_scope(input.current_token_start())?;
         let mut set = EdnSet::new();
         loop {
-            ws_and_comments(input, ctx)?;
+            skip_ws_and_discards(input, ctx)?;
             match peek_byte(input) {
                 None => {
                     return Err(ErrMode::Cut(ParseError::UnexpectedEof {
@@ -643,7 +658,6 @@ where
             b'{' => edn_set(ctx).parse_next(input),
             b'_' => {
                 let _ = '_'.parse_next(input)?;
-                ws_and_comments(input, ctx)?;
                 let _ = edn_value(ctx).parse_next(input)?;
                 edn_value(ctx).parse_next(input)
             }
@@ -667,7 +681,6 @@ where
                     }));
                 }
 
-                ws_and_comments(input, ctx)?;
                 let val = edn_value(ctx).parse_next(input)?;
 
                 match ctx.config.tag_readers.get(tag) {

@@ -10,7 +10,9 @@ use std::fmt;
 use std::str::{from_utf8, FromStr};
 
 use crate::error::{DeError, EdnError, ParseError};
-use crate::parser::{is_symbol_char, is_symbol_start, is_ws, parse_value, validate_symbol};
+use crate::parser::{
+    is_symbol_char, is_symbol_start, parse_next, skip_ws_and_comments, validate_symbol,
+};
 use crate::reader::default_config;
 
 pub struct EdnStreamDeserializer<'de> {
@@ -54,38 +56,16 @@ impl<'de> EdnStreamDeserializer<'de> {
 
     #[inline]
     fn skip_ws(&mut self) -> Result<(), ParseError> {
-        let bytes = self.input.as_bytes();
-        while self.pos < bytes.len() {
-            match bytes[self.pos] {
-                b' ' | b'\t'..=b'\r' | b',' => self.pos += 1,
-                b';' => {
-                    self.pos += 1;
-                    while self.pos < bytes.len() && bytes[self.pos] != b'\n' {
-                        self.pos += 1;
-                    }
-                }
-                b'#' if bytes.get(self.pos + 1) == Some(&b'_') => {
-                    return self.skip_ws_discard();
-                }
-                0xC2..=0xF4 => {
-                    let c = self.input[self.pos..].chars().next().unwrap();
-                    if !is_ws(c) {
-                        break;
-                    }
-                    self.pos += c.len_utf8();
-                }
-                _ => break,
+        while let Some(input) = self.input.get(self.pos..) {
+            let rest = skip_ws_and_comments(input);
+            self.pos = self.input.len() - rest.len();
+            if !rest.starts_with("#_") {
+                break;
             }
+            self.pos += 2;
+            self.skip_value()?;
         }
         Ok(())
-    }
-
-    #[cold]
-    fn skip_ws_discard(&mut self) -> Result<(), ParseError> {
-        self.pos += 2;
-        self.skip_ws()?;
-        self.skip_value()?;
-        self.skip_ws()
     }
 
     #[inline]
@@ -142,7 +122,7 @@ impl<'de> EdnStreamDeserializer<'de> {
         }
         // digits
         if self.pos >= bytes.len() {
-            return Err(ParseError::UnexpectedEof { offset: start });
+            return Err(ParseError::UnexpectedEof { offset: self.pos });
         }
         if !bytes[self.pos].is_ascii_digit() {
             return Err(ParseError::InvalidNumber { offset: start });
@@ -209,7 +189,7 @@ impl<'de> EdnStreamDeserializer<'de> {
         }
         loop {
             if self.pos >= bytes.len() {
-                return Err(ParseError::UnexpectedEof { offset: start });
+                return Err(ParseError::UnexpectedEof { offset: self.pos });
             }
             match bytes[self.pos] {
                 b'"' => {
@@ -221,9 +201,7 @@ impl<'de> EdnStreamDeserializer<'de> {
                 b'\\' => {
                     let esc_offset = self.pos;
                     self.pos += 1;
-                    let esc = self
-                        .next_byte()
-                        .map_err(|_| ParseError::InvalidEscape { offset: esc_offset })?;
+                    let esc = self.next_byte()?;
                     match esc {
                         b't' => self.scratch.push(b'\t'),
                         b'r' => self.scratch.push(b'\r'),
@@ -266,11 +244,14 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     fn skip_value(&mut self) -> Result<(), ParseError> {
-        let start = self.pos;
-        let input = &self.input[start..];
-        let (_, remaining) =
-            parse_value(input, default_config()).map_err(|error| offset_error(error, start))?;
-        self.pos = self.input.len() - remaining.len();
+        if !self.input.is_char_boundary(self.pos) {
+            return Err(ParseError::InvalidUtf8 { offset: self.pos });
+        }
+        parse_next(self.input, &mut self.pos, default_config())?.ok_or(
+            ParseError::UnexpectedEof {
+                offset: self.input.len(),
+            },
+        )?;
         Ok(())
     }
 }
@@ -395,61 +376,6 @@ impl<'de> EdnStreamDeserializer<'de> {
         let out = self.read_subgrammar::<T>(grammar)?;
         self.expect_eof()?;
         Ok(out)
-    }
-}
-
-#[inline]
-fn offset_error(error: ParseError, base: usize) -> ParseError {
-    match error {
-        ParseError::UnexpectedEof { offset } => ParseError::UnexpectedEof {
-            offset: base + offset,
-        },
-        ParseError::UnexpectedToken { offset, found } => ParseError::UnexpectedToken {
-            offset: base + offset,
-            found,
-        },
-        ParseError::InvalidNumber { offset } => ParseError::InvalidNumber {
-            offset: base + offset,
-        },
-        ParseError::InvalidEscape { offset } => ParseError::InvalidEscape {
-            offset: base + offset,
-        },
-        ParseError::InvalidCharLiteral { offset } => ParseError::InvalidCharLiteral {
-            offset: base + offset,
-        },
-        ParseError::InvalidSymbol { offset } => ParseError::InvalidSymbol {
-            offset: base + offset,
-        },
-        ParseError::DuplicateKey { offset } => ParseError::DuplicateKey {
-            offset: base + offset,
-        },
-        ParseError::InvalidTag { offset, tag } => ParseError::InvalidTag {
-            offset: base + offset,
-            tag,
-        },
-        ParseError::TrailingContent { offset } => ParseError::TrailingContent {
-            offset: base + offset,
-        },
-        ParseError::UnsupportedFeature { offset, feature } => ParseError::UnsupportedFeature {
-            offset: base + offset,
-            feature,
-        },
-        ParseError::RecursionLimit { offset } => ParseError::RecursionLimit {
-            offset: base + offset,
-        },
-        ParseError::InvalidUtf8 { offset } => ParseError::InvalidUtf8 {
-            offset: base + offset,
-        },
-        ParseError::TagReaderFailed {
-            offset,
-            tag,
-            message,
-        } => ParseError::TagReaderFailed {
-            offset: base + offset,
-            tag,
-            message,
-        },
-        error @ (ParseError::InvalidInst { .. } | ParseError::InvalidUuid { .. }) => error,
     }
 }
 
@@ -603,14 +529,18 @@ mod tests {
     }
 
     #[rstest]
-    #[case::not_string("foo")]
-    #[case::unterminated(r#""abc"#)]
-    #[case::bad_escape(r#""a\qb""#)]
-    #[case::truncated_unicode(r#""a\u00""#)]
-    #[case::escape_at_eof(r#""abc\"#)]
-    fn test_edn_stream_deserializer_read_string_error(#[case] input: &str) {
+    #[case::not_string("foo", ParseError::UnexpectedToken { offset: 0, found: 'f' })]
+    #[case::unterminated(r#""abc"#, ParseError::UnexpectedEof { offset: 4 })]
+    #[case::multibyte("  \"é", ParseError::UnexpectedEof { offset: 5 })]
+    #[case::bad_escape(r#""a\qb""#, ParseError::InvalidEscape { offset: 2 })]
+    #[case::truncated_unicode(r#""a\u00""#, ParseError::InvalidEscape { offset: 2 })]
+    #[case::escape_at_eof(r#""abc\"#, ParseError::UnexpectedEof { offset: 5 })]
+    fn test_edn_stream_deserializer_read_string_error(
+        #[case] input: &str,
+        #[case] expected: ParseError,
+    ) {
         let mut d = EdnStreamDeserializer::new(input);
-        assert!(d.read_string().is_err());
+        assert_eq!(d.read_string(), Err(expected));
     }
 
     #[rstest]
@@ -647,6 +577,19 @@ mod tests {
     fn test_edn_stream_deserializer_read_i64(#[case] input: &str, #[case] expected: i64) {
         let mut d = EdnStreamDeserializer::new(input);
         assert_eq!(d.read_i64().unwrap(), expected);
+    }
+
+    #[rstest]
+    #[case::positive("\u{2002}+")]
+    #[case::negative(";c\r-")]
+    fn test_edn_stream_deserializer_read_i64_error(#[case] input: &str) {
+        let mut d = EdnStreamDeserializer::new(input);
+        assert_eq!(
+            d.read_i64(),
+            Err(ParseError::UnexpectedEof {
+                offset: input.len()
+            })
+        );
     }
 
     #[rstest]
@@ -696,6 +639,19 @@ mod tests {
     ) {
         let mut d = EdnStreamDeserializer::new(input);
         assert_eq!(d.read_skip_value(), Err(expected));
+    }
+
+    #[rstest]
+    fn test_edn_stream_deserializer_read_skip_value_utf8() {
+        let mut d = EdnStreamDeserializer::new("é 1");
+        d.consume_byte(0xc3).unwrap();
+        assert_eq!(d.peek_byte(), Ok(Some(0xa9)));
+        assert_eq!(
+            d.read_skip_value(),
+            Err(ParseError::InvalidUtf8 { offset: 1 })
+        );
+        d.consume_byte(0xa9).unwrap();
+        assert_eq!(d.read_value_slice(), Ok("1"));
     }
 
     #[rstest]

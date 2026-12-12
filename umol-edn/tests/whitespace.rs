@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 
 use rstest::{fixture, rstest};
+#[cfg(feature = "serde")]
+use umol_edn::serde;
 use umol_edn::{
     read_all, read_string, Edn, EdnError, EdnMap, EdnSet, EdnStreamDeserializer, ParseError, Reader,
 };
@@ -105,9 +107,42 @@ fn test_read_string_whitespace_error(#[case] c: char) {
 }
 
 #[rstest]
+#[case::string("  \"é")]
+#[case::escape("  \"é\\")]
+#[case::character("  \\")]
+#[case::dispatch("  #")]
+#[case::keyword("\u{2003}:")]
+fn test_read_string_eof(#[case] input: &str) {
+    let eof = ParseError::UnexpectedEof {
+        offset: input.len(),
+    };
+    assert_eq!(read_string(input), Err(EdnError::Parse(eof.clone())));
+    assert_eq!(read_all(input), Err(EdnError::Parse(eof.clone())));
+    let mut stream = EdnStreamDeserializer::new(input);
+    assert_eq!(stream.read_skip_value(), Err(eof));
+}
+
+#[rstest]
+#[case::missing_value("\"é\" #_", ParseError::UnexpectedEof { offset: 7 })]
+#[case::unclosed_vector("\"é\" #_ [", ParseError::UnexpectedEof { offset: 9 })]
+#[case::escape("\"é\" #_ \"\\q\"", ParseError::InvalidEscape { offset: 9 })]
+fn test_read_string_discard_error(#[case] input: &str, #[case] error: ParseError) {
+    let expected = EdnError::Parse(error.clone());
+    assert_eq!(read_string(input), Err(expected.clone()));
+    assert_eq!(read_all(input), Err(expected.clone()));
+    let mut reader = Reader::new(input);
+    assert_eq!(reader.next(), Some(Ok(Edn::string("é"))));
+    assert_eq!(reader.next(), Some(Err(expected)));
+    assert_eq!(reader.next(), None);
+    let mut stream = EdnStreamDeserializer::new(input);
+    stream.read_skip_value().unwrap();
+    assert_eq!(stream.expect_eof(), Err(error));
+}
+
+#[rstest]
 fn test_read_all_whitespace(separators: [char; 26]) {
     for sep in separators {
-        let input = format!("{sep}:start{sep}#ex/id{sep}7{sep}end");
+        let input = format!("{sep}:start{sep}#ex/id{sep}7{sep}end{sep}");
         let expected = [
             Edn::keyword("start"),
             Edn::Tagged("ex/id".into(), Box::new(Edn::Int(7))),
@@ -116,11 +151,144 @@ fn test_read_all_whitespace(separators: [char; 26]) {
         assert_eq!(read_all(&input).unwrap(), expected, "{input:?}");
         let values = Reader::new(&input).collect::<Result<Vec<_>, _>>().unwrap();
         assert_eq!(values, expected, "{input:?}");
+        #[cfg(feature = "serde")]
+        {
+            let values = serde::EdnStreamDeserializer::<serde::DynEdn>::new(&input)
+                .map(|item| item.map(serde::DynEdn::into_edn))
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(values, expected, "{input:?}");
+        }
 
         let mut stream = EdnStreamDeserializer::new(&input);
         assert_eq!(stream.read_keyword_name().unwrap(), "start");
         stream.read_skip_value().unwrap();
         assert_eq!(stream.read_value_slice().unwrap(), "end");
+        assert_eq!(stream.peek_byte(), Ok(None));
         stream.expect_eof().unwrap();
+        assert_eq!(stream.position(), input.len());
     }
+}
+
+#[rstest]
+#[case::cr("1;é\r2", 5)]
+#[case::lf("1;é\n2", 5)]
+#[case::crlf("1;é\r\n2", 6)]
+#[case::after_unicode("1;c\u{85}\u{2028}\u{2029}\r2", 12)]
+fn test_read_all_comments(#[case] input: &str, #[case] offset: usize) {
+    let trailing = ParseError::TrailingContent { offset };
+    assert_eq!(read_string(input), Err(EdnError::Parse(trailing.clone())));
+    let expected = [Edn::Int(1), Edn::Int(2)];
+    assert_eq!(read_all(input).unwrap(), expected);
+    assert_eq!(
+        Reader::new(input).collect::<Result<Vec<_>, _>>().unwrap(),
+        expected
+    );
+    #[cfg(feature = "serde")]
+    assert_eq!(
+        serde::EdnStreamDeserializer::<i64>::new(input)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        [1, 2]
+    );
+
+    let mut stream = EdnStreamDeserializer::new(input);
+    assert_eq!(stream.read_i64(), Ok(1));
+    assert_eq!(stream.expect_eof(), Err(trailing));
+    assert_eq!(stream.peek_byte(), Ok(Some(b'2')));
+    assert_eq!(stream.position(), offset);
+    assert_eq!(stream.read_i64(), Ok(2));
+    stream.expect_eof().unwrap();
+}
+
+#[rstest]
+fn test_reader_next_whitespace(separators: [char; 26]) {
+    for sep in separators {
+        let input = sep.to_string();
+        assert_eq!(read_all(&input).unwrap(), []);
+        assert_eq!(Reader::new(&input).next(), None, "{sep:?}");
+        #[cfg(feature = "serde")]
+        assert_eq!(
+            serde::EdnStreamDeserializer::<i64>::new(&input).next(),
+            None,
+            "{sep:?}"
+        );
+        let mut stream = EdnStreamDeserializer::new(&input);
+        assert_eq!(stream.peek_byte(), Ok(None), "{sep:?}");
+        assert_eq!(stream.position(), input.len());
+    }
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::comment("; only")]
+#[case::multiple(",; é\r;other\n;tail\r\n\u{3000}")]
+#[case::discard("#_ 3 ;tail")]
+fn test_reader_next_empty(#[case] input: &str) {
+    let eof = ParseError::UnexpectedEof {
+        offset: input.len(),
+    };
+    assert_eq!(read_string(input), Err(EdnError::Parse(eof.clone())));
+    assert_eq!(read_all(input).unwrap(), []);
+    assert_eq!(Reader::new(input).next(), None);
+    #[cfg(feature = "serde")]
+    assert_eq!(serde::EdnStreamDeserializer::<i64>::new(input).next(), None);
+
+    let mut stream = EdnStreamDeserializer::new(input);
+    assert_eq!(stream.peek_byte(), Ok(None));
+    assert_eq!(stream.position(), input.len());
+    assert_eq!(stream.expect_eof(), Ok(()));
+    assert_eq!(stream.read_skip_value(), Err(eof));
+}
+
+#[rstest]
+#[case::eof("1;tail")]
+#[case::cr("1;tail\r")]
+#[case::lf("1;tail\n")]
+#[case::crlf("1;tail\r\n")]
+#[case::nel("1;c\u{85}2")]
+#[case::line_separator("1;c\u{2028}2")]
+#[case::paragraph_separator("1;c\u{2029}2")]
+#[case::leading_and_trailing(";before\r1 ;after")]
+#[case::discard("1 #_ 2 ;tail")]
+fn test_reader_next_comments(#[case] input: &str) {
+    assert_eq!(read_string(input), Ok(Edn::Int(1)));
+    assert_eq!(read_all(input).unwrap(), [Edn::Int(1)]);
+    let mut reader = Reader::new(input);
+    assert_eq!(reader.next(), Some(Ok(Edn::Int(1))));
+    assert_eq!(reader.next(), None);
+    #[cfg(feature = "serde")]
+    {
+        let mut iter = serde::EdnStreamDeserializer::<i64>::new(input);
+        assert_eq!(iter.next(), Some(Ok(1)));
+        assert_eq!(iter.next(), None);
+    }
+    let mut stream = EdnStreamDeserializer::new(input);
+    assert_eq!(stream.read_value_slice(), Ok("1"));
+    stream.expect_eof().unwrap();
+    assert_eq!(stream.position(), input.len());
+}
+
+#[rstest]
+#[case::unexpected_token("\"é\" ;c\r ] 3", ParseError::UnexpectedToken { offset: 9, found: ']' })]
+#[case::unterminated("\"é\"\u{3000}[", ParseError::UnexpectedEof { offset: 8 })]
+#[case::missing_payload("\"é\" #ex/id ;tail", ParseError::UnexpectedEof { offset: 17 })]
+#[case::duplicate("\"é\" {:a 1 :a 2}", ParseError::DuplicateKey { offset: 11 })]
+fn test_reader_next_error(#[case] input: &str, #[case] error: ParseError) {
+    let expected = EdnError::Parse(error.clone());
+    assert_eq!(read_all(input), Err(expected.clone()));
+    let mut reader = Reader::new(input);
+    assert_eq!(reader.next(), Some(Ok(Edn::string("é"))));
+    assert_eq!(reader.next(), Some(Err(expected.clone())));
+    assert_eq!(reader.next(), None);
+    #[cfg(feature = "serde")]
+    {
+        let mut iter = serde::EdnStreamDeserializer::<String>::new(input);
+        assert_eq!(iter.next(), Some(Ok("é".to_owned())));
+        assert_eq!(iter.next(), Some(Err(expected)));
+        assert_eq!(iter.next(), None);
+    }
+    let mut stream = EdnStreamDeserializer::new(input);
+    assert_eq!(stream.read_value_slice(), Ok("\"é\""));
+    assert_eq!(stream.read_skip_value(), Err(error));
 }
