@@ -1,0 +1,861 @@
+# 271 — EDN conformance and interoperability
+
+Status: Proposed
+Date: 2026-12-12
+Relates: [066](066-edn-spec-conformance-2026-04-01.md),
+[068](068-umol-edn-code-review-2026-04-02.md),
+[164](164-dsl-edn-worklist-2026-07-27.md),
+[umol-edn specification](../umol-edn/spec/edn-spec.md)
+
+## Scope
+
+Follow the [upstream EDN specification](https://github.com/edn-format/edn) as closely as
+possible. Clarify only what it leaves undefined. Reconcile the crate specification with
+the readers, writers, value semantics and tests. Check the literal and derive macros where
+they produce different values or accept different input. Use Datalog data as evidence of
+interoperability. Query evaluation and changes to the molecular DSL are outside this review.
+
+[edn-format.dev](https://edn-format.dev/) identifies itself as part of the `edn.c` project
+and links to the upstream README. The [upstream history](https://github.com/edn-format/edn/commits/master/)
+shows no corresponding specification revision since January 2014. The README still describes
+an informal specification. Treat the site's [grammar diagrams](https://edn-format.dev/grammar/edn_ebnf.svg)
+as a separate interpretation wherever the prose leaves a gap. The earlier
+[grammar proposal](https://github.com/edn-format/edn/issues/56) is also separate.
+
+The observations below refer to `0408bd76a`. The `umol-edn` tests passed with default
+features, `serde` alone and all features. Clippy passed for both EDN crates with all features
+and targets. The additional examples and allocation measurements came from temporary probes.
+They are not yet permanent tests. The review sampled consumers and feature combinations.
+The [efficiency review](#efficiency-review) covers the cost of the decisions. The
+[implementation plan](#implementation-plan) gives their build order and verification.
+
+## Whitespace, comments and discard
+
+**Decision 1. Token separators.** Retain Unicode `White_Space` plus comma, as adopted in
+`8d173099a`. Upstream explicitly includes comma and leaves the rest of the repertoire
+open. The Unicode property supplies a defined set across readers. The same characters
+are prohibited immediately after a character-literal backslash. A string preserves
+literal whitespace and commas.
+
+**Decision 2. Comment termination.** A line comment ends at CR, LF, CRLF or end of input.
+Treat CRLF as one line ending. NEL (U+0085), LINE SEPARATOR (U+2028) and PARAGRAPH
+SEPARATOR (U+2029) separate tokens outside comments but leave a comment in effect.
+Interpreting them as line endings could expose data another reader treats as commented out.
+For example, `1 ;c` followed by CR and `2` yields two values. With NEL it yields only `1`.
+
+### Other readers
+
+These are source observations for interoperability. A reader's choice supplies useful
+test cases where the specification is silent. It does not establish an EDN requirement.
+The five separators listed on edn-format.dev are space, tab, LF, CR and comma.
+
+| Reader | Token separators | Line comments |
+| --- | --- | --- |
+| [edn-ruby](https://github.com/relevance/edn-ruby/blob/d44a75c6332d386a93ec063f6c4194e8c914ba7c/lib/edn/char_stream.rb#L33-L82) | The five listed separators | CR or LF ends a comment. |
+| [edn.c](https://github.com/DotFox/edn.c/blob/3748ace57a6a883d6976988db7e95bebca615019/src/simd.c#L232-L315) | The five plus VT, FF and U+001C–U+001F | Scans to LF. A bare CR stays inside the comment, unlike the site's diagram. |
+| [edn-cpp](https://github.com/shaunxcode/edn-cpp/blob/fa462d1c16aeb5c982e8de7b097d7feb1daa162c/edn.hpp#L98-L159) | The five listed separators | Only LF clears the comment flag. Other comment characters can still reach token handling. |
+| [edamame](https://github.com/borkdude/edamame/blob/34190ef389b2cc42a988217f1e82156917b604d6/src/edamame/impl/parser.cljc#L90-L100) | JVM uses Java whitespace plus comma. ClojureScript uses the five listed separators. | Its [comment reader](https://github.com/borkdude/edamame/blob/34190ef389b2cc42a988217f1e82156917b604d6/src/edamame/impl/parser.cljc#L280-L283) delegates to tools.reader. The [JVM indexing reader](https://github.com/clojure/tools.reader/blob/v1.5.2/src/main/clojure/clojure/tools/reader/reader_types.clj#L110-L125) normalizes CR and CRLF to LF. |
+
+[Java whitespace](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Character.html#isWhitespace(char))
+excludes nonbreaking space (U+00A0) and includes U+001C. Unicode `White_Space` makes the
+opposite choices. Both characters are useful tests for distinguishing the two rules.
+
+### Evidence from umol-edn
+
+[Conformance tests](../umol-edn/tests/conformance.rs) cover all 25 Unicode whitespace
+characters and comma. The [property test](../umol-edn/tests/property.rs) varies whitespace
+around a vector and between two integers over 1,000 cases. The missing coverage concerns
+where separators occur and which reader or writer handles them.
+
+| Observation | Evidence |
+| --- | --- |
+| Tree and iterator disagree at end of input | Across 13 input patterns and 26 separators, `read_string`, `read_all` and the streaming skip operation agreed with the expected input boundaries in all 338 cases. [Reader](../umol-edn/src/reader.rs) reported an extra `UnexpectedEof` for 21 trailing separators. |
+| A comment or complete discard can produce a spurious final error | `read_all` yields just `1` for both `1 ;tail` and `1 #_ 2`. Iterating yields `1` followed by an error. A dangling `#_` must still fail. |
+| Character output can be unreadable | [Compact serde output](../umol-edn/src/ser.rs) failed to round-trip comma and 19 non-ASCII whitespace characters. Display and pretty serde output passed all 26. |
+| A bare CR can hide the next value | In `1 ;c\r2`, using `\r` here for an actual CR, both parsers continue the comment through `2`. With LF or CRLF the second value survives. The site diagram ends a comment at CR, LF or end of input. |
+| Discard runs user code | With a counting handler for `ex/call`, `#_ [#ex/call 1] 2` returned `2` and called the handler once. Upstream specifies that discarded input must be readable and user handlers should not run anywhere inside it. |
+
+## Grammar and value semantics
+
+**Decision 3. Double quotes as delimiters.** Retain the reader's treatment of opening
+and closing double quotes as token boundaries. Whitespace is optional on either side
+of a string. For example, `{:name"Ada"}` and `{:name "Ada"}` represent the same map,
+and `["a""b"]` contains two strings. The writer continues to separate adjacent elements
+with whitespace. Upstream names the six collection delimiters and explicitly excludes
+`#`. The [question about double quotes](https://github.com/edn-format/edn/issues/92)
+remains open upstream. String boundaries are unambiguous in these examples.
+
+**Decision 4. Numeric token boundaries.** An ASCII digit or a sign immediately followed
+by an ASCII digit starts a number. The entire token must match the numeric grammar before a
+reader yields a value. Whitespace, a delimiter, a comment or end of input ends the
+token. This rule applies both inside collections and at the top level, including
+when reading one form at a time.
+
+Reject `[123abc]`, `[1e+]`, `[0xFF]`, `[1-2]`, `[1:foo]` and `[1#_ 2]`. None has a
+token boundary after the initial digits. Accept `[1 -2]`, `[1[2]]`, `[1"x"]` and
+`[1 #_ 2]`. The last example yields `[1]`.
+
+**Decision 5. Character literals.** A backslash introducing a character literal
+delimits the preceding token. For example, `[foo\a]`, `[1\a]`, `[:k\space]` and
+`[\a\b]` each contain two values. A backslash inside a string retains its escape
+semantics.
+
+Require a complete character token regardless of whether it uses a literal scalar,
+a name or a Unicode escape. Reject `\ab`, `\λb`, `\spaceb` and `\u0061b` as malformed
+character literals. In `[\a b]` the space separates the character from the symbol.
+
+**Decision 6. Unicode letters in identifiers.** Allow Unicode letters wherever EDN
+permits letters in symbols, keywords, namespace prefixes and tag names. For example,
+`λ`, `?α`, `:café`, `:mol/Δ` and `#例/type 1` are valid forms. The rules for numeric
+literals still use ASCII digits `0`–`9`.
+
+**Decision 7. Numeric characters in identifiers.** Use the full
+[Unicode Number category](https://www.unicode.org/reports/tr44/#General_Category_Values)
+(`Nd`, `Nl`, `No`) for the numeric part of “alphanumeric”. Accept `x٢`, `xⅣ`, `H₂O`
+and `x½`. A numeric character cannot start an identifier component or immediately
+follow a component's initial `+`, `-` or `.`. This restriction also applies after
+`/` and takes precedence when a character is both alphabetic and numeric. For example,
+`Ⅳ` (U+2163) is valid in `xⅣ` but invalid in `Ⅳx`, `:ns/Ⅳx` and `+Ⅳ`.
+
+**Decision 8. Combining marks in identifiers.** Allow nonspacing marks (`Mn`) and
+spacing combining marks (`Mc`) only after the first character of an identifier
+component. This also applies to the name after `/`. Exclude enclosing marks (`Me`).
+This extends the alphanumeric rule using the mark categories from
+[Unicode identifier guidance](https://www.unicode.org/reports/tr31/#D1).
+For example, accept both `:café` with U+00E9 and the spelling with U+0065 followed by
+U+0301. In `कि`, the vowel sign U+093F may follow `क` but cannot start a component.
+
+### Identifier equality and normalization
+
+**Decision 9. Exact identifier equality.** Preserve the Unicode scalar sequence of
+each symbol, keyword and tag name without normalization. Compare names exactly, including
+namespace prefixes. Canonically equivalent spellings with different scalar sequences
+remain distinct in map keys, set members and tag lookups. The
+[EDN equality rules](https://github.com/edn-format/edn#equality) refer to the
+representation of a symbol and prescribe no Unicode normalization.
+
+The choice changes which inputs count as duplicates. Under
+[Unicode NFC](https://www.unicode.org/reports/tr15/), the angstrom sign (U+212B),
+the letter Å (U+00C5) and A followed by a combining ring (U+0041 U+030A) all become
+U+00C5. NFKC additionally collapses distinctions such as `H₂O` and `H2O`.
+
+Programming languages make different choices for source identifiers.
+[ECMAScript](https://tc39.es/ecma262/multipage/ecmascript-language-lexical-grammar.html#sec-names-and-keywords)
+compares code points after decoding escapes. [Rust](https://doc.rust-lang.org/reference/identifiers.html)
+applies NFC and [Python](https://docs.python.org/3/reference/lexical_analysis.html#identifiers)
+applies NFKC. [C++](https://eel.is/c++draft/lex.name) requires identifiers to be in NFC
+already. A language's rules for variables need not apply to data keys.
+
+In Clojure 1.12.6, `clojure.edn/read-string` preserved both keys and their associated
+values for each of four pairs, tested as symbols and again as keywords. The pairs were
+the two spellings of café in Decision 8, `Å` and `Å`, `µ` and `μ`, and `H₂O` and `H2O`.
+Directly constructed `EdnMap` values also keep the three spellings of Å distinct.
+The current text reader rejects non-ASCII identifiers.
+
+Rust passes normalized identifier tokens to procedural macros. In the current
+`edn!({:Å 1 :Å 2})`, both keys reach the macro as U+00C5. The second insertion
+overwrites the first, leaving `{:Å 2}`. This limits what the bare-token macro can
+preserve. Decision 22 covers the duplicate that is visible to the macro.
+
+### Apostrophes in identifiers
+
+**Decision 10. ASCII apostrophe.** Reject U+0027 anywhere in symbols, keywords,
+namespace prefixes and tag names. The [upstream symbol grammar](https://github.com/edn-format/edn#symbols)
+enumerates the allowed punctuation and omits the apostrophe. Both current readers
+in `umol-edn` and Clojure 1.12.6's `clojure.edn` accept forms such as `x'`, `?x'`
+and `:name'`. The string `"don't"` and the character `\'` remain valid.
+
+### String escapes
+
+**Decision 11. String escapes.** Accept only `\t`, `\r`, `\n`, `\\` and `\"` in
+strings, as listed in the [upstream string rules](https://github.com/edn-format/edn#strings).
+Reject `"\u00E9"` in both readers. The string `"é"` and the character literal
+`\u00E9` remain valid. Both `Display` and the serde writer already emit only these
+five escapes in strings. Clojure 1.12.6's `clojure.edn` also accepts `\uNNNN`,
+`\b` and `\f` in strings.
+
+### Built-in tagged elements
+
+**Decision 12. Built-in payload validation.** Require a string for both `#inst` and
+`#uuid` in every build, even with an empty tag registry. Reject `#inst 7` and
+`#uuid false`. Keep the dependencies optional. Without the corresponding feature,
+preserve the tagged string without validating its contents. With the feature,
+validate the [specified format](https://github.com/edn-format/edn#built-in-tagged-elements)
+for the tag. This retains the optional readers from
+[066](066-edn-spec-conformance-2026-04-01.md#s18-built-in-tagged-elements) and the
+generic representation from [068](068-umol-edn-code-review-2026-04-02.md).
+
+**Decision 13. Timestamp library.** Replace the optional `chrono` dependency and
+feature with `jiff` 1.x, with Jiff's default features disabled. Use `jiff::Timestamp`
+for native conversion. Retain the original string in `Edn::Tagged` when reading
+`#inst`. Apply the RFC 3339 grammar even where Jiff accepts additional forms.
+
+[Chrono is unmaintained](https://rustsec.org/advisories/RUSTSEC-2026-0543.html).
+A temporary probe compared Chrono 0.4.44's RFC 3339 parser with Jiff 1.1.1's
+`Timestamp` parser, both with default features disabled. The Jiff build depended
+only on `jiff-core` on the test platform. Jiff and `jiff-core` both declare a
+minimum Rust version of 1.85. The workspace requires Rust 1.87.
+
+| Input | Chrono | Jiff |
+| --- | --- | --- |
+| `2026-02-01T00:00Z` | Rejected | Accepted without seconds |
+| `2026-02-01T00:00:00Z[UTC]` | Rejected | Accepted with a zone annotation |
+| `2016-12-31T23:59:60Z` | Preserved the leap second | Returned the preceding second |
+| `2026-02-01T00:00:00.0000000001Z` | Truncated to whole seconds | Rejected |
+
+**Decision 14. Timestamp precision and leap seconds.** With the `jiff` feature,
+delegate timestamp semantics to [Jiff](https://docs.rs/jiff/1.1.1/jiff/struct.Timestamp.html#leap-seconds).
+Document two limitations relative to [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-5.6).
+Jiff rejects more than nine fractional digits, even trailing zeros, and interprets
+second `60` as `59`. Keep the original string as in Decision 13. Without the feature,
+preserve the tagged string without interpreting it.
+
+**Decision 15. Built-in tag equality.** Compare `#inst` values by timestamp with
+`jiff` enabled and `#uuid` values by UUID with `uuid` enabled, following the
+[EDN equality rules](https://github.com/edn-format/edn#equality) within the limits
+of Decision 14. Without the corresponding feature, compare the tagged strings
+exactly. Hashing, ordering, borrowed lookups, duplicate detection and membership
+must use the same equality rule.
+
+For example, `#inst "2026-02-01T00:00:00Z"` and `#inst "2026-02-01T01:00:00+01:00"`
+are equal with `jiff` and distinct without it. This means that
+[Cargo feature unification](https://doc.rust-lang.org/cargo/reference/features.html#feature-unification)
+can change whether a map contains duplicate keys.
+
+**Decision 16. Custom tag readers.** Read the payload and apply the built-in
+checks from Decision 12 before invoking a custom reader. Registration cannot
+replace those checks. Pass the original payload to the reader and use its return
+value. If no reader is registered, preserve the tag and payload in `Edn::Tagged`.
+
+During [discard](https://github.com/edn-format/edn#discard), require a readable
+form and apply the same built-in checks. Never invoke a user-supplied reader
+anywhere inside the discarded form, including nested tags and collections.
+
+**Decision 17. User tag namespaces.** Require a namespace for every user-defined
+tag by default, including tags with registered readers. The
+[EDN tag rules](https://github.com/edn-format/edn#rules-for-tags) reserve unqualified
+names for built-ins. Registering `double` does not make `#double 5` valid by default.
+Registering `calc/double` handles `#calc/double 5`. Retain `allow_unknown_tags = true`
+as an explicit extension for unqualified user tags. Decision 12 still applies to
+`#inst` and `#uuid`.
+
+### Serde enum representation
+
+**Decision 18. Serde enum variants.** For serde's default enum representation,
+use keywords for unit variants and single-entry maps keyed by a keyword for
+data-carrying variants. Follow the structure of the native `ToEdn` and `FromEdn`
+derives while preserving serde's variant names and renames. For example, use
+`:Empty`, `{:Circle 5}`, `{:Rect [3 5]}` and `{:Named {:width 3}}`. These forms
+must round-trip with the default parse configuration. Use `EdnTagged<T>` for
+explicit tagged literals.
+
+### Duplicate keys and set members
+
+**Decision 19. Duplicate input.** All readers reject duplicate map keys and
+duplicate set members by default. Retain `DuplicateKeyPolicy::LastWins` as an
+explicit option for maps. Determine uniqueness by
+[EDN equality](https://github.com/edn-format/edn#equality), including Decision 15
+for built-in tags. This rule concerns reading EDN literals. Ordinary insertion
+into an existing map or set retains its collection semantics.
+
+For example, reject `{:a 1 :a 2}`, `#{1 1}` and `#{(1) [1]}`. The list and vector
+are equal sequences. Accept `#{1 1.0}` because the numeric types differ and
+`#{1 #_1 2}` because the discarded value never enters the set. Clojure 1.12.6's
+`clojure.edn` gave these results for all five inputs.
+
+### Implementation observations
+
+The streaming reader currently interprets each byte of an identifier as a character.
+For `:α` it reports the first UTF-8 byte as `Î`, while the tree reader reports `α`.
+Both readers need to classify Unicode scalar values and retain byte offsets for errors.
+
+The [tree parser](../umol-edn/src/parser.rs) and [streaming reader](../umol-edn/src/streaming.rs)
+have several discrepancies with explicit rules or with each other.
+
+| Subject | Observed behavior | Consequence |
+| --- | --- | --- |
+| Numeric grammar | `0e1` and `-0E+2` fail. With `bignum`, `007N`, `007M` and `00.5M` succeed. | The leading-zero check examines the full number and runs after suffix handling. The integer part alone determines whether there is a leading zero. |
+| Token boundaries | `[1e+]` becomes `[1 e+]` and `[0xFF]` becomes `[0 xFF]`. | A valid prefix can turn a malformed token into extra data. Single-form tests that reject trailing input miss this. |
+| Symbol and keyword starts | `.5`, `:-2`, `ns/+9` and `:n/.4` succeed. | The second-character restriction on `+`, `-` and `.` is missing in these positions. The crate's initial-character list also omits `+` and `-`. |
+| Identifier repertoire | The parser restricts letters to ASCII. Both the parser and the local grammar allow interior apostrophes. | Upstream omits apostrophe from its punctuation list and leaves the extent of “alphanumeric” unclear. |
+| Character boundaries | `[\λa]` and `[\u0041b]` split into a character and a symbol. `[\aa]` fails. | Enforcement of the local termination rule depends on the encoding of the first character. |
+| String escapes | The streaming string reader accepts `"\u+041"` as `"A"`. The tree reader rejects it. | The crate's four-hex-digit rule is enforced inconsistently. Unicode escapes in strings are themselves an [open upstream proposal](https://github.com/edn-format/edn/issues/93). |
+| Tag syntax | `#+ns/t 2` and `#/ 1` succeed. | Upstream requires the first character after the dispatch marker of a tag to be alphabetic. |
+| User tags | Registering a reader for `double` makes `#double 5` readable with `allow_unknown_tags = false`. The same reader works for `#calc/double 5` when registered as `calc/double`. | [Upstream reserves unqualified tags](https://github.com/edn-format/edn#rules-for-tags) for built-ins. |
+| Serde enum tags | Compact, pretty and tree serialization all produce unqualified tags for ordinary newtype, tuple and struct variants. The default serde reader rejected all three in a probe. An explicit `serde(rename = "geom/Disc")` produced `#geom/Disc 5` and round-tripped. | The native derives already round-trip single-entry maps such as `{:circle 5}`. The serde reader currently rejects a map such as `{:Circle 5}` for the same variant. |
+| Built-in payloads | Defaults accept `#inst 7` and `#uuid false`. With `uuid`, a string of 32 hex digits without hyphens passes validation. | The specified payloads are RFC 3339 and canonical UUID strings. [Feature-gated readers](../umol-edn/src/tags.rs) validate only when registered. |
+| Built-in equality | Map keys `#inst "2026-02-01T00:00:00Z"` and `#inst "2026-02-01T01:00:00+01:00"` remain distinct even with `chrono`. UUIDs differing only in hex case also remain distinct. | Upstream defines equality by instant and canonical UUID respectively. Payload string comparison affects duplicate detection, membership and lookup. |
+
+Any change to equality must keep [Edn](../umol-edn/src/edn.rs) equality, ordering and
+hashing consistent with [borrowed keys and collection ordering](../umol-edn/src/collections.rs).
+Lists and vectors already compare equal by contents. For example, `{(1) 1 [1] 2}` fails
+with a duplicate key and `#{(1) [1]}` collapses to one element.
+
+## Reader contracts and costs
+
+**Decision 20. Nesting depth.** Apply one limit of 128 levels to each input form
+across all readers. Each open list, vector, map, set, tag or discard counts as one
+level. Report `RecursionLimit` on entry to level 129. A derived reader must account
+for the enclosing structure when it reads or skips a field. This is a reader limit.
+
+Finishing a form releases its level. For example, `#_ a #_ b c` reaches depth one
+and `#_ #_ a b c` reaches depth two. Both yield `c`. A sequence of sibling forms
+must not accumulate call stack depth.
+
+**Decision 21. Source offsets.** Report zero-based UTF-8 byte offsets from the
+start of the original input. Preserve that origin when iterating over forms,
+reading tags and discards, or parsing a field from a subslice. Point to the
+offending token or character and use the input length for unexpected EOF.
+For an embedded grammar, locate the opening quote of the string in the outer
+EDN text. Conversion from an already constructed tree has no source positions.
+
+Add `offset: usize` to parse errors where needed. In particular, `InvalidInst` and
+`InvalidUuid` currently carry only a reason. Preserve the reason and locate the
+offending payload in the input. For a malformed timestamp or UUID string, this is
+its opening quote. A missing payload at end of input remains `UnexpectedEof`.
+
+**Decision 23. Derived struct fields.** In native `FromEdn` derives, match fields
+only by keyword. Ignore unrecognized entries by default. With
+`#[edn(deny_unknown_fields)]`, reject every unrecognized key, including a key of
+another EDN type. Keep the existing attribute spelling, which matches
+[Serde](https://serde.rs/container-attrs.html#deny_unknown_fields). Apply the
+same rule to the tree and generated text readers. Decision 19 covers duplicate
+keys even among ignored entries.
+
+For a struct with one field `n`, `{:n 3 "n" 8}` yields `n = 3` by default.
+With `deny_unknown_fields`, the string key is an error. In `{"n" 3}` the required
+keyword `:n` is missing.
+
+**Decision 24. Native unit variants.** Both native readers accept `:empty`,
+`"empty"` and `{:empty nil}` for a unit variant named `Empty`. Reject every
+non-nil payload in the map form. Always write `:empty`. The rule applies
+whether or not the enum also contains data-carrying variants.
+
+### Reader observations
+
+- The [FromEdn contract](../umol-edn/src/traits.rs) requires an override to preserve the
+  default result or error variant. For a derived struct with one required integer field `n`,
+  `{:n 1 :n 2}` produces `DuplicateKey` through the tree and `n = 2` through the
+  [generated reader](../umol-edn-macros/src/derive_from_edn.rs). Duplicate unknown keys also
+  escape detection. For `{:n 3 5 8}` the tree ignores the extra pair and the override fails.
+  The same discrepancy occurs with string, symbol and vector keys, even under
+  `#[edn(deny_unknown_fields)]`. Both paths reject an extra keyword under that attribute.
+- For an enum with only unit variants, the tree reader accepts both `:empty` and
+  `"empty"` for `Empty`. The generated text reader accepts only the keyword. Adding
+  a data-carrying variant makes both readers reject the string and accept
+  `{:empty nil}`. Both also accept `{:empty 5}` and `{:empty [1 2]}`, silently
+  dropping the payload. The [derive source](../umol-edn-macros/src/derive_from_edn.rs)
+  describes the map form for a unit variant with a `nil` payload.
+- The collection depth limit is 128. The tree, multi-form and streaming skip readers
+  rejected 129 nested vectors but accepted 129 nested tags, 129 nested discards
+  and 128 nested vectors inside a tag or discard. With 128 nested vectors in an
+  ignored field of a top-level map, the tree reader returned `RecursionLimit` and
+  the derived struct reader succeeded. The latter starts counting again at the field.
+  The [streaming reader](../umol-edn/src/streaming.rs) also recurses between
+  consecutive sibling discards.
+- For `"é" #_ [`, the unexpected end of input is at byte 9. `read_all` reports 9,
+  `read_string` reports 5 and `Reader` reports 4. The latter two restart at different
+  suffixes. A temporary `FromEdn` implementation using `read_subgrammar_all` reported
+  `@0` for the opening quote of `"oops"` both after three spaces and in the derived
+  field `{:qty "oops"}`. The respective byte offsets are 3 and 6.
+- `read_value_slice` and `read_skip_value` construct a temporary tree. Derived fields can
+  then parse the same text again. [Reaction span entries](../umol-graph-ir/src/dsl/reaction_span.rs)
+  also call `read_string` on the returned slice.
+
+A temporary allocation counter measured a debug build with all features. The input was a
+vector containing 1,024 copies of `[1 2 3]`, each followed by one space, for a total of
+8,194 bytes including the outer brackets. The struct comparison wrapped it in `{:rows …}` with a
+`Vec<Vec<i64>>` field. The figures are cumulative allocated bytes per operation, excluding
+input construction. Elapsed time and retained memory are separate measures.
+
+| Operation | Bytes |
+| --- | ---: |
+| Parse the vector into an EDN tree | 294,720 |
+| Read the vector's source slice | 294,720 |
+| Skip the vector | 294,720 |
+| Deserialize the wrapped input through a tree and the derived conversion | 377,052 |
+| Deserialize the wrapped input through the derived `from_edn_str` | 671,264 |
+
+[serde::from_str](../umol-edn/src/de.rs) builds a tree before conversion. The
+[memory benchmark](../umol-edn/benches/memory.rs) and the single-struct comparison in
+[parsing benchmarks](../umol-edn/benches/parsing.rs) label that path as streaming. Both
+serde paths allocated 376,544 bytes on the unwrapped vector. Iterating over multiple
+top-level forms is a separate comparison.
+
+### Generated reader timings
+
+A temporary release build with the `macros` feature compared the default
+`read_string` followed by `from_edn` with the generated `from_edn_str`. The first
+three cases used the [graph-IR configuration types](../umol-graph-ir/src/dsl/config.rs)
+directly. Each input was printed once from `to_edn` and both paths reproduced the
+original value. The ranges below span two runs, each taking the median of nine
+timed batches per path after warmup. Times are per parse.
+
+| Input | Bytes | Default | Generated |
+| --- | ---: | ---: | ---: |
+| `IsotopeDefault::Natural` | 8 | 32 ns | 16 ns |
+| `AtomDefaults::concrete()` | 285 | 1.84 µs | 0.86–0.87 µs |
+| `MoleculeDefaults::concrete()` | 626 | 4.89 µs | 4.19–4.23 µs |
+| Struct containing 1,024 rows of `[1 2 3]` | 8,201 | 150–151 µs | 274 µs |
+
+The generated reader benefits the tested configuration types. For the rows,
+`read_value_slice` builds the vector tree and the field conversion parses it again.
+These measurements concern the current readers, before the duplicate and depth
+checks agreed above.
+
+A separate probe isolated the field conversion with the field boundaries already
+known. For the vector alone, `read_value_slice` followed by `from_edn_str` took
+270–272 µs. Parsing once with `read_string` and applying `from_edn` to the resulting
+value took 147–149 µs. For `AtomDefaults` as a field the same comparison was
+1.97–1.98 µs versus 1.83–1.84 µs. This comparison isolates the cost of reading
+a field twice. It excludes parsing the enclosing map.
+
+Which generated overrides earn their cost is an implementation question. Compare
+each with the default reader on the same inputs after checking value and error
+parity. A field reader that reuses an existing tree must still account for
+Decision 21. For example, [AtomDsl](../umol-graph-ir/src/dsl/atom.rs) can report
+the source position of a malformed embedded string through `read_subgrammar_all`.
+Its tree conversion alone has no access to that position.
+
+## Efficiency review
+
+The decisions stand. The largest measured cost in the current representation comes
+from single-entry maps for small enum variants. Timestamp comparison and duplicate
+checks on ignored fields depend heavily on how the reader implements the rules.
+The normal workspace build enables `macros` and `indexmap` on `umol-edn`. Serde,
+timestamp and UUID support are optional. The `indexmap` feature supplies conversions.
+`EdnMap` still uses `hashbrown`.
+
+These were isolated release probes on Apple Silicon with Rust 1.99.1 at `0408bd76a`.
+Each timing is a median of nine batches. Ranges span repeated runs. Allocation
+probes separately counted requested heap bytes, excluding input construction.
+Retained bytes measure the live result, peak bytes include temporary storage and
+cumulative bytes count all requests. The costs cannot be added together or used
+as performance thresholds for other inputs.
+
+### Lexical rules
+
+| Isolated change | Input | Current | Probe |
+| --- | --- | ---: | ---: |
+| Numeric boundary check | Vector of nine numbers | 451–453 ns | 465–469 ns |
+| Unicode classification with an ASCII fast path | Twelve Datalog forms below, `read_all` | 5.85–5.90 µs | 5.94–6.01 µs |
+| Same classifier | Vector containing an `AtomDefaults` map | 1.17 µs | 1.29 µs |
+
+The tree reader probe used [unicode-general-category 1.1.0](https://docs.rs/unicode-general-category/1.1.0/unicode_general_category/)
+as an example. The stripped executable grew by about 48 KiB. Consulting the tables
+for ASCII too cost 5–9% on the Datalog sample, against about 2% with the fast path.
+This isolates classification from the other grammar changes. Decisions 6–9 allow
+borrowed identifiers without normalization. The other separator, comment, delimiter,
+apostrophe and escape rules in Decisions 1–5 and 10–11 need only scanning or local
+checks. Keep unescaped strings borrowed.
+
+### Built-in tag costs
+
+Parsing 1,024 timestamps with nine fractional digits and a numeric offset took
+22 µs with Chrono 0.4.44, 77 µs with Jiff 1.1.1 without defaults and 37 µs with
+only Jiff's `perf-inline` enabled. None allocated. These timings exclude additional
+EDN syntax checks. In a small stripped parser executable, Jiff added about 168 KiB
+over Chrono and `perf-inline` added another 1 KiB. Prefer `perf-inline` with defaults
+disabled for Decision 13.
+
+Decision 15 affects hashing, equality, membership and the ordering used to print
+maps and sets. Sorting 1,024 shuffled timestamp strings with minimal Jiff took
+1.72 ms when 11,081 comparisons caused 22,162 parses. Parsing once per sort key
+took 96 µs and raised peak heap by 8 KiB. With `perf-inline`, the corresponding
+times were 808 µs and 56 µs. Sorting already parsed timestamps took 15 µs.
+This isolates key comparison from parsing an EDN collection. Keep conversion
+work local to built-in tags. Check any storage change against the measured
+48-byte `Edn` and 16-byte `Timestamp`. Canonical UUID strings allow comparison
+without allocating a lowercase copy. Decisions 12, 14, 16 and 17 need no second
+registry lookup or repeated validation of the same payload.
+
+### Serde enum costs
+
+Decision 18 adds two input bytes per data-carrying variant in the scalar example.
+Both measurements used the same permissive configuration to read a vector of
+1,024 values into a tree. They compare the two EDN shapes directly.
+
+| Element | Input bytes | Parse time | Allocations | Retained heap |
+| --- | ---: | ---: | ---: | ---: |
+| `#Circle 5` | 10,241 | 79 µs | 1,033 | 96 KiB |
+| `{:Circle 5}` | 12,289 | 137–142 µs | 1,033 | 444 KiB |
+
+The first hash table allocation costs 348 bytes more than the boxed payload.
+The same difference held for tuple, record and vector payloads. With 64-element
+vectors, retained heap grew from 3,168 to 3,516 KiB and time from 1.87 to 1.93 ms.
+The cost buys the agreed default round trip and matches the native representation.
+Direct compact output can write delimiters without constructing a map.
+
+### Duplicates and derived readers
+
+Using the insertion result in the tree parser reduced the time to read a map of
+1,024 distinct keyword keys from 91 to 85 µs. Set insertion already reports
+whether the member was new. Neither check requires another collection.
+
+Decisions 19 and 23 also require checking ignored entries. A reader probe used
+a single known integer field and 1,024 distinct ignored keyword keys.
+
+| Treatment of ignored keys | Time | Peak heap |
+| --- | ---: | ---: |
+| Current, unchecked | 52 µs | 0 |
+| Track keyword names | 74 µs | 75 KiB |
+| Track general EDN keys | 85 µs | 147 KiB |
+
+The keyword experiment cannot cover arbitrary keys. Exact tracking must also
+recognize equivalent structured keys. With only the recognized field, all
+three paths took 92–94 ns and allocated nothing. Reuse field presence where
+possible and allocate storage for ignored keys only when needed.
+
+The release probe confirmed the [existing reader costs](#generated-reader-timings).
+The generated `AtomDefaults` path made zero allocations against 16 via the tree.
+Of those 16, 13 occurred in conversion, including tracking consumed field names.
+Skipping or discarding the vector of 1,024 rows requested 294,720 bytes each.
+The cost of reading a field twice predates the decisions. Preserve the benefit
+for small records when addressing large fields.
+
+Decisions 20 and 21 require depth and source position during reading. Neither
+requires storing locations on every value. Decision 22 allows most token checks
+at expansion time. Decision 24 leaves the canonical keyword path intact.
+
+## Datalog examples
+
+The sample draws on [Datomic queries and rules](https://docs.datomic.com/query/query-data-reference.html),
+[pull patterns](https://docs.datomic.com/query/query-pull.html),
+[transactions](https://docs.datomic.com/transactions/transaction-data-reference.html),
+[DataScript query tests](https://github.com/tonsky/datascript/blob/master/test/datascript/test/query.cljc)
+and [XTDB 1.x queries](https://v1-docs.xtdb.com/language-reference/1.24.3/datalog-queries/).
+Use the query data itself. The leading quote in a Clojure call belongs to the host language.
+
+All twelve forms parsed and round-tripped through compact and pretty text with default and
+all features. The sample covers vector and map queries, the four find shapes, source and
+rule inputs, bindings, predicates, aggregates, recursive rules, pull, transaction data,
+result sets and an instant. These are EDN examples. No database executed the queries.
+
+```clojure
+[:find ?e :where [?e :artist/name "The Beatles"]]
+[:find (count ?e) . :in $ % :where (known ?e) (not-join [?e] [?e :artist/alias _])]
+[:find [?id ...] :in $ [?id ...] :where [?id :age _]]
+[:find [?n ?a] :in $db [[?e ?a]] :where [$db ?e :person/name ?n] [(>= ?a 18)]]
+[:find (pull ?e [* {:person/_parent ...}]) :where [?e :person/name _]]
+[[(ancestor ?x ?y) [?x :parent ?y]]
+ [(ancestor ?x ?y) [?x :parent ?z] (ancestor ?z ?y)]]
+{:find [?e] :in [$ ?attr ?value] :where [[?e ?attr ?value]]}
+{:find [n] :where [[p :last-name n]]}
+{:find [(/ total (count e))] :where [[e :cost total]]}
+[[:db/add "r" :artist/name "River"]]
+#{[1 "A"] [2 "B"]}
+[:find ?e :in $ :where [?e :event/start ?d] [(< ?d #inst "2020-12-31T00:00:00Z")]]
+```
+
+## Literal macro
+
+**Decision 22. Keep the bare-token `edn!` constructor.** Its purpose is to write
+EDN values directly in Rust and generate constructors at compile time. Fix the
+cases the existing procedural macro can resolve and document the conventions
+required by Rust tokenization. Keep this work within the existing macro crate.
+
+The [literal macro](../umol-edn-macros/src/lib.rs) and the text reader construct
+different values for several inputs. In a temporary probe, printing the results
+gave the following forms.
+
+| Input | `edn!` | `read_string` |
+| --- | --- | --- |
+| `[?id ...]` | `[?id . . .]` | `[?id ...]` |
+| `[(>= ?a 18)]` | `[(> = ?a 18)]` | `[(>= ?a 18)]` |
+| `[?e :artist/first-name ?name]` | `[?e :artist/first -name ?name]` | `[?e :artist/first-name ?name]` |
+| `[a / b]` | `[a/b]` | `[a / b]` |
+| `[+ 1 2]` | `[1 2]` | `[+ 1 2]` |
+| `1 2` | `1` | `TrailingContent` |
+| `{:x 1 :x 2}` | `{:x 2}` | `DuplicateKey` |
+
+### Fixes within the existing macro
+
+- Require exactly one surviving form and consume all tokens. Diagnose `edn!(1 2)`
+  and the incomplete discard in `edn!(1 #_)`. Accept a complete final discard,
+  including `edn!([1 #_ 2])`, which currently fails.
+- Use [Rust punctuation spacing](https://doc.rust-lang.org/proc_macro/enum.Spacing.html)
+  to distinguish `...` from `. . .` and `>=` from `> =`. Tests should check the
+  number and spelling of symbols and the actual list and vector variants.
+- Reject invalid forms visible in the tokens, such as `edn!(:0)`. Diagnose
+  duplicate keys and set members, including keys that coincide after Rust
+  normalization. Losing a spelling and silently overwriting a value are separate
+  issues.
+
+### Rust token conventions and limits
+
+The [namespace test](../umol-edn/tests/macros.rs) explicitly treats `ns / name`
+as one qualified symbol. Preserve that convention. Rust supplies the same token
+kinds and punctuation spacing for `a/b` and `a / b`, for `+1` and `+ 1`, and for
+`first-name` and `first -name`. A macro can choose a reading for each pair
+but cannot recover both readings from those tokens. It also receives identifiers
+after NFC normalization. Rust documents [source text recovery](https://doc.rust-lang.org/proc_macro/struct.Span.html#method.source_text)
+as best effort for diagnostics. Use `read_string` for EDN source whose exact
+spacing or identifier spelling carries meaning.
+
+## Documentation
+
+Section 17 of the crate specification groups explicit rules, local clarifications, Rust
+conversion policy and known deviations together. Upstream already covers `/` as a symbol,
+integer leading zeros, key uniqueness and instant equality. Duplicate handling is a separate
+reader policy. The current [Clojure EDN reader](https://github.com/clojure/clojure/blob/master/src/jvm/clojure/lang/EdnReader.java)
+uses [duplicate checking](https://github.com/clojure/clojure/blob/master/src/jvm/clojure/lang/RT.java).
+The crate uses `hashbrown` collections. The [README](../umol-edn/README.md) also describes
+obsolete serde imports, tree-free serde conversion and a macro fallback absent from the
+current exports.
+
+## Implementation plan
+
+Keep the specification, code and tests for each rule together. Work in
+`umol-edn` unless another crate is named. Decision numbers refer to the sections
+above. Every subitem includes the indicated tests and any affected callers.
+**Additive** stays green. **Breaking** can go red during the edit and must be
+green with its migrations in the same stage. Each stage ends with passing tests.
+Confirm bare signatures for changed public items and cross-module helpers before
+editing them. The plan does not introduce a second reader API.
+
+### Contracts across stages
+
+- The wire format lives in [edn-spec.md](../umol-edn/spec/edn-spec.md). Separate
+  upstream rules, local clarifications, optional extensions, Rust conversions and
+  known limitations. Keep the molecular DSL and database semantics outside it.
+- Check single-form, multi-form and iterator results against independent expected
+  values. Compare the native `EdnStreamDeserializer` primitives on their supported
+  inputs. The namesake under `serde` iterates through `Reader` and converts trees.
+  Neither successful skipping nor round-trip equality proves the right shape.
+  Match list and vector variants, names, original tag payloads and borrowed strings
+  explicitly where equality hides the distinction.
+- For native derives compare `from_edn_str` to `read_string` followed by `from_edn`.
+  Require the same value or error variant, including the `EdnError` wrapper.
+  Test syntax errors after an earlier conversion failure. The default path parses
+  the whole form first. Check offsets separately wherever source is available.
+- `Edn` remains openly constructible. `Edn::Tagged`, custom reader output,
+  `EdnTagged` conversions and `DynEdn::new` can supply payloads a text reader
+  would reject. Parsing validates input. Ownership conversion preserves values.
+  Equality, ordering, hashing and lookup must remain total and consistent even
+  for manually constructed values. No direct Python EDN API is required.
+
+### S0 — Fixtures and measurements
+
+- **S0a · Additive** [dep: none] In `tests/`, retain the twelve
+  [Datalog forms](#datalog-examples) with provenance as default-feature tests.
+  Assert explicit structure, including `.`, `...`, `$`, `%`, `/`, `>=`, qualified
+  names, nested pull maps, list calls, sets and the instant. Check each form,
+  the sequence, compact and pretty round trips. Exercise serde separately
+  where enabled. The existing `conformance` target requires `serde`.
+- **S0b · Additive** [dep: none] In `tests/property.rs` and reader tests, extend
+  passing separator cases across collection boundaries, map pairs, tags, strings
+  and character literals. Retain the whitespace insertion law and case count.
+  Add failing examples with their fixes. Keep negative controls such as U+001C
+  and a zero-width space outside the separator set.
+- **S0c · Additive** [dep: S0a] In `benches/parsing.rs` and `benches/memory.rs`,
+  correct the serde labels. Check equal outputs before timing. Record a release
+  baseline for Datalog, ASCII identifiers, small records, ignored fields,
+  nested rows, skip, discard, duplicate checks, timestamp conversion, tagged
+  keys and enum shapes. Distinguish direct output, tree construction,
+  conversion and iteration.
+  Measure actual graph-IR configurations from the consumer side to avoid a
+  reverse dependency. Keep time, allocated bytes and retained bytes separate.
+
+### S1 — Form boundaries and source positions
+
+- **S1a · Breaking** [dep: S0b, S0c] In `parser.rs`, `reader.rs` and
+  `streaming.rs`, apply Decisions 1, 2 and 21. Use the same separator and
+  comment boundaries through strict trailing checks, `read_all`, `Reader`,
+  native lookahead and serde iteration. Preserve the input origin across
+  suffixes. Check the zero-offset fallback for incomplete input in `error.rs`
+  against actual EOF paths. Test all 26 separators, CR, LF, CRLF, NEL, U+2028, U+2029,
+  empty or comment-only input and trailing comments. An iterator reports
+  malformed input once and then stops.
+- **S1b · Breaking** [dep: S1a] In `ParseCtx`, tag and discard dispatch and
+  the native stream, count open forms once across consumed delimiters, skips
+  and slices (Decisions 20–21). Release depth before the next sibling.
+  Test mixed nesting at 128 and 129, long sibling runs, nested and trailing
+  discards, a dangling `#_` and byte 9 for `"é" #_ [`. S3 separates built-in
+  validation from callbacks. S4 covers descent through derived fields.
+- **S1c · Breaking** [dep: S1a] In `streaming.rs`, measure the opening quote
+  after skipping separators for `read_subgrammar` and `read_subgrammar_all`.
+  Verify multibyte prefixes, escaped text and the offset after a discard.
+  Preserve `DeError::Subgrammar` and its grammar and path.
+
+### S2 — Tokens and output
+
+- **S2a · Breaking** [dep: S1a] In `parser.rs` and `streaming.rs`, enforce
+  Decisions 3–5 on whole numeric and character tokens, including `read_i64`.
+  Check the integer part before exponent or suffix processing. Cover `0e1`
+  and `-0E+2`, leading zeros with and without `bignum`, malformed suffixes,
+  adjacency to quotes and backslashes, and incomplete character names or
+  escapes. Test inside collections and before yielding the first iterator item.
+- **S2b · Breaking** [dep: S2a] Apply Decisions 6–10 to symbol, keyword and
+  tag scanning and each qualified component. Decode UTF-8 scalars, preserve
+  byte positions and retain the ASCII fast path. Check the category source,
+  Unicode version and workspace Rust version before selecting a dependency.
+  Test letters, all three number categories, `Mn`, `Mc`, excluded `Me`,
+  apostrophes, signed and dotted starts, standalone `/` and tag initials.
+  Extend the valid property generators and move disallowed examples into
+  rejection tests. Verify distinct spellings in lookup, hashing and round trips.
+- **S2c · Breaking** [dep: S2a] Apply Decision 11 in both string readers.
+  Keep Unicode escapes for characters. Correct compact character output in
+  `ser.rs` and compare with `display.rs` and `formatter.rs`. Check all separators
+  as characters and inside strings, the five allowed escapes, rejected escapes,
+  invalid scalar values and the unescaped borrowing path.
+
+### S3 — Built-ins, equality and duplicate input
+
+- **S3a · Breaking** [dep: S2b, S2c] Replace the optional `chrono` feature and
+  dependency with `jiff` 1.x, defaults off, in `Cargo.toml` and the workspace
+  lockfile. Migrate `tags.rs`, `config.rs`, the `inst_to_edn` export and callers,
+  feature checks, examples and import tests together (Decisions 13–14).
+  Verify native `Timestamp` conversion, RFC 3339 syntax, leap seconds,
+  fractional precision and original input spelling. Recheck `perf-inline`
+  against S0c. Build with the feature both absent and present.
+- **S3b · Breaking** [dep: S1b, S3a] In `tags.rs`, `config.rs` and
+  `parser.rs`, enforce Decisions 12, 16 and 17 independently of registry
+  contents. Validate once before dispatch. Check the public `TagReaders::get`
+  behavior as well as parsing when moving checks out of registered handlers.
+  Suppress callbacks throughout discarded forms, including nested tags.
+  Test a live tag after a discarded one with a counting handler. Migrate
+  `InvalidInst` and `InvalidUuid` in `error.rs` together with their producers,
+  offset adjustment and matches. Check default, empty and overridden registries, qualified and
+  unqualified user tags, permissive mode, malformed and non-string payloads,
+  canonical UUID syntax, callback counts, errors and nested discards. Verify
+  original payload offsets after earlier forms and in skipped values.
+- **S3c · Breaking** [dep: S3b] Implement Decision 15 together in `edn.rs`
+  and `collections.rs`. Cover `Edn`, `EdnKeyRef` hashing and equivalence,
+  `EdnSortKey`, nested maps and sets, `DynEdn` and sorted output. Test equal
+  instants with different offsets, UUID case, disabled features, unrelated
+  tags and directly constructed invalid payloads. Check that equal values hash
+  alike and that comparison gives `Equal` exactly for equal values. Check
+  transitivity, borrowed lookup and preserved payload text. Two spellings of
+  one instant must compare the same way to a malformed third value, even if
+  its text falls between them lexically. Measure actual tagged-key sorting
+  and lookup before considering stored state.
+- **S3d · Breaking** [dep: S3c] Use map and set insertion results in
+  `parser.rs` for Decision 19. Report the second occurrence at its start.
+  The current `DuplicateKey` message names a map key. Include the set diagnostic
+  in the `ParseError` review and check its offset through every reader.
+  Cover `LastWins` for maps, repeated set members, equivalent list and vector
+  keys, distinct numeric types, feature-dependent tags, discarded entries
+  and duplicates inside skipped forms. Update the set conformance expectation.
+  Keep ordinary collection insertion semantics.
+
+### S4 — Native derives and consumers
+
+- **S4a · Breaking** [dep: S1c, S3d] In `streaming.rs` and
+  `umol-edn-macros/src/derive_from_edn.rs`, preserve the enclosing depth and
+  original source position at field boundaries (Decisions 20–21). Check
+  nesting in a top-level map plus 127 or 128 inner containers, including
+  ignored fields. Verify a malformed embedded string at byte 6 in
+  `{:qty "oops"}`, deeper nesting and trailing syntax errors. Preserve borrowing.
+  Any support called by generated code must be usable in a downstream crate.
+- **S4b · Breaking** [dep: S4a] Reconcile `EdnMapHelper`, generated struct
+  readers and named variant fields (Decisions 19, 23). Keep keyword matching
+  and `deny_unknown_fields`. Check duplicate known and ignored keys, including
+  non-keywords, structured keys and aliases under EDN equality. Exercise
+  optional, renamed, skipped and defaulted fields. A default value cannot
+  serve as evidence that a key was seen. Verify strict and lenient errors
+  against the tree path and remeasure records with and without unknown keys.
+- **S4c · Breaking** [dep: S4b] Reconcile unit-only and mixed enum expansion
+  in both derive modules (Decision 24). Test the three accepted unit forms,
+  non-nil payload rejection, wrong map cardinality, renames and canonical
+  keyword output. Retest newtype, tuple, named and transparent conversions
+  through both entry points, including nested failures.
+- **S4d · Additive** [dep: S4c] In `umol-graph-ir`, exercise configuration
+  derives, `AtomDsl` subgrammar diagnostics, `dsl/edn_utils.rs` map reading
+  and `dsl/reaction_span.rs` entry slices. Check molecule, reaction and
+  reaction-span parity, including duplicate offsets and depth. Keep the
+  hand-written DSL's allowed keys and the independent parsing paths intact.
+  Migrate affected calls with the producing change. Do not relax DSL rules
+  to match the generic derive's treatment of unknown fields.
+
+### S5 — Serde and the literal macro
+
+- **S5a · Additive** [dep: S3d] In `de.rs`, decode single-entry keyword maps
+  for serde data variants (Decision 18). Test `from_str`, `from_str_with`,
+  `from_value`, `from_value_ref` and iteration with newtype, tuple, struct,
+  renamed and nested examples. Check malformed keys, extra entries and wrong
+  payload shapes. Keep explicit tagged data covered through `EdnTagged` and
+  `DynEdn`.
+- **S5b · Breaking** [dep: S5a] Change compact output and tree construction
+  in `ser.rs` together. Verify compact, pretty and tree output against explicit
+  shapes, then round-trip under the default configuration. Keep serde names,
+  including renames, and keyword unit output. Migrate parity tests, examples
+  and benchmarks that assume `#Variant`. Measure small and large payloads.
+- **S5c · Breaking** [dep: S2b, S3d] In `umol-edn-macros/src/lib.rs`,
+  keep `edn!` generating constructors (Decision 22). Consume all tokens,
+  distinguish complete and incomplete discards, use joint punctuation and
+  validate visible names. Test exact `...`, `>=`, separated punctuation,
+  `ns / name` and the established sign convention. Cover trailing input,
+  `:0`, duplicate keys and set members, including NFC collisions. Use
+  compile-fail examples for expansion diagnostics. Distinguish duplicates
+  visible at expansion from those that depend on the consuming crate's
+  features. Check how the generated constructor reports the latter before
+  committing to a runtime failure mode.
+  Document the limits of slash, sign, hyphen and identifier recovery. Keep
+  the current macro crate and the separate text reader.
+
+### S6 — Specification and verification
+
+- **S6a · Additive** [dep: S4d, S5b, S5c] Cross-check all 24 decisions against
+  the updated crate specification, especially sections 13–17 and the round-trip
+  claims. Reconcile the README, crate and macro rustdoc, import tests and
+  examples. Explain feature-dependent equality and duplicate detection,
+  source positions, depth, custom readers, serde tree construction and the
+  actual `macros` feature. Compile the examples in their advertised builds.
+- **S6b · Additive** [dep: S6a] Run the verification below. Repeat S0c on
+  identical inputs and feature sets, substituting `jiff` for `chrono` in
+  timestamp builds. Record value and error parity, allocations, timing ranges
+  and any remaining limitations here. Review the full diff and check the
+  status index.
+
+At each stage run focused tests followed by the affected crate suites.
+For S6 run the default build separately from the feature builds. Include
+`serde,jiff` and `serde,uuid` separately so the gated conformance target
+exercises each validator while the other is absent.
+
+```sh
+cargo +nightly fmt --all
+cargo test -p umol-edn
+cargo test -p umol-edn --features macros,indexmap
+cargo test -p umol-edn --features serde
+cargo test -p umol-edn --features jiff
+cargo test -p umol-edn --features uuid
+cargo test -p umol-edn --features serde,jiff
+cargo test -p umol-edn --features serde,uuid
+cargo test -p umol-edn --features bignum
+cargo test -p umol-edn -p umol-edn-macros --all-features
+cargo test -p umol-graph-ir --features proptest
+cargo test --workspace
+cargo clippy -p umol-edn -p umol-edn-macros --all-features --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
+cargo bench -p umol-edn --all-features --bench parsing
+cargo bench -p umol-edn --all-features --bench memory
+git diff --check
+```
+
+Run the five existing targets in `umol-edn/fuzz` on the boundary cases relevant
+to each, including strict and permissive round trips. Check the expected
+acceptance or failure of each example in ordinary tests as well. The separate
+fuzz manifest currently enables only `serde`. Verify the graph-IR consumers
+with the corresponding molecule, reaction and reaction-span examples.
+
+### S7 — Deferrable optimizations
+
+Conformance is complete at S6 if its checks pass. Use the final measurements
+to decide which remaining costs justify further work.
+
+- **S7a · Additive** [dep: S6b] If skipping still materializes a full tree,
+  reduce temporary allocations in `streaming.rs` for skipped values and
+  source slices. Retest readability, duplicate checks, callback suppression
+  in discards, exact slice bounds, offsets and the depth limit. Compare
+  the nested-row case and a case with structured keys.
+- **S7b · Additive** [dep: S6b] If large derived fields still parse twice,
+  compare each affected override with the default `FromEdn` implementation
+  after any S7a change. Remove redundant work where value, error, position
+  and borrowing guarantees survive. Repeat the small configuration and
+  large vector comparisons. Apply the same check to reaction-span entries
+  before changing their existing reader.
+
+**Critical path.** Establish the S0 baselines, then form boundaries, lexical
+rules, built-in validation, equality and uniqueness. Native derives, serde
+and the literal macro can proceed independently once their prerequisites
+hold. S6 requires all three. S7 can be deferred in whole or in part.

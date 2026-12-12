@@ -2,6 +2,8 @@
 
 2026-04-01
 
+Relates: [271](271-edn-conformance-2026-12-12.md)
+
 Systematic walk-through of the [EDN spec](https://github.com/edn-format/edn).
 For each statement we check:
 

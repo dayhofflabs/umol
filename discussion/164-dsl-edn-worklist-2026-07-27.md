@@ -6,7 +6,8 @@ Relates: [105](105-dsl-fixes-2026-06-06.md),
 [115](115-variable-facility-2026-06-16.md),
 [153](153-format-parsing-outstanding-tasks-2026-07-18.md),
 [169](169-dsl-metadata-context-2026-07-27.md),
-[197](197-deferred-dsl-features-2026-08-16.md)
+[197](197-deferred-dsl-features-2026-08-16.md),
+[271](271-edn-conformance-2026-12-12.md)
 
 ## Scope
 
