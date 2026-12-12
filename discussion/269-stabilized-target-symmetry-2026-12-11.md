@@ -793,7 +793,7 @@ and tests within each subitem so every stage ends green).
     - multi-copy cofactor stabilization + transport, convergent distinct reactants retaining both
       provenance spans, intra-component symmetric substrate (`HO-CH2-CH2-OH`), and panic-free
       provenance behavior with mismatched-size and non-automorphism `HostSymmetry`.
-- **S1c** (`umol-graph-ir/tests/property/substructure.rs`) — **additive (green)** `[dep: S1b]`
+- **S1c** *(done)* (`umol-graph-ir/tests/property/substructure.rs`) — **additive (green)** `[dep: S1b]`
   - Add property tests validating:
     - `HostSymmetry::stabilize` exact match-orbit equivalence against atom-distinguished hosts;
     - multi-copy stabilize + transport across compaction, extension, relabeling, and overlay-bearing
