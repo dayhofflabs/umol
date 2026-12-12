@@ -390,6 +390,18 @@ embedding per orbit under proper stereo-, overlay-, and constraint-preserving au
   the trivial subgroup.
 - Combining both flags enforces double-orbit canonicality over $G_Q \times G_H$, preserving
   distinct regioisomers and enantiomers.
+- Multi-step workflows that edit or fix host atoms can thread explicit host symmetry subgroups via
+  `PreparedSubstructureHost::symmetry`, `PreparedSubstructureHost::trivial_symmetry`,
+  `HostSymmetry::stabilize`, `HostSymmetry::map`, and `PreparedSubstructureHost::with_symmetry`.
+  A single `HostSymmetry` instance is strategy-independent and yields identical match-orbit sets
+  across `GraphAndOverlays` and `Incidence`, all four `SubgraphIsomorphismAlgorithm` variants, both
+  `AutomorphismAlgorithm` variants, all `PreparedSubstructurePattern::*_in_host` methods, and all
+  `Reaction` / `PreparedReaction` `*_to_host` methods. Attached symmetry takes effect whenever
+  `reduce_host_symmetry` is `true` (independently of `reduce_pattern_symmetry`, including
+  `reduce_pattern_symmetry: false` for cross-step atom-linked rules); when `reduce_host_symmetry`
+  is `false`, host symmetry reduction remains disabled regardless of any attached symmetry. Pairing
+  a mismatched or non-automorphism `HostSymmetry` with a host never panics and has no specified
+  semantic result.
 
 ### Prepared carriers
 
@@ -397,10 +409,13 @@ PreparedSubstructurePattern, PreparedSubstructureHost, and PreparedReaction are 
 Arc-snapshotted carriers (`Send + Sync`, `O(1)` clone for PreparedSubstructureHost and
 PreparedReaction) that precompute query plans, predicate classes, screening masks, target bitsets,
 transparent lazy caches (incidence graph, relevant rings, localized-bond connected components via
-`ConnectedComponentsAlgorithm::Bfs`, and per-algorithm host symmetry), and validated/normalized
-reaction deltas. Mutating source inputs after preparation has no effect, and prepared matching or
-application produces the exact same match order, products, correspondences, and error channels as
-the corresponding one-shot operations.
+`ConnectedComponentsAlgorithm::Bfs`, and one unified `HostSymmetry` cache per
+`AutomorphismAlgorithm` shared across both matching strategies and `host.symmetry` without
+populating the incidence cache), and validated/normalized reaction deltas.
+`PreparedSubstructureHost::with_symmetry` shares the underlying snapshot and lazy caches in `O(1)`
+without populating any cache or mutating clones. Mutating source inputs after preparation has no
+effect, and prepared matching or application produces the exact same match order, products,
+correspondences, and error channels as the corresponding one-shot operations.
 
 PreparedReaction::new validates reaction-wide preconditions before preparing lhs, so
 ApplyPreconditionError is reported at construction and subsequent apply*, apply_to_host*, and

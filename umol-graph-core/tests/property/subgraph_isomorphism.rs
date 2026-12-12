@@ -26,6 +26,15 @@
 //!    targets above both eager (`1024`) and lazy (`4096`) adjacency cutoffs,
 //!    proper subgroups via `try_from_generators`, and `SubgraphIsomorphismScratch`
 //!    reuse across regimes and after early `Break`.
+//! 5. **`TargetSymmetry` algebraic transformations (`stabilize`, `map`, `restrict`)**:
+//!    generated labeled graphs (`n <= 6`) compared against definition-level
+//!    filtered/conjugated `exhaustive_automorphisms` and distinct-color
+//!    `TargetSymmetry::from_graph` across `TrailIr` and `Nauty`, validating
+//!    order/duplicate invariance, composability, identity, `Correspondence::compose`
+//!    compatibility, orbit-invariance characterization, commutativity with
+//!    `stabilize`, exact error boundaries, four-engine `PreparedSubgraphQuery`
+//!    canonical orbit-representative parity after stabilize + map, and panic-free
+//!    mismatched-`TargetSymmetry` provenance across all four engines.
 
 #[path = "subgraph_isomorphism/exhaustive.rs"]
 mod exhaustive;
@@ -38,9 +47,10 @@ use proptest::prelude::*;
 use rstest::rstest;
 use umol_graph_core::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
 use umol_graph_core::{
-    AutomorphismAlgorithm, AutomorphismScratch, EdgeId, Graph, NodeId, PreparedSubgraphQuery,
-    PreparedSubgraphTarget, QuerySymmetryConstraints, SubgraphIsomorphismAlgorithm,
-    SubgraphIsomorphismPredicate, SubgraphIsomorphismScratch, TargetSymmetry,
+    AutomorphismAlgorithm, AutomorphismScratch, Correspondence, EdgeId, Graph, NodeId,
+    PreparedSubgraphQuery, PreparedSubgraphTarget, QuerySymmetryConstraints,
+    SubgraphIsomorphismAlgorithm, SubgraphIsomorphismPredicate, SubgraphIsomorphismScratch,
+    TargetSymmetry, TargetSymmetryMapError, TargetSymmetryRestrictError,
 };
 
 use self::exhaustive::{
@@ -882,6 +892,52 @@ fn target_orbits(sym: &TargetSymmetry) -> Vec<NodeId> {
     (0..sym.node_count())
         .map(|i| sym.orbit_of(NodeId(i as u32)))
         .collect()
+}
+
+fn orbits_of_perms(node_count: usize, perms: &[Vec<usize>]) -> Vec<NodeId> {
+    (0..node_count)
+        .map(|v| {
+            let min_img = perms.iter().map(|perm| perm[v]).min().unwrap_or(v);
+            NodeId(min_img as u32)
+        })
+        .collect()
+}
+
+fn conjugate_perms(
+    perms: &[Vec<usize>],
+    correspondence: &Correspondence<NodeId>,
+) -> Vec<Vec<usize>> {
+    let right_count = correspondence.right_count();
+    perms
+        .iter()
+        .map(|perm| {
+            let mut conj: Vec<usize> = (0..right_count).collect();
+            for &(left, right) in correspondence.matched_pairs() {
+                let img = NodeId(perm[left.index()] as u32);
+                if img != left {
+                    conj[right.index()] = correspondence.right_of(img).unwrap().index();
+                }
+            }
+            conj
+        })
+        .collect()
+}
+
+fn build_shuffled_correspondence(
+    left_count: usize,
+    matched_left: &[usize],
+    right_extra: usize,
+    seed_keys: &[u16],
+) -> Correspondence<NodeId> {
+    let right_count = matched_left.len() + right_extra;
+    let mut right_slots: Vec<usize> = (0..right_count).collect();
+    right_slots.sort_by_key(|&slot| (seed_keys.get(slot).copied().unwrap_or(0), slot));
+    let pairs: Vec<(NodeId, NodeId)> = matched_left
+        .iter()
+        .zip(right_slots)
+        .map(|(&left, right)| (NodeId(left as u32), NodeId(right as u32)))
+        .collect();
+    Correspondence::new(pairs, left_count, right_count).unwrap()
 }
 
 /// Checks full cross-engine parity, `TrailIr` == `Nauty`, all four symmetry
@@ -2238,5 +2294,587 @@ proptest! {
     #[test]
     fn test_prepared_subgraph_query_wide_regime(case in sparse_regime_case(129, 196)) {
         verify_sparse_regime_case(&case);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn test_target_symmetry_stabilize_laws(
+        (target, fixed_a, fixed_b, oob_offset) in labeled_graph(1, 6, 2, 2).prop_flat_map(|t| {
+            let n = t.graph.node_count();
+            (
+                Just(t),
+                prop::collection::vec(0..n, 0..=n + 2),
+                prop::collection::vec(0..n, 0..=n + 2),
+                0usize..4,
+            )
+        }),
+    ) {
+        let n = target.graph.node_count();
+        let fixed_a_ids: Vec<NodeId> = fixed_a.iter().map(|&v| NodeId(v as u32)).collect();
+        let fixed_b_ids: Vec<NodeId> = fixed_b.iter().map(|&v| NodeId(v as u32)).collect();
+        let mut combined_ids = fixed_a_ids.clone();
+        combined_ids.extend_from_slice(&fixed_b_ids);
+
+        let exact_group = exhaustive_automorphisms(
+            &target.graph,
+            |v| target.node_labels[v.index()],
+            |e| target.edge_labels[e.index()],
+        );
+        let exact_stab_a: Vec<Vec<usize>> = exact_group
+            .iter()
+            .filter(|perm| fixed_a.iter().all(|&v| perm[v] == v))
+            .cloned()
+            .collect();
+        let exact_orbits_a = orbits_of_perms(n, &exact_stab_a);
+
+        let mut scratch = AutomorphismScratch::new();
+        let syms: Vec<TargetSymmetry> = AUTOMORPHISM_ALGORITHMS
+            .iter()
+            .map(|&alg| {
+                TargetSymmetry::from_graph_with_scratch(
+                    &target.graph,
+                    |v| target.node_labels[v.index()],
+                    |e| target.edge_labels[e.index()],
+                    alg,
+                    &mut scratch,
+                )
+            })
+            .collect();
+
+        for (alg_idx, &alg) in AUTOMORPHISM_ALGORITHMS.iter().enumerate() {
+            let sym = &syms[alg_idx];
+            let stab_a = sym.stabilize(&fixed_a_ids).unwrap();
+            let colored_a = TargetSymmetry::from_graph_with_scratch(
+                &target.graph,
+                |v| {
+                    if fixed_a.contains(&v.index()) {
+                        (10 + v.index()) as u8
+                    } else {
+                        target.node_labels[v.index()]
+                    }
+                },
+                |e| target.edge_labels[e.index()],
+                alg,
+                &mut scratch,
+            );
+
+            // Exact orbit equivalence against both exhaustive subgroup filtering and colored automorphisms.
+            prop_assert_eq!(target_orbits(&stab_a), exact_orbits_a.clone());
+            prop_assert_eq!(target_orbits(&stab_a), target_orbits(&colored_a));
+            prop_assert_eq!(stab_a.orbit_count(), colored_a.orbit_count());
+            prop_assert_eq!(stab_a.is_trivial(), colored_a.is_trivial());
+
+            // Order and duplicate invariance.
+            let mut rev_dup: Vec<NodeId> = fixed_a_ids.iter().copied().rev().collect();
+            if let Some(&first) = fixed_a_ids.first() {
+                rev_dup.push(first);
+            }
+            let stab_rev_dup = sym.stabilize(&rev_dup).unwrap();
+            prop_assert_eq!(target_orbits(&stab_rev_dup), target_orbits(&stab_a));
+            prop_assert_eq!(stab_rev_dup.orbit_count(), stab_a.orbit_count());
+
+            // Idempotence and sequential composability: Stab(A)(B) == Stab(A ∪ B).
+            let stab_idemp = stab_a.stabilize(&fixed_a_ids).unwrap();
+            prop_assert_eq!(target_orbits(&stab_idemp), target_orbits(&stab_a));
+
+            let stab_seq = stab_a.stabilize(&fixed_b_ids).unwrap();
+            let stab_union = sym.stabilize(&combined_ids).unwrap();
+            prop_assert_eq!(target_orbits(&stab_seq), target_orbits(&stab_union));
+            prop_assert_eq!(stab_seq.orbit_count(), stab_union.orbit_count());
+            prop_assert_eq!(stab_seq.is_trivial(), stab_union.is_trivial());
+
+            // Out-of-bounds always returns None even after valid entries or when trivial.
+            let mut with_oob = fixed_a_ids.clone();
+            with_oob.push(NodeId((n + oob_offset) as u32));
+            prop_assert!(sym.stabilize(&with_oob).is_none());
+            prop_assert!(stab_a.stabilize(&with_oob).is_none());
+        }
+    }
+
+    #[test]
+    fn test_target_symmetry_map_laws(
+        (target, fixed, drop_mask_ab, extra_ab, keys_ab, drop_mask_bc, extra_bc, keys_bc, drop_moved_mask) in
+            labeled_graph(1, 6, 2, 2).prop_flat_map(|t| {
+                let n = t.graph.node_count();
+                (
+                    Just(t),
+                    prop::collection::vec(0..n, 0..=n),
+                    any::<u8>(),
+                    0usize..=3,
+                    prop::collection::vec(any::<u16>(), 12),
+                    any::<u8>(),
+                    0usize..=3,
+                    prop::collection::vec(any::<u16>(), 15),
+                    any::<u8>(),
+                )
+            }),
+    ) {
+        let n = target.graph.node_count();
+        let fixed_ids: Vec<NodeId> = fixed.iter().map(|&v| NodeId(v as u32)).collect();
+        let exact_stab: Vec<Vec<usize>> = exhaustive_automorphisms(
+            &target.graph,
+            |v| target.node_labels[v.index()],
+            |e| target.edge_labels[e.index()],
+        )
+        .into_iter()
+        .filter(|perm| fixed.iter().all(|&v| perm[v] == v))
+        .collect();
+        let moved_in_stab: Vec<bool> = (0..n)
+            .map(|v| exact_stab.iter().any(|perm| perm[v] != v))
+            .collect();
+
+        // Build ab matching all moved nodes plus a random subset of fixed nodes.
+        let matched_ab: Vec<usize> = (0..n)
+            .filter(|&v| moved_in_stab[v] || ((drop_mask_ab >> v) & 1) == 0)
+            .collect();
+        let ab = build_shuffled_correspondence(n, &matched_ab, extra_ab, &keys_ab);
+
+        let exact_ab = conjugate_perms(&exact_stab, &ab);
+        let m = ab.right_count();
+        let moved_in_ab: Vec<bool> = (0..m)
+            .map(|v| exact_ab.iter().any(|perm| perm[v] != v))
+            .collect();
+        let matched_bc: Vec<usize> = (0..m)
+            .filter(|&v| moved_in_ab[v] || ((drop_mask_bc >> (v % 8)) & 1) == 0)
+            .collect();
+        let bc = build_shuffled_correspondence(m, &matched_bc, extra_bc, &keys_bc);
+        let ac = ab.compose(&bc).unwrap();
+
+        let exact_ab_orbits = orbits_of_perms(m, &exact_ab);
+        let exact_ac = conjugate_perms(&exact_stab, &ac);
+        let exact_ac_orbits = orbits_of_perms(ac.right_count(), &exact_ac);
+
+        let mut scratch = AutomorphismScratch::new();
+        for &alg in &AUTOMORPHISM_ALGORITHMS {
+            let sym = TargetSymmetry::from_graph_with_scratch(
+                &target.graph,
+                |v| target.node_labels[v.index()],
+                |e| target.edge_labels[e.index()],
+                alg,
+                &mut scratch,
+            )
+            .stabilize(&fixed_ids)
+            .unwrap();
+
+            // Identity law.
+            let id_mapped = sym.map(&Correspondence::identity(n)).unwrap();
+            prop_assert_eq!(target_orbits(&id_mapped), target_orbits(&sym));
+            prop_assert_eq!(id_mapped.orbit_count(), sym.orbit_count());
+            prop_assert_eq!(id_mapped.is_trivial(), sym.is_trivial());
+
+            // Exact orbits against definition-level conjugation.
+            let mapped_ab = sym.map(&ab).unwrap();
+            prop_assert_eq!(target_orbits(&mapped_ab), exact_ab_orbits.clone());
+            for r in 0..m {
+                if ab.left_of(NodeId(r as u32)).is_none() {
+                    prop_assert_eq!(mapped_ab.orbit_of(NodeId(r as u32)), NodeId(r as u32));
+                }
+            }
+
+            // Composition law: map(ab).map(bc) == map(ab.compose(bc)).
+            let mapped_seq = mapped_ab.map(&bc).unwrap();
+            let mapped_direct = sym.map(&ac).unwrap();
+            prop_assert_eq!(target_orbits(&mapped_seq), exact_ac_orbits.clone());
+            prop_assert_eq!(target_orbits(&mapped_seq), target_orbits(&mapped_direct));
+            prop_assert_eq!(mapped_seq.orbit_count(), mapped_direct.orbit_count());
+            prop_assert_eq!(mapped_seq.is_trivial(), mapped_direct.is_trivial());
+
+            // DomainMismatch checked even when trivial.
+            let wrong_domain = Correspondence::new(vec![], n + 1, n + 1).unwrap();
+            prop_assert_eq!(
+                sym.map(&wrong_domain).unwrap_err(),
+                TargetSymmetryMapError::DomainMismatch {
+                    expected: n,
+                    actual: n + 1,
+                }
+            );
+
+            // Single-defect UnmatchedMovedNode reports exact smallest unmatched moved node.
+            let moved_nodes: Vec<usize> = (0..n).filter(|&v| moved_in_stab[v]).collect();
+            if !moved_nodes.is_empty() {
+                let first_drop = moved_nodes[(drop_moved_mask as usize) % moved_nodes.len()];
+                let kept: Vec<usize> = (0..n)
+                    .filter(|&v| v != first_drop && (!moved_in_stab[v] || ((drop_moved_mask >> (v % 8)) & 1) == 0))
+                    .collect();
+                let broken = build_shuffled_correspondence(n, &kept, 0, &keys_ab);
+                let expected_min = (0..n)
+                    .find(|&v| moved_in_stab[v] && broken.right_of(NodeId(v as u32)).is_none())
+                    .unwrap();
+                prop_assert_eq!(
+                    sym.map(&broken).unwrap_err(),
+                    TargetSymmetryMapError::UnmatchedMovedNode {
+                        node: NodeId(expected_min as u32),
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_target_symmetry_restrict_laws(
+        (target, orbit_keep_mask, extra_ab, keys_ab, sub_keep_mask, extra_bc, keys_bc, stab_mask, split_seed) in
+            labeled_graph(1, 6, 2, 2).prop_flat_map(|t| {
+                (
+                    Just(t),
+                    any::<u8>(),
+                    0usize..=3,
+                    prop::collection::vec(any::<u16>(), 12),
+                    any::<u8>(),
+                    0usize..=3,
+                    prop::collection::vec(any::<u16>(), 15),
+                    any::<u8>(),
+                    any::<u8>(),
+                )
+            }),
+    ) {
+        let n = target.graph.node_count();
+        let exact_group = exhaustive_automorphisms(
+            &target.graph,
+            |v| target.node_labels[v.index()],
+            |e| target.edge_labels[e.index()],
+        );
+        let exact_orbits = orbits_of_perms(n, &exact_group);
+        let mut distinct_reps: Vec<NodeId> = exact_orbits.clone();
+        distinct_reps.sort_unstable();
+        distinct_reps.dedup();
+
+        // Select an arbitrary union of orbits as a guaranteed G-invariant domain.
+        let kept_reps: Vec<NodeId> = distinct_reps
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| ((orbit_keep_mask >> (idx % 8)) & 1) == 0)
+            .map(|(_, &rep)| rep)
+            .collect();
+        let matched_ab: Vec<usize> = (0..n)
+            .filter(|&v| kept_reps.contains(&exact_orbits[v]))
+            .collect();
+        let ab = build_shuffled_correspondence(n, &matched_ab, extra_ab, &keys_ab);
+
+        let exact_ab = conjugate_perms(&exact_group, &ab);
+        let m = ab.right_count();
+        let exact_ab_orbits = orbits_of_perms(m, &exact_ab);
+        let mut ab_reps: Vec<NodeId> = exact_ab_orbits.clone();
+        ab_reps.sort_unstable();
+        ab_reps.dedup();
+        let kept_bc_reps: Vec<NodeId> = ab_reps
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| ((sub_keep_mask >> (idx % 8)) & 1) == 0)
+            .map(|(_, &rep)| rep)
+            .collect();
+        let matched_bc: Vec<usize> = (0..m)
+            .filter(|&v| kept_bc_reps.contains(&exact_ab_orbits[v]))
+            .collect();
+        let bc = build_shuffled_correspondence(m, &matched_bc, extra_bc, &keys_bc);
+        let ac = ab.compose(&bc).unwrap();
+        let exact_ac_orbits = orbits_of_perms(ac.right_count(), &conjugate_perms(&exact_group, &ac));
+
+        // Subset of matched left nodes for stabilization commutativity.
+        let stab_left: Vec<NodeId> = matched_ab
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| ((stab_mask >> (idx % 8)) & 1) != 0)
+            .map(|(_, &v)| NodeId(v as u32))
+            .collect();
+        let stab_right: Vec<NodeId> = stab_left
+            .iter()
+            .map(|&v| ab.right_of(v).unwrap())
+            .collect();
+
+        let mut scratch = AutomorphismScratch::new();
+        for &alg in &AUTOMORPHISM_ALGORITHMS {
+            let sym = TargetSymmetry::from_graph_with_scratch(
+                &target.graph,
+                |v| target.node_labels[v.index()],
+                |e| target.edge_labels[e.index()],
+                alg,
+                &mut scratch,
+            );
+
+            // Exact restricted orbits match definition-level conjugation of the full group.
+            let res_ab = sym.restrict(&ab).unwrap();
+            prop_assert_eq!(target_orbits(&res_ab), exact_ab_orbits.clone());
+
+            // Exact agreement with `map` whenever `map` succeeds.
+            if let Ok(mapped_ab) = sym.map(&ab) {
+                prop_assert_eq!(target_orbits(&res_ab), target_orbits(&mapped_ab));
+                prop_assert_eq!(res_ab.orbit_count(), mapped_ab.orbit_count());
+                prop_assert_eq!(res_ab.is_trivial(), mapped_ab.is_trivial());
+            }
+
+            // Nested composition on invariant domains.
+            let res_seq = res_ab.restrict(&bc).unwrap();
+            let res_direct = sym.restrict(&ac).unwrap();
+            prop_assert_eq!(target_orbits(&res_seq), exact_ac_orbits.clone());
+            prop_assert_eq!(target_orbits(&res_seq), target_orbits(&res_direct));
+            prop_assert_eq!(res_seq.orbit_count(), res_direct.orbit_count());
+
+            // Commutativity with `stabilize` on subsets of the matched left domain.
+            let stab_then_res = sym.stabilize(&stab_left).unwrap().restrict(&ab).unwrap();
+            let res_then_stab = res_ab.stabilize(&stab_right).unwrap();
+            prop_assert_eq!(target_orbits(&stab_then_res), target_orbits(&res_then_stab));
+            prop_assert_eq!(stab_then_res.orbit_count(), res_then_stab.orbit_count());
+            prop_assert_eq!(stab_then_res.is_trivial(), res_then_stab.is_trivial());
+
+            // DomainMismatch checked even when trivial.
+            let wrong_domain = Correspondence::new(vec![], n + 1, n + 1).unwrap();
+            prop_assert_eq!(
+                sym.restrict(&wrong_domain).unwrap_err(),
+                TargetSymmetryRestrictError::DomainMismatch {
+                    expected: n,
+                    actual: n + 1,
+                }
+            );
+
+            // SplitOrbit reports the exact smallest canonical split orbit representative.
+            let non_singleton_reps: Vec<NodeId> = distinct_reps
+                .iter()
+                .copied()
+                .filter(|&rep| exact_orbits.iter().filter(|&&o| o == rep).count() > 1)
+                .collect();
+            if !non_singleton_reps.is_empty() {
+                let chosen_rep =
+                    non_singleton_reps[(split_seed as usize) % non_singleton_reps.len()];
+                let members: Vec<usize> = (0..n)
+                    .filter(|&v| exact_orbits[v] == chosen_rep)
+                    .collect();
+                let split_member = members[((split_seed >> 3) as usize) % members.len()];
+                // Keep everything in `matched_ab`, toggling only `split_member` so `chosen_rep`
+                // is guaranteed split across matched/unmatched.
+                let mut split_matched = matched_ab.clone();
+                if let Some(pos) = split_matched.iter().position(|&v| v == split_member) {
+                    split_matched.remove(pos);
+                } else {
+                    split_matched.push(split_member);
+                    split_matched.sort_unstable();
+                }
+                let broken = build_shuffled_correspondence(n, &split_matched, 0, &keys_ab);
+                prop_assert_eq!(
+                    sym.restrict(&broken).unwrap_err(),
+                    TargetSymmetryRestrictError::SplitOrbit {
+                        representative: chosen_rep,
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_target_symmetry_stabilize_map_prepared_query_parity(
+        (h0, query, fixed, extra_nodes, keys, extra_labels, extra_edge_bits) in (
+            labeled_graph(2, 6, 2, 2),
+            masked_query(1, 3, 2, 2),
+        )
+            .prop_flat_map(|(h0, query)| {
+                let n = h0.graph.node_count();
+                (
+                    Just(h0),
+                    Just(query),
+                    prop::sample::subsequence((0..n).collect::<Vec<_>>(), 0..=n),
+                    0usize..=2,
+                    prop::collection::vec(any::<u16>(), 10),
+                    prop::collection::vec(0u8..2, 2),
+                    any::<u16>(),
+                )
+            }),
+    ) {
+        let n0 = h0.graph.node_count();
+        let fixed_ids: Vec<NodeId> = fixed.iter().map(|&v| NodeId(v as u32)).collect();
+        let exact_stab: Vec<Vec<usize>> = exhaustive_automorphisms(
+            &h0.graph,
+            |v| h0.node_labels[v.index()],
+            |e| h0.edge_labels[e.index()],
+        )
+        .into_iter()
+        .filter(|perm| fixed.iter().all(|&v| perm[v] == v))
+        .collect();
+
+        // Keep all untouched nodes and drop the first fixed node (if any), relabel survivors and
+        // append `extra_nodes` connected only to surviving fixed nodes so every element of
+        // `c ∘ Stab(fixed) ∘ c^{-1}` remains a true automorphism of the rewritten target M1.
+        let dropped = fixed.first().copied();
+        let survivors: Vec<usize> = (0..n0).filter(|&v| Some(v) != dropped).collect();
+        let corr = build_shuffled_correspondence(n0, &survivors, extra_nodes, &keys);
+        let n1 = corr.right_count();
+
+        let mut m1_node_labels = vec![0u8; n1];
+        let mut extra_cursor = 0usize;
+        let mut new_right_nodes = Vec::new();
+        for (r, label_slot) in m1_node_labels.iter_mut().enumerate() {
+            if let Some(left) = corr.left_of(NodeId(r as u32)) {
+                *label_slot = h0.node_labels[left.index()];
+            } else {
+                *label_slot = extra_labels[extra_cursor % extra_labels.len()];
+                extra_cursor += 1;
+                new_right_nodes.push(r);
+            }
+        }
+        let mut m1_edges: Vec<[u32; 2]> = Vec::new();
+        let mut m1_edge_labels: Vec<u8> = Vec::new();
+        for edge in h0.graph.edge_ids() {
+            let [u, v] = h0.graph.edge_endpoints(edge);
+            if let (Some(ru), Some(rv)) = (corr.right_of(u), corr.right_of(v)) {
+                m1_edges.push([ru.0, rv.0]);
+                m1_edge_labels.push(h0.edge_labels[edge.index()]);
+            }
+        }
+        // Attach new nodes only to surviving fixed nodes (so untouched symmetry is preserved).
+        let surviving_fixed_right: Vec<usize> = fixed
+            .iter()
+            .filter_map(|&v| corr.right_of(NodeId(v as u32)).map(|r| r.index()))
+            .collect();
+        let mut bit = 0u32;
+        for &nr in &new_right_nodes {
+            for &fr in &surviving_fixed_right {
+                if ((extra_edge_bits >> (bit % 16)) & 1) != 0 {
+                    m1_edges.push([nr as u32, fr as u32]);
+                    m1_edge_labels.push(((extra_edge_bits >> ((bit + 3) % 16)) as u8) % NUM_EDGE_LABELS as u8);
+                }
+                bit += 1;
+            }
+        }
+        let m1 = LabeledGraph {
+            graph: Graph::new(n1, &m1_edges),
+            node_labels: m1_node_labels,
+            edge_labels: m1_edge_labels,
+        };
+
+        let mut nm = |q: NodeId, t: NodeId| {
+            (query.node_masks[q.index()] & (1u8 << m1.node_labels[t.index()])) != 0
+        };
+        let mut em = |qe: EdgeId, te: EdgeId| {
+            (query.edge_masks[qe.index()] & (1u8 << m1.edge_labels[te.index()])) != 0
+        };
+        let all_embs = exhaustive_monomorphisms(&query.graph, &m1.graph, &mut nm, &mut em);
+        let q_exact = exhaustive_automorphisms(
+            &query.graph,
+            |q| query.node_masks[q.index()],
+            |qe| query.edge_masks[qe.index()],
+        );
+        let q_trivial = vec![(0..query.graph.node_count()).collect()];
+        let h_exact = conjugate_perms(&exact_stab, &corr);
+        let priority = query_priority_order(&query.graph);
+
+        let mut auto_scratch = AutomorphismScratch::new();
+        let prepared_target = PreparedSubgraphTarget::new(&m1.graph);
+        let mut scratch = SubgraphIsomorphismScratch::new();
+
+        for &auto_alg in &AUTOMORPHISM_ALGORITHMS {
+            let mapped_sym = TargetSymmetry::from_graph_with_scratch(
+                &h0.graph,
+                |v| h0.node_labels[v.index()],
+                |e| h0.edge_labels[e.index()],
+                auto_alg,
+                &mut auto_scratch,
+            )
+            .stabilize(&fixed_ids)
+            .unwrap()
+            .map(&corr)
+            .unwrap();
+            let q_sym = QuerySymmetryConstraints::from_graph_with_scratch(
+                &query.graph,
+                |q| query.node_masks[q.index()],
+                |qe| query.edge_masks[qe.index()],
+                auto_alg,
+                &mut auto_scratch,
+            );
+
+            for pattern_sym in [false, true] {
+                let expected = canonical_orbit_representatives(
+                    &all_embs,
+                    if pattern_sym { &q_exact } else { &q_trivial },
+                    &h_exact,
+                    &priority,
+                );
+                for &alg in &CORE_ALGORITHMS {
+                    let mut pq = PreparedSubgraphQuery::new(&query.graph, alg);
+                    if pattern_sym {
+                        pq = pq.with_symmetry(q_sym.clone());
+                    }
+                    let ctx = format!(
+                        "stabilize+map alg={alg:?} auto={auto_alg:?} pattern_sym={pattern_sym}"
+                    );
+                    let mut pred = BitsetMaskPredicate::new(&query, &m1, EdgeHookMode::Mixed);
+                    verify_prepared_modes_against_expected(
+                        &pq,
+                        &prepared_target,
+                        Some(&mapped_sym),
+                        &mut pred,
+                        &mut scratch,
+                        &expected,
+                        &ctx,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_prepared_subgraph_query_mismatched_target_symmetry_panic_free(
+        target in labeled_graph(0, 6, 2, 2),
+        foreign in labeled_graph(0, 6, 2, 2),
+        query in masked_query(0, 4, 2, 2),
+        pattern_sym in any::<bool>(),
+    ) {
+        let mut auto_scratch = AutomorphismScratch::new();
+        let foreign_sym = TargetSymmetry::from_graph_with_scratch(
+            &foreign.graph,
+            |v| foreign.node_labels[v.index()],
+            |e| foreign.edge_labels[e.index()],
+            AutomorphismAlgorithm::TrailIr,
+            &mut auto_scratch,
+        );
+        let q_sym = pattern_sym.then(|| {
+            QuerySymmetryConstraints::from_graph_with_scratch(
+                &query.graph,
+                |q| query.node_masks[q.index()],
+                |qe| query.edge_masks[qe.index()],
+                AutomorphismAlgorithm::TrailIr,
+                &mut auto_scratch,
+            )
+        });
+        let prepared_target = PreparedSubgraphTarget::new(&target.graph);
+        let mut scratch = SubgraphIsomorphismScratch::new();
+        let size_differs = foreign.graph.node_count() != target.graph.node_count();
+
+        for &alg in &CORE_ALGORITHMS {
+            let mut pq = PreparedSubgraphQuery::new(&query.graph, alg);
+            if let Some(ref sym) = q_sym {
+                pq = pq.with_symmetry(sym.clone());
+            }
+            let mut pred = BitsetMaskPredicate::new(&query, &target, EdgeHookMode::Mixed);
+            let mut visited: Vec<Vec<usize>> = Vec::new();
+            let _: ControlFlow<()> =
+                pq.visit_matches(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch, |emb| {
+                    visited.push(emb.iter().map(|n| n.index()).collect());
+                    ControlFlow::Continue(())
+                });
+            let count = pq.count_matches(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+            let has = pq.has_match(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+            let first = pq.first_match(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+
+            prop_assert_eq!(visited.len() as u64, count);
+            prop_assert_eq!(has, count > 0);
+            prop_assert_eq!(first.is_some(), has);
+
+            if size_differs {
+                let mut unred: Vec<Vec<usize>> = Vec::new();
+                let _: ControlFlow<()> =
+                    pq.visit_matches(&prepared_target, None, &mut pred, &mut scratch, |emb| {
+                        unred.push(emb.iter().map(|n| n.index()).collect());
+                        ControlFlow::Continue(())
+                    });
+                visited.sort();
+                unred.sort();
+                prop_assert_eq!(visited, unred);
+                prop_assert_eq!(
+                    count,
+                    pq.count_matches(&prepared_target, None, &mut pred, &mut scratch)
+                );
+            }
+        }
     }
 }

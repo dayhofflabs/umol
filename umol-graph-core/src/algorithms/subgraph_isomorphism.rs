@@ -28,7 +28,10 @@ mod vf2_rdkit;
 pub(crate) use predicate::ClosureSubgraphIsomorphismPredicate;
 pub use predicate::SubgraphIsomorphismPredicate;
 pub use prepared::{PreparedSubgraphQuery, PreparedSubgraphTarget, SubgraphIsomorphismScratch};
-pub use symmetry::{QuerySymmetryConstraints, SymmetryGeneratorError, TargetSymmetry};
+pub use symmetry::{
+    QuerySymmetryConstraints, SymmetryGeneratorError, TargetSymmetry, TargetSymmetryMapError,
+    TargetSymmetryRestrictError,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubgraphIsomorphismAlgorithm {

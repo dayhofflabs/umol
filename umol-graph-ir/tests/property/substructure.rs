@@ -51,6 +51,24 @@
 //!     exhaustive `(G_Q x G_H)`-orbit partitions across all four symmetry modes, both
 //!     `AutomorphismAlgorithm`s, both strategies, all four `SubgraphIsomorphismAlgorithm`s, and
 //!     prepared carriers.
+//! 11. **Stabilized host symmetry exact orbits (`test_host_symmetry_stabilize_exact_orbits`):**
+//!     small symmetric molecules (`n = 3..=5`, with optional aromatic and tetrahedral overlays)
+//!     paired with induced patterns and random fixed-atom subsets, checking `HostSymmetry::stabilize`
+//!     against both independent exhaustive pointwise stabilizers and atom-distinguished hosts across
+//!     both strategies, all four `SubgraphIsomorphismAlgorithm` variants, both
+//!     `AutomorphismAlgorithm` variants, and both `reduce_pattern_symmetry` modes.
+//! 12. **Multi-copy stabilize + map parity (`test_host_symmetry_multi_copy_stabilize_map_parity`):**
+//!     multi-copy hosts of connected units carrying optional dative, aromatic, multicenter, or
+//!     noncovalent overlays, stabilized on copy 0 and mapped across compaction or in-place editing,
+//!     fresh-component extension (optionally overlay-bearing), and random atom relabeling, checking
+//!     exact `(G_Q x G_H)`-orbit parity using the same `HostSymmetry` via `with_symmetry` across
+//!     both strategies, all four `SubgraphIsomorphismAlgorithm`s, both `AutomorphismAlgorithm`s,
+//!     both `reduce_pattern_symmetry` modes, and all six `*_in_host` methods.
+//! 13. **Mismatched host-symmetry provenance (`test_host_symmetry_mismatched_provenance_panic_free`):**
+//!     arbitrary target and foreign hosts from `molecule_strategy()` and
+//!     `small_symmetric_molecule_strategy()` verifying panic-free execution across both strategies,
+//!     all four `SubgraphIsomorphismAlgorithm`s, and all six `*_in_host` methods, plus safe
+//!     degradation to unreduced matching whenever constitutional entity counts disagree.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -60,17 +78,18 @@ use rstest::rstest;
 use umol_chem::element::Element;
 use umol_graph_core::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
 use umol_graph_core::{
-    AutomorphismAlgorithm, NodeId, PathEnumerationAlgorithm, RelevantCycleEnumerationAlgorithm,
-    SubgraphIsomorphismAlgorithm,
+    AutomorphismAlgorithm, Correspondence, NodeId, PathEnumerationAlgorithm,
+    RelevantCycleEnumerationAlgorithm, SubgraphIsomorphismAlgorithm,
 };
 use umol_graph_ir::ir::SubstructureMatchAlgorithm::{GraphAndOverlays, Incidence};
 use umol_graph_ir::ir::{
     AromaticSystemForm, AtomForm, AtomId, BondConstraintForm, BondForm, BondId, Constraint,
-    ElectronCountsForm, FrameTransport, Lattice, Molecule, MoleculeConstraint,
-    MoleculeCorrespondence, MoleculeEntries, Normalize, NumForm, PathExpr,
-    PreparedSubstructureHost, PreparedSubstructurePattern, RingConfig, RingModel, RingScope,
-    RingViews, StereoAtomForm, StereoBondForm, StereoKind, StereoLigand, StereoLigandKind,
-    SubstructureMatchAlgorithm, SubstructureMatchConfig,
+    DativeBondForm, ElectronCountsForm, ElementForm, FrameTransport, IsotopeMassForm, Lattice,
+    Molecule, MoleculeConstraint, MoleculeCorrespondence, MoleculeEntries, MulticenterBondForm,
+    NoncovalentBondForm, NoncovalentBondKind, NoncovalentBondKindForm, Normalize, NumForm,
+    PathExpr, PreparedSubstructureHost, PreparedSubstructurePattern, RingConfig, RingModel,
+    RingScope, RingViews, StereoAtomForm, StereoBondForm, StereoKind, StereoLigand,
+    StereoLigandKind, SubstructureMatchAlgorithm, SubstructureMatchConfig,
 };
 use umol_graph_ir::mol_dsl;
 use umol_perm::Permutation;
@@ -175,6 +194,28 @@ fn is_proper_atom_automorphism(molecule: &Molecule, perm: &[usize]) -> bool {
         }
     }
 
+    for dative in molecule.dative_bonds().iter() {
+        let mapped_acceptor = AtomId(perm[dative.acceptor_id().index()] as u32);
+        let mut mapped_donors: Vec<AtomId> = dative
+            .donor_ids()
+            .map(|a| AtomId(perm[a.index()] as u32))
+            .collect();
+        mapped_donors.sort();
+        let Some(target) = molecule.dative_bonds().iter().find(|other| {
+            if other.acceptor_id() != mapped_acceptor {
+                return false;
+            }
+            let mut other_donors: Vec<AtomId> = other.donor_ids().collect();
+            other_donors.sort();
+            other_donors == mapped_donors
+        }) else {
+            return false;
+        };
+        if dative.attributes() != target.attributes() {
+            return false;
+        }
+    }
+
     for system in molecule.aromatic_systems().iter() {
         let mut mapped_set: Vec<AtomId> = system
             .atom_ids()
@@ -211,6 +252,60 @@ fn is_proper_atom_automorphism(molecule: &Molecule, perm: &[usize]) -> bool {
                 }
             }
             _ => return false,
+        }
+    }
+
+    for mc in molecule.multicenter_bonds().iter() {
+        let mut mapped_set: Vec<AtomId> = mc
+            .atom_ids()
+            .map(|a| AtomId(perm[a.index()] as u32))
+            .collect();
+        mapped_set.sort();
+        let Some(target) = molecule.multicenter_bonds().iter().find(|other| {
+            let mut other_set: Vec<AtomId> = other.atom_ids().collect();
+            other_set.sort();
+            other_set == mapped_set
+        }) else {
+            return false;
+        };
+        if mc.attributes().charge != target.attributes().charge
+            || mc.attributes().unpaired_electrons != target.attributes().unpaired_electrons
+            || mc.attributes().constraints != target.attributes().constraints
+        {
+            return false;
+        }
+        match (mc.electrons(), target.electrons()) {
+            (ElectronCountsForm::Undetermined, ElectronCountsForm::Undetermined) => {}
+            (ElectronCountsForm::Lit(src), ElectronCountsForm::Lit(dst))
+                if src.len() == mc.atom_ids().len() && dst.len() == target.atom_ids().len() =>
+            {
+                let dst_atoms: Vec<AtomId> = target.atom_ids().collect();
+                for (pos, atom) in mc.atom_ids().enumerate() {
+                    let mapped_atom = AtomId(perm[atom.index()] as u32);
+                    let Some(dst_pos) = dst_atoms.iter().position(|&a| a == mapped_atom) else {
+                        return false;
+                    };
+                    if src[pos] != dst[dst_pos] {
+                        return false;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+
+    for nc in molecule.noncovalent_bonds().iter() {
+        let [a, b] = nc.atom_ids();
+        let ma = AtomId(perm[a.index()] as u32);
+        let mb = AtomId(perm[b.index()] as u32);
+        let Some(target) = molecule.noncovalent_bonds().iter().find(|other| {
+            let [x, y] = other.atom_ids();
+            (x == ma && y == mb) || (x == mb && y == ma)
+        }) else {
+            return false;
+        };
+        if nc.attributes() != target.attributes() {
+            return false;
         }
     }
 
@@ -762,6 +857,181 @@ fn small_symmetric_molecule_strategy() -> impl Strategy<Value = Molecule> {
                     })
                 },
             )
+    })
+}
+
+fn constitution_counts(molecule: &Molecule) -> [usize; 5] {
+    [
+        molecule.atoms().count(),
+        molecule.dative_bonds().count(),
+        molecule.aromatic_systems().count(),
+        molecule.multicenter_bonds().count(),
+        molecule.noncovalent_bonds().count(),
+    ]
+}
+
+/// Connected 2- or 3-atom unit with optional constitutional overlays (plain, dative, aromatic,
+/// multicenter, or noncovalent) so multi-copy hosts decompose cleanly into copy components.
+fn connected_overlay_unit_strategy() -> BoxedStrategy<Molecule> {
+    let elem = || prop_oneof![Just(Element::C), Just(Element::N), Just(Element::O)];
+    prop_oneof![
+        // Plain connected 2-atom bond
+        (elem(), elem(), 1u8..=2u8).prop_map(|(e0, e1, order)| {
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(e0), AtomForm::from_element(e1)],
+                bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(order))],
+                ..Default::default()
+            })
+        }),
+        // Plain connected 3-atom path or triangle
+        (elem(), elem(), elem(), 1u8..=2u8, 1u8..=2u8, 0u8..=2u8).prop_map(
+            |(e0, e1, e2, o01, o12, o02)| {
+                let mut bonds = vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(o01)),
+                    (AtomId(1), AtomId(2), BondForm::from_order(o12)),
+                ];
+                if o02 > 0 {
+                    bonds.push((AtomId(0), AtomId(2), BondForm::from_order(o02)));
+                }
+                Molecule::from_entries(MoleculeEntries {
+                    atoms: vec![
+                        AtomForm::from_element(e0),
+                        AtomForm::from_element(e1),
+                        AtomForm::from_element(e2),
+                    ],
+                    bonds,
+                    ..Default::default()
+                })
+            }
+        ),
+        // Dative bond (2 atoms)
+        (elem(), elem(), 1u8..=2u8).prop_map(|(e0, e1, order)| {
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(e0), AtomForm::from_element(e1)],
+                dative: vec![(
+                    vec![AtomId(0)],
+                    AtomId(1),
+                    DativeBondForm::new(NumForm::Lit(i64::from(order))),
+                )],
+                ..Default::default()
+            })
+        }),
+        // Aromatic triangle (3 atoms, uniform or asymmetric electrons)
+        (elem(), elem(), elem(), any::<bool>()).prop_map(|(e0, e1, e2, uniform)| {
+            let electrons = if uniform {
+                ElectronCountsForm::Lit(vec![1, 1, 1])
+            } else {
+                ElectronCountsForm::Lit(vec![2, 1, 1])
+            };
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(e0),
+                    AtomForm::from_element(e1),
+                    AtomForm::from_element(e2),
+                ],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(1), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(2), AtomId(0), BondForm::from_order(1)),
+                ],
+                aromatic: vec![(
+                    vec![AtomId(0), AtomId(1), AtomId(2)],
+                    AromaticSystemForm::new(electrons),
+                )],
+                ..Default::default()
+            })
+        }),
+        // Multicenter 3-center bond (symmetric or asymmetric electrons)
+        (elem(), elem(), elem(), any::<bool>()).prop_map(|(e0, e1, e2, symmetric)| {
+            let electrons = if symmetric {
+                ElectronCountsForm::Lit(vec![1, 0, 1])
+            } else {
+                ElectronCountsForm::Lit(vec![2, 0, 0])
+            };
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(e0),
+                    AtomForm::from_element(e1),
+                    AtomForm::from_element(e2),
+                ],
+                multicenter: vec![(
+                    vec![AtomId(0), AtomId(1), AtomId(2)],
+                    MulticenterBondForm::new(electrons),
+                )],
+                ..Default::default()
+            })
+        }),
+        // Noncovalent pair (2 atoms)
+        (elem(), elem()).prop_map(|(e0, e1)| {
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(e0), AtomForm::from_element(e1)],
+                noncovalent: vec![(
+                    [AtomId(0), AtomId(1)],
+                    NoncovalentBondForm::new(NoncovalentBondKindForm::Lit(
+                        NoncovalentBondKind::HydrogenBond,
+                    )),
+                )],
+                ..Default::default()
+            })
+        }),
+    ]
+    .boxed()
+}
+
+/// Relabel all atoms and constitutional overlays of `molecule` by `old_to_new` (a bijection on
+/// `0..atom_count`).
+fn permute_molecule_atoms(molecule: &Molecule, old_to_new: &[usize]) -> Molecule {
+    let n = molecule.atoms().count();
+    let mut atoms = vec![AtomForm::default(); n];
+    for atom in molecule.atoms().iter() {
+        atoms[old_to_new[atom.id().index()]] = atom.attributes().clone();
+    }
+    let map_atom = |a: AtomId| AtomId(old_to_new[a.index()] as u32);
+    let bonds = molecule
+        .bonds()
+        .iter()
+        .map(|b| {
+            let [u, v] = b.atom_ids();
+            (map_atom(u), map_atom(v), b.attributes().clone())
+        })
+        .collect();
+    let dative = molecule
+        .dative_bonds()
+        .iter()
+        .map(|d| {
+            (
+                d.donor_ids().map(map_atom).collect(),
+                map_atom(d.acceptor_id()),
+                d.attributes().clone(),
+            )
+        })
+        .collect();
+    let aromatic = molecule
+        .aromatic_systems()
+        .iter()
+        .map(|a| (a.atom_ids().map(map_atom).collect(), a.attributes().clone()))
+        .collect();
+    let multicenter = molecule
+        .multicenter_bonds()
+        .iter()
+        .map(|m| (m.atom_ids().map(map_atom).collect(), m.attributes().clone()))
+        .collect();
+    let noncovalent = molecule
+        .noncovalent_bonds()
+        .iter()
+        .map(|nc| {
+            let [u, v] = nc.atom_ids();
+            ([map_atom(u), map_atom(v)], nc.attributes().clone())
+        })
+        .collect();
+    Molecule::from_entries(MoleculeEntries {
+        atoms,
+        bonds,
+        dative,
+        aromatic,
+        multicenter,
+        noncovalent,
+        ..Default::default()
     })
 }
 
@@ -1815,6 +2085,350 @@ proptest! {
                             baseline_reps = Some(reps);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Stabilized host symmetry exact-orbit equivalence: `HostSymmetry::stabilize(&fixed)` agrees
+    /// identically with both the independent exhaustive pointwise stabilizer and matching on an
+    /// isotope-distinguished host across both strategies, all four solvers, both automorphism
+    /// algorithms, and both `reduce_pattern_symmetry` settings.
+    #[test]
+    fn test_host_symmetry_stabilize_exact_orbits(
+        (host, subset, fixed) in small_symmetric_molecule_strategy().prop_flat_map(|m| {
+            let n = m.atoms().count();
+            let ids: Vec<AtomId> = (0..n as u32).map(AtomId).collect();
+            (
+                Just(m),
+                prop::sample::subsequence(ids.clone(), 1..=n),
+                prop::sample::subsequence(ids, 0..=n),
+            )
+        }),
+    ) {
+        let pattern = host.extract(&host.induced_subgraph(&subset));
+        let base_host = PreparedSubstructureHost::new(&host);
+
+        // Distinguish every atom in `fixed` with a unique literal isotope mass so `Aut(distinguished)`
+        // equals the exact pointwise stabilizer while still matching `pattern`'s undetermined masses.
+        let mut distinguished_mol = host.clone();
+        for (idx, &atom) in fixed.iter().enumerate() {
+            distinguished_mol.atom_mut(atom).attributes_mut().isotope_mass =
+                IsotopeMassForm::Lit(200 + idx as u32);
+        }
+        let distinguished_host = PreparedSubstructureHost::new(&distinguished_mol);
+
+        let full = sorted_matches(&pattern, &host, GraphAndOverlays, BitsetRi);
+        let q_group = exhaustive_proper_automorphisms(&pattern);
+        let h_group = exhaustive_proper_automorphisms(&host);
+        let h_stab_group: Vec<Vec<usize>> = h_group
+            .iter()
+            .filter(|perm| fixed.iter().all(|a| perm[a.index()] == a.index()))
+            .cloned()
+            .collect();
+        prop_assert_eq!(
+            exhaustive_proper_automorphisms(&distinguished_mol),
+            h_stab_group.clone()
+        );
+        let trivial_q = vec![(0..pattern.atoms().count()).collect::<Vec<_>>()];
+
+        // Reuse the same stabilized `HostSymmetry` across all strategies, solvers, and auto algs.
+        let stabilized = base_host
+            .symmetry(AutomorphismAlgorithm::TrailIr)
+            .stabilize(&fixed)
+            .expect("all fixed atoms are in range");
+        let host_with_stab = base_host.clone().with_symmetry(stabilized);
+
+        for (red_q, active_q) in [(false, &trivial_q), (true, &q_group)] {
+            let expected_orbits = exact_orbit_partition(&full, active_q, &h_stab_group);
+            let expected_count = expected_orbits.len() as u64;
+
+            for strategy in STRATEGIES {
+                let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
+                for auto_alg in AUTO_ALGS {
+                    for subiso in SUBISO {
+                        let config = SubstructureMatchConfig {
+                            match_algorithm: strategy,
+                            subgraph_isomorphism_algorithm: subiso,
+                            relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                            automorphism_algorithm: auto_alg,
+                            reduce_pattern_symmetry: red_q,
+                            reduce_host_symmetry: true,
+                        };
+                        let prepared = PreparedSubstructurePattern::new(&pattern, config);
+                        let reps = sorted_atom_embeddings(&prepared.matches_in_host(&host_with_stab));
+                        let dist_reps =
+                            sorted_atom_embeddings(&prepared.matches_in_host(&distinguished_host));
+                        let count = prepared.count_matches_in_host(&host_with_stab);
+
+                        prop_assert_eq!(count, expected_count);
+                        prop_assert_eq!(reps.len() as u64, expected_count);
+                        prop_assert_eq!(
+                            prepared.count_matches_in_host(&distinguished_host),
+                            expected_count
+                        );
+                        prop_assert_eq!(
+                            &exact_orbit_partition(&reps, active_q, &h_stab_group),
+                            &expected_orbits
+                        );
+                        prop_assert_eq!(
+                            &exact_orbit_partition(&dist_reps, active_q, &h_stab_group),
+                            &expected_orbits
+                        );
+                        if let Some(expected_reps) = &baseline_reps {
+                            prop_assert_eq!(&reps, expected_reps);
+                        } else {
+                            baseline_reps = Some(reps);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Multi-copy stabilize + map across compaction, in-place edits, fresh overlay-bearing
+    /// extensions, and random atom relabeling: verifies exact `(G_Q x G_H)`-orbit parity using
+    /// the same transported `HostSymmetry` via `with_symmetry` across both strategies, all four
+    /// solvers, both automorphism algorithms, both `reduce_pattern_symmetry` modes, and all six
+    /// `*_in_host` methods.
+    #[test]
+    fn test_host_symmetry_multi_copy_stabilize_map_parity(
+        unit in connected_overlay_unit_strategy(),
+        copy_count in 2usize..=3usize,
+        compact_copy0 in any::<bool>(),
+        extra_kind in 0u8..=2u8,
+        shuffle_seed in prop::collection::vec(0usize..1000usize, 12),
+    ) {
+        let u = unit.atoms().count();
+        let copies: Vec<&Molecule> = vec![&unit; copy_count];
+        let base_mol = Molecule::combine_all(copies);
+        let base_host = PreparedSubstructureHost::new(&base_mol);
+        let g0 = base_host.symmetry(AutomorphismAlgorithm::TrailIr);
+
+        let touched_copy0: Vec<AtomId> = (0..u as u32).map(AtomId).collect();
+        let g_stab = g0
+            .stabilize(&touched_copy0)
+            .expect("copy 0 atoms are in range");
+
+        // Build the unpermuted destination molecule and track which base atoms survive.
+        let mut parts: Vec<Molecule> = Vec::new();
+        let mut base_to_unpermuted: Vec<(AtomId, AtomId)> = Vec::new();
+        let mut next_dest_atom = 0usize;
+
+        if !compact_copy0 {
+            let mut modified = unit.clone();
+            modified.atom_mut(AtomId(0)).attributes_mut().element = ElementForm::Lit(Element::F);
+            for local in 0..u {
+                base_to_unpermuted.push((AtomId(local as u32), AtomId((next_dest_atom + local) as u32)));
+            }
+            next_dest_atom += u;
+            parts.push(modified);
+        }
+
+        let surviving_copies = copy_count - 1;
+        let mut surviving_unpermuted_starts = Vec::with_capacity(surviving_copies);
+        for c in 1..copy_count {
+            surviving_unpermuted_starts.push(next_dest_atom);
+            for local in 0..u {
+                base_to_unpermuted.push((
+                    AtomId((c * u + local) as u32),
+                    AtomId((next_dest_atom + local) as u32),
+                ));
+            }
+            next_dest_atom += u;
+            parts.push(unit.clone());
+        }
+
+        if extra_kind == 1 {
+            parts.push(mol_dsl!(r#"{:atoms ["Br" "I"] :bonds [[0 1 "1"]]}"#));
+        } else if extra_kind == 2 {
+            parts.push(mol_dsl!(
+                r#"{:atoms ["P" "B"] :bonds [] :dative-bonds [{:donors [0] :acceptor 1 :attrs "1"}]}"#
+            ));
+        }
+
+        let part_refs: Vec<&Molecule> = parts.iter().collect();
+        let unpermuted_dest = Molecule::combine_all(part_refs);
+        let dest_n = unpermuted_dest.atoms().count();
+
+        // Random atom relabeling (Fisher-Yates using `shuffle_seed`).
+        let mut old_to_new: Vec<usize> = (0..dest_n).collect();
+        for i in (1..dest_n).rev() {
+            let j = shuffle_seed[i % shuffle_seed.len()] % (i + 1);
+            old_to_new.swap(i, j);
+        }
+        let dest_mol = permute_molecule_atoms(&unpermuted_dest, &old_to_new);
+
+        let atom_pairs: Vec<(AtomId, AtomId)> = base_to_unpermuted
+            .iter()
+            .map(|&(b, unp)| (b, AtomId(old_to_new[unp.index()] as u32)))
+            .collect();
+        let atom_corr = Correspondence::new(atom_pairs, base_mol.atoms().count(), dest_n)
+            .expect("surviving atoms form a valid partial bijection");
+        let mol_corr = MoleculeCorrespondence::induce(&base_mol, &dest_mol, atom_corr)
+            .expect("constitutional overlays induce a valid MoleculeCorrespondence");
+
+        let g_dest = g_stab
+            .map(&mol_corr)
+            .expect("stabilized copy 0 leaves all moved entities matched");
+        let dest_host = PreparedSubstructureHost::new(&dest_mol).with_symmetry(g_dest);
+
+        // Independently construct the exact transported subgroup `H_dest = S_s wr Aut(unit)` on
+        // the surviving copies of `dest_mol` (fixing modified/fresh atoms pointwise).
+        let unit_aut = exhaustive_proper_automorphisms(&unit);
+        let copy_perms: Vec<Vec<usize>> = if surviving_copies == 1 {
+            vec![vec![0]]
+        } else {
+            vec![vec![0, 1], vec![1, 0]]
+        };
+        let mut h_dest_group: Vec<Vec<usize>> = Vec::new();
+        for cp in &copy_perms {
+            let mut inner_tuples: Vec<Vec<&Vec<usize>>> = vec![vec![]];
+            for _ in 0..surviving_copies {
+                let mut next = Vec::new();
+                for tuple in &inner_tuples {
+                    for aut in &unit_aut {
+                        let mut extended = tuple.clone();
+                        extended.push(aut);
+                        next.push(extended);
+                    }
+                }
+                inner_tuples = next;
+            }
+            for tuple in inner_tuples {
+                let mut perm: Vec<usize> = (0..dest_n).collect();
+                for (src_copy, &dst_copy) in cp.iter().enumerate() {
+                    let src_start = surviving_unpermuted_starts[src_copy];
+                    let dst_start = surviving_unpermuted_starts[dst_copy];
+                    for local in 0..u {
+                        let src_dest = old_to_new[src_start + local];
+                        let dst_dest = old_to_new[dst_start + tuple[src_copy][local]];
+                        perm[src_dest] = dst_dest;
+                    }
+                }
+                h_dest_group.push(perm);
+            }
+        }
+
+        let pattern = &unit;
+        let all_dest = sorted_matches(pattern, &dest_mol, GraphAndOverlays, BitsetRi);
+        let trivial_q = vec![(0..u).collect::<Vec<_>>()];
+
+        for (red_q, active_q) in [(false, &trivial_q), (true, &unit_aut)] {
+            let expected_orbits = exact_orbit_partition(&all_dest, active_q, &h_dest_group);
+            let expected_count = expected_orbits.len() as u64;
+
+            for strategy in STRATEGIES {
+                let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
+                for auto_alg in AUTO_ALGS {
+                    for subiso in SUBISO {
+                        let config = SubstructureMatchConfig {
+                            match_algorithm: strategy,
+                            subgraph_isomorphism_algorithm: subiso,
+                            relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                            automorphism_algorithm: auto_alg,
+                            reduce_pattern_symmetry: red_q,
+                            reduce_host_symmetry: true,
+                        };
+                        let prepared = PreparedSubstructurePattern::new(pattern, config);
+                        let matches = prepared.matches_in_host(&dest_host);
+                        let reps = sorted_atom_embeddings(&matches);
+                        let count = prepared.count_matches_in_host(&dest_host);
+                        let has = prepared.has_match_in_host(&dest_host);
+                        let first = prepared.first_match_in_host(&dest_host);
+                        let mut visited_embs = Vec::new();
+                        let _: ControlFlow<()> =
+                            prepared.visit_embeddings_in_host(&dest_host, |emb| {
+                                visited_embs.push(emb.to_vec());
+                                ControlFlow::Continue(())
+                            });
+                        visited_embs.sort();
+
+                        prop_assert_eq!(count, expected_count);
+                        prop_assert_eq!(reps.len() as u64, expected_count);
+                        prop_assert_eq!(&visited_embs, &reps);
+                        prop_assert_eq!(has, expected_count > 0);
+                        prop_assert_eq!(first, matches.first().cloned());
+                        prop_assert_eq!(
+                            &exact_orbit_partition(&reps, active_q, &h_dest_group),
+                            &expected_orbits
+                        );
+                        if let Some(expected_reps) = &baseline_reps {
+                            prop_assert_eq!(&reps, expected_reps);
+                        } else {
+                            baseline_reps = Some(reps);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mismatched `HostSymmetry` provenance: attaching a `HostSymmetry` computed on an arbitrary
+    /// foreign host never panics across both strategies, all four solvers, and all six `*_in_host`
+    /// methods, and degrades to exact unreduced matching whenever constitutional counts disagree.
+    #[test]
+    fn test_host_symmetry_mismatched_provenance_panic_free(
+        (target_mol, subset) in molecule_strategy().prop_flat_map(|m| {
+            let n = m.atoms().count();
+            let ids: Vec<AtomId> = (0..n as u32).map(AtomId).collect();
+            let range = if n == 0 { 0..=0 } else { 1..=n };
+            (Just(m), prop::sample::subsequence(ids, range))
+        }),
+        foreign_mol in prop_oneof![molecule_strategy(), small_symmetric_molecule_strategy()],
+    ) {
+        let pattern = target_mol.extract(&target_mol.induced_subgraph(&subset));
+        let foreign_sym =
+            PreparedSubstructureHost::new(&foreign_mol).symmetry(AutomorphismAlgorithm::TrailIr);
+        let counts_differ = constitution_counts(&target_mol) != constitution_counts(&foreign_mol);
+        let base_host = PreparedSubstructureHost::new(&target_mol);
+        let mismatched_host = base_host.clone().with_symmetry(foreign_sym);
+
+        for strategy in STRATEGIES {
+            for subiso in SUBISO {
+                let config_red_h = SubstructureMatchConfig {
+                    match_algorithm: strategy,
+                    subgraph_isomorphism_algorithm: subiso,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: true,
+                };
+                let pat = PreparedSubstructurePattern::new(&pattern, config_red_h);
+                let matches = pat.matches_in_host(&mismatched_host);
+                let count = pat.count_matches_in_host(&mismatched_host);
+                let has = pat.has_match_in_host(&mismatched_host);
+                let first = pat.first_match_in_host(&mismatched_host);
+                let mut emb_count = 0u64;
+                let _: ControlFlow<()> = pat.visit_embeddings_in_host(&mismatched_host, |_| {
+                    emb_count += 1;
+                    ControlFlow::Continue(())
+                });
+                let mut match_count = 0u64;
+                let _: ControlFlow<()> = pat.visit_matches_in_host(&mismatched_host, |_| {
+                    match_count += 1;
+                    ControlFlow::Continue(())
+                });
+
+                prop_assert_eq!(matches.len() as u64, count);
+                prop_assert_eq!(emb_count, count);
+                prop_assert_eq!(match_count, count);
+                prop_assert_eq!(has, count > 0);
+                prop_assert_eq!(first, matches.first().cloned());
+
+                if counts_differ {
+                    let pat_unred = PreparedSubstructurePattern::new(
+                        &pattern,
+                        SubstructureMatchConfig {
+                            reduce_host_symmetry: false,
+                            ..config_red_h
+                        },
+                    );
+                    prop_assert_eq!(count, pat_unred.count_matches_in_host(&base_host));
+                    prop_assert_eq!(
+                        sorted_atom_embeddings(&matches),
+                        sorted_atom_embeddings(&pat_unred.matches_in_host(&base_host))
+                    );
                 }
             }
         }

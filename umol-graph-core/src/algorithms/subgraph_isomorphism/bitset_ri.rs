@@ -408,13 +408,7 @@ fn solve_prepared<const COUNT_ONLY: bool, B, P: SubgraphIsomorphismPredicate>(
 ) -> ControlFlow<B> {
     let target = prepared_target.graph();
     let query = prepared_query.graph();
-    if let Some(ts) = target_sym {
-        assert_eq!(
-            ts.node_count(),
-            target.node_count(),
-            "target symmetry node count must match the prepared target graph"
-        );
-    }
+    let target_sym = target_sym.filter(|ts| ts.node_count() == target.node_count());
 
     let n1 = query.node_count();
     let n2 = target.node_count();
@@ -2683,14 +2677,56 @@ mod tests {
     }
 
     #[rstest]
-    #[should_panic(expected = "target symmetry node count must match")]
-    fn test_count_prepared_error() {
-        let pt = PreparedSubgraphTarget::new(&Graph::new(3, &[[0, 1], [1, 2]]));
-        let pq =
+    fn test_count_prepared_mismatched_symmetry() {
+        let target = Graph::new(3, &[[0, 1], [1, 2]]);
+        let pt = PreparedSubgraphTarget::new(&target);
+        let empty_q =
             PreparedSubgraphQuery::new(&Graph::new(0, &[]), SubgraphIsomorphismAlgorithm::BitsetRi);
-        let wrong_sym = TargetSymmetry::none(4);
+        let edge_q = PreparedSubgraphQuery::new(
+            &Graph::new(2, &[[0, 1]]),
+            SubgraphIsomorphismAlgorithm::BitsetRi,
+        );
+        let wrong_size = TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
+        let non_aut = TargetSymmetry::from_graph(
+            &Graph::new(3, &[[0, 1], [1, 2], [2, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
         let mut scratch = SubgraphIsomorphismScratch::new();
         let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
-        let _ = count_prepared(&pt, &pq, Some(&wrong_sym), &mut pred, &mut scratch);
+
+        // Mismatched node count degrades safely to unreduced matching without panicking.
+        assert_eq!(
+            count_prepared(&pt, &empty_q, Some(&wrong_size), &mut pred, &mut scratch),
+            1
+        );
+        assert_eq!(
+            count_prepared(&pt, &edge_q, Some(&wrong_size), &mut pred, &mut scratch),
+            4
+        );
+
+        // Same node count with non-automorphism never panics and stays count/visit consistent.
+        let mut visited = 0u64;
+        let _: ControlFlow<()> = visit_prepared(
+            &pt,
+            &edge_q,
+            Some(&non_aut),
+            &mut pred,
+            &mut scratch,
+            &mut |_| {
+                visited += 1;
+                ControlFlow::Continue(())
+            },
+        );
+        assert_eq!(
+            count_prepared(&pt, &edge_q, Some(&non_aut), &mut pred, &mut scratch),
+            visited
+        );
     }
 }
