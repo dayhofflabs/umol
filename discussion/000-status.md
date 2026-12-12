@@ -299,7 +299,7 @@ the statuses recorded here remain authoritative.
 | [245-canonical-eq-cost-2026-11-12.md](245-canonical-eq-cost-2026-11-12.md)                                     | Completed     | 2026-11-12   | |
 | [246-stereo-derived-readings-2026-11-12.md](246-stereo-derived-readings-2026-11-12.md)                         | Completed     | 2026-11-15   | |
 | [247-aromatic-system-bonds-2026-11-16.md](247-aromatic-system-bonds-2026-11-16.md)                             | Informational | 2026-11-16   | |
-| [248-explicit-import-repair-2026-11-16.md](248-explicit-import-repair-2026-11-16.md)                           | Proposed      | 2026-11-16   | Deferred beyond 0.11; settle repair interfaces and fix semantics before planning. |
+| [248-explicit-import-repair-2026-11-16.md](248-explicit-import-repair-2026-11-16.md)                           | Proposed      | 2026-11-16   | |
 | [249-release-0-11-preparation-2026-11-16.md](249-release-0-11-preparation-2026-11-16.md)                         | Completed     | 2026-11-16   | |
 | [250-stereo-frame-dependencies-2026-11-16.md](250-stereo-frame-dependencies-2026-11-16.md)                       | Completed     | 2026-11-28   | |
 | [253-resolver-undetermined-elements-2026-11-23.md](253-resolver-undetermined-elements-2026-11-23.md)             | Completed     | 2026-11-23   | |
@@ -318,3 +318,4 @@ the statuses recorded here remain authoritative.
 | [266-delta-map-span-reverse-entries-2026-12-10.md](266-delta-map-span-reverse-entries-2026-12-10.md)             | Completed     | 2026-12-10   | |
 | [267-aromaticity-kekule-model-2026-12-10.md](267-aromaticity-kekule-model-2026-12-10.md)                         | Completed     | 2026-12-11   | |
 | [268-stereo-model-perception-2026-12-10.md](268-stereo-model-perception-2026-12-10.md)                           | Completed     | 2026-12-11   | |
+| [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | Proposed      | 2026-12-11   | Design and staged plan settled; awaiting approval to implement `TargetSymmetry::{trivial, stabilize, map, restrict}` (`umol-graph-core`) and strategy-independent `HostSymmetry` / `PreparedSubstructureHost::{symmetry, trivial_symmetry, with_symmetry}` (`umol-graph-ir`). |
