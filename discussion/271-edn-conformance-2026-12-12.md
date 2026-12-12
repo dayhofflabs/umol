@@ -1,6 +1,6 @@
 # 271 — EDN conformance and interoperability
 
-Status: Proposed
+Status: In Progress
 Date: 2026-12-12
 Relates: [066](066-edn-spec-conformance-2026-04-01.md),
 [068](068-umol-edn-code-review-2026-04-02.md),
@@ -25,7 +25,8 @@ as a separate interpretation wherever the prose leaves a gap. The earlier
 The observations below refer to `0408bd76a`. The `umol-edn` tests passed with default
 features, `serde` alone and all features. Clippy passed for both EDN crates with all features
 and targets. The additional examples and allocation measurements came from temporary probes.
-They are not yet permanent tests. The review sampled consumers and feature combinations.
+The [Datalog examples](#datalog-examples) now have permanent tests. The review sampled
+consumers and feature combinations.
 The [efficiency review](#efficiency-review) covers the cost of the decisions. The
 [implementation plan](#implementation-plan) gives their build order and verification.
 
@@ -636,12 +637,12 @@ editing them. The plan does not introduce a second reader API.
 
 ### S0 — Fixtures and measurements
 
-- **S0a · Additive** [dep: none] In `tests/`, retain the twelve
-  [Datalog forms](#datalog-examples) with provenance as default-feature tests.
-  Assert explicit structure, including `.`, `...`, `$`, `%`, `/`, `>=`, qualified
-  names, nested pull maps, list calls, sets and the instant. Check each form,
-  the sequence, compact and pretty round trips. Exercise serde separately
-  where enabled. The existing `conformance` target requires `serde`.
+- **S0a · Additive** [dep: none] **Completed.** [Datalog tests](../umol-edn/tests/datalog.rs)
+  retain the twelve [forms](#datalog-examples) and their sources. The default build
+  checks explicit trees, list and vector distinctions, borrowed strings, the instant
+  payload, compact and pretty round trips, multi-form reading, iteration and source
+  slices. With `serde`, the same forms exercise `DynEdn` conversion, iteration and
+  both output formats.
 - **S0b · Additive** [dep: none] In `tests/property.rs` and reader tests, extend
   passing separator cases across collection boundaries, map pairs, tags, strings
   and character literals. Retain the whitespace insertion law and case count.
