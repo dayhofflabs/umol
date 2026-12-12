@@ -1305,6 +1305,8 @@ mod tests {
     use crate::depict::Depict;
     use crate::depict::{AtomLabel, LabelAlignment};
     use crate::layout::MoleculeLayout;
+    #[cfg(feature = "coordgen")]
+    use crate::layout::ReactionLayout;
 
     fn union_svg_boxes(boxes: &[SvgBox]) -> SvgBox {
         if let [single] = boxes {
@@ -3199,6 +3201,100 @@ mod tests {
             ]
         );
         assert_eq!(arrow.attribute("mask"), None);
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    #[case::solid("Th0", WedgeKind::Solid)]
+    #[case::hashed("Th1", WedgeKind::Hashed)]
+    fn test_render_wedge_continuation(#[case] attributes: &str, #[case] kind: WedgeKind) {
+        let molecule = mol_dsl!(&format!(
+            r#"{{:atoms ["C#h" "C#h2" "O" "C#h2" "C#h3"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"] [3 4 "1"]]
+                :stereo-atoms [{{:site 0 :ligands [1 2 3 [:h 0]] :attrs "{attributes}"}}]}}"#
+        ));
+        let layout = MoleculeLayout::try_new(vec![
+            Point2D::new(0.0, 0.0),
+            Point2D::new(-0.5, -0.866),
+            Point2D::new(0.5, -0.866),
+            Point2D::new(0.0, 1.0),
+            Point2D::new(0.866, 1.5),
+        ])
+        .unwrap();
+        let molecule_svg = molecule.depict_layout(&layout).unwrap().render_svg();
+        let reaction = Reaction::new(molecule, Deltas::new());
+        let layout = ReactionLayout::arrange(layout.clone(), layout).unwrap();
+        let reaction_svg = reaction.depict_layout(&layout).unwrap().render_svg();
+
+        for (svg, sides) in [
+            (molecule_svg, &["molecule"][..]),
+            (reaction_svg, &["reaction-lhs", "reaction-rhs"][..]),
+        ] {
+            let document = Document::parse(&svg).unwrap();
+            let root = document.root_element();
+            let mask = root
+                .descendants()
+                .find(|node| node.has_tag_name("mask"))
+                .unwrap();
+            assert_eq!(mask.attribute("id"), Some("umol-atom-label-mask"));
+            let labels = mask
+                .children()
+                .filter(|node| node.attribute("class") == Some("umol-atom-mask"));
+            assert_eq!(labels.count(), sides.len());
+            let groups = root
+                .children()
+                .filter(|node| matches!(node.attribute("data-umol-item"), Some("bond" | "wedge")))
+                .collect::<Vec<_>>();
+            assert_eq!(groups.len(), 5 * sides.len());
+            for (side, groups) in sides.iter().zip(groups.chunks_exact(5)) {
+                let wedge = groups[3];
+                let bond = groups[4];
+                assert_eq!(wedge.attribute("data-umol-item"), Some("wedge"));
+                assert_eq!(bond.attribute("data-umol-item"), Some("bond"));
+                assert_eq!(
+                    wedge.attribute("data-umol-references").unwrap(),
+                    format!("{side}/bond/3 {side}/stereo-atom/0")
+                );
+                assert_eq!(
+                    bond.attribute("data-umol-references").unwrap(),
+                    format!("{side}/bond/4")
+                );
+                for group in [wedge, bond] {
+                    assert!(group.has_tag_name("g"));
+                    assert_eq!(group.attribute("mask"), Some("url(#umol-atom-label-mask)"));
+                }
+                let line = bond.first_element_child().unwrap();
+                assert_eq!(line.attribute("class"), Some("umol-bond"));
+                assert_eq!(line.next_sibling_element(), None);
+                let base = Point2D::new(
+                    line.attribute("x1").unwrap().parse().unwrap(),
+                    -line.attribute("y1").unwrap().parse::<f64>().unwrap(),
+                );
+                let glyphs = wedge
+                    .children()
+                    .filter(|node| node.is_element())
+                    .collect::<Vec<_>>();
+                match kind {
+                    WedgeKind::Solid => {
+                        assert_eq!(glyphs.len(), 1);
+                        assert_eq!(glyphs[0].attribute("class"), Some("umol-wedge-solid"));
+                        let points =
+                            parse_svg_polygon_points(glyphs[0].attribute("points").unwrap());
+                        assert_eq!(points.len(), 5);
+                        let offset = (points[2] - base).length();
+                        assert!(approx_eq!(f64, offset, 0.021, epsilon = 1e-12));
+                    }
+                    WedgeKind::Hashed => {
+                        assert_eq!(glyphs.len(), 6);
+                        for bar in &glyphs {
+                            assert_eq!(bar.attribute("class"), Some("umol-wedge-hash"));
+                        }
+                        let last_y = -glyphs[5].attribute("y1").unwrap().parse::<f64>().unwrap();
+                        assert!(approx_eq!(f64, base.y - last_y, 0.084, epsilon = 1e-12));
+                    }
+                }
+            }
+        }
     }
 
     #[cfg(feature = "coordgen")]

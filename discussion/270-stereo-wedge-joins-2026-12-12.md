@@ -1,8 +1,9 @@
 # 270 — Solid wedge joins and hashed wedge termination
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-12
-Relates: [264](264-iupac-acs-depiction-style-2026-12-03.md)
+Relates: [264](264-iupac-acs-depiction-style-2026-12-03.md),
+[225](225-depiction-problems-2026-09-09.md)
 
 ## Scope
 
@@ -20,16 +21,7 @@ atom. The bends in `scratch/wedges.pdf` illustrate the problem. Keep the ACS pro
   keep at least three bars and reduce the end gap as needed.
 
 Preserve atom positions, wedge selection, stereochemical sense and separate SVG references
-for each bond.
-
-## Deferred
-
-Keep CoordGen and leave its coordinates unchanged. Defer two problems beyond these joins.
-
-- **Bridged rings.** In camphor, the two methyl bonds at the bridge are each 37% of a
-  nominal bond length and only 27° apart.
-- **Label clearance.** In CH₃S(=O)Br, the S and Br label masks can hide every bar of the
-  hashed S–Br bond.
+for each bond. Bridged-ring crowding and label clearance remain deferred in 225 §4.
 
 ## Staged implementation plan
 
@@ -70,10 +62,17 @@ All changes are internal to `umol-io`. Each subitem includes its own `#[rstest]`
 
 ### S2 — Verify molecule and reaction SVG
 
-- [ ] **S2a** (`src/svg.rs`, `src/depict/reaction.rs`) — **additive (green)** `[dep: S1a, S1b]`
-  Check separate bond and wedge groups, masks and references on both reaction sides.
-  Run `cargo test -p umol-io --features "depiction proptest"` and repeat the `svg` benchmark.
-  Inspect the bends at publication size and compare camphor and norbornanol with the baseline.
+- [x] **S2a** (`src/svg.rs`, `src/depict/reaction.rs`) — **additive (green)** `[dep: S1a, S1b]`
+  Tests check that both wedge kinds and their continuations retain separate SVG groups
+  and source references under the same label mask in a molecule and on both reaction
+  sides. Reflecting the product layout switches the wedge kind and preserves the
+  stereochemical configuration. `cargo test --locked -p umol-io --features "depiction proptest"`
+  passed all 4,696 tests. With `conformance` also enabled, all 17,579 passed.
+
+  At a 14.4 pt bond length the solid bend has no visible step and the last hash clears
+  the outgoing bond. Camphor and norbornanol matched their baseline SVGs byte for byte.
+  Repeating the S0a benchmark gave 3.891 µs for the hashed bend (down 0.262 µs) and
+  2.752 µs for the solid bend (up 0.317 µs). These times cover SVG rendering alone.
 
 The critical path runs from S0a through S0b to both independent S1 subitems, then S2a.
 All three stages are required.
