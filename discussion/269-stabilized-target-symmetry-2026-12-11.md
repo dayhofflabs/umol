@@ -703,7 +703,7 @@ and tests within each subitem so every stage ends green).
     isolated involution fast path, dihedral/clique/symmetric graphs, wide (`> 128`) graphs, and
     exhaustive stabilization equivalence against distinct-color `TargetSymmetry::from_graph` over
     small graphs through order 6 across `TrailIr` and `Nauty`.
-- **S0b** (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`,
+- **S0b** *(done)* (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`,
   `umol-graph-core/src/algorithms/subgraph_isomorphism.rs`, `umol-graph-core/src/lib.rs`) —
   **additive (green)** `[dep: S0a]`
   - Add `pub enum TargetSymmetryMapError { DomainMismatch { expected: usize, actual: usize },

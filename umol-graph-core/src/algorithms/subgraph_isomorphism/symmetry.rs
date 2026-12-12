@@ -17,6 +17,7 @@ use std::mem;
 use crate::algorithms::automorphism::{
     AutomorphismAlgorithm, AutomorphismGroup, AutomorphismScratch,
 };
+use crate::correspondence::Correspondence;
 use crate::graph::Graph;
 use crate::id::{EdgeId, NodeId};
 
@@ -85,6 +86,32 @@ impl Display for SymmetryGeneratorError {
 }
 
 impl Error for SymmetryGeneratorError {}
+
+/// Error returned when mapping a [`TargetSymmetry`] across a [`Correspondence`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetSymmetryMapError {
+    /// The correspondence's left node count does not equal the symmetry's node count.
+    DomainMismatch { expected: usize, actual: usize },
+    /// A node moved by the symmetry group has no right image in the correspondence.
+    UnmatchedMovedNode { node: NodeId },
+}
+
+impl Display for TargetSymmetryMapError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::DomainMismatch { expected, actual } => write!(
+                f,
+                "correspondence left node count {actual} does not match target symmetry node count {expected}"
+            ),
+            Self::UnmatchedMovedNode { node } => write!(
+                f,
+                "moved target symmetry node {node:?} is unmatched in correspondence"
+            ),
+        }
+    }
+}
+
+impl Error for TargetSymmetryMapError {}
 
 /// Deterministic query vertex priority `(Reverse(degree(q)), q)` shared across
 /// Grochow--Kellis query constraints, host stabilizer push-down, and double-orbit canonicality.
@@ -1044,6 +1071,85 @@ impl TargetSymmetry {
             orbits,
             generators,
         ))
+    }
+
+    /// Map this target symmetry faithfully across `correspondence`, conjugating every generator
+    /// onto `0..correspondence.right_count()` and extending by identity on unmatched right nodes.
+    ///
+    /// Enforces structural domain compatibility (`left_count == self.node_count()`, valid
+    /// bijections, and every moved node matched on the left) without re-verifying edge preservation
+    /// against a destination [`Graph`]; preserving automorphism validity after target edits remains
+    /// the caller's obligation.
+    ///
+    /// # Errors
+    ///
+    /// - [`TargetSymmetryMapError::DomainMismatch`] if `correspondence.left_count() !=
+    ///   self.node_count()` (checked even when `self` is trivial).
+    /// - [`TargetSymmetryMapError::UnmatchedMovedNode`] with the smallest moved [`NodeId`] that
+    ///   has no right image in `correspondence`.
+    ///
+    /// # Semantic properties
+    ///
+    /// - Mapping across [`Correspondence::identity`] preserves orbits, [`Self::orbit_count`], and
+    ///   the generated subgroup.
+    /// - Composes with [`Correspondence::compose`] whenever intermediate moved nodes are matched.
+    /// - Preserves group order and orbit structure on the matched image while fixing all unmatched
+    ///   right nodes, invariant across [`AutomorphismAlgorithm`] variants.
+    pub fn map(
+        &self,
+        correspondence: &Correspondence<NodeId>,
+    ) -> Result<Self, TargetSymmetryMapError> {
+        if correspondence.left_count() != self.node_count {
+            return Err(TargetSymmetryMapError::DomainMismatch {
+                expected: self.node_count,
+                actual: correspondence.left_count(),
+            });
+        }
+        if self.is_trivial() {
+            return Ok(Self::none(correspondence.right_count()));
+        }
+
+        let mut left_to_right = vec![None; self.node_count];
+        for &(left, right) in correspondence.matched_pairs() {
+            left_to_right[left.index()] = Some(right.0);
+        }
+        for (v, right) in left_to_right.iter().enumerate() {
+            if right.is_none() && self.gen_masks.is_moved(v) {
+                return Err(TargetSymmetryMapError::UnmatchedMovedNode {
+                    node: NodeId(v as u32),
+                });
+            }
+        }
+
+        Ok(self.conjugate_matched(correspondence, &left_to_right))
+    }
+
+    fn conjugate_matched(
+        &self,
+        correspondence: &Correspondence<NodeId>,
+        left_to_right: &[Option<u32>],
+    ) -> Self {
+        let right_count = correspondence.right_count();
+        let mut filter = SimsFilter::new(right_count);
+        for gen in &self.generators {
+            let mut conj: Vec<u32> = (0..right_count as u32).collect();
+            for &(left, right) in correspondence.matched_pairs() {
+                let img = gen[left.index()] as usize;
+                if img != left.index() {
+                    let mapped_img = left_to_right[img]
+                        .expect("invariant matched domain guarantees image is matched");
+                    conj[right.index()] = mapped_img;
+                }
+            }
+            filter.insert(conj);
+        }
+        let filtered = filter.into_generators();
+        if filtered.is_empty() {
+            return Self::none(right_count);
+        }
+        let (orbits, orbit_count) = compute_orbits(right_count, &filtered);
+        debug_assert!(orbit_count < right_count);
+        Self::from_orbits_and_generators(right_count, orbit_count, orbits, filtered)
     }
 
     #[inline]
@@ -2362,7 +2468,13 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::algorithms::subgraph_isomorphism::SubgraphIsomorphismAlgorithm::Vf2Rdkit;
+    use crate::algorithms::subgraph_isomorphism::SubgraphIsomorphismAlgorithm::{
+        BitsetRi, Glasgow, RayKirsch, Vf2Rdkit,
+    };
+    use crate::algorithms::subgraph_isomorphism::{
+        ClosureSubgraphIsomorphismPredicate, PreparedSubgraphQuery, PreparedSubgraphTarget,
+        SubgraphIsomorphismAlgorithm, SubgraphIsomorphismScratch,
+    };
     use crate::union_find::UnionFind;
 
     const SIMPLE_GRAPHS_GRAPH6: &str = include_str!("../../../tests/data/simple-through-8.g6");
@@ -3075,6 +3187,482 @@ mod tests {
                     assert_eq!(orbit_vector(&reordered), orbit_vector(&stabilized));
                     assert_eq!(generated_group(&reordered), generated_group(&stabilized));
                 }
+            }
+        }
+    }
+
+    #[rstest]
+    #[case::relabeling_cycle_4(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            vec![
+                (NodeId(0), NodeId(2)),
+                (NodeId(1), NodeId(3)),
+                (NodeId(2), NodeId(0)),
+                (NodeId(3), NodeId(1)),
+            ],
+            4,
+            4,
+        )
+        .unwrap(),
+        vec![NodeId(0), NodeId(0), NodeId(0), NodeId(0)],
+        8,
+    )]
+    #[case::compaction_after_fixed_center(
+        TargetSymmetry::from_graph(
+            &Graph::new(5, &[[0, 1], [1, 2], [2, 3], [3, 4]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            vec![
+                (NodeId(0), NodeId(0)),
+                (NodeId(1), NodeId(1)),
+                (NodeId(3), NodeId(2)),
+                (NodeId(4), NodeId(3)),
+            ],
+            5,
+            4,
+        )
+        .unwrap(),
+        vec![NodeId(0), NodeId(1), NodeId(1), NodeId(0)],
+        2,
+    )]
+    #[case::compaction_after_stabilize_disjoint_involutions(
+        TargetSymmetry::from_graph(
+            &Graph::new(6, &[[0, 1], [2, 3], [4, 5]]),
+            |n| n.index() / 2,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        )
+        .stabilize(&[NodeId(2)])
+        .unwrap(),
+        Correspondence::new(
+            vec![
+                (NodeId(0), NodeId(0)),
+                (NodeId(1), NodeId(1)),
+                (NodeId(4), NodeId(2)),
+                (NodeId(5), NodeId(3)),
+            ],
+            6,
+            4,
+        )
+        .unwrap(),
+        vec![NodeId(0), NodeId(0), NodeId(2), NodeId(2)],
+        4,
+    )]
+    #[case::extension_with_unmatched_right_nodes(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            vec![
+                (NodeId(0), NodeId(2)),
+                (NodeId(1), NodeId(4)),
+                (NodeId(2), NodeId(6)),
+                (NodeId(3), NodeId(0)),
+            ],
+            4,
+            7,
+        )
+        .unwrap(),
+        vec![
+            NodeId(0),
+            NodeId(1),
+            NodeId(0),
+            NodeId(3),
+            NodeId(0),
+            NodeId(5),
+            NodeId(0),
+        ],
+        8,
+    )]
+    #[case::combined_stabilize_compact_relabel_extend(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        )
+        .stabilize(&[NodeId(0)])
+        .unwrap(),
+        Correspondence::new(
+            vec![
+                (NodeId(1), NodeId(4)),
+                (NodeId(2), NodeId(1)),
+                (NodeId(3), NodeId(3)),
+            ],
+            4,
+            6,
+        )
+        .unwrap(),
+        vec![
+            NodeId(0),
+            NodeId(1),
+            NodeId(2),
+            NodeId(1),
+            NodeId(1),
+            NodeId(5),
+        ],
+        6,
+    )]
+    #[case::trivial_all_left_unmatched(
+        TargetSymmetry::none(4),
+        Correspondence::new(vec![], 4, 3).unwrap(),
+        vec![NodeId(0), NodeId(1), NodeId(2)],
+        1,
+    )]
+    #[case::trivial_to_empty(
+        TargetSymmetry::none(4),
+        Correspondence::new(vec![], 4, 0).unwrap(),
+        vec![],
+        1,
+    )]
+    fn test_target_symmetry_map(
+        #[case] sym: TargetSymmetry,
+        #[case] correspondence: Correspondence<NodeId>,
+        #[case] expected_orbits: Vec<NodeId>,
+        #[case] expected_order: usize,
+    ) {
+        let mapped = sym
+            .map(&correspondence)
+            .expect("correspondence covers every moved node");
+        assert_eq!(mapped.node_count(), correspondence.right_count());
+        assert_eq!(orbit_vector(&mapped), expected_orbits);
+        let distinct_orbits = expected_orbits
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len();
+        assert_eq!(mapped.orbit_count(), distinct_orbits);
+        assert_eq!(mapped.is_trivial(), expected_order == 1);
+
+        let group = generated_group(&mapped);
+        assert_eq!(group.len(), expected_order);
+
+        let right_count = correspondence.right_count();
+        let expected_group: BTreeSet<Vec<u32>> = generated_group(&sym)
+            .into_iter()
+            .map(|perm| {
+                let mut conj: Vec<u32> = (0..right_count as u32).collect();
+                for &(left, right) in correspondence.matched_pairs() {
+                    let img = NodeId(perm[left.index()]);
+                    if img != left {
+                        conj[right.index()] = correspondence.right_of(img).unwrap().0;
+                    }
+                }
+                conj
+            })
+            .collect();
+        assert_eq!(group, expected_group);
+    }
+
+    #[rstest]
+    fn test_target_symmetry_map_wide() {
+        let mut edges: Vec<[u32; 2]> = (0..70).map(|i| [2 * i, 2 * i + 1]).collect();
+        edges.extend_from_slice(&[[140, 141], [141, 142], [142, 143], [143, 140]]);
+        let graph = Graph::new(144, &edges);
+        let sym = TargetSymmetry::from_graph(
+            &graph,
+            |n| {
+                if n.index() < 140 {
+                    n.index() / 2
+                } else {
+                    70
+                }
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
+        let stabilized = sym.stabilize(&[NodeId(0), NodeId(140)]).unwrap();
+
+        // Remove fixed nodes {0, 1, 140}, compact surviving 141 nodes to 10..151, leaving 0..10
+        // as unmatched new fixed nodes.
+        let mut pairs = Vec::with_capacity(141);
+        let mut next_right = 10u32;
+        for v in 0..144u32 {
+            if v == 0 || v == 1 || v == 140 {
+                continue;
+            }
+            pairs.push((NodeId(v), NodeId(next_right)));
+            next_right += 1;
+        }
+        let corr = Correspondence::new(pairs, 144, 151).unwrap();
+        let mapped = stabilized.map(&corr).unwrap();
+
+        assert_eq!(mapped.node_count(), 151);
+        // 10 unmatched + 69 surviving pairs (69 orbits) + {141, 143} (1 orbit) + {142} (1 orbit).
+        assert_eq!(mapped.orbit_count(), 81);
+        assert!(!mapped.is_trivial());
+        for v in 0..10u32 {
+            assert_eq!(mapped.orbit_of(NodeId(v)), NodeId(v));
+        }
+        // Pair (2, 3) mapped to (10, 11); C_4's surviving (141, 142, 143) mapped to (148, 149, 150).
+        assert_eq!(mapped.orbit_of(NodeId(10)), NodeId(10));
+        assert_eq!(mapped.orbit_of(NodeId(11)), NodeId(10));
+        assert_eq!(mapped.orbit_of(NodeId(148)), NodeId(148));
+        assert_eq!(mapped.orbit_of(NodeId(149)), NodeId(149));
+        assert_eq!(mapped.orbit_of(NodeId(150)), NodeId(148));
+        assert!(mapped.is_orbit_representative(NodeId(148)));
+        assert!(!mapped.is_orbit_representative(NodeId(150)));
+    }
+
+    #[rstest]
+    #[case::empty(TargetSymmetry::none(0))]
+    #[case::trivial(TargetSymmetry::none(4))]
+    #[case::cycle_4(TargetSymmetry::from_graph(
+        &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+        |_| 0u8,
+        |_| 0u8,
+        AutomorphismAlgorithm::TrailIr,
+    ))]
+    #[case::k4_stabilized(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        )
+        .stabilize(&[NodeId(0)])
+        .unwrap()
+    )]
+    fn test_target_symmetry_map_identity(#[case] sym: TargetSymmetry) {
+        let identity = Correspondence::identity(sym.node_count());
+        let mapped = sym
+            .map(&identity)
+            .expect("identity correspondence is total");
+        assert_eq!(mapped.node_count(), sym.node_count());
+        assert_eq!(mapped.orbit_count(), sym.orbit_count());
+        assert_eq!(mapped.is_trivial(), sym.is_trivial());
+        assert_eq!(orbit_vector(&mapped), orbit_vector(&sym));
+        assert_eq!(mapped.orbit_reps_u64(), sym.orbit_reps_u64());
+        assert_eq!(mapped.orbit_reps_u128(), sym.orbit_reps_u128());
+        assert_eq!(mapped.orbit_reps_words(), sym.orbit_reps_words());
+        assert_eq!(generated_group(&mapped), generated_group(&sym));
+    }
+
+    #[rstest]
+    #[case::domain_mismatch_trivial(
+        TargetSymmetry::none(4),
+        Correspondence::new(vec![], 3, 3).unwrap(),
+        TargetSymmetryMapError::DomainMismatch {
+            expected: 4,
+            actual: 3,
+        },
+    )]
+    #[case::domain_mismatch_non_trivial(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(vec![], 5, 5).unwrap(),
+        TargetSymmetryMapError::DomainMismatch {
+            expected: 4,
+            actual: 5,
+        },
+    )]
+    #[case::unmatched_moved_single(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            vec![
+                (NodeId(0), NodeId(0)),
+                (NodeId(1), NodeId(1)),
+                (NodeId(3), NodeId(2)),
+            ],
+            4,
+            3,
+        )
+        .unwrap(),
+        TargetSymmetryMapError::UnmatchedMovedNode { node: NodeId(2) },
+    )]
+    #[case::unmatched_moved_smallest_trail_ir(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(vec![(NodeId(0), NodeId(0)), (NodeId(2), NodeId(1))], 4, 2).unwrap(),
+        TargetSymmetryMapError::UnmatchedMovedNode { node: NodeId(1) },
+    )]
+    #[case::unmatched_moved_smallest_nauty(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::Nauty,
+        ),
+        Correspondence::new(vec![(NodeId(0), NodeId(0)), (NodeId(2), NodeId(1))], 4, 2).unwrap(),
+        TargetSymmetryMapError::UnmatchedMovedNode { node: NodeId(1) },
+    )]
+    #[case::unmatched_moved_wide(
+        TargetSymmetry::from_graph(
+            &Graph::new(140, &[[130, 131], [136, 137]]),
+            |n| match n.index() {
+                130 | 131 => 0u8,
+                136 | 137 => 1,
+                x => (2 + x) as u8,
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        Correspondence::new(
+            vec![(NodeId(130), NodeId(0)), (NodeId(137), NodeId(1))],
+            140,
+            2,
+        )
+        .unwrap(),
+        TargetSymmetryMapError::UnmatchedMovedNode { node: NodeId(131) },
+    )]
+    fn test_target_symmetry_map_error(
+        #[case] sym: TargetSymmetry,
+        #[case] correspondence: Correspondence<NodeId>,
+        #[case] expected: TargetSymmetryMapError,
+    ) {
+        assert_eq!(sym.map(&correspondence).unwrap_err(), expected);
+    }
+
+    #[rstest]
+    #[case::vf2_rdkit(Vf2Rdkit)]
+    #[case::ray_kirsch(RayKirsch)]
+    #[case::bitset_ri(BitsetRi)]
+    #[case::glasgow(Glasgow)]
+    fn test_target_symmetry_map_prepared_query_parity(
+        #[case] solver: SubgraphIsomorphismAlgorithm,
+    ) {
+        // Initial host H0: 3 disjoint triangles (0-1-2, 3-4-5, 6-7-8).
+        let h0 = Graph::new(
+            9,
+            &[
+                [0, 1],
+                [1, 2],
+                [2, 0],
+                [3, 4],
+                [4, 5],
+                [5, 3],
+                [6, 7],
+                [7, 8],
+                [8, 6],
+            ],
+        );
+        // Step 1 touches triangle 0 (0, 1, 2), deletes node 0, attaches new node 0 to surviving
+        // nodes 1 and 2, and shifts untouched triangles {3..6} -> {4..7} and {6..9} -> {1..4}
+        // (relabeling + compaction + extension).
+        let m1 = Graph::new(
+            9,
+            &[
+                [0, 7],
+                [7, 8],
+                [1, 2],
+                [2, 3],
+                [3, 1],
+                [4, 5],
+                [5, 6],
+                [6, 4],
+            ],
+        );
+        let corr = Correspondence::new(
+            vec![
+                (NodeId(1), NodeId(7)),
+                (NodeId(2), NodeId(8)),
+                (NodeId(3), NodeId(4)),
+                (NodeId(4), NodeId(5)),
+                (NodeId(5), NodeId(6)),
+                (NodeId(6), NodeId(1)),
+                (NodeId(7), NodeId(2)),
+                (NodeId(8), NodeId(3)),
+            ],
+            9,
+            9,
+        )
+        .unwrap();
+
+        let prepared_target = PreparedSubgraphTarget::new(&m1);
+        let query = Graph::new(3, &[[0, 1], [1, 2]]);
+        let p_order = query_priority_order(&query);
+        let all_embs = all_embeddings(&m1, &query);
+        let mut scratch = SubgraphIsomorphismScratch::new();
+
+        for aut_alg in [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty] {
+            let g0 = TargetSymmetry::from_graph(&h0, |_| 0u8, |_| 0u8, aut_alg);
+            let g1 = g0.stabilize(&[NodeId(0), NodeId(1), NodeId(2)]).unwrap();
+            let mapped = g1.map(&corr).unwrap();
+            let mapped_gens: Vec<Vec<NodeId>> = mapped
+                .generators
+                .iter()
+                .map(|g| g.iter().map(|&v| NodeId(v)).collect())
+                .collect();
+
+            for use_query_sym in [false, true] {
+                let mut pq = PreparedSubgraphQuery::new(&query, solver);
+                let q_gens = if use_query_sym {
+                    let q_group = query.automorphisms(|_| 0u8, |_| 0u8, aut_alg);
+                    pq = pq.with_symmetry(QuerySymmetryConstraints::from_graph(
+                        &query,
+                        |_| 0u8,
+                        |_| 0u8,
+                        aut_alg,
+                    ));
+                    q_group.generators().to_vec()
+                } else {
+                    Vec::new()
+                };
+
+                let mut visited = Vec::new();
+                let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
+                let _: ControlFlow<()> = pq.visit_matches(
+                    &prepared_target,
+                    Some(&mapped),
+                    &mut pred,
+                    &mut scratch,
+                    |emb| {
+                        visited.push(emb.iter().map(|n| n.index()).collect::<Vec<_>>());
+                        ControlFlow::Continue(())
+                    },
+                );
+                visited.sort_unstable();
+
+                let mut pred_count =
+                    ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
+                let count = pq.count_matches(
+                    &prepared_target,
+                    Some(&mapped),
+                    &mut pred_count,
+                    &mut scratch,
+                );
+
+                let (orbit_count, orbits) =
+                    count_orbits_by_generators(&all_embs, &q_gens, &mapped_gens);
+                let mut expected_reps: Vec<Vec<usize>> = orbits
+                    .iter()
+                    .map(|orbit| {
+                        orbit
+                            .iter()
+                            .min_by_key(|e| priority_key(e, &p_order))
+                            .unwrap()
+                            .clone()
+                    })
+                    .collect();
+                expected_reps.sort_unstable();
+
+                assert_eq!(count as usize, orbit_count);
+                assert_eq!(visited, expected_reps);
             }
         }
     }

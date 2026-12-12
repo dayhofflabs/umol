@@ -48,7 +48,7 @@ pub use algorithms::refinement::{
 pub use algorithms::subgraph_isomorphism::{
     PreparedSubgraphQuery, PreparedSubgraphTarget, QuerySymmetryConstraints,
     SubgraphIsomorphismAlgorithm, SubgraphIsomorphismPredicate, SubgraphIsomorphismScratch,
-    SymmetryGeneratorError, TargetSymmetry,
+    SymmetryGeneratorError, TargetSymmetry, TargetSymmetryMapError,
 };
 pub use algorithms::topological_sort::TopologicalSortAlgorithm;
 pub use algorithms::traversal::{
