@@ -314,7 +314,7 @@ paired with full Rust and Python caller migration in the same stage.
 
 Non-breaking; the workspace stays green after each subitem.
 
-- **S2a — Stereo recognition reference tests (`umol-graph/src/ops/stereo/recognize/tests.rs`, `umol-graph/src/ops/transform/stereo/tests/adder.rs`, `umol-py/tests/test_molecule_stereo.py`)** — **additive (green)** `[dep: S1c]`
+- **S2a** *(done)* — Stereo recognition reference tests (`umol-graph/src/ops/stereo/recognize/tests.rs`, `umol-graph/src/ops/transform/stereo/tests/adder.rs`, `umol-py/tests/test_molecule_stereo.py`) — **additive (green)** `[dep: S1c]`
   - Replace RDKit-ported automatic-discovery cases for aziridine, bridgehead `N`, and
     conjugated/vinyl/phosphoryl `N` with unasserted rejection tests plus explicit `#T` realization
     tests for aziridine and bridgehead `N`.

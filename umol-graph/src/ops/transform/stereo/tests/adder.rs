@@ -167,6 +167,36 @@ fn test_stereo_adder_with_config(
     mol_dsl_concrete!(r#"{:atoms ["P#n" "F" "Cl" "Br"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]
         :stereo-atoms [{:site 0 :ligands [1 2 3 [:lp 0]] :attrs "Th*"}]}"#),
 )]
+#[case::protonated_sulfonium(
+    mol_dsl_concrete!(r#"{:atoms ["S#c+#h#n" "C#h3" "C#h2" "C#h3"]
+        :bonds [[0 1 "1"] [0 2 "1"] [2 3 "1"]]}"#),
+    mol_dsl_concrete!(r#"{:atoms ["S#c+#h#n" "C#h3" "C#h2" "C#h3"]
+        :bonds [[0 1 "1"] [0 2 "1"] [2 3 "1"]]
+        :stereo-atoms [{:site 0 :ligands [1 2 [:h 0] [:lp 0]] :attrs "Th*"}]}"#),
+)]
+#[case::thiazyl_trihalide(
+    mol_dsl_concrete!(r#"{:atoms ["S" "N#n" "F" "Cl" "Br"]
+        :bonds [[0 1 "3"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]}"#),
+    mol_dsl_concrete!(r#"{:atoms ["S" "N#n" "F" "Cl" "Br"]
+        :bonds [[0 1 "3"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+        :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th*"}]}"#),
+)]
+#[case::aziridine_asserted(
+    mol_dsl_concrete!(r#"{:atoms ["N#n#T+" "C" "C" "F" "F" "Cl" "Cl" "Br"]
+        :bonds [[0 1 "1"] [0 2 "1"] [1 2 "1"] [1 3 "1"] [1 4 "1"] [2 5 "1"] [2 6 "1"] [0 7 "1"]]}"#),
+    mol_dsl_concrete!(r#"{:atoms ["N#n#T+" "C" "C" "F" "F" "Cl" "Cl" "Br"]
+        :bonds [[0 1 "1"] [0 2 "1"] [1 2 "1"] [1 3 "1"] [1 4 "1"] [2 5 "1"] [2 6 "1"] [0 7 "1"]]
+        :stereo-atoms [{:site 0 :ligands [1 2 7 [:lp 0]] :attrs "Th*"}]}"#),
+)]
+#[case::bridgehead_asserted(
+    mol_dsl_concrete!(r#"{:atoms ["N#n#T+" "N#n" "C#h2" "C#h2" "C" "C#h2" "C" "C#h2" "F" "F" "Cl" "Cl"]
+        :bonds [[0 2 "1"] [2 3 "1"] [3 1 "1"] [0 4 "1"] [4 5 "1"] [5 1 "1"]
+                [0 6 "1"] [6 7 "1"] [7 1 "1"] [4 8 "1"] [4 9 "1"] [6 10 "1"] [6 11 "1"]]}"#),
+    mol_dsl_concrete!(r#"{:atoms ["N#n#T+" "N#n" "C#h2" "C#h2" "C" "C#h2" "C" "C#h2" "F" "F" "Cl" "Cl"]
+        :bonds [[0 2 "1"] [2 3 "1"] [3 1 "1"] [0 4 "1"] [4 5 "1"] [5 1 "1"]
+                [0 6 "1"] [6 7 "1"] [7 1 "1"] [4 8 "1"] [4 9 "1"] [6 10 "1"] [6 11 "1"]]
+        :stereo-atoms [{:site 0 :ligands [2 4 6 [:lp 0]] :attrs "Th*"}]}"#),
+)]
 #[case::cis_trans(
     mol_dsl_concrete!(r#"{:atoms ["C" "C" "F" "Cl" "Br" "I"]
         :bonds [[0 1 "2"] [0 2 "1"] [0 3 "1"] [1 4 "1"] [1 5 "1"]]}"#),
@@ -560,6 +590,22 @@ fn test_stereo_adder_transform_resolution(
     :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "*"}]}"#))]
 #[case::small_ring(mol_dsl_concrete!(r#"{:atoms ["C#h" "C#h" "C#h2" "C#h2" "C#h2" "C#h2"]
     :bonds [[0 1 "2"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]}"#))]
+#[case::amine(mol_dsl_concrete!(r#"{:atoms ["N#n" "F" "Cl" "Br"]
+    :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]}"#))]
+#[case::peptide_amide(mol_dsl_concrete!(r#"{:atoms ["O#n2" "C" "C#h3" "N#h#n" "C#h3"]
+    :bonds [[0 1 "2"] [1 2 "1"] [1 3 "1"] [3 4 "1"]]}"#))]
+#[case::aziridine(mol_dsl_concrete!(r#"{:atoms ["N#n" "C" "C" "F" "F" "Cl" "Cl" "Br"]
+    :bonds [[0 1 "1"] [0 2 "1"] [1 2 "1"] [1 3 "1"] [1 4 "1"] [2 5 "1"] [2 6 "1"] [0 7 "1"]]}"#))]
+#[case::bridgehead_nitrogen(mol_dsl_concrete!(r#"{:atoms ["N#n" "N#n" "C#h2" "C#h2" "C" "C#h2" "C" "C#h2" "F" "F" "Cl" "Cl"]
+    :bonds [[0 2 "1"] [2 3 "1"] [3 1 "1"] [0 4 "1"] [4 5 "1"] [5 1 "1"]
+            [0 6 "1"] [6 7 "1"] [7 1 "1"] [4 8 "1"] [4 9 "1"] [6 10 "1"] [6 11 "1"]]}"#))]
+#[case::dative_adduct(mol_dsl_concrete!(r#"{:atoms ["Si" "F" "Cl" "Br" "I" "N#h3"]
+    :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
+    :dative-bonds [{:donors [5] :acceptor 0 :attrs "1"}]}"#))]
+#[case::sulfur_tetrafluoride(mol_dsl_concrete!(r#"{:atoms ["S#n" "F" "Cl" "Br" "I"]
+    :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]}"#))]
+#[case::xenon_tetrafluoride(mol_dsl_concrete!(r#"{:atoms ["Xe#n2" "F" "Cl" "Br" "I"]
+    :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]}"#))]
 fn test_stereo_adder_transform_identity(#[case] molecule: Molecule) {
     let transformer = StereoAdder::new(&StereoModel::default());
     let mut in_place = molecule.clone();
@@ -570,6 +616,49 @@ fn test_stereo_adder_transform_identity(#[case] molecule: Molecule) {
         vec![molecule.clone()]
     );
     assert_eq!(transformer.transform(molecule.clone()), Ok(molecule));
+}
+
+#[rstest]
+#[case::tetrahedral_nitrogen_allowed(
+    StereoKind::Tetrahedral,
+    ElementScope::AllowList(vec![Element::N]),
+    mol_dsl_concrete!(r#"{:atoms ["N#n" "F" "Cl" "Br" "P#n" "F" "Cl" "Br"]
+        :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [4 5 "1"] [4 6 "1"] [4 7 "1"]]}"#),
+    mol_dsl_concrete!(r#"{:atoms ["N#n" "F" "Cl" "Br" "P#n" "F" "Cl" "Br"]
+        :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [4 5 "1"] [4 6 "1"] [4 7 "1"]]
+        :stereo-atoms [{:site 0 :ligands [1 2 3 [:lp 0]] :attrs "Th*"}]}"#),
+)]
+#[case::cis_trans_no_lone_pairs(
+    StereoKind::CisTrans,
+    ElementScope::AllowList(vec![]),
+    mol_dsl_concrete!(r#"{:atoms ["C#h" "C#h" "F" "Cl" "C#h" "N#n" "F" "C#h3"]
+        :bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"] [4 5 "2"] [4 6 "1"] [5 7 "1"]]}"#),
+    mol_dsl_concrete!(r#"{:atoms ["C#h" "C#h" "F" "Cl" "C#h" "N#n" "F" "C#h3"]
+        :bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"] [4 5 "2"] [4 6 "1"] [5 7 "1"]]
+        :stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct*"}]}"#),
+)]
+fn test_stereo_adder_transform_model(
+    #[case] kind: StereoKind,
+    #[case] lone_pair_scope: ElementScope,
+    #[case] molecule: Molecule,
+    #[case] expected: Molecule,
+) {
+    let mut model = StereoModel::default();
+    model.kind_models[kind as usize] = Some(StereoKindModel {
+        element_scope: ElementScope::Any,
+        lone_pair_scope,
+    });
+    let transformer = StereoAdder::new(&model);
+    let original = molecule.clone();
+    let mut in_place = molecule.clone();
+    assert_eq!(transformer.transform_into(&mut in_place), Ok(()));
+    assert_eq!(in_place, expected);
+    assert_eq!(
+        transformer.transform_iter(&molecule).collect::<Vec<_>>(),
+        vec![expected.clone()]
+    );
+    assert_eq!(molecule, original);
+    assert_eq!(transformer.transform(molecule), Ok(expected));
 }
 
 #[rstest]
