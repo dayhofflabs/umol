@@ -21,7 +21,7 @@ use proptest::test_runner::{Config, TestRunner};
 use rstest::rstest;
 use umol_graph::ops::model::StereoModel;
 use umol_graph::ops::stereo::{
-    StereoInconsistency, StereoPerceiver, StereoPerceptionError, StereoSelection, StereoSite,
+    StereoInconsistency, StereoPerceiveError, StereoPerceiver, StereoSelection, StereoSite,
 };
 use umol_graph::ops::transform::{
     AddStereoConfig, AddStereoError, EnumerateStereoConfig, EnumerateStereoError,
@@ -76,9 +76,9 @@ fn test_stereo_perceiver_classify_transport() {
             })
             .collect();
         expected.sort_unstable_by_key(|&(site, _)| site);
-        let perception = StereoPerceiver::new(&StereoModel::default());
+        let perceiver = StereoPerceiver::new(&StereoModel::default());
         prop_assert_eq!(
-            perception.classify(
+            perceiver.classify(
                 &case.source,
                 &sites,
                 &case
@@ -98,7 +98,7 @@ fn test_stereo_perceiver_classify_transport() {
             .reframe_by(&case.source.representative_action())
             .unwrap();
         prop_assert_eq!(
-            perception.classify(
+            perceiver.classify(
                 &reframed,
                 &sites,
                 &reframed
@@ -132,7 +132,7 @@ fn test_stereo_perceiver_classify_transport() {
         renamed_expected.sort_unstable_by_key(|&(site, _)| site);
         let renamed_sites: Vec<_> = renamed_expected.iter().map(|&(site, _)| site).collect();
         prop_assert_eq!(
-            perception.classify(
+            perceiver.classify(
                 &renamed,
                 &renamed_sites,
                 &renamed
@@ -1053,7 +1053,7 @@ fn test_transformer_transform_selection(#[case] atom: bool) {
                 kinds: Some(BTreeSet::new()),
                 stereogenic_site_kinds: Some(BTreeSet::new()),
             };
-            let cause = StereoPerceptionError::InvalidSite { site };
+            let cause = StereoPerceiveError::InvalidSite { site };
             let adder = StereoAdder::with_config(
                 &StereoModel::default(),
                 AddStereoConfig {
@@ -1194,19 +1194,19 @@ fn test_transformer_transform_configuration(#[case] variant: ConfigurationCase) 
         }
         let original = source.clone();
         let cause = if matches!(variant, ConfigurationCase::SquarePlanar) {
-            StereoPerceptionError::UnsupportedKind {
+            StereoPerceiveError::UnsupportedKind {
                 kind: StereoKind::SquarePlanar,
             }
         } else {
-            StereoPerceptionError::UnsupportedConfiguration { site: info.site }
+            StereoPerceiveError::UnsupportedConfiguration { site: info.site }
         };
         let error = EnumerateStereoError::Perception(cause.clone());
         let classification = match variant {
             ConfigurationCase::Kindless | ConfigurationCase::SiteKind => {
-                Err(StereoPerceptionError::UnsupportedConfiguration { site: info.site })
+                Err(StereoPerceiveError::UnsupportedConfiguration { site: info.site })
             }
             ConfigurationCase::SquarePlanar if matches!(info.site, StereoSite::Bond(_)) => {
-                Err(StereoPerceptionError::UnsupportedConfiguration { site: info.site })
+                Err(StereoPerceiveError::UnsupportedConfiguration { site: info.site })
             }
             ConfigurationCase::SquarePlanar => {
                 let elements = info

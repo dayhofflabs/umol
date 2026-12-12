@@ -1113,38 +1113,54 @@ def test_aromaticity_model_mutation(field, value):
 
 
 @pytest.mark.parametrize(
-    "scope",
+    ("element_scope", "lone_pair_scope"),
     [
-        ElementScope.Any(),
-        ElementScope.AllowList([Element("C"), Element("N")]),
+        (ElementScope.Any(), ElementScope.Any()),
+        (
+            ElementScope.AllowList([Element("C"), Element("N")]),
+            ElementScope.AllowList([Element("P"), Element("S")]),
+        ),
     ],
 )
-def test_stereo_kind_model_new(scope):
-    model = StereoKindModel(scope=scope)
+def test_stereo_kind_model_new(element_scope, lone_pair_scope):
+    model = StereoKindModel(
+        element_scope=element_scope, lone_pair_scope=lone_pair_scope
+    )
 
-    assert model.scope == scope
-    assert model.scope is not scope
-    assert model == StereoKindModel(scope=scope)
+    assert model.element_scope == element_scope
+    assert model.element_scope is not element_scope
+    assert model.lone_pair_scope == lone_pair_scope
+    assert model.lone_pair_scope is not lone_pair_scope
+    assert model == StereoKindModel(
+        element_scope=element_scope, lone_pair_scope=lone_pair_scope
+    )
 
 
 def test_stereo_kind_model_new_error():
     with pytest.raises(TypeError):
-        StereoKindModel(ElementScope.Any())
+        StereoKindModel(ElementScope.Any(), ElementScope.Any())
 
 
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
         (
-            StereoKindModel(scope=ElementScope.Any()),
-            "StereoKindModel(scope=ElementScope.Any())",
+            StereoKindModel(
+                element_scope=ElementScope.Any(),
+                lone_pair_scope=ElementScope.Any(),
+            ),
+            "StereoKindModel(element_scope=ElementScope.Any(), "
+            "lone_pair_scope=ElementScope.Any())",
         ),
         (
             StereoKindModel(
-                scope=ElementScope.AllowList([Element("C"), Element("N")]),
+                element_scope=ElementScope.AllowList(
+                    [Element("C"), Element("N")]
+                ),
+                lone_pair_scope=ElementScope.AllowList([Element("P")]),
             ),
-            "StereoKindModel(scope=ElementScope.AllowList([Element('C'), "
-            "Element('N')]))",
+            "StereoKindModel(element_scope=ElementScope.AllowList([Element('C'), "
+            "Element('N')]), lone_pair_scope=ElementScope.AllowList([Element('P')]))",
         ),
     ],
 )
@@ -1155,11 +1171,14 @@ def test_stereo_kind_model_repr(model, expected):
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("scope", ElementScope.AllowList([Element("C")])),
+        ("element_scope", ElementScope.AllowList([Element("C")])),
+        ("lone_pair_scope", ElementScope.AllowList([Element("P")])),
     ],
 )
 def test_stereo_kind_model_mutation(field, value):
-    model = StereoKindModel(scope=ElementScope.Any())
+    model = StereoKindModel(
+        element_scope=ElementScope.Any(), lone_pair_scope=ElementScope.Any()
+    )
 
     with pytest.raises(AttributeError):
         setattr(model, field, value)
@@ -1170,10 +1189,22 @@ def test_stereo_model_default():
 
     assert model.kind_models == {
         StereoKind.Tetrahedral: StereoKindModel(
-            scope=ElementScope.Any()
+            element_scope=ElementScope.Any(),
+            lone_pair_scope=ElementScope.AllowList(
+                [
+                    Element("P"),
+                    Element("As"),
+                    Element("Sb"),
+                    Element("Bi"),
+                    Element("S"),
+                    Element("Se"),
+                    Element("Te"),
+                ]
+            ),
         ),
         StereoKind.CisTrans: StereoKindModel(
-            scope=ElementScope.Any()
+            element_scope=ElementScope.Any(),
+            lone_pair_scope=ElementScope.Any(),
         ),
     }
     assert model.stereo_bond_min_ring_size == 8
@@ -1184,22 +1215,28 @@ def test_stereo_model_default():
 def test_stereo_model_new():
     kind_models = {
         StereoKind.Tetrahedral: StereoKindModel(
-            scope=ElementScope.Any()
+            element_scope=ElementScope.Any(),
+            lone_pair_scope=ElementScope.AllowList([Element("P")]),
         ),
         StereoKind.CisTrans: StereoKindModel(
-            scope=ElementScope.AllowList([Element("C")])
+            element_scope=ElementScope.AllowList([Element("C")]),
+            lone_pair_scope=ElementScope.Any(),
         ),
         StereoKind.Axial: StereoKindModel(
-            scope=ElementScope.AllowList([Element("N")])
+            element_scope=ElementScope.AllowList([Element("N")]),
+            lone_pair_scope=ElementScope.Any(),
         ),
         StereoKind.SquarePlanar: StereoKindModel(
-            scope=ElementScope.AllowList([Element("O")])
+            element_scope=ElementScope.AllowList([Element("O")]),
+            lone_pair_scope=ElementScope.Any(),
         ),
         StereoKind.TrigonalBipyramidal: StereoKindModel(
-            scope=ElementScope.AllowList([Element("S")])
+            element_scope=ElementScope.AllowList([Element("S")]),
+            lone_pair_scope=ElementScope.Any(),
         ),
         StereoKind.Octahedral: StereoKindModel(
-            scope=ElementScope.AllowList([Element("Fe")])
+            element_scope=ElementScope.AllowList([Element("Fe")]),
+            lone_pair_scope=ElementScope.AllowList([]),
         ),
     }
     expected = kind_models.copy()
@@ -1260,10 +1297,22 @@ def test_stereo_model_kind_models():
 
     assert model.kind_models == {
         StereoKind.Tetrahedral: StereoKindModel(
-            scope=ElementScope.Any()
+            element_scope=ElementScope.Any(),
+            lone_pair_scope=ElementScope.AllowList(
+                [
+                    Element("P"),
+                    Element("As"),
+                    Element("Sb"),
+                    Element("Bi"),
+                    Element("S"),
+                    Element("Se"),
+                    Element("Te"),
+                ]
+            ),
         ),
         StereoKind.CisTrans: StereoKindModel(
-            scope=ElementScope.Any()
+            element_scope=ElementScope.Any(),
+            lone_pair_scope=ElementScope.Any(),
         ),
     }
 
@@ -1309,10 +1358,12 @@ def test_stereo_model_new_field_error(field, value):
         StereoModel(
             kind_models={
                 StereoKind.Tetrahedral: StereoKindModel(
-                    scope=ElementScope.Any()
+                    element_scope=ElementScope.Any(),
+                    lone_pair_scope=ElementScope.Any(),
                 ),
                 StereoKind.CisTrans: StereoKindModel(
-                    scope=ElementScope.Any()
+                    element_scope=ElementScope.Any(),
+                    lone_pair_scope=ElementScope.Any(),
                 ),
             },
             stereo_bond_min_ring_size=10,
@@ -1332,19 +1383,23 @@ def test_stereo_model_equality(other):
             StereoModel(
                 kind_models={
                     StereoKind.Octahedral: StereoKindModel(
-                        scope=ElementScope.AllowList([Element("Fe")]),
+                        element_scope=ElementScope.AllowList([Element("Fe")]),
+                        lone_pair_scope=ElementScope.AllowList([]),
                     ),
                     StereoKind.Tetrahedral: StereoKindModel(
-                        scope=ElementScope.Any()
+                        element_scope=ElementScope.Any(),
+                        lone_pair_scope=ElementScope.Any(),
                     ),
                 },
                 stereo_bond_min_ring_size=8,
                 stereo_bond_e_min_ring_size=8,
             ),
             "StereoModel(kind_models={StereoKind.Tetrahedral: "
-            "StereoKindModel(scope=ElementScope.Any()), "
-            "StereoKind.Octahedral: StereoKindModel(scope="
-            "ElementScope.AllowList([Element('Fe')]))}, "
+            "StereoKindModel(element_scope=ElementScope.Any(), "
+            "lone_pair_scope=ElementScope.Any()), "
+            "StereoKind.Octahedral: StereoKindModel(element_scope="
+            "ElementScope.AllowList([Element('Fe')]), "
+            "lone_pair_scope=ElementScope.AllowList([]))}, "
             "stereo_bond_min_ring_size=8, "
             "stereo_bond_e_min_ring_size=8)",
         ),
@@ -1563,9 +1618,14 @@ def test_chemistry_model_equality(other):
             "rule=AromaticityRule.Hmo(stabilization_threshold=0.375), "
             "tie_break=AromaticityTieBreak.Strict), "
             "stereo=StereoModel(kind_models={"
-            "StereoKind.Tetrahedral: StereoKindModel(scope=ElementScope.Any()"
-            "), StereoKind.CisTrans: StereoKindModel(scope="
-            "ElementScope.Any())}, "
+            "StereoKind.Tetrahedral: StereoKindModel("
+            "element_scope=ElementScope.Any(), "
+            "lone_pair_scope=ElementScope.AllowList(["
+            "Element('P'), Element('As'), Element('Sb'), Element('Bi'), "
+            "Element('S'), Element('Se'), Element('Te')])), "
+            "StereoKind.CisTrans: StereoKindModel("
+            "element_scope=ElementScope.Any(), "
+            "lone_pair_scope=ElementScope.Any())}, "
             "stereo_bond_min_ring_size=10, stereo_bond_e_min_ring_size=8))",
         ),
     ],

@@ -730,7 +730,10 @@ mod tests {
             :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th1"}]}"#
         );
         let mut model = StereoModel::default();
-        model.kind_models[StereoKind::Tetrahedral as usize] = Some(StereoKindModel { scope });
+        model.kind_models[StereoKind::Tetrahedral as usize] = Some(StereoKindModel {
+            element_scope: scope,
+            lone_pair_scope: ElementScope::Any,
+        });
         assert_eq!(
             StereoConformanceValidator::new(&model).validate(&molecule),
             Ok(expected)

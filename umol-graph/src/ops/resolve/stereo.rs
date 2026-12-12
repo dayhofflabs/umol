@@ -55,7 +55,7 @@ impl Default for StereoResolveConfig {
 /// operations agree on outcomes and determined molecules for the same input and configuration.
 #[derive(Clone, Debug)]
 pub struct StereoResolver {
-    perception: StereoPerceiver,
+    perceiver: StereoPerceiver,
     config: StereoResolveConfig,
     wildcards: WildcardPolicy,
 }
@@ -90,7 +90,7 @@ impl StereoResolver {
         wildcards: WildcardPolicy,
     ) -> Self {
         Self {
-            perception: StereoPerceiver::new(model),
+            perceiver: StereoPerceiver::new(model),
             config,
             wildcards,
         }
@@ -114,7 +114,7 @@ impl StereoResolver {
     /// Underdetermined with the planned edits. Admit accepts an undetermined kind or coset.
     pub fn plan_resolve(&self, molecule: &Molecule) -> Solution<Edits, StereoContradiction> {
         let (derivation, underdetermined) =
-            match self.perception.derive(molecule, self.config.ring_config) {
+            match self.perceiver.derive(molecule, self.config.ring_config) {
                 Solution::Determined(derivation) => (derivation, false),
                 Solution::Underdetermined(derivation) => (derivation, true),
                 Solution::Contradictory(contradiction) => {
@@ -959,7 +959,8 @@ mod tests {
         let mut model = StereoModel::default();
         for kind in [StereoKind::Tetrahedral, StereoKind::CisTrans] {
             model.kind_models[kind as usize] = Some(StereoKindModel {
-                scope: ElementScope::AllowList(vec![Element::C]),
+                element_scope: ElementScope::AllowList(vec![Element::C]),
+                lone_pair_scope: ElementScope::Any,
             });
         }
         assert_eq!(

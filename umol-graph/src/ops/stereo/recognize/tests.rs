@@ -12,7 +12,7 @@ use umol_graph_ir::ir::{
 };
 use umol_graph_ir::mol_dsl_concrete;
 
-use super::StereoPerceptionError;
+use super::StereoPerceiveError;
 use crate::ops::model::{ElementScope, StereoKindModel, StereoModel};
 use crate::ops::stereo::{
     StereoDerivation, StereoInconsistency, StereoPerceiver, StereoSelection, StereoSite,
@@ -139,13 +139,7 @@ fn mixed_sites() -> Molecule {
 #[case::aziridine(
     mol_dsl_concrete!(r#"{:atoms ["N#n" "C#h2" "C#h2" "F"]
         :bonds [[0 1 "1"] [0 2 "1"] [1 2 "1"] [0 3 "1"]]}"#),
-    StereoSite::Atom(AtomId(0)),
-    Some(vec![
-        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
-    ]),
+    StereoSite::Atom(AtomId(0)), None,
 )]
 #[case::conjugated_nitrogen(
     mol_dsl_concrete!(r#"{:atoms ["N#n" "C#h2" "C#h2" "C#h" "O#n2"]
@@ -160,24 +154,13 @@ fn mixed_sites() -> Molecule {
 #[case::phosphoryl_nitrogen(
     mol_dsl_concrete!(r#"{:atoms ["N#n" "C#h2" "C#h2" "P" "O#n2" "F" "Cl"]
         :bonds [[0 1 "1"] [0 2 "1"] [1 2 "1"] [0 3 "1"] [3 4 "2"] [3 5 "1"] [3 6 "1"]]}"#),
-    StereoSite::Atom(AtomId(0)), Some(vec![
-        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
-    ]),
+    StereoSite::Atom(AtomId(0)), None,
 )]
 #[case::bridgehead_nitrogen(
     mol_dsl_concrete!(r#"{:atoms ["N#n" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h"]
         :bonds [[0 1 "1"] [1 2 "1"] [2 7 "1"] [0 3 "1"] [3 4 "1"] [4 7 "1"]
                 [0 5 "1"] [5 6 "1"] [6 7 "1"]]}"#),
-    StereoSite::Atom(AtomId(0)),
-    Some(vec![
-        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(5), StereoLigandKind::Atom),
-        StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
-    ]),
+    StereoSite::Atom(AtomId(0)), None,
 )]
 #[case::cis_trans(
     mol_dsl_concrete!(r#"{:atoms ["C" "C" "F" "Cl" "Br" "I"]
@@ -524,80 +507,11 @@ fn test_stereo_perceiver_recognize_ring(
 }
 
 #[rstest]
-#[case::small([2, 2, 2], Some([2, 3, 4]))]
-#[case::large([11, 12, 13], None)]
-fn test_stereo_perceiver_recognize_nitrogen(
-    #[case] lengths: [u32; 3],
-    #[case] ligands: Option<[u32; 3]>,
-    #[values(0, 8, 25)] stereo_bond_min_ring_size: u32,
-) {
-    let mut entries = MoleculeEntries {
-        atoms: vec![
-            AtomForm::from_element(Element::N)
-                .with_lone_pairs(1)
-                .into_concrete(),
-            AtomForm::from_element(Element::C)
-                .with_implicit_hydrogens(1)
-                .into_concrete(),
-        ],
-        ..Default::default()
-    };
-    for length in lengths {
-        let mut previous = AtomId(0);
-        for _ in 1..length {
-            let next = AtomId(entries.atoms.len() as u32);
-            entries.atoms.push(
-                AtomForm::from_element(Element::C)
-                    .with_implicit_hydrogens(2)
-                    .into_concrete(),
-            );
-            entries
-                .bonds
-                .push((previous, next, BondForm::from_order(1).into_concrete()));
-            previous = next;
-        }
-        entries
-            .bonds
-            .push((previous, AtomId(1), BondForm::from_order(1).into_concrete()));
-    }
-    let molecule = Molecule::from_entries(entries);
-    let expected = StereoDerivation {
-        stereo_atoms: ligands.map_or_else(Vec::new, |ligands| {
-            vec![(
-                AtomId(0),
-                vec![
-                    StereoLigand::new(AtomId(ligands[0]), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(ligands[1]), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(ligands[2]), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
-                ],
-                StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined),
-            )]
-        }),
-        ..Default::default()
-    };
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel {
-            stereo_bond_min_ring_size,
-            ..Default::default()
-        })
-        .recognize(
-            &molecule,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
-                ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16,
-        ),
-        Ok(expected),
-    );
-}
-
-#[rstest]
 #[case::disabled(None)]
-#[case::excluded(Some(StereoKindModel { scope: ElementScope::AllowList(vec![Element::N]) }))]
+#[case::excluded(Some(StereoKindModel {
+    element_scope: ElementScope::AllowList(vec![Element::N]),
+    lone_pair_scope: ElementScope::Any,
+}))]
 fn test_stereo_perceiver_recognize_model(
     mixed_sites: Molecule,
     #[case] kind_model: Option<StereoKindModel>,
@@ -623,23 +537,23 @@ fn test_stereo_perceiver_recognize_model(
 
 #[rstest]
 #[case::invalid_atom(StereoSelection { sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(9))])), ..Default::default() },
-    StereoPerceptionError::InvalidSite { site: StereoSite::Atom(AtomId(9)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Atom(AtomId(9)) })]
 #[case::invalid_bond(StereoSelection { sites: Some(BTreeSet::from([StereoSite::Bond(BondId(7))])), ..Default::default() },
-    StereoPerceptionError::InvalidSite { site: StereoSite::Bond(BondId(7)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Bond(BondId(7)) })]
 #[case::invalid_empty(StereoSelection { sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(9))])), kinds: Some(BTreeSet::new()), ..Default::default() },
-    StereoPerceptionError::InvalidSite { site: StereoSite::Atom(AtomId(9)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Atom(AtomId(9)) })]
 #[case::axial(StereoSelection { kinds: Some(BTreeSet::from([StereoKind::Axial])), ..Default::default() },
-    StereoPerceptionError::UnsupportedKind { kind: StereoKind::Axial })]
+    StereoPerceiveError::UnsupportedKind { kind: StereoKind::Axial })]
 #[case::square_planar(StereoSelection { kinds: Some(BTreeSet::from([StereoKind::SquarePlanar])), ..Default::default() },
-    StereoPerceptionError::UnsupportedKind { kind: StereoKind::SquarePlanar })]
+    StereoPerceiveError::UnsupportedKind { kind: StereoKind::SquarePlanar })]
 #[case::trigonal_bipyramidal(StereoSelection { kinds: Some(BTreeSet::from([StereoKind::TrigonalBipyramidal])), ..Default::default() },
-    StereoPerceptionError::UnsupportedKind { kind: StereoKind::TrigonalBipyramidal })]
+    StereoPerceiveError::UnsupportedKind { kind: StereoKind::TrigonalBipyramidal })]
 #[case::octahedral(StereoSelection { kinds: Some(BTreeSet::from([StereoKind::Octahedral])), ..Default::default() },
-    StereoPerceptionError::UnsupportedKind { kind: StereoKind::Octahedral })]
+    StereoPerceiveError::UnsupportedKind { kind: StereoKind::Octahedral })]
 fn test_stereo_perceiver_recognize_error(
     mixed_sites: Molecule,
     #[case] selection: StereoSelection,
-    #[case] error: StereoPerceptionError,
+    #[case] error: StereoPerceiveError,
 ) {
     let original = mixed_sites.clone();
     assert_eq!(
@@ -657,9 +571,9 @@ fn test_stereo_perceiver_recognize_error(
 
 #[rstest]
 #[case::element(AtomFieldKind::Element)]
-#[case::charge(AtomFieldKind::Charge)]
 #[case::hydrogens(AtomFieldKind::ImplicitHydrogens)]
 #[case::lone_pairs(AtomFieldKind::LonePairs)]
+#[case::unpaired_electrons(AtomFieldKind::UnpairedElectrons)]
 fn test_stereo_perceiver_recognize_partial(
     mut mixed_sites: Molecule,
     #[case] field: AtomFieldKind,
@@ -668,15 +582,17 @@ fn test_stereo_perceiver_recognize_partial(
     let attributes = atom.attributes_mut();
     match field {
         AtomFieldKind::Element => attributes.element = ElementForm::Undetermined,
-        AtomFieldKind::Charge => attributes.charge = NumForm::Undetermined,
         AtomFieldKind::ImplicitHydrogens => attributes.implicit_hydrogens = NumForm::Undetermined,
         AtomFieldKind::LonePairs => attributes.lone_pairs = NumForm::Undetermined,
+        AtomFieldKind::UnpairedElectrons => {
+            attributes.unpaired_electrons.count = NumForm::Undetermined
+        }
         _ => unreachable!(),
     }
-    let perception = StereoPerceiver::new(&StereoModel::default());
+    let perceiver = StereoPerceiver::new(&StereoModel::default());
     let original = mixed_sites.clone();
     assert_eq!(
-        perception.recognize(
+        perceiver.recognize(
             &mixed_sites,
             &StereoSelection {
                 sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
@@ -686,13 +602,13 @@ fn test_stereo_perceiver_recognize_partial(
             RingConfig::default(),
             16
         ),
-        Err(StereoPerceptionError::UnderdeterminedAtomField {
+        Err(StereoPerceiveError::UnderdeterminedAtomField {
             atom: AtomId(0),
             attributes: Box::new(mixed_sites.atom(AtomId(0)).attributes().clone()),
         })
     );
     assert_eq!(
-        perception.recognize(
+        perceiver.recognize(
             &mixed_sites,
             &StereoSelection {
                 sites: Some(BTreeSet::from([StereoSite::Bond(BondId(4))])),
@@ -720,7 +636,6 @@ fn test_stereo_perceiver_recognize_partial(
 }
 
 #[rstest]
-#[case::atom(0, StereoSite::Atom(AtomId(0)))]
 #[case::bond(4, StereoSite::Bond(BondId(4)))]
 fn test_stereo_perceiver_recognize_bond_order(
     mut mixed_sites: Molecule,
@@ -740,7 +655,7 @@ fn test_stereo_perceiver_recognize_bond_order(
             RingConfig::default(),
             16
         ),
-        Err(StereoPerceptionError::UnderdeterminedBondOrder { bond: BondId(bond) })
+        Err(StereoPerceiveError::UnderdeterminedBondOrder { bond: BondId(bond) })
     );
     assert_eq!(mixed_sites, original);
 }
@@ -750,7 +665,8 @@ fn test_stereo_perceiver_recognize_bond_order(
 fn test_stereo_perceiver_recognize_unsupported(mixed_sites: Molecule, #[case] kind: StereoKind) {
     let mut model = StereoModel::default();
     model.kind_models[kind as usize] = Some(StereoKindModel {
-        scope: ElementScope::Any,
+        element_scope: ElementScope::Any,
+        lone_pair_scope: ElementScope::Any,
     });
     assert_eq!(
         StereoPerceiver::new(&model).recognize(
@@ -760,65 +676,8 @@ fn test_stereo_perceiver_recognize_unsupported(mixed_sites: Molecule, #[case] ki
             RingConfig::default(),
             16
         ),
-        Err(StereoPerceptionError::UnsupportedKind { kind })
+        Err(StereoPerceiveError::UnsupportedKind { kind })
     );
-}
-
-#[rstest]
-#[case::hydrogen_count(AtomFieldKind::ImplicitHydrogens, i64::MAX, true)]
-#[case::charge(AtomFieldKind::Charge, i64::MIN, false)]
-#[case::electron_count(AtomFieldKind::UnpairedElectrons, i64::MAX, true)]
-fn test_stereo_perceiver_recognize_conjugation(
-    #[case] field: AtomFieldKind,
-    #[case] value: i64,
-    #[case] eligible: bool,
-) {
-    let mut molecule = mol_dsl_concrete!(
-        r#"{:atoms ["N#n" "C#h2" "C#h2" "C#h" "O#n2"]
-        :bonds [[0 1 "1"] [0 2 "1"] [1 2 "1"] [0 3 "1"] [3 4 "2"]]}"#
-    );
-    let mut atom = molecule.atom_mut(AtomId(3));
-    let attributes = atom.attributes_mut();
-    match field {
-        AtomFieldKind::ImplicitHydrogens => attributes.implicit_hydrogens = NumForm::Lit(value),
-        AtomFieldKind::Charge => attributes.charge = NumForm::Lit(value),
-        AtomFieldKind::UnpairedElectrons => {
-            attributes.unpaired_electrons.count = NumForm::Lit(value)
-        }
-        _ => unreachable!(),
-    }
-    let original = molecule.clone();
-    let expected = StereoDerivation {
-        stereo_atoms: if eligible {
-            vec![(
-                AtomId(0),
-                vec![
-                    StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(0), StereoLigandKind::LonePair),
-                ],
-                StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined),
-            )]
-        } else {
-            vec![]
-        },
-        ..Default::default()
-    };
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &molecule,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
-                ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(expected)
-    );
-    assert_eq!(molecule, original);
 }
 
 #[rstest]
@@ -913,22 +772,22 @@ fn test_stereo_perceiver_classify(
 
 #[rstest]
 #[case::invalid_atom(Molecule::default(), StereoSite::Atom(AtomId(0)),
-    StereoPerceptionError::InvalidSite { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Atom(AtomId(0)) })]
 #[case::invalid_bond(Molecule::default(), StereoSite::Bond(BondId(0)),
-    StereoPerceptionError::InvalidSite { site: StereoSite::Bond(BondId(0)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Bond(BondId(0)) })]
 #[case::absent_entity(mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#), StereoSite::Atom(AtomId(0)),
-    StereoPerceptionError::MissingStereoEntity { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::MissingStereoEntity { site: StereoSite::Atom(AtomId(0)) })]
 #[case::unknown_kind(
     mol_dsl_concrete!(r#"{:atoms ["C" "F" "Cl" "Br" "I"]
         :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
         :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "*"}]}"#),
     StereoSite::Atom(AtomId(0)),
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) },
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) },
 )]
 fn test_stereo_perceiver_classify_error(
     #[case] molecule: Molecule,
     #[case] site: StereoSite,
-    #[case] expected: StereoPerceptionError,
+    #[case] expected: StereoPerceiveError,
 ) {
     assert_eq!(
         StereoPerceiver::new(&StereoModel::default()).classify(
@@ -972,7 +831,7 @@ fn test_stereo_perceiver_classify_frame(
                 })
                 .into_graph_symmetry()
         ),
-        Err(StereoPerceptionError::Inconsistency(inconsistency))
+        Err(StereoPerceiveError::Inconsistency(inconsistency))
     );
 }
 
@@ -1019,7 +878,7 @@ fn test_stereo_perceiver_classify_model(
 }
 
 #[rstest]
-#[case::unknown_kind(StereoConfigurationForm::Undetermined, Err(StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) }))]
+#[case::unknown_kind(StereoConfigurationForm::Undetermined, Err(StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) }))]
 #[case::symbolic(StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var("a"))), Ok(vec![(StereoSite::Atom(AtomId(0)), StereogenicSiteKind::Prostereogenic)]))]
 #[case::empty(StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::lit_set([])), Ok(vec![(StereoSite::Atom(AtomId(0)), StereogenicSiteKind::Prostereogenic)]))]
 #[case::invalid_coset(StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 2_u32), Ok(vec![(StereoSite::Atom(AtomId(0)), StereogenicSiteKind::Constitutional)]))]
@@ -1028,7 +887,7 @@ fn test_stereo_perceiver_classify_model(
 fn test_stereo_perceiver_classify_configuration(
     mut mixed_sites: Molecule,
     #[case] configuration: StereoConfigurationForm,
-    #[case] expected: Result<Vec<(StereoSite, StereogenicSiteKind)>, StereoPerceptionError>,
+    #[case] expected: Result<Vec<(StereoSite, StereogenicSiteKind)>, StereoPerceiveError>,
 ) {
     let mut editor = mixed_sites.edit();
     editor.add_stereo_atom(
@@ -1128,7 +987,8 @@ fn test_stereo_perceiver_classify_readings(
         ..Default::default()
     };
     model.kind_models[kind as usize] = Some(StereoKindModel {
-        scope: ElementScope::Any,
+        element_scope: ElementScope::Any,
+        lone_pair_scope: ElementScope::Any,
     });
     let symmetry = molecule
         .graph_symmetry(&GraphSymmetryConfig::default())

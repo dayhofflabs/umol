@@ -16,32 +16,47 @@ use crate::stereo::StereoKind;
 #[pyclass(eq, frozen, from_py_object, module = "umol")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StereoKindModel {
-    scope: ElementScope,
+    element_scope: ElementScope,
+    lone_pair_scope: ElementScope,
 }
 
 #[pymethods]
 impl StereoKindModel {
     #[new]
-    #[pyo3(signature = (*, scope))]
-    fn new(scope: ElementScope) -> Self {
-        Self { scope }
+    #[pyo3(signature = (*, element_scope, lone_pair_scope))]
+    fn new(element_scope: ElementScope, lone_pair_scope: ElementScope) -> Self {
+        Self {
+            element_scope,
+            lone_pair_scope,
+        }
     }
 
     /// Elements eligible for this stereo kind.
     #[getter]
-    fn scope(&self) -> ElementScope {
-        self.scope.clone()
+    fn element_scope(&self) -> ElementScope {
+        self.element_scope.clone()
+    }
+
+    /// Elements eligible to use a lone pair as a stereo ligand during unasserted recognition.
+    #[getter]
+    fn lone_pair_scope(&self) -> ElementScope {
+        self.lone_pair_scope.clone()
     }
 
     fn __repr__(&self) -> String {
-        format!("StereoKindModel(scope={})", self.scope.__repr__())
+        format!(
+            "StereoKindModel(element_scope={}, lone_pair_scope={})",
+            self.element_scope.__repr__(),
+            self.lone_pair_scope.__repr__(),
+        )
     }
 }
 
 impl StereoKindModel {
     pub(crate) fn from_rust(model: &GraphStereoKindModel) -> Self {
         Self {
-            scope: ElementScope::from_rust(&model.scope),
+            element_scope: ElementScope::from_rust(&model.element_scope),
+            lone_pair_scope: ElementScope::from_rust(&model.lone_pair_scope),
         }
     }
 
@@ -51,7 +66,8 @@ impl StereoKindModel {
     )]
     pub(crate) fn to_rust(&self) -> GraphStereoKindModel {
         GraphStereoKindModel {
-            scope: self.scope.to_rust(),
+            element_scope: self.element_scope.to_rust(),
+            lone_pair_scope: self.lone_pair_scope.to_rust(),
         }
     }
 }
@@ -191,35 +207,54 @@ mod tests {
     #[rstest]
     #[case::any(
         ElementScope::Any {},
+        ElementScope::Any {},
         StereoKindModel {
-            scope: ElementScope::Any {},
+            element_scope: ElementScope::Any {},
+            lone_pair_scope: ElementScope::Any {},
         }
     )]
     #[case::allow_list(
         ElementScope::AllowList {
             elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
         },
+        ElementScope::AllowList {
+            elements: TupleItems(vec![ChemElement::P.into(), ChemElement::S.into()]),
+        },
         StereoKindModel {
-            scope: ElementScope::AllowList {
+            element_scope: ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
+            },
+            lone_pair_scope: ElementScope::AllowList {
+                elements: TupleItems(vec![ChemElement::P.into(), ChemElement::S.into()]),
             },
         }
     )]
-    fn test_stereo_kind_model_new(#[case] scope: ElementScope, #[case] expected: StereoKindModel) {
-        assert_eq!(StereoKindModel::new(scope), expected);
+    fn test_stereo_kind_model_new(
+        #[case] element_scope: ElementScope,
+        #[case] lone_pair_scope: ElementScope,
+        #[case] expected: StereoKindModel,
+    ) {
+        assert_eq!(
+            StereoKindModel::new(element_scope, lone_pair_scope),
+            expected
+        );
     }
 
     #[rstest]
     #[case::any(
-        StereoKindModel::new(ElementScope::Any {}),
-        "StereoKindModel(scope=ElementScope.Any())"
+        StereoKindModel::new(ElementScope::Any {}, ElementScope::Any {}),
+        "StereoKindModel(element_scope=ElementScope.Any(), lone_pair_scope=ElementScope.Any())"
     )]
     #[case::allow_list(
         StereoKindModel::new(
             ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
-            }),
-        "StereoKindModel(scope=ElementScope.AllowList([Element('C'), Element('N')]))"
+            },
+            ElementScope::AllowList {
+                elements: TupleItems(vec![ChemElement::P.into()]),
+            },
+        ),
+        "StereoKindModel(element_scope=ElementScope.AllowList([Element('C'), Element('N')]), lone_pair_scope=ElementScope.AllowList([Element('P')]))"
     )]
     fn test_stereo_kind_model_repr(#[case] model: StereoKindModel, #[case] expected: &str) {
         assert_eq!(model.__repr__(), expected);
@@ -228,18 +263,24 @@ mod tests {
     #[rstest]
     #[case::any(
         GraphStereoKindModel {
-            scope: GraphElementScope::Any,
+            element_scope: GraphElementScope::Any,
+            lone_pair_scope: GraphElementScope::Any,
         },
-        StereoKindModel::new(ElementScope::Any {})
+        StereoKindModel::new(ElementScope::Any {}, ElementScope::Any {})
     )]
     #[case::allow_list(
         GraphStereoKindModel {
-            scope: GraphElementScope::AllowList(vec![ChemElement::C, ChemElement::N]),
+            element_scope: GraphElementScope::AllowList(vec![ChemElement::C, ChemElement::N]),
+            lone_pair_scope: GraphElementScope::AllowList(vec![ChemElement::P, ChemElement::S]),
         },
         StereoKindModel::new(
             ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
-            })
+            },
+            ElementScope::AllowList {
+                elements: TupleItems(vec![ChemElement::P.into(), ChemElement::S.into()]),
+            },
+        )
     )]
     fn test_stereo_kind_model_from_rust(
         #[case] model: GraphStereoKindModel,
@@ -250,18 +291,24 @@ mod tests {
 
     #[rstest]
     #[case::any(
-        StereoKindModel::new(ElementScope::Any {}),
+        StereoKindModel::new(ElementScope::Any {}, ElementScope::Any {}),
         GraphStereoKindModel {
-            scope: GraphElementScope::Any,
+            element_scope: GraphElementScope::Any,
+            lone_pair_scope: GraphElementScope::Any,
         }
     )]
     #[case::allow_list(
         StereoKindModel::new(
             ElementScope::AllowList {
                 elements: TupleItems(vec![ChemElement::C.into(), ChemElement::N.into()]),
-            }),
+            },
+            ElementScope::AllowList {
+                elements: TupleItems(vec![ChemElement::P.into(), ChemElement::S.into()]),
+            },
+        ),
         GraphStereoKindModel {
-            scope: GraphElementScope::AllowList(vec![ChemElement::C, ChemElement::N]),
+            element_scope: GraphElementScope::AllowList(vec![ChemElement::C, ChemElement::N]),
+            lone_pair_scope: GraphElementScope::AllowList(vec![ChemElement::P, ChemElement::S]),
         }
     )]
     fn test_stereo_kind_model_to_rust(
@@ -279,11 +326,24 @@ mod tests {
                 kind_models: BTreeMap::from([
                     (
                         StereoKind::Tetrahedral,
-                        StereoKindModel::new(ElementScope::Any {}),
+                        StereoKindModel::new(
+                            ElementScope::Any {},
+                            ElementScope::AllowList {
+                                elements: TupleItems(vec![
+                                    ChemElement::P.into(),
+                                    ChemElement::As.into(),
+                                    ChemElement::Sb.into(),
+                                    ChemElement::Bi.into(),
+                                    ChemElement::S.into(),
+                                    ChemElement::Se.into(),
+                                    ChemElement::Te.into(),
+                                ]),
+                            },
+                        ),
                     ),
                     (
                         StereoKind::CisTrans,
-                        StereoKindModel::new(ElementScope::Any {}),
+                        StereoKindModel::new(ElementScope::Any {}, ElementScope::Any {}),
                     ),
                 ]),
                 stereo_bond_min_ring_size: 8,
@@ -298,17 +358,21 @@ mod tests {
         StereoModel { kind_models: BTreeMap::from([
                 (
                     StereoKind::Tetrahedral,
-                    StereoKindModel::new(ElementScope::Any {}),
+                    StereoKindModel::new(ElementScope::Any {}, ElementScope::Any {}),
                 ),
                 (
                     StereoKind::Octahedral,
                     StereoKindModel::new(
                         ElementScope::AllowList {
                             elements: TupleItems(vec![ChemElement::Fe.into()]),
-                        }),
+                        },
+                        ElementScope::AllowList {
+                            elements: TupleItems(vec![]),
+                        },
+                    ),
                 ),
             ]), stereo_bond_min_ring_size: 8, stereo_bond_e_min_ring_size: 8 },
-        "StereoModel(kind_models={StereoKind.Tetrahedral: StereoKindModel(scope=ElementScope.Any()), StereoKind.Octahedral: StereoKindModel(scope=ElementScope.AllowList([Element('Fe')]))}, stereo_bond_min_ring_size=8, stereo_bond_e_min_ring_size=8)"
+        "StereoModel(kind_models={StereoKind.Tetrahedral: StereoKindModel(element_scope=ElementScope.Any(), lone_pair_scope=ElementScope.Any()), StereoKind.Octahedral: StereoKindModel(element_scope=ElementScope.AllowList([Element('Fe')]), lone_pair_scope=ElementScope.AllowList([]))}, stereo_bond_min_ring_size=8, stereo_bond_e_min_ring_size=8)"
     )]
     fn test_stereo_model_repr(#[case] model: StereoModel, #[case] expected: &str) {
         assert_eq!(model.__repr__(), expected);
@@ -319,22 +383,28 @@ mod tests {
         let model = GraphStereoModel {
             kind_models: [
                 Some(GraphStereoKindModel {
-                    scope: GraphElementScope::Any,
+                    element_scope: GraphElementScope::Any,
+                    lone_pair_scope: GraphElementScope::AllowList(vec![ChemElement::P]),
                 }),
                 Some(GraphStereoKindModel {
-                    scope: GraphElementScope::AllowList(vec![ChemElement::C]),
+                    element_scope: GraphElementScope::AllowList(vec![ChemElement::C]),
+                    lone_pair_scope: GraphElementScope::Any,
                 }),
                 Some(GraphStereoKindModel {
-                    scope: GraphElementScope::AllowList(vec![ChemElement::N]),
+                    element_scope: GraphElementScope::AllowList(vec![ChemElement::N]),
+                    lone_pair_scope: GraphElementScope::Any,
                 }),
                 Some(GraphStereoKindModel {
-                    scope: GraphElementScope::AllowList(vec![ChemElement::O]),
+                    element_scope: GraphElementScope::AllowList(vec![ChemElement::O]),
+                    lone_pair_scope: GraphElementScope::Any,
                 }),
                 Some(GraphStereoKindModel {
-                    scope: GraphElementScope::AllowList(vec![ChemElement::S]),
+                    element_scope: GraphElementScope::AllowList(vec![ChemElement::S]),
+                    lone_pair_scope: GraphElementScope::Any,
                 }),
                 Some(GraphStereoKindModel {
-                    scope: GraphElementScope::AllowList(vec![ChemElement::Fe]),
+                    element_scope: GraphElementScope::AllowList(vec![ChemElement::Fe]),
+                    lone_pair_scope: GraphElementScope::AllowList(vec![]),
                 }),
             ],
             stereo_bond_min_ring_size: 10,
@@ -347,37 +417,59 @@ mod tests {
                 kind_models: BTreeMap::from([
                     (
                         StereoKind::Tetrahedral,
-                        StereoKindModel::new(ElementScope::Any {}),
+                        StereoKindModel::new(
+                            ElementScope::Any {},
+                            ElementScope::AllowList {
+                                elements: TupleItems(vec![ChemElement::P.into()]),
+                            },
+                        ),
                     ),
                     (
                         StereoKind::CisTrans,
-                        StereoKindModel::new(ElementScope::AllowList {
-                            elements: TupleItems(vec![ChemElement::C.into()]),
-                        }),
+                        StereoKindModel::new(
+                            ElementScope::AllowList {
+                                elements: TupleItems(vec![ChemElement::C.into()]),
+                            },
+                            ElementScope::Any {},
+                        ),
                     ),
                     (
                         StereoKind::Axial,
-                        StereoKindModel::new(ElementScope::AllowList {
-                            elements: TupleItems(vec![ChemElement::N.into()]),
-                        }),
+                        StereoKindModel::new(
+                            ElementScope::AllowList {
+                                elements: TupleItems(vec![ChemElement::N.into()]),
+                            },
+                            ElementScope::Any {},
+                        ),
                     ),
                     (
                         StereoKind::SquarePlanar,
-                        StereoKindModel::new(ElementScope::AllowList {
-                            elements: TupleItems(vec![ChemElement::O.into()]),
-                        }),
+                        StereoKindModel::new(
+                            ElementScope::AllowList {
+                                elements: TupleItems(vec![ChemElement::O.into()]),
+                            },
+                            ElementScope::Any {},
+                        ),
                     ),
                     (
                         StereoKind::TrigonalBipyramidal,
-                        StereoKindModel::new(ElementScope::AllowList {
-                            elements: TupleItems(vec![ChemElement::S.into()]),
-                        }),
+                        StereoKindModel::new(
+                            ElementScope::AllowList {
+                                elements: TupleItems(vec![ChemElement::S.into()]),
+                            },
+                            ElementScope::Any {},
+                        ),
                     ),
                     (
                         StereoKind::Octahedral,
-                        StereoKindModel::new(ElementScope::AllowList {
-                            elements: TupleItems(vec![ChemElement::Fe.into()]),
-                        }),
+                        StereoKindModel::new(
+                            ElementScope::AllowList {
+                                elements: TupleItems(vec![ChemElement::Fe.into()]),
+                            },
+                            ElementScope::AllowList {
+                                elements: TupleItems(vec![]),
+                            },
+                        ),
                     ),
                 ]),
                 stereo_bond_min_ring_size: 10,
@@ -392,37 +484,59 @@ mod tests {
             kind_models: BTreeMap::from([
                 (
                     StereoKind::Tetrahedral,
-                    StereoKindModel::new(ElementScope::Any {}),
+                    StereoKindModel::new(
+                        ElementScope::Any {},
+                        ElementScope::AllowList {
+                            elements: TupleItems(vec![ChemElement::P.into()]),
+                        },
+                    ),
                 ),
                 (
                     StereoKind::CisTrans,
-                    StereoKindModel::new(ElementScope::AllowList {
-                        elements: TupleItems(vec![ChemElement::C.into()]),
-                    }),
+                    StereoKindModel::new(
+                        ElementScope::AllowList {
+                            elements: TupleItems(vec![ChemElement::C.into()]),
+                        },
+                        ElementScope::Any {},
+                    ),
                 ),
                 (
                     StereoKind::Axial,
-                    StereoKindModel::new(ElementScope::AllowList {
-                        elements: TupleItems(vec![ChemElement::N.into()]),
-                    }),
+                    StereoKindModel::new(
+                        ElementScope::AllowList {
+                            elements: TupleItems(vec![ChemElement::N.into()]),
+                        },
+                        ElementScope::Any {},
+                    ),
                 ),
                 (
                     StereoKind::SquarePlanar,
-                    StereoKindModel::new(ElementScope::AllowList {
-                        elements: TupleItems(vec![ChemElement::O.into()]),
-                    }),
+                    StereoKindModel::new(
+                        ElementScope::AllowList {
+                            elements: TupleItems(vec![ChemElement::O.into()]),
+                        },
+                        ElementScope::Any {},
+                    ),
                 ),
                 (
                     StereoKind::TrigonalBipyramidal,
-                    StereoKindModel::new(ElementScope::AllowList {
-                        elements: TupleItems(vec![ChemElement::S.into()]),
-                    }),
+                    StereoKindModel::new(
+                        ElementScope::AllowList {
+                            elements: TupleItems(vec![ChemElement::S.into()]),
+                        },
+                        ElementScope::Any {},
+                    ),
                 ),
                 (
                     StereoKind::Octahedral,
-                    StereoKindModel::new(ElementScope::AllowList {
-                        elements: TupleItems(vec![ChemElement::Fe.into()]),
-                    }),
+                    StereoKindModel::new(
+                        ElementScope::AllowList {
+                            elements: TupleItems(vec![ChemElement::Fe.into()]),
+                        },
+                        ElementScope::AllowList {
+                            elements: TupleItems(vec![]),
+                        },
+                    ),
                 ),
             ]),
             stereo_bond_min_ring_size: 10,
@@ -434,22 +548,28 @@ mod tests {
             GraphStereoModel {
                 kind_models: [
                     Some(GraphStereoKindModel {
-                        scope: GraphElementScope::Any,
+                        element_scope: GraphElementScope::Any,
+                        lone_pair_scope: GraphElementScope::AllowList(vec![ChemElement::P]),
                     }),
                     Some(GraphStereoKindModel {
-                        scope: GraphElementScope::AllowList(vec![ChemElement::C]),
+                        element_scope: GraphElementScope::AllowList(vec![ChemElement::C]),
+                        lone_pair_scope: GraphElementScope::Any,
                     }),
                     Some(GraphStereoKindModel {
-                        scope: GraphElementScope::AllowList(vec![ChemElement::N]),
+                        element_scope: GraphElementScope::AllowList(vec![ChemElement::N]),
+                        lone_pair_scope: GraphElementScope::Any,
                     }),
                     Some(GraphStereoKindModel {
-                        scope: GraphElementScope::AllowList(vec![ChemElement::O]),
+                        element_scope: GraphElementScope::AllowList(vec![ChemElement::O]),
+                        lone_pair_scope: GraphElementScope::Any,
                     }),
                     Some(GraphStereoKindModel {
-                        scope: GraphElementScope::AllowList(vec![ChemElement::S]),
+                        element_scope: GraphElementScope::AllowList(vec![ChemElement::S]),
+                        lone_pair_scope: GraphElementScope::Any,
                     }),
                     Some(GraphStereoKindModel {
-                        scope: GraphElementScope::AllowList(vec![ChemElement::Fe]),
+                        element_scope: GraphElementScope::AllowList(vec![ChemElement::Fe]),
+                        lone_pair_scope: GraphElementScope::AllowList(vec![]),
                     }),
                 ],
                 stereo_bond_min_ring_size: 10,

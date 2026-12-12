@@ -15,7 +15,7 @@ use umol_graph::ingest::{
     ReactionSmilesInputError as GraphReactionSmilesInputError,
     SmilesInputError as GraphSmilesInputError,
 };
-use umol_graph::ops::stereo::StereoPerceptionError as GraphStereoPerceptionError;
+use umol_graph::ops::stereo::StereoPerceiveError as GraphStereoPerceiveError;
 use umol_graph::ops::transform::{
     AddStereoError as GraphAddStereoError, AromatizeError as GraphAromatizeError,
     FoldHydrogensError as GraphFoldHydrogensError, KekulizeError as GraphKekulizeError,
@@ -332,42 +332,42 @@ pub(crate) fn unfold_hydrogens_error(error: GraphUnfoldHydrogensError) -> PyErr 
 }
 
 /// Preserve stereo query diagnostics in the existing exception categories.
-pub(crate) fn stereo_perception_error(py: Python<'_>, error: GraphStereoPerceptionError) -> PyErr {
+pub(crate) fn stereo_perceive_error(py: Python<'_>, error: GraphStereoPerceiveError) -> PyErr {
     let message = error.to_string();
     let exception = match &error {
-        GraphStereoPerceptionError::InvalidSite { .. } => PyIndexError::new_err(message),
-        GraphStereoPerceptionError::MissingStereoEntity { .. } => {
+        GraphStereoPerceiveError::InvalidSite { .. } => PyIndexError::new_err(message),
+        GraphStereoPerceiveError::MissingStereoEntity { .. } => {
             InvalidStructureError::new_err(message)
         }
-        GraphStereoPerceptionError::UnsupportedKind { .. }
-        | GraphStereoPerceptionError::UnsupportedConfiguration { .. } => {
+        GraphStereoPerceiveError::UnsupportedKind { .. }
+        | GraphStereoPerceiveError::UnsupportedConfiguration { .. } => {
             ModelConversionError::new_err(message)
         }
-        GraphStereoPerceptionError::UnderdeterminedAtomField { .. }
-        | GraphStereoPerceptionError::UnderdeterminedBondOrder { .. } => {
+        GraphStereoPerceiveError::UnderdeterminedAtomField { .. }
+        | GraphStereoPerceiveError::UnderdeterminedBondOrder { .. } => {
             UnderdeterminedError::new_err(message)
         }
-        GraphStereoPerceptionError::Inconsistency(_) => ContradictionError::new_err(message),
+        GraphStereoPerceiveError::Inconsistency(_) => ContradictionError::new_err(message),
     };
     let attach = || -> PyResult<()> {
         let value = exception.value(py);
         match error {
-            GraphStereoPerceptionError::InvalidSite { site }
-            | GraphStereoPerceptionError::MissingStereoEntity { site }
-            | GraphStereoPerceptionError::UnsupportedConfiguration { site } => {
+            GraphStereoPerceiveError::InvalidSite { site }
+            | GraphStereoPerceiveError::MissingStereoEntity { site }
+            | GraphStereoPerceiveError::UnsupportedConfiguration { site } => {
                 value.setattr("site", StereoSite::from_rust(site))?;
             }
-            GraphStereoPerceptionError::UnsupportedKind { kind } => {
+            GraphStereoPerceiveError::UnsupportedKind { kind } => {
                 value.setattr("kind", StereoKind::from_rust(kind))?;
             }
-            GraphStereoPerceptionError::UnderdeterminedAtomField { atom, attributes } => {
+            GraphStereoPerceiveError::UnderdeterminedAtomField { atom, attributes } => {
                 value.setattr("atom", atom.0)?;
                 value.setattr("attributes", AtomForm::from_rust(*attributes))?;
             }
-            GraphStereoPerceptionError::UnderdeterminedBondOrder { bond } => {
+            GraphStereoPerceiveError::UnderdeterminedBondOrder { bond } => {
                 value.setattr("bond", bond.0)?;
             }
-            GraphStereoPerceptionError::Inconsistency(inconsistency) => {
+            GraphStereoPerceiveError::Inconsistency(inconsistency) => {
                 value.setattr(
                     "inconsistency",
                     StereoInconsistency::from_rust(inconsistency),
@@ -385,9 +385,9 @@ pub(crate) fn stereo_perception_error(py: Python<'_>, error: GraphStereoPercepti
 /// Preserve addition's shared perception or inconsistency diagnostic.
 pub(crate) fn add_stereo_error(py: Python<'_>, error: GraphAddStereoError) -> PyErr {
     match error {
-        GraphAddStereoError::Perception(error) => stereo_perception_error(py, error),
+        GraphAddStereoError::Perception(error) => stereo_perceive_error(py, error),
         GraphAddStereoError::Inconsistency(error) => {
-            stereo_perception_error(py, GraphStereoPerceptionError::Inconsistency(error))
+            stereo_perceive_error(py, GraphStereoPerceiveError::Inconsistency(error))
         }
     }
 }
@@ -395,7 +395,7 @@ pub(crate) fn add_stereo_error(py: Python<'_>, error: GraphAddStereoError) -> Py
 /// Preserve removal's shared perception diagnostic.
 pub(crate) fn remove_stereo_error(py: Python<'_>, error: GraphRemoveStereoError) -> PyErr {
     match error {
-        GraphRemoveStereoError::Perception(error) => stereo_perception_error(py, error),
+        GraphRemoveStereoError::Perception(error) => stereo_perceive_error(py, error),
     }
 }
 
@@ -971,20 +971,20 @@ mod tests {
     }
 
     #[rstest]
-    #[case::invalid_atom(GraphStereoPerceptionError::InvalidSite { site: GraphStereoSite::Atom(AtomId(2)) }, "IndexError")]
-    #[case::invalid_bond(GraphStereoPerceptionError::InvalidSite { site: GraphStereoSite::Bond(BondId(3)) }, "IndexError")]
-    #[case::missing(GraphStereoPerceptionError::MissingStereoEntity { site: GraphStereoSite::Atom(AtomId(1)) }, "InvalidStructureError")]
-    #[case::kind(GraphStereoPerceptionError::UnsupportedKind { kind: GraphIrStereoKind::SquarePlanar }, "ModelConversionError")]
-    #[case::configuration(GraphStereoPerceptionError::UnsupportedConfiguration { site: GraphStereoSite::Bond(BondId(1)) }, "ModelConversionError")]
-    #[case::field(GraphStereoPerceptionError::UnderdeterminedAtomField { atom: AtomId(2), attributes: Box::new(GraphIrAtomForm::default()) }, "UnderdeterminedError")]
-    #[case::order(GraphStereoPerceptionError::UnderdeterminedBondOrder { bond: BondId(2) }, "UnderdeterminedError")]
-    #[case::inconsistency(GraphStereoPerceptionError::Inconsistency(GraphStereoInconsistency::TetrahedralStereoMismatch { atom: AtomId(1), stereo_atom: StereoAtomId(0) }), "ContradictionError")]
-    fn test_stereo_perception_error(
-        #[case] input: GraphStereoPerceptionError,
+    #[case::invalid_atom(GraphStereoPerceiveError::InvalidSite { site: GraphStereoSite::Atom(AtomId(2)) }, "IndexError")]
+    #[case::invalid_bond(GraphStereoPerceiveError::InvalidSite { site: GraphStereoSite::Bond(BondId(3)) }, "IndexError")]
+    #[case::missing(GraphStereoPerceiveError::MissingStereoEntity { site: GraphStereoSite::Atom(AtomId(1)) }, "InvalidStructureError")]
+    #[case::kind(GraphStereoPerceiveError::UnsupportedKind { kind: GraphIrStereoKind::SquarePlanar }, "ModelConversionError")]
+    #[case::configuration(GraphStereoPerceiveError::UnsupportedConfiguration { site: GraphStereoSite::Bond(BondId(1)) }, "ModelConversionError")]
+    #[case::field(GraphStereoPerceiveError::UnderdeterminedAtomField { atom: AtomId(2), attributes: Box::new(GraphIrAtomForm::default()) }, "UnderdeterminedError")]
+    #[case::order(GraphStereoPerceiveError::UnderdeterminedBondOrder { bond: BondId(2) }, "UnderdeterminedError")]
+    #[case::inconsistency(GraphStereoPerceiveError::Inconsistency(GraphStereoInconsistency::TetrahedralStereoMismatch { atom: AtomId(1), stereo_atom: StereoAtomId(0) }), "ContradictionError")]
+    fn test_stereo_perceive_error(
+        #[case] input: GraphStereoPerceiveError,
         #[case] exception: &str,
     ) {
         Python::attach(|py| {
-            let error = stereo_perception_error(py, input.clone());
+            let error = stereo_perceive_error(py, input.clone());
             assert_eq!(error.get_type(py).name().unwrap(), exception);
             assert_eq!(
                 error.value(py).str().unwrap().extract::<String>().unwrap(),
@@ -992,9 +992,9 @@ mod tests {
             );
             let value = error.value(py);
             match input {
-                GraphStereoPerceptionError::InvalidSite { site }
-                | GraphStereoPerceptionError::MissingStereoEntity { site }
-                | GraphStereoPerceptionError::UnsupportedConfiguration { site } => {
+                GraphStereoPerceiveError::InvalidSite { site }
+                | GraphStereoPerceiveError::MissingStereoEntity { site }
+                | GraphStereoPerceiveError::UnsupportedConfiguration { site } => {
                     assert_eq!(
                         value
                             .getattr("site")
@@ -1005,7 +1005,7 @@ mod tests {
                         site
                     );
                 }
-                GraphStereoPerceptionError::UnsupportedKind { kind } => {
+                GraphStereoPerceiveError::UnsupportedKind { kind } => {
                     assert_eq!(
                         value
                             .getattr("kind")
@@ -1016,7 +1016,7 @@ mod tests {
                         kind
                     );
                 }
-                GraphStereoPerceptionError::UnderdeterminedAtomField { atom, attributes } => {
+                GraphStereoPerceiveError::UnderdeterminedAtomField { atom, attributes } => {
                     assert_eq!(
                         value.getattr("atom").unwrap().extract::<u32>().unwrap(),
                         atom.0
@@ -1031,13 +1031,13 @@ mod tests {
                         attributes.as_ref()
                     );
                 }
-                GraphStereoPerceptionError::UnderdeterminedBondOrder { bond } => {
+                GraphStereoPerceiveError::UnderdeterminedBondOrder { bond } => {
                     assert_eq!(
                         value.getattr("bond").unwrap().extract::<u32>().unwrap(),
                         bond.0
                     );
                 }
-                GraphStereoPerceptionError::Inconsistency(inconsistency) => {
+                GraphStereoPerceiveError::Inconsistency(inconsistency) => {
                     assert_eq!(
                         value
                             .getattr("inconsistency")

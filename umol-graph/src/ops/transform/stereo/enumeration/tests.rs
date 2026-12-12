@@ -15,7 +15,7 @@ use umol_graph_ir::mol_dsl_concrete;
 use umol_perm::{Orientation, Permutation};
 
 use super::{AbsoluteStereoAssignments, StereoAssignmentChecks};
-use crate::ops::stereo::{StereoInconsistency, StereoPerceptionError, StereoSite};
+use crate::ops::stereo::{StereoInconsistency, StereoPerceiveError, StereoSite};
 use crate::ops::transform::tests::stereo::reference::absolute_assignments;
 use crate::ops::validate::constraint::ConstraintInvariantsError;
 
@@ -93,25 +93,25 @@ fn test_absolute_stereo_assignments_new_expression(
 }
 
 #[rstest]
-#[case::kindless(StereoConfigurationForm::Undetermined, StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::kindless(StereoConfigurationForm::Undetermined, StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 #[case::variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var("configuration"))),
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 #[case::bounded_variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var_in("configuration", [0, 1]))),
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 #[case::relative(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::mirror(StereoTerm::var("reference")))),
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 #[case::empty_variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var_in("configuration", []))),
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
-#[case::invalid_value((StereoKind::Tetrahedral, 2).into(), StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::invalid_value((StereoKind::Tetrahedral, 2).into(), StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 #[case::invalid_constant(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::Lit(2))),
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 #[case::invalid_set(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::lit_set([0, 2])),
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
-#[case::square_planar((StereoKind::SquarePlanar, 0).into(), StereoPerceptionError::UnsupportedKind { kind: StereoKind::SquarePlanar })]
-#[case::site_kind((StereoKind::CisTrans, 0).into(), StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::square_planar((StereoKind::SquarePlanar, 0).into(), StereoPerceiveError::UnsupportedKind { kind: StereoKind::SquarePlanar })]
+#[case::site_kind((StereoKind::CisTrans, 0).into(), StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 fn test_absolute_stereo_assignments_new_error(
     #[case] configuration: StereoConfigurationForm,
-    #[case] expected: StereoPerceptionError,
+    #[case] expected: StereoPerceiveError,
 ) {
     assert_eq!(
         AbsoluteStereoAssignments::new([(StereoSite::Atom(AtomId(0)), configuration)]).err(),
@@ -183,20 +183,20 @@ fn test_absolute_stereo_assignments_next_prefix() {
 
 #[rstest]
 #[case::invalid_atom(mol_dsl_concrete!(r#"{:atoms ["C"]}"#), StereoSite::Atom(AtomId(1)),
-    StereoPerceptionError::InvalidSite { site: StereoSite::Atom(AtomId(1)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Atom(AtomId(1)) })]
 #[case::invalid_bond(mol_dsl_concrete!(r#"{:atoms ["C"]}"#), StereoSite::Bond(BondId(0)),
-    StereoPerceptionError::InvalidSite { site: StereoSite::Bond(BondId(0)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Bond(BondId(0)) })]
 #[case::missing_atom(mol_dsl_concrete!(r#"{:atoms ["C"]}"#), StereoSite::Atom(AtomId(0)),
-    StereoPerceptionError::MissingStereoEntity { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::MissingStereoEntity { site: StereoSite::Atom(AtomId(0)) })]
 #[case::missing_bond(mol_dsl_concrete!(r#"{:atoms ["C" "C"] :bonds [[0 1 "2"]]}"#), StereoSite::Bond(BondId(0)),
-    StereoPerceptionError::MissingStereoEntity { site: StereoSite::Bond(BondId(0)) })]
+    StereoPerceiveError::MissingStereoEntity { site: StereoSite::Bond(BondId(0)) })]
 #[case::atom_frame(mol_dsl_concrete!(r#"{:atoms ["C#h" "F" "Cl" "Br"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]
     :stereo-atoms [{:site 0 :ligands [1 2 3] :attrs "Th0"}]}"#), StereoSite::Atom(AtomId(0)),
-    StereoPerceptionError::Inconsistency(StereoInconsistency::StereoAtomFailure { stereo_atom: StereoAtomId(0) }))]
+    StereoPerceiveError::Inconsistency(StereoInconsistency::StereoAtomFailure { stereo_atom: StereoAtomId(0) }))]
 fn test_stereo_assignment_checks_new_reference(
     #[case] molecule: Molecule,
     #[case] site: StereoSite,
-    #[case] expected: StereoPerceptionError,
+    #[case] expected: StereoPerceiveError,
 ) {
     assert_eq!(
         StereoAssignmentChecks::new(&molecule, &BTreeSet::from([site])).err(),

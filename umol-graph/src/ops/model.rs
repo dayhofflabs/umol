@@ -278,10 +278,12 @@ pub struct StereoModel {
     pub stereo_bond_e_min_ring_size: u32,
 }
 
-/// Per-kind perception settings: the elements eligible to bear this kind.
+/// Per-kind perception settings: the elements eligible to bear this kind and,
+/// for unasserted recognition, the elements eligible to use a lone pair as a stereo ligand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StereoKindModel {
-    pub scope: ElementScope,
+    pub element_scope: ElementScope,
+    pub lone_pair_scope: ElementScope,
 }
 
 impl StereoModel {
@@ -293,16 +295,28 @@ impl StereoModel {
 
 impl Default for StereoModel {
     /// Perceive the two realized binary kinds — tetrahedral atoms and cis/trans
-    /// bonds — for any element; the higher geometries (square-planar,
-    /// trigonal-bipyramidal, octahedral, axial) are not recognized by this default.
+    /// bonds — for any element, restricting unasserted tetrahedral lone-pair
+    /// recognition to period-3+ pnictogens and chalcogens (`P, As, Sb, Bi, S, Se, Te`);
+    /// the higher geometries (square-planar, trigonal-bipyramidal, octahedral, axial)
+    /// are not recognized by this default.
     fn default() -> Self {
         let mut kind_models: [Option<StereoKindModel>; StereoKind::COUNT] =
             array::from_fn(|_| None);
         kind_models[StereoKind::Tetrahedral as usize] = Some(StereoKindModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            lone_pair_scope: ElementScope::AllowList(vec![
+                Element::P,
+                Element::As,
+                Element::Sb,
+                Element::Bi,
+                Element::S,
+                Element::Se,
+                Element::Te,
+            ]),
         });
         kind_models[StereoKind::CisTrans as usize] = Some(StereoKindModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            lone_pair_scope: ElementScope::Any,
         });
         Self {
             kind_models,
@@ -668,6 +682,22 @@ mod tests {
         kind_models: array::from_fn(|_| None),
         ..StereoModel::default()
     })]
+    #[case::element_scope({
+        let mut model = StereoModel::default();
+        model.kind_models[StereoKind::Tetrahedral as usize]
+            .as_mut()
+            .unwrap()
+            .element_scope = ElementScope::AllowList(vec![Element::C]);
+        model
+    })]
+    #[case::lone_pair_scope({
+        let mut model = StereoModel::default();
+        model.kind_models[StereoKind::Tetrahedral as usize]
+            .as_mut()
+            .unwrap()
+            .lone_pair_scope = ElementScope::Any;
+        model
+    })]
     #[case::stereo_bond_min_ring_size(StereoModel {
         stereo_bond_min_ring_size: 0,
         ..StereoModel::default()
@@ -684,10 +714,20 @@ mod tests {
     fn test_stereo_model_default() {
         let mut kind_models = array::from_fn(|_| None);
         kind_models[StereoKind::Tetrahedral as usize] = Some(StereoKindModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            lone_pair_scope: ElementScope::AllowList(vec![
+                Element::P,
+                Element::As,
+                Element::Sb,
+                Element::Bi,
+                Element::S,
+                Element::Se,
+                Element::Te,
+            ]),
         });
         kind_models[StereoKind::CisTrans as usize] = Some(StereoKindModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            lone_pair_scope: ElementScope::Any,
         });
 
         assert_eq!(
@@ -702,8 +742,23 @@ mod tests {
 
     #[rustfmt::skip]
     #[rstest]
-    #[case::tetrahedral(StereoKind::Tetrahedral, Some(StereoKindModel { scope: ElementScope::Any }))]
-    #[case::cis_trans(StereoKind::CisTrans, Some(StereoKindModel { scope: ElementScope::Any }))]
+    #[case::tetrahedral(
+        StereoKind::Tetrahedral,
+        Some(StereoKindModel {
+            element_scope: ElementScope::Any,
+            lone_pair_scope: ElementScope::AllowList(vec![
+                Element::P, Element::As, Element::Sb, Element::Bi,
+                Element::S, Element::Se, Element::Te,
+            ]),
+        }),
+    )]
+    #[case::cis_trans(
+        StereoKind::CisTrans,
+        Some(StereoKindModel {
+            element_scope: ElementScope::Any,
+            lone_pair_scope: ElementScope::Any,
+        }),
+    )]
     #[case::axial(StereoKind::Axial, None)]
     #[case::square_planar(StereoKind::SquarePlanar, None)]
     #[case::trigonal_bipyramidal(StereoKind::TrigonalBipyramidal, None)]

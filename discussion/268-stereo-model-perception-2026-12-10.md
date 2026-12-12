@@ -1,6 +1,6 @@
 # 268 — Explicit stereo model and perception
 
-Status: Proposed
+Status: In Progress
 Date: 2026-12-10
 Relates: [242](242-stereo-transformers-2026-10-29.md),
 [267](267-aromaticity-kekule-model-2026-12-10.md),
@@ -170,9 +170,10 @@ tetrahedral recognition). Unasserted site discovery uses pure steric-number geom
   [nomenclature guide](../docs/development/nomenclature.md), replacing the operation noun
   `Perception`; wrapper variants `AddStereoError::Perception`, `RemoveStereoError::Perception`, and
   `EnumerateStereoError::Perception` keep their variant name).
-- Rename `StereoAdder::perception` and `StereoRemover::perception` (`ops/transform/stereo.rs`) to
-  `perceiver`, and update `perception` test locals in `ops/stereo/recognize/tests.rs` to
-  `perceiver` (matching [267](267-aromaticity-kekule-model-2026-12-10.md)).
+- Rename `StereoResolver::perception` (`ops/resolve/stereo.rs`), `StereoAdder::perception`, and
+  `StereoRemover::perception` (`ops/transform/stereo.rs`) to `perceiver`, and update `perception`
+  test locals in `ops/stereo/recognize/tests.rs` and `tests/property/{stereo.rs,transform/stereo.rs}`
+  to `perceiver` (matching [267](267-aromaticity-kekule-model-2026-12-10.md)).
 - Rename `StereoKindModel::scope` → `element_scope`.
 
 ### 2.5 Reference cases
@@ -239,7 +240,7 @@ Following the [Python API guide](../docs/development/python-api.md):
 - Rename internal `stereo_perception_error` → `stereo_perceive_error` in `umol-py/src/error.rs`
   (Python exception mapping unchanged).
 - Keep `AtomView::steric_number` Rust-only.
-- Update `.pyi` typing stubs and `umol-py/tests/`.
+- Update `umol-py/tests/`.
 
 ### Documentation and tests
 
@@ -257,4 +258,84 @@ Following the [Python API guide](../docs/development/python-api.md):
 - Migrate `umol-graph/tests/property/` stereo suites to the updated `StereoKindModel` and
   `StereoPerceiveError` names.
 
-*(Staged implementation plan to be appended once implementation is scheduled.)*
+## 4. Staged implementation plan
+
+Foundation-first, one breaking API stage paired with full Rust and Python caller migration. Every
+stage ends with a green workspace build and test suite (`cargo +nightly fmt --all`,
+`cargo test --workspace`, `cargo test -p umol-graph --features proptest --test property`,
+`cargo test -p umol-graph --features conformance --test resolution`,
+`cargo clippy --workspace --all-targets -- -D warnings`, and `maturin build` / `pytest -q umol-py/tests`
+under `umol-py/.venv` Python 3.13).
+
+### S0 — Foundation primitive
+
+- **S0a** *(done in [267](267-aromaticity-kekule-model-2026-12-10.md))* — `AtomView::dative_degree` and `AtomView::steric_number` (`umol-graph-ir/src/ir/view/atom.rs`) — **additive (green)** `[dep: none]`
+  - Already implemented and tested in 267 (`total_degree + lone_pairs + dative_degree`).
+
+### S1 — `StereoKindModel` scopes, `StereoPerceiveError`, steric-number recognition, and caller migration
+
+One breaking public API surface (`StereoKindModel`, `StereoModel::default()`, `StereoPerceiveError`)
+paired with full Rust and Python caller migration in the same stage.
+
+- **S1a** *(done)* — `StereoKindModel` scopes and `StereoModel::default()` (`umol-graph/src/ops/model.rs`) — **breaking (red→green in S1)** `[dep: none]`
+  - Rename `StereoKindModel::scope` to `pub element_scope: ElementScope` and add
+    `pub lone_pair_scope: ElementScope`.
+  - Update `StereoModel::default()`: `Tetrahedral` with `element_scope: Any` and
+    `lone_pair_scope: AllowList([P, As, Sb, Bi, S, Se, Te])`; `CisTrans` with `element_scope: Any`
+    and `lone_pair_scope: Any`.
+  - Update unit tests in `umol-graph/src/ops/model.rs`.
+- **S1b** *(done)* — Steric-number recognition and `StereoPerceiveError` (`umol-graph/src/ops/stereo.rs`, `umol-graph/src/ops/stereo/recognize.rs`) — **breaking (red→green in S1)** `[dep: S0a, S1a]`
+  - Rename `StereoPerceptionError` to `StereoPerceiveError` and re-export from `ops/stereo.rs`.
+  - Update `.scope` accesses to `.element_scope` in `ops/stereo.rs` and `ops/stereo/recognize.rs`.
+  - Delete `tetrahedral_eligible`'s element/charge/valence `match` table, `nitrogen_conjugated`,
+    `conjugation_eligible`, and `atom_rings` in `ops/stereo/recognize.rs`.
+  - Implement unasserted `Tetrahedral` screening using `!view.is_in_aromatic_system()`, literal
+    `element`/`implicit_hydrogens`/`lone_pairs`/`unpaired_electrons.count`, `element_scope`,
+    `unpaired == 0`, `implicit_hydrogens <= 1`, `lone_pairs <= 1`,
+    `steric_number == Some(NumForm::Lit(4))`, and `lone_pair_scope` when `lone_pairs == 1` (no
+    inspection of `charge` or incident bond orders).
+  - Implement unasserted `CisTrans` endpoint screening using literal
+    `element`/`implicit_hydrogens`/`lone_pairs`/`unpaired_electrons.count`, `element_scope`,
+    `unpaired == 0`, `implicit_hydrogens <= 1`, `lone_pairs <= 1`,
+    `steric_number == Some(NumForm::Lit(3))`, and `lone_pair_scope` when `lone_pairs == 1`.
+  - Keep asserted `#T`/`#C` paths bypassing `lone_pair_scope` and steric-number screening.
+- **S1c** *(done)* — Rust and Python caller migration and `perception -> perceiver` cleanup (`umol-graph`, `umol-py`) — **restores green for S1** `[dep: S1a, S1b]`
+  - Migrate `StereoKindModel` literals and `StereoPerceptionError` → `StereoPerceiveError` across
+    `umol-graph/src/ops/{resolve/stereo.rs,validate/stereo.rs,transform/stereo.rs,transform/stereo/enumeration.rs,transform/tests.rs,transform/stereo/tests/{adder,remover,enumerator}.rs,transform/stereo/enumeration/tests.rs}`
+    and `umol-graph/tests/property/transform/stereo.rs`.
+  - Rename `perception: StereoPerceiver` fields and test locals to `perceiver` across
+    `ops/resolve/stereo.rs`, `ops/transform/stereo.rs`, `ops/stereo/recognize/tests.rs`, and
+    `tests/property/{stereo.rs,transform/stereo.rs}`.
+  - Update `umol-py/src/model/stereo.rs` (`StereoKindModel(*, element_scope, lone_pair_scope)`,
+    getters, `__repr__`, `from_rust`/`to_rust`, `StereoModel::default()`), `umol-py/src/error.rs`
+    (`stereo_perception_error` → `stereo_perceive_error`), and `umol-py/tests/test_model.py`.
+
+### S2 — Reference tests and normative documentation
+
+Non-breaking; the workspace stays green after each subitem.
+
+- **S2a — Stereo recognition reference tests (`umol-graph/src/ops/stereo/recognize/tests.rs`, `umol-graph/src/ops/transform/stereo/tests/adder.rs`, `umol-py/tests/test_molecule_stereo.py`)** — **additive (green)** `[dep: S1c]`
+  - Replace RDKit-ported automatic-discovery cases for aziridine, bridgehead `N`, and
+    conjugated/vinyl/phosphoryl `N` with unasserted rejection tests plus explicit `#T` realization
+    tests for aziridine and bridgehead `N`.
+  - Add §2.5 cases: `N#SF(Cl)Br`, `[S+H](Me)Et`, `[B-](F)(Cl)(Br)I`, `N(=O)R3`, `S(=O)(=NH)R2`,
+    `Pb`/`Sb`/`Bi`/`Te`, dative 5-coordinate `SiF4·NH3`, `SF4`, `XeF4`, `unpaired_electrons`
+    underdetermination, `Tetrahedral` succeeding with undetermined `charge` and bond orders, and
+    `CisTrans` `lone_pair_scope: AllowList([])` excluding imines/oximes/azo/sulfine while keeping
+    alkenes.
+  - Add Python `add_stereo` tests in `umol-py/tests/test_molecule_stereo.py` covering
+    `lone_pair_scope` (default amine vs. phosphine and custom `lone_pair_scope`).
+- **S2b — Normative documentation updates and closeout (`docs/development/{operations,python-api}.md`, `discussion/268-stereo-model-perception-2026-12-10.md`, `discussion/000-status.md`)** — **additive (green)** `[dep: S2a]`
+  - Update `docs/development/operations.md` for `StereoKindModel::{element_scope, lone_pair_scope}`,
+    steric-number unasserted recognition, and `StereoPerceiveError`.
+  - Update `docs/development/python-api.md` for `StereoKindModel(*, element_scope, lone_pair_scope)`.
+  - Mark all subitems done and close out 268 and `000-status.md`.
+
+### Critical path and verification gate
+
+- **Critical path:** `S0a (done) → S1a → S1b → S1c → S2a → S2b`.
+- **Stage gates (S1–S2):** `cargo +nightly fmt --all`, `cargo test --workspace`,
+  `cargo test -p umol-graph --features proptest --test property`,
+  `cargo test -p umol-graph --features conformance --test resolution`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, and (in `umol-py/.venv` Python 3.13)
+  `maturin build` + `pytest -q umol-py/tests`.

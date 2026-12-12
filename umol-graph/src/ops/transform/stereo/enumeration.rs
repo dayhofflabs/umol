@@ -11,7 +11,7 @@ use umol_graph_ir::ir::{
 };
 use umol_utils::solution::Solution;
 
-use crate::ops::stereo::{StereoInconsistency, StereoPerceptionError, StereoSite};
+use crate::ops::stereo::{StereoInconsistency, StereoPerceiveError, StereoSite};
 use crate::ops::validate::constraint::{
     ConstraintInvariantsError, ConstraintInvariantsValidator, ConstraintValidateConfig, DerivedKind,
 };
@@ -27,7 +27,7 @@ pub(super) struct AbsoluteStereoAssignments {
 impl AbsoluteStereoAssignments {
     pub(super) fn new(
         configurations: impl IntoIterator<Item = (StereoSite, StereoConfigurationForm)>,
-    ) -> Result<Self, StereoPerceptionError> {
+    ) -> Result<Self, StereoPerceiveError> {
         let mut domains = Vec::new();
         for (site, configuration) in configurations {
             let (kind, values) = absolute_domain(site, configuration)?;
@@ -45,20 +45,20 @@ impl AbsoluteStereoAssignments {
 fn absolute_domain(
     site: StereoSite,
     configuration: StereoConfigurationForm,
-) -> Result<(StereoKind, Vec<u32>), StereoPerceptionError> {
+) -> Result<(StereoKind, Vec<u32>), StereoPerceiveError> {
     let StereoConfigurationForm::Kinded(kind, coset) = &configuration else {
-        return Err(StereoPerceptionError::UnsupportedConfiguration { site });
+        return Err(StereoPerceiveError::UnsupportedConfiguration { site });
     };
     let kind = *kind;
     if !matches!(kind, StereoKind::Tetrahedral | StereoKind::CisTrans) {
-        return Err(StereoPerceptionError::UnsupportedKind { kind });
+        return Err(StereoPerceiveError::UnsupportedKind { kind });
     }
     if !matches!(
         (site, kind),
         (StereoSite::Atom(_), StereoKind::Tetrahedral)
             | (StereoSite::Bond(_), StereoKind::CisTrans)
     ) {
-        return Err(StereoPerceptionError::UnsupportedConfiguration { site });
+        return Err(StereoPerceiveError::UnsupportedConfiguration { site });
     }
     let valid = match coset {
         StereoCoset::Undetermined => true,
@@ -79,7 +79,7 @@ fn absolute_domain(
         }
     };
     if !valid {
-        return Err(StereoPerceptionError::UnsupportedConfiguration { site });
+        return Err(StereoPerceiveError::UnsupportedConfiguration { site });
     }
     let values = match configuration.normalize() {
         Err(_) => Vec::new(),
@@ -88,7 +88,7 @@ fn absolute_domain(
         Ok(StereoConfigurationForm::Kinded(_, StereoCoset::LitSet(values))) => {
             values.into_iter().collect()
         }
-        _ => return Err(StereoPerceptionError::UnsupportedConfiguration { site }),
+        _ => return Err(StereoPerceiveError::UnsupportedConfiguration { site }),
     };
     Ok((kind, values))
 }
@@ -136,14 +136,14 @@ impl StereoAssignmentChecks {
     pub(super) fn new(
         molecule: &Molecule,
         sites: &BTreeSet<StereoSite>,
-    ) -> Result<Self, StereoPerceptionError> {
+    ) -> Result<Self, StereoPerceiveError> {
         let mut constraints = Vec::new();
         for &site in sites {
             check_frame(molecule, site)?;
             match site {
                 StereoSite::Atom(atom) => {
                     if !molecule.stereo_atoms().is_at(atom) {
-                        return Err(StereoPerceptionError::MissingStereoEntity { site });
+                        return Err(StereoPerceiveError::MissingStereoEntity { site });
                     }
                     if let Some(constraint) = molecule
                         .atom(atom)
@@ -156,7 +156,7 @@ impl StereoAssignmentChecks {
                 }
                 StereoSite::Bond(bond) => {
                     if !molecule.stereo_bonds().is_at(bond) {
-                        return Err(StereoPerceptionError::MissingStereoEntity { site });
+                        return Err(StereoPerceiveError::MissingStereoEntity { site });
                     }
                     if let Some(constraint) = molecule
                         .bond(bond)
@@ -233,11 +233,11 @@ impl StereoAssignmentChecks {
     }
 }
 
-fn check_frame(molecule: &Molecule, site: StereoSite) -> Result<(), StereoPerceptionError> {
+fn check_frame(molecule: &Molecule, site: StereoSite) -> Result<(), StereoPerceiveError> {
     let (configuration, degree, failure) = match site {
         StereoSite::Atom(atom) => {
             if molecule.atoms().get(atom).is_none() {
-                return Err(StereoPerceptionError::InvalidSite { site });
+                return Err(StereoPerceiveError::InvalidSite { site });
             }
             let Some(stereo) = molecule.stereo_atoms().at(atom) else {
                 return Ok(());
@@ -252,7 +252,7 @@ fn check_frame(molecule: &Molecule, site: StereoSite) -> Result<(), StereoPercep
         }
         StereoSite::Bond(bond) => {
             if molecule.bonds().get(bond).is_none() {
-                return Err(StereoPerceptionError::InvalidSite { site });
+                return Err(StereoPerceiveError::InvalidSite { site });
             }
             let Some(stereo) = molecule.stereo_bonds().at(bond) else {
                 return Ok(());
@@ -277,7 +277,7 @@ fn check_frame(molecule: &Molecule, site: StereoSite) -> Result<(), StereoPercep
 fn check_configuration_assertion(
     molecule: &Molecule,
     constraint: &Constraint,
-) -> Result<(), StereoPerceptionError> {
+) -> Result<(), StereoPerceiveError> {
     match constraint {
         Constraint::Atom(atom, AtomConstraintForm::TetrahedralStereo(_)) => {
             check_frame(molecule, StereoSite::Atom(*atom))?;

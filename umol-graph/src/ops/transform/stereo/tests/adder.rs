@@ -16,7 +16,7 @@ use umol_utils::solution::Solution;
 use crate::ops::model::{ElementScope, StereoKindModel, StereoModel};
 use crate::ops::resolve::{StereoResolveConfig, StereoResolver, WildcardPolicy};
 use crate::ops::stereo::{
-    StereoDerivation, StereoInconsistency, StereoPerceiver, StereoPerceptionError, StereoSelection,
+    StereoDerivation, StereoInconsistency, StereoPerceiveError, StereoPerceiver, StereoSelection,
     StereoSite,
 };
 use crate::ops::transform::{
@@ -34,8 +34,22 @@ fn mixed_sites() -> Molecule {
 #[rstest]
 #[case::atom_disabled(StereoKind::Tetrahedral, None, StereoSite::Bond(BondId(4)))]
 #[case::bond_disabled(StereoKind::CisTrans, None, StereoSite::Atom(AtomId(0)))]
-#[case::atom_scope(StereoKind::Tetrahedral, Some(StereoKindModel { scope: ElementScope::AllowList(vec![]) }), StereoSite::Bond(BondId(4)))]
-#[case::bond_scope(StereoKind::CisTrans, Some(StereoKindModel { scope: ElementScope::AllowList(vec![]) }), StereoSite::Atom(AtomId(0)))]
+#[case::atom_scope(
+    StereoKind::Tetrahedral,
+    Some(StereoKindModel {
+        element_scope: ElementScope::AllowList(vec![]),
+        lone_pair_scope: ElementScope::Any,
+    }),
+    StereoSite::Bond(BondId(4)),
+)]
+#[case::bond_scope(
+    StereoKind::CisTrans,
+    Some(StereoKindModel {
+        element_scope: ElementScope::AllowList(vec![]),
+        lone_pair_scope: ElementScope::Any,
+    }),
+    StereoSite::Atom(AtomId(0)),
+)]
 fn test_stereo_adder_new(
     mixed_sites: Molecule,
     #[case] kind: StereoKind,
@@ -688,13 +702,13 @@ fn test_stereo_adder_transform_partial() {
 #[rstest]
 #[case::invalid_atom(mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
     StereoSelection { sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(1))])), ..AddStereoConfig::default().selection },
-    AddStereoError::Perception(StereoPerceptionError::InvalidSite { site: StereoSite::Atom(AtomId(1)) }))]
+    AddStereoError::Perception(StereoPerceiveError::InvalidSite { site: StereoSite::Atom(AtomId(1)) }))]
 #[case::invalid_bond(mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
     StereoSelection { sites: Some(BTreeSet::from([StereoSite::Bond(BondId(0))])), ..AddStereoConfig::default().selection },
-    AddStereoError::Perception(StereoPerceptionError::InvalidSite { site: StereoSite::Bond(BondId(0)) }))]
+    AddStereoError::Perception(StereoPerceiveError::InvalidSite { site: StereoSite::Bond(BondId(0)) }))]
 #[case::unsupported(mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#),
     StereoSelection { kinds: Some(BTreeSet::from([StereoKind::Axial])), ..AddStereoConfig::default().selection },
-    AddStereoError::Perception(StereoPerceptionError::UnsupportedKind { kind: StereoKind::Axial }))]
+    AddStereoError::Perception(StereoPerceiveError::UnsupportedKind { kind: StereoKind::Axial }))]
 #[case::atom_evidence(mol_dsl_concrete!(r#"{:atoms ["C" "F" "Cl" "Br" "I" "C#h2#T+" "F" "Cl"]
     :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"] [5 6 "1"] [5 7 "1"]]}"#),
     AddStereoConfig::default().selection,
@@ -747,9 +761,9 @@ fn test_stereo_adder_transform_error(
 
 #[rstest]
 #[case::element(AtomFieldKind::Element)]
-#[case::charge(AtomFieldKind::Charge)]
 #[case::hydrogens(AtomFieldKind::ImplicitHydrogens)]
 #[case::lone_pairs(AtomFieldKind::LonePairs)]
+#[case::unpaired_electrons(AtomFieldKind::UnpairedElectrons)]
 fn test_stereo_adder_transform_scope(#[case] field: AtomFieldKind) {
     let mut molecule = mol_dsl_concrete!(
         r#"{:atoms ["C" "F" "Cl" "Br" "I" "C" "F" "Cl" "Br" "I"]
@@ -759,13 +773,15 @@ fn test_stereo_adder_transform_scope(#[case] field: AtomFieldKind) {
     let attributes = atom.attributes_mut();
     match field {
         AtomFieldKind::Element => attributes.element = ElementForm::Undetermined,
-        AtomFieldKind::Charge => attributes.charge = NumForm::Undetermined,
         AtomFieldKind::ImplicitHydrogens => attributes.implicit_hydrogens = NumForm::Undetermined,
         AtomFieldKind::LonePairs => attributes.lone_pairs = NumForm::Undetermined,
+        AtomFieldKind::UnpairedElectrons => {
+            attributes.unpaired_electrons.count = NumForm::Undetermined
+        }
         _ => unreachable!(),
     }
     let original = molecule.clone();
-    let error = AddStereoError::Perception(StereoPerceptionError::UnderdeterminedAtomField {
+    let error = AddStereoError::Perception(StereoPerceiveError::UnderdeterminedAtomField {
         atom: AtomId(5),
         attributes: Box::new(molecule.atom(AtomId(5)).attributes().clone()),
     });
@@ -824,7 +840,7 @@ fn test_stereo_adder_transform_scope(#[case] field: AtomFieldKind) {
 fn test_stereo_adder_transform_order(mut mixed_sites: Molecule) {
     mixed_sites.bond_mut(BondId(4)).attributes_mut().order = NumForm::Undetermined;
     let original = mixed_sites.clone();
-    let error = AddStereoError::Perception(StereoPerceptionError::UnderdeterminedBondOrder {
+    let error = AddStereoError::Perception(StereoPerceiveError::UnderdeterminedBondOrder {
         bond: BondId(4),
     });
     let transformer = StereoAdder::new(&StereoModel::default());

@@ -10,7 +10,7 @@ use umol_graph_ir::ir::{
 use umol_graph_ir::mol_dsl_concrete;
 
 use crate::ops::model::StereoModel;
-use crate::ops::stereo::{StereoInconsistency, StereoPerceptionError, StereoSelection, StereoSite};
+use crate::ops::stereo::{StereoInconsistency, StereoPerceiveError, StereoSelection, StereoSite};
 use crate::ops::transform::{
     RemoveStereoConfig, RemoveStereoError, RemoveStereoMode, StereoRemover, Transformer,
 };
@@ -682,25 +682,25 @@ fn test_stereo_remover_transform_model(#[case] selection: StereoSelection) {
 
 #[rstest]
 #[case::invalid_atom(mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#), StereoSelection { sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(1))])), ..Default::default() },
-    StereoPerceptionError::InvalidSite { site: StereoSite::Atom(AtomId(1)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Atom(AtomId(1)) })]
 #[case::invalid_bond(mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#), StereoSelection { sites: Some(BTreeSet::from([StereoSite::Bond(BondId(0))])), ..Default::default() },
-    StereoPerceptionError::InvalidSite { site: StereoSite::Bond(BondId(0)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Bond(BondId(0)) })]
 #[case::invalid_empty(mol_dsl_concrete!(r#"{:atoms ["C#h4"]}"#), StereoSelection { sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(1))])), kinds: Some(BTreeSet::new()), ..Default::default() },
-    StereoPerceptionError::InvalidSite { site: StereoSite::Atom(AtomId(1)) })]
+    StereoPerceiveError::InvalidSite { site: StereoSite::Atom(AtomId(1)) })]
 #[case::kindless(mol_dsl_concrete!(r#"{:atoms ["C" "F" "Cl" "Br" "I"]
     :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
     :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "*"}]}"#),
     StereoSelection { stereogenic_site_kinds: Some(BTreeSet::from([StereogenicSiteKind::Nonstereogenic])), ..Default::default() },
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 #[case::frame(mol_dsl_concrete!(r#"{:atoms ["C#h" "F" "Cl" "Br"]
     :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]
     :stereo-atoms [{:site 0 :ligands [1 2 3] :attrs "Th0"}]}"#),
     StereoSelection { stereogenic_site_kinds: Some(BTreeSet::from([StereogenicSiteKind::Nonstereogenic])), ..Default::default() },
-    StereoPerceptionError::Inconsistency(StereoInconsistency::StereoAtomFailure { stereo_atom: StereoAtomId(0) }))]
+    StereoPerceiveError::Inconsistency(StereoInconsistency::StereoAtomFailure { stereo_atom: StereoAtomId(0) }))]
 fn test_stereo_remover_transform_error(
     #[case] molecule: Molecule,
     #[case] selection: StereoSelection,
-    #[case] cause: StereoPerceptionError,
+    #[case] cause: StereoPerceiveError,
 ) {
     let transformer = StereoRemover::with_config(
         &StereoModel::default(),

@@ -8,7 +8,7 @@ mod recognize;
 
 use std::collections::BTreeSet;
 
-pub use recognize::StereoPerceptionError;
+pub use recognize::StereoPerceiveError;
 use smallvec::SmallVec;
 use thiserror::Error;
 use umol_graph_ir::ir::{
@@ -442,7 +442,7 @@ impl StereoPerceiver {
 
         let kind = StereoKind::Tetrahedral;
         let model = self.model.kind_model(kind)?;
-        if let ElementScope::AllowList(elements) = &model.scope {
+        if let ElementScope::AllowList(elements) = &model.element_scope {
             if !elements.contains(&view.element().as_lit()?) {
                 return None;
             }
@@ -487,7 +487,7 @@ impl StereoPerceiver {
         let kind = StereoKind::CisTrans;
         let model = self.model.kind_model(kind)?;
         let [first, second] = view.atom_ids();
-        if let ElementScope::AllowList(elements) = &model.scope {
+        if let ElementScope::AllowList(elements) = &model.element_scope {
             for endpoint in [first, second] {
                 if !elements.contains(&molecule.atom(endpoint).element().as_lit()?) {
                     return None;
@@ -535,7 +535,7 @@ impl StereoPerceiver {
             let Some(model) = self.model.kind_model(kind) else {
                 return Solution::Contradictory(());
             };
-            Some(&model.scope)
+            Some(&model.element_scope)
         } else {
             None
         };
@@ -1176,7 +1176,8 @@ mod tests {
         let mut model = StereoModel::default();
         for kind in [StereoKind::Tetrahedral, StereoKind::CisTrans] {
             model.kind_models[kind as usize] = Some(StereoKindModel {
-                scope: scope.clone(),
+                element_scope: scope.clone(),
+                lone_pair_scope: ElementScope::Any,
             });
         }
         let bond = stored.stereo_bond(StereoBondId(0));
@@ -1860,7 +1861,8 @@ mod tests {
         let mut model = StereoModel::default();
         for kind in [StereoKind::Tetrahedral, StereoKind::CisTrans] {
             model.kind_models[kind as usize] = Some(StereoKindModel {
-                scope: ElementScope::AllowList(vec![Element::C]),
+                element_scope: ElementScope::AllowList(vec![Element::C]),
+                lone_pair_scope: ElementScope::Any,
             });
         }
         model

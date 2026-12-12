@@ -45,13 +45,13 @@ proptest! {
         });
         let original = molecule.clone();
         let ligands: Vec<_> = (1..=4).map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).collect();
-        let perception = StereoPerceiver::new(&StereoModel::default());
+        let perceiver = StereoPerceiver::new(&StereoModel::default());
         let expected = StereoDerivation {
             stereo_atoms: if selected.contains(&class) {
                 vec![(AtomId(0), ligands.clone(), StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined))]
             } else { vec![] }, ..Default::default()
         };
-        prop_assert_eq!(perception.recognize(&molecule, &StereoSelection {
+        prop_assert_eq!(perceiver.recognize(&molecule, &StereoSelection {
             sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
             kinds: Some(BTreeSet::from([StereoKind::Tetrahedral])), stereogenic_site_kinds: Some(selected),
         }, AutomorphismAlgorithm::Nauty, RingConfig::default(), 16), Ok(expected));
@@ -67,7 +67,7 @@ proptest! {
             ..Default::default()
         }).into_graph_symmetry();
         prop_assert_eq!(
-            perception.classify(&stored, &[StereoSite::Atom(AtomId(0))], &symmetry),
+            perceiver.classify(&stored, &[StereoSite::Atom(AtomId(0))], &symmetry),
             Ok(vec![(StereoSite::Atom(AtomId(0)), class)])
         );
         prop_assert_eq!(stored, original);
@@ -99,13 +99,13 @@ proptest! {
         });
         let original = molecule.clone();
         let ligands: Vec<_> = (2..=5).map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).collect();
-        let perception = StereoPerceiver::new(&StereoModel::default());
+        let perceiver = StereoPerceiver::new(&StereoModel::default());
         let expected = StereoDerivation {
             stereo_bonds: if selected.contains(&class) {
                 vec![(BondId(0), ligands.clone(), StereoBondForm::new(StereoKind::CisTrans, StereoCoset::Undetermined))]
             } else { vec![] }, ..Default::default()
         };
-        prop_assert_eq!(perception.recognize(&molecule, &StereoSelection {
+        prop_assert_eq!(perceiver.recognize(&molecule, &StereoSelection {
             sites: Some(BTreeSet::from([StereoSite::Bond(BondId(0))])),
             kinds: Some(BTreeSet::from([StereoKind::CisTrans])), stereogenic_site_kinds: Some(selected),
         }, AutomorphismAlgorithm::Nauty, RingConfig::default(), 16), Ok(expected));
@@ -121,7 +121,7 @@ proptest! {
             ..Default::default()
         }).into_graph_symmetry();
         prop_assert_eq!(
-            perception.classify(&stored, &[StereoSite::Bond(BondId(0))], &symmetry),
+            perceiver.classify(&stored, &[StereoSite::Bond(BondId(0))], &symmetry),
             Ok(vec![(StereoSite::Bond(BondId(0)), class)])
         );
         prop_assert_eq!(stored, original);
