@@ -12,7 +12,7 @@ use umol_graph_ir::ir::{
 use umol_graph_ir::mol_dsl_concrete;
 
 use crate::ops::model::StereoModel;
-use crate::ops::stereo::{StereoInconsistency, StereoPerceptionError, StereoSelection, StereoSite};
+use crate::ops::stereo::{StereoInconsistency, StereoPerceiveError, StereoSelection, StereoSite};
 use crate::ops::transform::tests::stereo::reference::absolute_assignments;
 use crate::ops::transform::{
     EnumerateStereoConfig, EnumerateStereoError, EnumerateStereoIter, StereoEnumerator, Transformer,
@@ -635,17 +635,17 @@ fn test_stereo_enumerator_transform_rejection(
 #[rstest]
 #[case::frame(mol_dsl_concrete!(r#"{:atoms ["C#h" "F" "Cl" "Br"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]
     :stereo-atoms [{:site 0 :ligands [1 2 3] :attrs "Th*"}]}"#), vec![StereoSite::Atom(AtomId(0))],
-    StereoPerceptionError::Inconsistency(StereoInconsistency::StereoAtomFailure { stereo_atom: StereoAtomId(0) }))]
+    StereoPerceiveError::Inconsistency(StereoInconsistency::StereoAtomFailure { stereo_atom: StereoAtomId(0) }))]
 #[case::later_bond(mol_dsl_concrete!(r#"{:atoms ["C" "F" "Cl" "Br" "I" "C#h" "C#h" "F" "Cl"]
     :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"] [5 6 "2"] [5 7 "1"] [6 8 "1"]]
     :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th*"}]
     :stereo-bonds [{:site 4 :ligands [7 [:h 5] 8 [:h 6]] :attrs "Ct?configuration"}]}"#),
     vec![StereoSite::Atom(AtomId(0)), StereoSite::Bond(BondId(4))],
-    StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Bond(BondId(4)) })]
+    StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Bond(BondId(4)) })]
 fn test_stereo_enumerator_transform_error(
     #[case] molecule: Molecule,
     #[case] order: Vec<StereoSite>,
-    #[case] cause: StereoPerceptionError,
+    #[case] cause: StereoPerceiveError,
 ) {
     let transformer = StereoEnumerator::new(&StereoModel::default(), order);
     let error = EnumerateStereoError::Perception(cause);
@@ -761,17 +761,17 @@ fn test_stereo_enumerator_transform_order(
 }
 
 #[rstest]
-#[case::kindless(StereoConfigurationForm::Undetermined, StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
-#[case::square_planar((StereoKind::SquarePlanar, 0).into(), StereoPerceptionError::UnsupportedKind { kind: StereoKind::SquarePlanar })]
-#[case::variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var("configuration"))), StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
-#[case::finite_variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var_in("configuration", [0, 1]))), StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
-#[case::empty_variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var_in("configuration", []))), StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
-#[case::invalid((StereoKind::Tetrahedral, 2).into(), StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
-#[case::site_kind((StereoKind::CisTrans, 0).into(), StereoPerceptionError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::kindless(StereoConfigurationForm::Undetermined, StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::square_planar((StereoKind::SquarePlanar, 0).into(), StereoPerceiveError::UnsupportedKind { kind: StereoKind::SquarePlanar })]
+#[case::variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var("configuration"))), StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::finite_variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var_in("configuration", [0, 1]))), StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::empty_variable(StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::term(StereoTerm::var_in("configuration", []))), StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::invalid((StereoKind::Tetrahedral, 2).into(), StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
+#[case::site_kind((StereoKind::CisTrans, 0).into(), StereoPerceiveError::UnsupportedConfiguration { site: StereoSite::Atom(AtomId(0)) })]
 fn test_stereo_enumerator_transform_configuration(
     mut mixed_stereo: Molecule,
     #[case] configuration: StereoConfigurationForm,
-    #[case] cause: StereoPerceptionError,
+    #[case] cause: StereoPerceiveError,
     #[values(false, true)] classified: bool,
 ) {
     mixed_stereo
@@ -826,7 +826,7 @@ fn test_stereo_enumerator_transform_selection(
         },
         vec![],
     );
-    let error = EnumerateStereoError::Perception(StereoPerceptionError::InvalidSite { site });
+    let error = EnumerateStereoError::Perception(StereoPerceiveError::InvalidSite { site });
     let mut in_place = mixed_stereo.clone();
     assert_eq!(
         transformer.transform_into(&mut in_place),

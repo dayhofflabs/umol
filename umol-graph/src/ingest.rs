@@ -919,7 +919,12 @@ mod tests {
     #[case::reactants_contradiction(
         "[nH]1cccc1>>",
         ChemistryModel {
-            aromaticity: AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+            aromaticity: AromaticityModel {
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
+                rule: AromaticityRule::Clar,
+                tie_break: AromaticityTieBreak::Strict,
+            },
             ..ChemistryModel::default()
         },
         ReactionInterpretationError::Reactants(
@@ -935,7 +940,12 @@ mod tests {
     #[case::products_contradiction(
         ">>[nH]1cccc1",
         ChemistryModel {
-            aromaticity: AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+            aromaticity: AromaticityModel {
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
+                rule: AromaticityRule::Clar,
+                tie_break: AromaticityTieBreak::Strict,
+            },
             ..ChemistryModel::default()
         },
         ReactionInterpretationError::Products(
@@ -954,7 +964,12 @@ mod tests {
             valence: ValenceModel::atom_typing(Cow::Owned(AtomTypeRegistry::from_atoms([atom_dsl!(
                     "C#c0#h0#n0#u0#s#v2#a2"
                 )]))),
-            aromaticity: AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+            aromaticity: AromaticityModel {
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
+                rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 },
+                tie_break: AromaticityTieBreak::Strict,
+            },
             ..ChemistryModel::default()
         },
         ReactionInterpretationError::Reactants(
@@ -971,7 +986,12 @@ mod tests {
             valence: ValenceModel::atom_typing(Cow::Owned(AtomTypeRegistry::from_atoms([atom_dsl!(
                     "C#c0#h0#n0#u0#s#v2#a2"
                 )]))),
-            aromaticity: AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 }, tie_break: AromaticityTieBreak::Strict },
+            aromaticity: AromaticityModel {
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
+                rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 },
+                tie_break: AromaticityTieBreak::Strict,
+            },
             ..ChemistryModel::default()
         },
         ReactionInterpretationError::Products(
@@ -2050,7 +2070,12 @@ mod tests {
         "[nH]1cccc1",
         SmilesIoConfig::opensmiles(),
         ChemistryModel {
-            aromaticity: AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+            aromaticity: AromaticityModel {
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
+                rule: AromaticityRule::Clar,
+                tie_break: AromaticityTieBreak::Strict,
+            },
             ..ChemistryModel::default()
         },
         ResolveConfig::default(),
@@ -2423,7 +2448,12 @@ mod tests {
         "[nH]1cccc1>>",
         SmilesIoConfig::opensmiles(),
         ChemistryModel {
-            aromaticity: AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+            aromaticity: AromaticityModel {
+                element_scope: ElementScope::Any,
+                exocyclic_scope: ElementScope::Any,
+                rule: AromaticityRule::Clar,
+                tie_break: AromaticityTieBreak::Strict,
+            },
             ..ChemistryModel::default()
         },
         ResolveConfig::default(),

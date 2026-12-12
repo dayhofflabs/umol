@@ -7,16 +7,20 @@ strategy and PyO3 implementation are not themselves part of that contract. A Pyt
 able to tell from a type and operation whether a value is immutable, independently mutable, or a
 live accessor into another object.
 
-The public Rust API defines the operations and contracts to preserve. Every difference in Python
-requires a specific justification, without exceptions: exposed types and methods, names, semantics,
-construction, lifecycle, ownership, aliasing, failure behavior, and copying. The binding may omit
-Rust APIs or adapt call syntax for a concrete usability reason; it must not invent domain
-operations. Existing code, tests, documentation, and prior acceptance do not justify a deviation.
+The public Rust API defines the operations and contracts to preserve, not an obligation to expose
+every Rust symbol in Python. Adding a type or method to `umol-py` requires a concrete Python use
+case; low-level IR plumbing, internal carriers, and symmetry-only wrappers remain Rust-only by
+default. For every surface Python does expose, every difference from Rust requires a specific
+justification, without exceptions: names, semantics, construction, lifecycle, ownership, aliasing,
+failure behavior, and copying. The binding may adapt call syntax for a concrete usability reason;
+it must not invent domain operations. Existing code, tests, documentation, and prior acceptance do
+not justify either an unmotivated binding or an unjustified deviation.
 
-For each deviation, identify the public Rust counterpart, the precise difference, the concrete
-Python requirement, and the evidence supporting the chosen adaptation. Claims that PyO3 or the
-Python ABI requires a design need evidence for the relevant version and code path. An unexplained
-or unreviewed difference remains unresolved; familiarity and passing tests do not establish parity.
+For each behavioral or surface deviation on an exposed symbol, identify the public Rust
+counterpart, the precise difference, the concrete Python requirement, and the evidence supporting
+the chosen adaptation. Claims that PyO3 or the Python ABI requires a design need evidence for the
+relevant version and code path. An unexplained or unreviewed difference remains unresolved;
+familiarity and passing tests do not establish parity.
 
 Cloning and snapshots require the same justification. State what is copied and why, distinguishing
 shared ownership from copying owned data and subsequent copy-on-write costs. Examine whether
@@ -401,6 +405,9 @@ on these transformers. Python exposes named Molecule methods and their configura
 model is an explicitly supplied AromaticityModel for aromatization or StereoModel for stereo
 addition/removal. node_order is an explicit sequence of atom indices determining the localization
 order. The methods do not choose a model or compute an order.
+AromaticityModel accepts keyword-only element_scope, exocyclic_scope, rule, and optional tie_break
+(defaulting to AromaticityTieBreak.Strict), exposing all four as read-only properties alongside the
+daylight(), mdl(), and permissive() presets; both scopes are required ElementScope values.
 Omitting config, or passing None, selects the corresponding Rust Default: AromaticityConfig for
 aromatization, KekulizeConfig for kekulization, and AddStereoConfig or RemoveStereoConfig for
 stereo addition/removal. Omitting selection, or passing None, selects the unrestricted Rust Default:
@@ -505,10 +512,13 @@ accepts the u32 range. It bounds confirmation of one site's classification, with
 retention at the limit; it does not bound the number of batch results or enumerated isomers.
 AddStereoConfig also exposes ring_config; RemoveStereoConfig exposes mode.
 
-StereoModel owns stereo_bond_min_ring_size and stereo_bond_e_min_ring_size, both
-defaulting to 8. Zero disables the corresponding restriction. Both are required
-keyword-only model fields; getters, Rust conversion, equality, and repr preserve
-their values. Addition and resolution apply stereo_bond_min_ring_size when
+StereoKindModel takes required keyword-only element_scope and lone_pair_scope (ElementScope),
+exposed through immutable properties and repr; StereoModel.default() enables Tetrahedral
+(element_scope=ElementScope.Any(), lone_pair_scope=ElementScope.AllowList([P, As, Sb, Bi, S,
+Se, Te])) and CisTrans (ElementScope.Any() for both). StereoModel owns stereo_bond_min_ring_size
+and stereo_bond_e_min_ring_size, both defaulting to 8. Zero disables the corresponding
+restriction. Both are required keyword-only model fields; getters, Rust conversion, equality,
+and repr preserve their values. Addition and resolution apply stereo_bond_min_ring_size when
 creating missing stereo and retain existing descriptions and filtered assertions.
 Ring-size exclusion does not invoke a failure policy. A positive assertion survives
 addition; resolution discharges it when an explicit entity independently entails it.
@@ -553,7 +563,7 @@ silently modify a disconnected copy. Construction extracts iterable members into
 passing a selection to a configuration and reading it back copy its owned sets.
 The supplied values remain reusable, including the immutable getter results.
 
-Stereo addition and removal map Rust's StereoPerceptionError into the existing exception
+Stereo addition and removal map Rust's StereoPerceiveError into the existing exception
 classes while retaining the Rust message:
 
 | Rust failure | Python exception | Additional attributes |

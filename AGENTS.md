@@ -46,13 +46,20 @@ models. Do not treat a format boundary type as the one true molecular model.
 - At the `umol-graph-core` and `umol-io` algorithm layers, callers select algorithms explicitly.
   Higher layers may use operation-specific config defaults; algorithm choice is not a chemistry
   parameter.
+- Chemistry-dependent rules (element, charge, valence, electron-contribution, stereogenic
+  eligibility) belong in explicit chemistry models (`ChemistryModel`, `ValenceModel`,
+  `AromaticityModel`, `StereoModel`), never in hardcoded element or charge tables inside
+  perceivers, transforms, or consumers. Treat pre-existing hardcoded tables as defects to flag,
+  not precedent to mirror.
 - Keep external formats behind boundary types. Conversion to graph IR may be lossy or model-dependent.
 - Rust/Python boundary methods are `from_rust` and `to_rust`; prefixed Rust imports in `umol-py`
   drop `umol-`.
-- Every Python/Rust API difference needs a specific justification: types, names, semantics,
-  lifecycle, ownership, and copying. Preserve Rust operations; do not create domain operations in
-  bindings. Prior code, tests, or acceptance do not justify a deviation. Apply
-  `docs/development/python-api.md`; unreviewed differences remain unresolved.
+- Expose a Rust type or method in `umol-py` only when there is a concrete Python use case; do not
+  mirror low-level IR plumbing for blanket Rust/Python parity. For every exposed surface, every
+  Python/Rust difference needs a specific justification: names, semantics, lifecycle, ownership,
+  and copying. Preserve Rust operations; do not create domain operations in bindings. Prior code,
+  tests, or acceptance do not justify a deviation. Apply `docs/development/python-api.md`;
+  unreviewed differences remain unresolved.
 - Names and visibility are design decisions across all scopes (`pub`, `pub(crate)`, `pub(super)`,
   and private helpers). Do not hide unfinished design in internal glue, reintroduce retired names
   or shapes under narrower visibility, indiscriminately re-export, or proliferate seams.
@@ -90,6 +97,12 @@ Discussion documents are non-normative and must not be cited from source comment
   mirror it or add a new helper to match it. Wire directly to the settled abstraction with zero new
   bridge helpers, or stop before editing and flag the seam in a few lines (contain locally vs. fix
   inline).
+- Core-crate changes require (i) a demonstrated consumer benefit or measured bottleneck (never
+  symmetry-only additions or one-off hacks) and (ii) a full SIN review. In experimental crates,
+  mark provisional shortcuts explicitly, log repeated core-IR unpacking or workarounds as core
+  gaps, and never copy core anti-patterns. Triage core gaps before coding: batch algebraic/API
+  gaps into a pruned worklist and staged implementation plan on a core branch; isolate
+  chemistry-model defects into a dedicated worklist rather than patching them inline mid-feature.
 - Do not design for backward compatibility; make breaking changes when technically necessary. Do not
   infer real scale from guesses or treat current tests/benchmarks as representative during design.
   Prefer a maintained library to manual reimplementation.

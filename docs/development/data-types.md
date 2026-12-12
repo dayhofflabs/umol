@@ -1329,12 +1329,14 @@ become fallible. Python checked construction reports invalid span entries as `Va
 
 When adding or revising an API, ask in order:
 
-1. Can the type store this value without unresolved references or malformed representation state?
-2. If yes, is the rejected property instead a semantic predicate that should have a named
+1. Does a concrete consumer need or measured bottleneck justify this addition, rather than symmetry
+   alone?
+2. Can the type store this value without unresolved references or malformed representation state?
+3. If yes, is the rejected property instead a semantic predicate that should have a named
    validator?
-3. Does the conversion preserve all information the target can represent?
-4. Is any dropping, normalization, repair, or resolution being hidden inside construction or
+4. Does the conversion preserve all information the target can represent?
+5. Is any dropping, normalization, repair, or resolution being hidden inside construction or
    conversion?
-5. Does each failure report the boundary that actually failed rather than a broader semantic label?
+6. Does each failure report the boundary that actually failed rather than a broader semantic label?
 
-If the answer to question 1 is yes, a semantic failure alone is not a reason to reject construction.
+If the answer to question 2 is yes, a semantic failure alone is not a reason to reject construction.

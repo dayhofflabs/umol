@@ -12,7 +12,7 @@ use umol_graph_ir::{mol_dsl, mol_dsl_concrete};
 
 use crate::ops::aromaticity::{AromaticityConfig, AromaticityContradiction};
 use crate::ops::model::{AromaticityModel, AromaticityRule, StereoModel};
-use crate::ops::stereo::{StereoInconsistency, StereoPerceptionError, StereoSelection, StereoSite};
+use crate::ops::stereo::{StereoInconsistency, StereoPerceiveError, StereoSelection, StereoSite};
 use crate::ops::transform::{
     AddStereoConfig, AddStereoError, AromatizeError, FoldHydrogensError, FoldHydrogensSelection,
     HydrogenFolder, HydrogenUnfolder, KekulizeConfig, KekulizeError, MaximumMatchingAlgorithm,
@@ -399,7 +399,7 @@ fn test_molecule_add_stereo(
         ..AddStereoConfig::default().selection
     },
     ..Default::default()
-}, AddStereoError::Perception(StereoPerceptionError::InvalidSite {
+}, AddStereoError::Perception(StereoPerceiveError::InvalidSite {
     site: StereoSite::Atom(AtomId(9)),
 }))]
 #[case::evidence(mol_dsl_concrete!(r#"{
@@ -472,7 +472,7 @@ fn test_molecule_add_stereo_into_sequence(stereo_input: Molecule) {
             }
         ),
         Err(AddStereoError::Perception(
-            StereoPerceptionError::InvalidSite {
+            StereoPerceiveError::InvalidSite {
                 site: StereoSite::Atom(AtomId(9)),
             }
         ))
@@ -537,7 +537,7 @@ fn test_molecule_remove_stereo(
         ..Default::default()
     },
     ..Default::default()
-}, RemoveStereoError::Perception(StereoPerceptionError::InvalidSite {
+}, RemoveStereoError::Perception(StereoPerceiveError::InvalidSite {
     site: StereoSite::Bond(BondId(7)),
 }))]
 

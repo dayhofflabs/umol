@@ -14,7 +14,7 @@ use crate::ops::model::AromaticityModel;
 /// Validates aromatic systems and aromatic constraints against an aromaticity model.
 #[derive(Clone, Debug)]
 pub struct AromaticityConformanceValidator {
-    perception: AromaticityPerceiver,
+    perceiver: AromaticityPerceiver,
     config: AromaticityConfig,
 }
 
@@ -35,7 +35,7 @@ impl AromaticityConformanceValidator {
     /// Construct a validator with explicit aromaticity operation configuration.
     pub fn with_config(model: &AromaticityModel, config: AromaticityConfig) -> Self {
         Self {
-            perception: AromaticityPerceiver::new(model),
+            perceiver: AromaticityPerceiver::new(model),
             config,
         }
     }
@@ -49,7 +49,7 @@ impl AromaticityConformanceValidator {
         &self,
         molecule: &Molecule,
     ) -> Result<Solution<(), AromaticityConformanceContradiction>, AromaticityError> {
-        match self.perception.derive(molecule, self.config)? {
+        match self.perceiver.derive(molecule, self.config)? {
             Solution::Determined(derivation) => {
                 if let Some(&inconsistency) = derivation.inconsistencies.first() {
                     Ok(Solution::Contradictory(inconsistency.into()))
@@ -219,7 +219,12 @@ mod tests {
         )),
     )]
     #[case::perception_rejection(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
+            rule: AromaticityRule::Clar,
+            tie_break: AromaticityTieBreak::Strict,
+        },
         mol_dsl!(r#"{
             :atoms ["N#h#a2" "C#h#a" "C#h#a" "C#h#a" "C#h#a"]
             :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]]
@@ -230,6 +235,50 @@ mod tests {
                     .to_string(),
             ),
         )),
+    )]
+    #[case::pyridone_exocyclic_daylight(
+        AromaticityModel::daylight(),
+        mol_dsl!(r#"{
+            :atoms ["C" "C#h" "C#h" "C#h" "C#h" "N#h" "O#n2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+            :aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[0,1,1,1,1,2]"}]
+        }"#),
+        Solution::Determined(()),
+    )]
+    #[case::pyridone_exocyclic_mdl(
+        AromaticityModel::mdl(),
+        mol_dsl!(r#"{
+            :atoms ["C" "C#h" "C#h" "C#h" "C#h" "N#h" "O#n2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+            :aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[0,1,1,1,1,2]"}]
+        }"#),
+        Solution::Contradictory(AromaticityConformanceContradiction::Inconsistency(
+            AromaticityInconsistency::AromaticSystemFailure {
+                aromatic_system: AromaticSystemId(0),
+            },
+        )),
+    )]
+    #[case::exocyclic_methylene_daylight(
+        AromaticityModel::daylight(),
+        mol_dsl!(r#"{
+            :atoms ["C" "C#h" "C#h" "C#h" "C#h" "N#h" "C#h2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+            :aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[0,1,1,1,1,2]"}]
+        }"#),
+        Solution::Contradictory(AromaticityConformanceContradiction::Inconsistency(
+            AromaticityInconsistency::AromaticSystemFailure {
+                aromatic_system: AromaticSystemId(0),
+            },
+        )),
+    )]
+    #[case::exocyclic_methylene_permissive(
+        AromaticityModel::permissive(),
+        mol_dsl!(r#"{
+            :atoms ["C" "C#h" "C#h" "C#h" "C#h" "N#h" "C#h2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+            :aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[0,1,1,1,1,2]"}]
+        }"#),
+        Solution::Determined(()),
     )]
     #[case::absent(
         AromaticityModel::daylight(),
@@ -324,7 +373,8 @@ mod tests {
     #[rstest]
     fn test_aromaticity_conformance_validator_validate_error() {
         let model = AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hmo {
                 stabilization_threshold: 0.0,
             },

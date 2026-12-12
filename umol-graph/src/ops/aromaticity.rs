@@ -27,13 +27,13 @@ use umol_graph_core::{ConnectedComponentsAlgorithm, MaximumIndependentSetAlgorit
 use umol_graph_ir::ir::{
     AromaticSystemForm, AromaticSystemId, AromaticValence, AromaticValenceForm, AsLit,
     AtomConstraintForm, AtomConstraintKey, AtomHandle, AtomId, BondId, BooleanForm, Edits,
-    ElectronCountsForm, FrameTransport, Lattice, Molecule, NumForm, RingConfig, RingModel, RingSet,
-    RingSetKind,
+    ElectronCountsForm, ElementForm, FrameTransport, Lattice, Molecule, NumForm, RingConfig,
+    RingModel, RingSet, RingSetKind,
 };
 use umol_perm::DynPermutation;
 use umol_utils::solution::Solution;
 
-use crate::ops::model::{AromaticityModel, AromaticityRule};
+use crate::ops::model::{AromaticityModel, AromaticityRule, ElementScope};
 
 /// Chemistry-level rejection: the algorithm decided the input doesn't satisfy
 /// the model. Carried inside `Solution::Contradictory`.
@@ -114,6 +114,13 @@ pub enum AromaticityInconsistency {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KekuleContribution {
+    NotAromatic,
+    Fixed(AromaticValence),
+    RingDouble { partner: AtomId },
+}
+
 #[derive(Clone, Debug)]
 pub enum AromaticityPerceiver {
     Hueckel(HueckelAromaticity),
@@ -125,13 +132,15 @@ impl AromaticityPerceiver {
     pub fn new(model: &AromaticityModel) -> Self {
         match &model.rule {
             AromaticityRule::Hueckel { ring_limits } => Self::Hueckel(HueckelAromaticity::new(
-                model.scope.clone(),
+                model.element_scope.clone(),
+                model.exocyclic_scope.clone(),
                 ring_limits.clone(),
             )),
             AromaticityRule::Hmo {
                 stabilization_threshold,
             } => Self::Hmo(HmoAromaticity::new(
-                model.scope.clone(),
+                model.element_scope.clone(),
+                model.exocyclic_scope.clone(),
                 *stabilization_threshold,
             )),
             AromaticityRule::Clar => Self::Clar(ClarAromaticity),
@@ -160,9 +169,9 @@ impl AromaticityPerceiver {
         can_contribute: impl Fn(AtomId) -> bool,
     ) -> Vec<BTreeSet<AtomId>> {
         match self {
-            Self::Hueckel(m) => m.candidate_components(molecule, rings, can_contribute),
-            Self::Hmo(m) => m.candidate_components(molecule, rings, can_contribute),
-            Self::Clar(m) => m.candidate_components(molecule, rings, can_contribute),
+            Self::Hueckel(hueckel) => hueckel.candidate_components(molecule, rings, can_contribute),
+            Self::Hmo(hmo) => hmo.candidate_components(molecule, rings, can_contribute),
+            Self::Clar(clar) => clar.candidate_components(molecule, rings, can_contribute),
         }
     }
 
@@ -177,9 +186,13 @@ impl AromaticityPerceiver {
         can_contribute: impl Fn(AtomId) -> bool,
     ) -> Vec<BTreeSet<AtomId>> {
         match self {
-            Self::Hueckel(m) => m.candidate_aromatic_systems(molecule, rings, atom, can_contribute),
-            Self::Hmo(m) => m.candidate_aromatic_systems(molecule, rings, atom, can_contribute),
-            Self::Clar(m) => m.candidate_aromatic_systems(molecule, rings, atom, can_contribute),
+            Self::Hueckel(hueckel) => {
+                hueckel.candidate_aromatic_systems(molecule, rings, atom, can_contribute)
+            }
+            Self::Hmo(hmo) => hmo.candidate_aromatic_systems(molecule, rings, atom, can_contribute),
+            Self::Clar(clar) => {
+                clar.candidate_aromatic_systems(molecule, rings, atom, can_contribute)
+            }
         }
     }
 
@@ -187,9 +200,9 @@ impl AromaticityPerceiver {
     /// pass the rule. HMO and Clar provide no contribution bound and return true.
     pub(crate) fn accepts_contributions(&self, members: &[&[AromaticValence]]) -> bool {
         match self {
-            Self::Hueckel(m) => m.accepts_contributions(members),
-            Self::Hmo(m) => m.accepts_contributions(members),
-            Self::Clar(m) => m.accepts_contributions(members),
+            Self::Hueckel(hueckel) => hueckel.accepts_contributions(members),
+            Self::Hmo(hmo) => hmo.accepts_contributions(members),
+            Self::Clar(clar) => clar.accepts_contributions(members),
         }
     }
 
@@ -226,31 +239,43 @@ impl AromaticityPerceiver {
         F: Fn(AtomId) -> AromaticValence,
     {
         let rings = self.candidate_rings(molecule, config);
-        self.recognize_from_rings(molecule, &rings, config, electrons_at)
+        self.recognize_from_rings(
+            molecule,
+            &rings,
+            config,
+            |atom| matches!(electrons_at(atom), AromaticValence::Aromatic(_)),
+            |atom, _| electrons_at(atom),
+        )
     }
 
-    /// Recognize aromatic systems from an existing candidate ring set.
+    /// Recognize aromatic systems from an existing candidate ring set using
+    /// candidate-scoped eligibility and electron contributions.
     #[allow(clippy::complexity)]
-    pub(crate) fn recognize_from_rings<F>(
+    pub(crate) fn recognize_from_rings<C, E>(
         &self,
         molecule: &Molecule,
         rings: &RingSet,
         config: AromaticityConfig,
-        electrons_at: F,
+        can_contribute: C,
+        electrons_in: E,
     ) -> Result<
         Solution<Vec<(Vec<AtomId>, AromaticSystemForm)>, AromaticityContradiction>,
         AromaticityError,
     >
     where
-        F: Fn(AtomId) -> AromaticValence,
+        C: Fn(AtomId) -> bool,
+        E: Fn(AtomId, &[AtomId]) -> AromaticValence,
     {
         let aromatic_systems = match self {
-            Self::Hueckel(m) => m.recognize_from_rings(molecule, rings, &electrons_at),
-            Self::Hmo(m) => match m.recognize_from_rings(
+            Self::Hueckel(hueckel) => {
+                hueckel.recognize_from_rings(molecule, rings, &can_contribute, &electrons_in)
+            }
+            Self::Hmo(hmo) => match hmo.recognize_from_rings(
                 molecule,
                 rings,
                 config.connected_components_algorithm,
-                &electrons_at,
+                &can_contribute,
+                &electrons_in,
             ) {
                 Ok(aromatic_systems) => aromatic_systems,
                 Err(HmoError::MissingParameters(s)) => {
@@ -265,11 +290,12 @@ impl AromaticityPerceiver {
                     return Ok(Solution::Underdetermined(Vec::new()));
                 }
             },
-            Self::Clar(m) => match m.recognize_from_rings(
+            Self::Clar(clar) => match clar.recognize_from_rings(
                 molecule,
                 rings,
                 config.maximum_independent_set_algorithm,
-                &electrons_at,
+                &can_contribute,
+                &electrons_in,
             ) {
                 Ok(aromatic_systems) => aromatic_systems,
                 Err(ClarError::NonBenzenoid(s)) => {
@@ -339,6 +365,273 @@ impl AromaticityPerceiver {
         })
     }
 
+    /// Perceive aromatic systems from localized Kekulé bonds, lone pairs, and any existing stored
+    /// systems, and classify evidence inconsistencies without mutating the molecule.
+    ///
+    /// Atoms already in a stored aromatic system take their contribution from complete aromatic
+    /// evidence (matching [`AromaticityPerceiver::derive`]); other ring atoms are classified from
+    /// incident localized bond orders, [`AtomView::steric_number`](umol_graph_ir::ir::AtomView::steric_number),
+    /// lone pairs, and unpaired electrons so that each contributing ring atom retains three
+    /// in-plane σ-domains after π-transfer. Every ring double-bond contribution requires its
+    /// double-bond partner to belong to the same candidate system.
+    ///
+    /// Non-literal bond orders or steric/spin fields on non-excluded ring atoms, or non-literal
+    /// elements inspected by the active rule or exocyclic scope, yield [`Solution::Underdetermined`].
+    /// Stored systems must reappear with equal members and frame-aligned compatible attributes;
+    /// newly perceived systems whose member assertions disagree with perceived contributions report
+    /// [`AromaticityInconsistency::AromaticValenceMismatch`] with prospective ids starting at
+    /// `molecule.aromatic_systems().count()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when required model parameters are unavailable.
+    /// Semantic model rejections use [`Solution::Contradictory`].
+    pub fn derive_from_kekule(
+        &self,
+        molecule: &Molecule,
+        config: AromaticityConfig,
+    ) -> Result<Solution<AromaticityDerivation, AromaticityContradiction>, AromaticityError> {
+        let rings = self.candidate_rings(molecule, config);
+        let atom_count = molecule.atoms().count();
+        let mut contributions = Vec::with_capacity(atom_count);
+        let mut evidenced_assertions: Vec<Option<AtomConstraintForm>> =
+            Vec::with_capacity(atom_count);
+        let mut required_atoms = Vec::new();
+        let mut inconsistencies = BTreeSet::new();
+        let mut underdetermined = false;
+
+        let inspects_atom_element = match self {
+            Self::Hueckel(hueckel) => {
+                matches!(&hueckel.element_scope, ElementScope::AllowList(list) if !list.is_empty())
+            }
+            Self::Hmo(hmo) => {
+                !matches!(&hmo.element_scope, ElementScope::AllowList(list) if list.is_empty())
+            }
+            Self::Clar(_) => true,
+        };
+        let inspects_partner_element = match self {
+            Self::Hueckel(hueckel) => {
+                matches!(&hueckel.exocyclic_scope, ElementScope::AllowList(list) if !list.is_empty())
+            }
+            Self::Hmo(hmo) => {
+                matches!(&hmo.exocyclic_scope, ElementScope::AllowList(list) if !list.is_empty())
+            }
+            Self::Clar(_) => false,
+        };
+
+        for view in molecule.atoms().iter() {
+            let atom = view.id();
+            if matches!(
+                view.attributes().constraints.aromatic_valence(),
+                AromaticValenceForm::Aromatic(_)
+            ) {
+                required_atoms.push(atom);
+            }
+            if view.aromatic_system_id().is_some() {
+                evidenced_assertions.push(None);
+                match read_aromatic_valence(molecule, atom) {
+                    Ok(Some(value)) => contributions.push(KekuleContribution::Fixed(value)),
+                    Ok(None) => {
+                        underdetermined = true;
+                        contributions.push(KekuleContribution::NotAromatic);
+                    }
+                    Err(inconsistency) => {
+                        inconsistencies.insert(inconsistency);
+                        contributions.push(KekuleContribution::NotAromatic);
+                    }
+                }
+                continue;
+            }
+            let Some(evidence) = view
+                .constraints()
+                .evidenced(AtomConstraintKey::AromaticValence)
+            else {
+                inconsistencies.insert(aromatic_valence_inconsistency(molecule, atom));
+                evidenced_assertions.push(None);
+                contributions.push(KekuleContribution::NotAromatic);
+                continue;
+            };
+            evidenced_assertions.push((!evidence.is_undetermined()).then_some(evidence.clone()));
+            if matches!(
+                evidence,
+                AtomConstraintForm::AromaticValence(AromaticValenceForm::NotAromatic)
+            ) || !rings.contains_atom(atom)
+            {
+                contributions.push(KekuleContribution::NotAromatic);
+                continue;
+            }
+
+            let mut double: Option<(BondId, AtomId)> = None;
+            let mut order_underdetermined = false;
+            let mut order_excluded = false;
+            for neighbor in view.neighbors() {
+                let Some(order) = neighbor.bond().order().as_lit() else {
+                    order_underdetermined = true;
+                    break;
+                };
+                match order {
+                    1 => {}
+                    2 if double.is_none() => {
+                        double = Some((neighbor.bond_id(), neighbor.atom_id()))
+                    }
+                    _ => {
+                        order_excluded = true;
+                        break;
+                    }
+                }
+            }
+            if order_underdetermined {
+                underdetermined = true;
+                contributions.push(KekuleContribution::NotAromatic);
+                continue;
+            }
+            if order_excluded {
+                contributions.push(KekuleContribution::NotAromatic);
+                continue;
+            }
+
+            let (Some(steric_number), Some(lone_pairs), Some(unpaired)) = (
+                view.steric_number().and_then(|value| value.as_lit()),
+                view.lone_pairs().as_lit(),
+                view.unpaired_electrons().count.as_lit(),
+            ) else {
+                underdetermined = true;
+                contributions.push(KekuleContribution::NotAromatic);
+                continue;
+            };
+
+            let mut exocyclic_partner = None;
+            let contribution = match double {
+                Some((bond, partner)) => {
+                    if !rings.contains_atom(partner) {
+                        if unpaired == 0 && steric_number == 3 {
+                            exocyclic_partner = Some(partner);
+                            KekuleContribution::Fixed(AromaticValence::Aromatic(0))
+                        } else {
+                            KekuleContribution::NotAromatic
+                        }
+                    } else if rings.contains_bond(bond) && steric_number + unpaired == 3 {
+                        KekuleContribution::RingDouble { partner }
+                    } else {
+                        KekuleContribution::NotAromatic
+                    }
+                }
+                None => {
+                    if lone_pairs >= 1 && steric_number + unpaired == 4 {
+                        KekuleContribution::Fixed(AromaticValence::Aromatic(2))
+                    } else if unpaired == 0 && steric_number == 3 {
+                        KekuleContribution::Fixed(AromaticValence::Aromatic(0))
+                    } else {
+                        KekuleContribution::NotAromatic
+                    }
+                }
+            };
+
+            if !matches!(contribution, KekuleContribution::NotAromatic) {
+                if inspects_atom_element && view.element().as_lit().is_none() {
+                    underdetermined = true;
+                }
+                if let Some(partner) = exocyclic_partner {
+                    if inspects_partner_element
+                        && molecule.atom(partner).element().as_lit().is_none()
+                    {
+                        underdetermined = true;
+                    }
+                }
+            }
+            contributions.push(contribution);
+        }
+
+        if !inconsistencies.is_empty() {
+            return Ok(Solution::Determined(AromaticityDerivation {
+                aromatic_systems: Vec::new(),
+                inconsistencies: inconsistencies.into_iter().collect(),
+            }));
+        }
+        let bond_inconsistencies = self.check_aromatic_bonds(molecule);
+        if !bond_inconsistencies.is_empty() {
+            return Ok(Solution::Determined(AromaticityDerivation {
+                aromatic_systems: Vec::new(),
+                inconsistencies: bond_inconsistencies,
+            }));
+        }
+        if underdetermined {
+            return Ok(Solution::Underdetermined(AromaticityDerivation::default()));
+        }
+
+        let aromatic_systems = match self.recognize_from_rings(
+            molecule,
+            &rings,
+            config,
+            |atom| !matches!(contributions[atom.index()], KekuleContribution::NotAromatic),
+            |atom, members| match contributions[atom.index()] {
+                KekuleContribution::NotAromatic => AromaticValence::NotAromatic,
+                KekuleContribution::Fixed(value) => value,
+                KekuleContribution::RingDouble { partner } => {
+                    if members.contains(&partner) {
+                        AromaticValence::Aromatic(1)
+                    } else {
+                        AromaticValence::NotAromatic
+                    }
+                }
+            },
+        )? {
+            Solution::Determined(aromatic_systems) => aromatic_systems,
+            Solution::Underdetermined(_) => {
+                return Ok(Solution::Underdetermined(AromaticityDerivation::default()));
+            }
+            Solution::Contradictory(contradiction) => {
+                return Ok(Solution::Contradictory(contradiction));
+            }
+        };
+
+        let mut inconsistencies =
+            self.check_aromatic_systems(molecule, &required_atoms, &aromatic_systems);
+        let stored_count = molecule.aromatic_systems().count();
+        let mut new_index = 0usize;
+        for (atoms, attributes) in &aromatic_systems {
+            let matches_stored = atoms
+                .first()
+                .and_then(|&first| molecule.atom(first).aromatic_system_id())
+                .is_some_and(|id| {
+                    let stored = molecule.aromatic_system(id);
+                    stored.atom_ids().len() == atoms.len()
+                        && stored
+                            .atom_ids()
+                            .all(|atom| atoms.binary_search(&atom).is_ok())
+                });
+            if matches_stored {
+                continue;
+            }
+            let aromatic_system = AromaticSystemId((stored_count + new_index) as u32);
+            new_index += 1;
+            let ElectronCountsForm::Lit(electrons) = &attributes.electrons else {
+                continue;
+            };
+            for (&atom, &count) in atoms.iter().zip(electrons) {
+                if let Some(evidence) = &evidenced_assertions[atom.index()] {
+                    if evidence
+                        .meet(&AtomConstraintForm::aromatic_valence(
+                            AromaticValenceForm::aromatic(count),
+                        ))
+                        .is_none()
+                    {
+                        inconsistencies.push(AromaticityInconsistency::AromaticValenceMismatch {
+                            atom,
+                            aromatic_system,
+                        });
+                    }
+                }
+            }
+        }
+        inconsistencies.sort_unstable();
+        inconsistencies.dedup();
+        Ok(Solution::Determined(AromaticityDerivation {
+            aromatic_systems,
+            inconsistencies,
+        }))
+    }
+
     /// Derive systems and inconsistencies for literal contributions and required aromatic atoms.
     /// The caller has read atom evidence and checked stored bond assertions. Required atoms
     /// come from own assertions or unanimous completion alternatives.
@@ -350,16 +643,21 @@ impl AromaticityPerceiver {
         required_atoms: &[AtomId],
         electrons_at: impl Fn(AtomId) -> AromaticValence,
     ) -> Result<Solution<AromaticityDerivation, AromaticityContradiction>, AromaticityError> {
-        let aromatic_systems =
-            match self.recognize_from_rings(molecule, rings, config, electrons_at)? {
-                Solution::Determined(aromatic_systems) => aromatic_systems,
-                Solution::Underdetermined(_) => {
-                    return Ok(Solution::Underdetermined(AromaticityDerivation::default()))
-                }
-                Solution::Contradictory(contradiction) => {
-                    return Ok(Solution::Contradictory(contradiction))
-                }
-            };
+        let aromatic_systems = match self.recognize_from_rings(
+            molecule,
+            rings,
+            config,
+            |atom| matches!(electrons_at(atom), AromaticValence::Aromatic(_)),
+            |atom, _| electrons_at(atom),
+        )? {
+            Solution::Determined(aromatic_systems) => aromatic_systems,
+            Solution::Underdetermined(_) => {
+                return Ok(Solution::Underdetermined(AromaticityDerivation::default()))
+            }
+            Solution::Contradictory(contradiction) => {
+                return Ok(Solution::Contradictory(contradiction))
+            }
+        };
         let inconsistencies =
             self.check_aromatic_systems(molecule, required_atoms, &aromatic_systems);
         Ok(Solution::Determined(AromaticityDerivation {
@@ -511,7 +809,7 @@ impl AromaticityPerceiver {
 
     fn ring_request(&self) -> RingModel {
         let max_ring_size = match self {
-            Self::Hueckel(m) => m.ring_limits.max_ring_size,
+            Self::Hueckel(hueckel) => hueckel.ring_limits.max_ring_size,
             Self::Hmo(_) => 22,
             Self::Clar(_) => 6,
         };
@@ -544,6 +842,36 @@ where
     }
     components.sort();
     components
+}
+
+pub(super) fn exocyclic_double_bonds_in_scope(
+    molecule: &Molecule,
+    rings: &RingSet,
+    exocyclic_scope: &ElementScope,
+    atom: AtomId,
+) -> bool {
+    let mut double_partner = None;
+    for neighbor in molecule.atom(atom).neighbors() {
+        if matches!(neighbor.bond().order(), NumForm::Lit(2)) {
+            if double_partner.is_some() {
+                return false;
+            }
+            double_partner = Some(neighbor.atom_id());
+        }
+    }
+    let Some(partner) = double_partner else {
+        return true;
+    };
+    if rings.contains_atom(partner) {
+        return false;
+    }
+    match exocyclic_scope {
+        ElementScope::Any => true,
+        ElementScope::AllowList(elements) => matches!(
+            molecule.atom(partner).element(),
+            ElementForm::Lit(element) if elements.contains(element)
+        ),
+    }
 }
 
 fn bond_exclusions(molecule: &Molecule) -> Vec<[AtomId; 2]> {
@@ -587,10 +915,7 @@ pub(super) fn read_aromatic_valence(
 }
 
 /// Classify bottom aromatic-valence evidence from the contributing assertions and relations.
-pub(super) fn aromatic_valence_inconsistency(
-    molecule: &Molecule,
-    atom: AtomId,
-) -> AromaticityInconsistency {
+fn aromatic_valence_inconsistency(molecule: &Molecule, atom: AtomId) -> AromaticityInconsistency {
     let view = molecule.atom(atom);
     if view
         .constraints()
@@ -697,14 +1022,15 @@ mod tests {
         } else {
             ring_components
         };
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
-            scope: ElementScope::Any,
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule,
             tie_break: AromaticityTieBreak::Strict,
         });
-        let rings = perception.candidate_rings(&molecule, AromaticityConfig::default());
+        let rings = perceiver.candidate_rings(&molecule, AromaticityConfig::default());
         assert_eq!(
-            perception.candidate_components(&molecule, &rings, |atom| !excluded.contains(&atom.0)),
+            perceiver.candidate_components(&molecule, &rings, |atom| !excluded.contains(&atom.0)),
             expected
                 .into_iter()
                 .map(|atoms| atoms.into_iter().map(AtomId).collect::<BTreeSet<_>>())
@@ -770,16 +1096,16 @@ mod tests {
             :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
                     [4 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 5 "1"] [9 10 "1"] [10 11 "1"]]}"#
         );
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
-            scope: ElementScope::Any,
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule,
             tie_break: AromaticityTieBreak::Strict,
         });
-        let rings = perception.candidate_rings(&molecule, AromaticityConfig::default());
+        let rings = perceiver.candidate_rings(&molecule, AromaticityConfig::default());
         assert_eq!(
-            perception
-                .candidate_aromatic_systems(&molecule, &rings, AtomId(atom), |atom| !excluded
-                    .contains(&atom.0)),
+            perceiver.candidate_aromatic_systems(&molecule, &rings, AtomId(atom), |atom| !excluded
+                .contains(&atom.0)),
             expected
                 .into_iter()
                 .map(|atoms| atoms.into_iter().map(AtomId).collect::<BTreeSet<_>>())
@@ -832,16 +1158,23 @@ mod tests {
         // The selection relies on the perception contract: one decomposition
         // per input — pairwise-disjoint systems with sorted member lists, in
         // a deterministic order.
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
-            scope: ElementScope::Any,
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule,
             tie_break: AromaticityTieBreak::Strict,
         });
         let electrons = |_: AtomId| AromaticValence::Aromatic(1);
         let config = AromaticityConfig::default();
-        let rings = perception.candidate_rings(&molecule, config);
-        let Solution::Determined(first) = perception
-            .recognize_from_rings(&molecule, &rings, config, electrons)
+        let rings = perceiver.candidate_rings(&molecule, config);
+        let Solution::Determined(first) = perceiver
+            .recognize_from_rings(
+                &molecule,
+                &rings,
+                config,
+                |atom| matches!(electrons(atom), AromaticValence::Aromatic(_)),
+                |atom, _| electrons(atom),
+            )
             .unwrap()
         else {
             panic!("perception did not determine");
@@ -856,7 +1189,7 @@ mod tests {
                 }
             }
         }
-        let Solution::Determined(second) = perception
+        let Solution::Determined(second) = perceiver
             .recognize(&molecule, config, electrons)
             .unwrap()
         else {
@@ -929,36 +1262,41 @@ mod tests {
                 (atoms, form)
             })
             .collect();
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
-            scope: ElementScope::Any,
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule,
             tie_break: AromaticityTieBreak::Strict,
         });
         let config = AromaticityConfig::default();
         let electrons_at = |_| AromaticValence::Aromatic(1);
         assert_eq!(
-            perception.recognize(&molecule, config, electrons_at),
+            perceiver.recognize(&molecule, config, electrons_at),
             Ok(Solution::Determined(expected.clone())),
         );
-        let rings = perception.candidate_rings(&molecule, config);
-        let mut direct = match perception {
-            AromaticityPerceiver::Hueckel(rule) => {
-                rule.recognize_from_rings(&molecule, &rings, &electrons_at)
+        let rings = perceiver.candidate_rings(&molecule, config);
+        let can_contribute = |atom| matches!(electrons_at(atom), AromaticValence::Aromatic(_));
+        let electrons_in = |atom, _: &[AtomId]| electrons_at(atom);
+        let mut direct = match perceiver {
+            AromaticityPerceiver::Hueckel(hueckel) => {
+                hueckel.recognize_from_rings(&molecule, &rings, &can_contribute, &electrons_in)
             }
-            AromaticityPerceiver::Hmo(rule) => rule
+            AromaticityPerceiver::Hmo(hmo) => hmo
                 .recognize_from_rings(
                     &molecule,
                     &rings,
                     config.connected_components_algorithm,
-                    &electrons_at,
+                    &can_contribute,
+                    &electrons_in,
                 )
                 .unwrap(),
-            AromaticityPerceiver::Clar(rule) => rule
+            AromaticityPerceiver::Clar(clar) => clar
                 .recognize_from_rings(
                     &molecule,
                     &rings,
                     config.maximum_independent_set_algorithm,
-                    &electrons_at,
+                    &can_contribute,
+                    &electrons_in,
                 )
                 .unwrap(),
         };
@@ -1000,7 +1338,8 @@ mod tests {
         });
         let original = molecule.clone();
         let model = AromaticityModel {
-            scope,
+            element_scope: scope,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -1030,9 +1369,137 @@ mod tests {
         assert_eq!(molecule, original);
     }
 
+    #[rstest]
+    #[case::pyridone_daylight(
+        AromaticityModel::daylight(),
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a" "C#a" "C#a" "C#a" "N#a2" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+        }"#),
+        vec![vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4), AtomId(5)]],
+    )]
+    #[case::pyridone_mdl(
+        AromaticityModel::mdl(),
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a" "C#a" "C#a" "C#a" "N#a2" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+        }"#),
+        vec![],
+    )]
+    #[case::exocyclic_methylene_daylight(
+        AromaticityModel::daylight(),
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a" "C#a" "C#a" "C#a" "N#a2" "C"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+        }"#),
+        vec![],
+    )]
+    #[case::exocyclic_methylene_permissive(
+        AromaticityModel::permissive(),
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a" "C#a" "C#a" "C#a" "N#a2" "C"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+        }"#),
+        vec![vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4), AtomId(5)]],
+    )]
+    #[case::tropylium_mdl(
+        AromaticityModel::mdl(),
+        mol_dsl!(r#"{
+            :atoms ["C#c+#a0" "C#a" "C#a" "C#a" "C#a" "C#a" "C#a"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 6 "1"] [6 0 "1"]]
+        }"#),
+        vec![(0..7).map(AtomId).collect()],
+    )]
+    #[case::cyclic_double_partner_permissive(
+        AromaticityModel::permissive(),
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a" "C#a" "C#a" "C#a" "N#a2" "C" "C" "C"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [0 6 "2"] [6 7 "1"] [7 8 "1"] [8 6 "1"]]
+        }"#),
+        vec![],
+    )]
+    #[case::cumulated_double_bonds_permissive(
+        AromaticityModel::permissive(),
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a" "C#a" "C#a" "C#a" "N#a2" "O" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [0 6 "2"] [0 7 "2"]]
+        }"#),
+        vec![],
+    )]
+    #[case::acenaphthenequinone_union_rejection(
+        AromaticityModel::daylight(),
+        mol_dsl!(r#"{
+            :atoms ["C#a" "C#a" "C#a" "C#a" "C#a" "C#a" "C#a" "C#a" "C#a" "C#a"
+                    "C#a0" "C#a0" "O" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [3 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "1"] [9 4 "1"]
+                    [5 10 "1"] [10 11 "1"] [11 9 "1"]
+                    [10 12 "2"] [11 13 "2"]]
+        }"#),
+        vec![(0..10).map(AtomId).collect()],
+    )]
+    #[case::cyclopropenone_two_electrons(
+        AromaticityModel::daylight(),
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a" "C#a" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "2"]]
+        }"#),
+        vec![vec![AtomId(0), AtomId(1), AtomId(2)]],
+    )]
+    #[case::squaric_acid_two_electrons(
+        AromaticityModel::daylight(),
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a0" "C#a" "C#a" "O" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 0 "1"] [0 4 "2"] [1 5 "2"]]
+        }"#),
+        vec![vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3)]],
+    )]
+    #[case::hmo_exocyclic_excluded_without_missing_params(
+        AromaticityModel {
+            element_scope: ElementScope::AllowList(vec![Element::C, Element::N]),
+            exocyclic_scope: ElementScope::AllowList(vec![]),
+            rule: AromaticityRule::Hmo { stabilization_threshold: 0.5 },
+            tie_break: AromaticityTieBreak::Strict,
+        },
+        mol_dsl!(r#"{
+            :atoms ["C#a0" "C#a" "C#a" "C#a" "C#a" "N#a2" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+        }"#),
+        vec![],
+    )]
+    fn test_aromaticity_perceiver_recognize_exocyclic_and_unions(
+        #[case] model: AromaticityModel,
+        #[case] molecule: Molecule,
+        #[case] expected_members: Vec<Vec<AtomId>>,
+    ) {
+        let Solution::Determined(systems) = AromaticityPerceiver::new(&model)
+            .recognize(
+                &molecule,
+                AromaticityConfig::default(),
+                |atom| match molecule
+                    .atom(atom)
+                    .attributes()
+                    .constraints
+                    .aromatic_valence()
+                {
+                    AromaticValenceForm::Aromatic(NumForm::Lit(n)) => AromaticValence::Aromatic(*n),
+                    _ => AromaticValence::NotAromatic,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected Determined");
+        };
+        let actual: Vec<Vec<AtomId>> = systems.into_iter().map(|(atoms, _)| atoms).collect();
+        assert_eq!(actual, expected_members);
+    }
+
     fn any_hueckel() -> AromaticityPerceiver {
         AromaticityPerceiver::new(&AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -1069,10 +1536,10 @@ mod tests {
     }
 
     fn run_full(
-        perception: &AromaticityPerceiver,
+        perceiver: &AromaticityPerceiver,
         molecule: &mut Molecule,
     ) -> Solution<(), AromaticityContradiction> {
-        let outcome = perception
+        let outcome = perceiver
             .recognize(molecule, AromaticityConfig::default(), |v| {
                 match molecule.atom(v).attributes().constraints.aromatic_valence() {
                     AromaticValenceForm::Aromatic(NumForm::Lit(n)) if *n >= 0 => {
@@ -1086,9 +1553,7 @@ mod tests {
             Solution::Determined(aromatic_systems) => {
                 let edits: Edits = aromatic_systems
                     .into_iter()
-                    .flat_map(|(atoms, form)| {
-                        perception.plan_aromatic_system(molecule, atoms, form)
-                    })
+                    .flat_map(|(atoms, form)| perceiver.plan_aromatic_system(molecule, atoms, form))
                     .collect();
                 *molecule = mem::take(molecule).apply(edits).unwrap();
                 Solution::Determined(())
@@ -1380,6 +1845,210 @@ mod tests {
     }
 
     #[rstest]
+    #[case::dihydropteridine_hueckel(
+        AromaticityModel::daylight(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["C#h" "N#n" "C#h" "N#n" "C" "N#n" "C#h2" "C#h2" "N#n" "C"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 9 "1"] [9 0 "1"]
+                    [4 5 "2"] [5 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "2"]]
+        }"#),
+        Solution::Determined(AromaticityDerivation::default()),
+    )]
+    #[case::dihydropteridine_hmo(
+        AromaticityModel {
+            rule: AromaticityRule::Hmo { stabilization_threshold: 0.1 },
+            ..AromaticityModel::daylight()
+        },
+        mol_dsl_concrete!(r#"{
+            :atoms ["C#h" "N#n" "C#h" "N#n" "C" "N#n" "C#h2" "C#h2" "N#n" "C"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 9 "1"] [9 0 "1"]
+                    [4 5 "2"] [5 6 "1"] [6 7 "1"] [7 8 "1"] [8 9 "2"]]
+        }"#),
+        Solution::Determined(AromaticityDerivation {
+            aromatic_systems: vec![(
+                vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4), AtomId(5), AtomId(8), AtomId(9)],
+                AromaticSystemForm::from_electrons(vec![1; 8])
+                    .with_charge(0)
+                    .with_unpaired_electrons(UnpairedElectronsForm::closed_shell()),
+            )],
+            inconsistencies: vec![],
+        }),
+    )]
+    #[case::asymmetric_naphthalene_clar(
+        AromaticityModel { rule: AromaticityRule::Clar, ..AromaticityModel::daylight() },
+        mol_dsl_concrete!(r#"{
+            :atoms ["C#h" "C#h" "C" "C#h" "C#h" "C#h" "C#h" "C" "C#h" "C#h"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [5 6 "1"]
+                    [6 7 "2"] [7 8 "1"] [8 9 "2"] [9 0 "1"] [2 7 "1"]]
+        }"#),
+        Solution::Determined(AromaticityDerivation {
+            aromatic_systems: vec![(
+                vec![AtomId(2), AtomId(3), AtomId(4), AtomId(5), AtomId(6), AtomId(7)],
+                AromaticSystemForm::from_electrons(vec![1; 6])
+                    .with_charge(0)
+                    .with_unpaired_electrons(UnpairedElectronsForm::closed_shell()),
+            )],
+            inconsistencies: vec![],
+        }),
+    )]
+    #[case::phenol_clar(
+        AromaticityModel { rule: AromaticityRule::Clar, ..AromaticityModel::daylight() },
+        mol_dsl_concrete!(r#"{
+            :atoms ["O#h#n2" "C" "C#h" "C#h" "C#h" "C#h" "C#h"]
+            :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [3 4 "2"] [4 5 "1"] [5 6 "2"] [6 1 "1"]]
+        }"#),
+        Solution::Determined(AromaticityDerivation {
+            aromatic_systems: vec![(
+                vec![AtomId(1), AtomId(2), AtomId(3), AtomId(4), AtomId(5), AtomId(6)],
+                AromaticSystemForm::from_electrons(vec![1; 6])
+                    .with_charge(0)
+                    .with_unpaired_electrons(UnpairedElectronsForm::closed_shell()),
+            )],
+            inconsistencies: vec![],
+        }),
+    )]
+    #[case::stored_and_kekule_biphenyl(
+        AromaticityModel::daylight(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["C#h" "C#h" "C#h" "C#h" "C#h" "C"
+                    "C" "C#h" "C#h" "C#h" "C#h" "C#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [5 6 "1"]
+                    [6 7 "2"] [7 8 "1"] [8 9 "2"] [9 10 "1"] [10 11 "2"] [11 6 "1"]]
+            :aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[1,1,1,1,1,1]"}]
+        }"#),
+        Solution::Determined(AromaticityDerivation {
+            aromatic_systems: vec![
+                (
+                    (0..6).map(AtomId).collect(),
+                    AromaticSystemForm::from_electrons(vec![1; 6])
+                        .with_charge(0)
+                        .with_unpaired_electrons(UnpairedElectronsForm::closed_shell()),
+                ),
+                (
+                    (6..12).map(AtomId).collect(),
+                    AromaticSystemForm::from_electrons(vec![1; 6])
+                        .with_charge(0)
+                        .with_unpaired_electrons(UnpairedElectronsForm::closed_shell()),
+                ),
+            ],
+            inconsistencies: vec![],
+        }),
+    )]
+    #[case::stored_nonconforming_furan_mdl(
+        AromaticityModel::mdl(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["O#n" "C#h" "C#h" "C#h" "C#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]]
+            :aromatic-systems [{:atoms [0 1 2 3 4] :attrs "[2,1,1,1,1]"}]
+        }"#),
+        Solution::Determined(AromaticityDerivation {
+            aromatic_systems: vec![],
+            inconsistencies: vec![AromaticityInconsistency::AromaticSystemFailure {
+                aromatic_system: AromaticSystemId(0),
+            }],
+        }),
+    )]
+    #[case::stored_fused_with_kekule_naphthalene(
+        AromaticityModel::daylight(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["C#h" "C#h" "C#h" "C" "C" "C#h" "C#h" "C#h" "C#h" "C#h"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]
+                    [3 6 "1"] [6 7 "2"] [7 8 "1"] [8 9 "2"] [9 4 "1"]]
+            :aromatic-systems [{:atoms [0 1 2 3 4 5] :attrs "[1,1,1,1,1,1]"}]
+        }"#),
+        Solution::Determined(AromaticityDerivation {
+            aromatic_systems: vec![(
+                (0..10).map(AtomId).collect(),
+                AromaticSystemForm::from_electrons(vec![1; 10])
+                    .with_charge(0)
+                    .with_unpaired_electrons(UnpairedElectronsForm::closed_shell()),
+            )],
+            inconsistencies: vec![AromaticityInconsistency::AromaticSystemFailure {
+                aromatic_system: AromaticSystemId(0),
+            }],
+        }),
+    )]
+    #[case::wildcard_ring_atom_allow_list(
+        AromaticityModel::daylight(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["*#h" "C#h" "C#h" "C#h" "C#h" "C#h"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [5 0 "1"]]
+        }"#),
+        Solution::Underdetermined(AromaticityDerivation::default()),
+    )]
+    #[case::wildcard_ring_atom_permissive(
+        AromaticityModel::permissive(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["*#h" "C#h" "C#h" "C#h" "C#h" "C#h"]
+            :bonds [[0 1 "2"] [1 2 "1"] [2 3 "2"] [3 4 "1"] [4 5 "2"] [5 0 "1"]]
+        }"#),
+        Solution::Determined(AromaticityDerivation {
+            aromatic_systems: vec![(
+                (0..6).map(AtomId).collect(),
+                AromaticSystemForm::from_electrons(vec![1; 6])
+                    .with_charge(0)
+                    .with_unpaired_electrons(UnpairedElectronsForm::closed_shell()),
+            )],
+            inconsistencies: vec![],
+        }),
+    )]
+    #[case::wildcard_saturated_ring_atom_allow_list(
+        AromaticityModel::daylight(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["*#h2" "C#h2" "C#h2" "C#h2" "C#h2" "C#h2"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]
+        }"#),
+        Solution::Determined(AromaticityDerivation::default()),
+    )]
+    #[case::wildcard_exocyclic_partner_daylight(
+        AromaticityModel::daylight(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["C" "C#h" "C#h" "C#h" "C#h" "N#h#n" "*"]
+            :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [3 4 "2"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+        }"#),
+        Solution::Underdetermined(AromaticityDerivation::default()),
+    )]
+    #[case::wildcard_exocyclic_partner_mdl(
+        AromaticityModel::mdl(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["C" "C#h" "C#h" "C#h" "C#h" "N#h#n" "*"]
+            :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [3 4 "2"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+        }"#),
+        Solution::Determined(AromaticityDerivation::default()),
+    )]
+    #[case::wildcard_exocyclic_partner_permissive(
+        AromaticityModel::permissive(),
+        mol_dsl_concrete!(r#"{
+            :atoms ["C" "C#h" "C#h" "C#h" "C#h" "N#h#n" "*"]
+            :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [3 4 "2"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]
+        }"#),
+        Solution::Determined(AromaticityDerivation {
+            aromatic_systems: vec![(
+                (0..6).map(AtomId).collect(),
+                AromaticSystemForm::from_electrons(vec![0, 1, 1, 1, 1, 2])
+                    .with_charge(0)
+                    .with_unpaired_electrons(UnpairedElectronsForm::closed_shell()),
+            )],
+            inconsistencies: vec![],
+        }),
+    )]
+    fn test_aromaticity_perceiver_derive_from_kekule(
+        #[case] model: AromaticityModel,
+        #[case] molecule: Molecule,
+        #[case] expected: Solution<AromaticityDerivation, AromaticityContradiction>,
+    ) {
+        let original = molecule.clone();
+        assert_eq!(
+            AromaticityPerceiver::new(&model)
+                .derive_from_kekule(&molecule, AromaticityConfig::default())
+                .unwrap(),
+            expected
+        );
+        assert_eq!(molecule, original);
+    }
+
+    #[rstest]
     #[case::equal(
         vec![0, 1, 2], vec![0, 1, 2],
         AromaticSystemForm::from_electrons(vec![2, 1, 0]),
@@ -1473,27 +2142,29 @@ mod tests {
         #[case] mut molecule: Molecule,
         #[case] expected: Molecule,
     ) {
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
-            scope: ElementScope::AllowList(vec![Element::C]),
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
+            element_scope: ElementScope::AllowList(vec![Element::C]),
+            exocyclic_scope: ElementScope::AllowList(vec![]),
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
             tie_break: AromaticityTieBreak::Strict,
         });
-        let solution = run_full(&perception, &mut molecule);
+        let solution = run_full(&perceiver, &mut molecule);
         assert_eq!(solution, Solution::Determined(()));
         assert_eq!(molecule, expected);
     }
 
     #[rstest]
     fn test_aromaticity_perceiver_clar_heterocycle() {
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
-            scope: ElementScope::Any,
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Clar,
             tie_break: AromaticityTieBreak::Strict,
         });
         let mut molecule = pyrrole();
-        let solution = run_full(&perception, &mut molecule);
+        let solution = run_full(&perceiver, &mut molecule);
         assert!(matches!(
             solution,
             Solution::Contradictory(AromaticityContradiction::ClarNonBenzenoid(_))
@@ -1645,10 +2316,10 @@ mod tests {
         #[case] aromatic_systems: Vec<(Vec<AtomId>, AromaticSystemForm)>,
         #[case] expected: Molecule,
     ) {
-        let perception = AromaticityPerceiver::new(&AromaticityModel::daylight());
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel::daylight());
         let edits: Edits = aromatic_systems
             .into_iter()
-            .flat_map(|(atoms, form)| perception.plan_aromatic_system(&molecule, atoms, form))
+            .flat_map(|(atoms, form)| perceiver.plan_aromatic_system(&molecule, atoms, form))
             .collect();
         let molecule = molecule.apply(edits).unwrap();
         assert_eq!(molecule, expected);
@@ -1656,8 +2327,9 @@ mod tests {
 
     #[rstest]
     fn test_aromaticity_perceiver_hueckel_no_aromatic_atom() {
-        let perception = AromaticityPerceiver::new(&AromaticityModel {
-            scope: ElementScope::AllowList(vec![Element::C]),
+        let perceiver = AromaticityPerceiver::new(&AromaticityModel {
+            element_scope: ElementScope::AllowList(vec![Element::C]),
+            exocyclic_scope: ElementScope::AllowList(vec![]),
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -1672,7 +2344,7 @@ mod tests {
             bonds,
             ..Default::default()
         });
-        let solution = run_full(&perception, &mut molecule);
+        let solution = run_full(&perceiver, &mut molecule);
         assert!(matches!(solution, Solution::Determined(())));
         assert_eq!(molecule.aromatic_systems().count(), 0);
         let any_aromatic = molecule.bonds().iter().any(|view| {

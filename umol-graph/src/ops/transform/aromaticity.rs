@@ -5,22 +5,19 @@ use std::convert::Infallible;
 use std::iter;
 
 use thiserror::Error;
-use umol_chem::element::Element;
 use umol_graph_core::{
     BipartiteMaximumMatchingAlgorithm, GeneralMaximumMatchingAlgorithm, NonBipartiteGraphError,
 };
 use umol_graph_ir::ir::{
-    AromaticSystemHandle, AromaticSystemId, AromaticSystemUpdate, AromaticValence,
-    AromaticValenceForm, AsLit, AtomConstraintForm, AtomConstraintKey, AtomForm, AtomHandle,
-    AtomId, AtomUpdate, BondConstraintKey, BondHandle, BondId, BondUpdate, Edit, Edits,
-    ElectronCountsForm, ElementForm, Lattice, Molecule, MulticenterValenceForm, Normalize, NumForm,
-    RingSet,
+    AromaticSystemHandle, AromaticSystemId, AromaticSystemUpdate, AromaticValenceForm, AsLit,
+    AtomConstraintForm, AtomConstraintKey, AtomForm, AtomHandle, AtomId, AtomUpdate,
+    BondConstraintKey, BondHandle, BondId, BondUpdate, Edit, Edits, ElectronCountsForm,
+    ElementForm, Lattice, Molecule, MulticenterValenceForm, Normalize, NumForm,
 };
 use umol_utils::solution::Solution;
 
 use crate::ops::aromaticity::{
-    aromatic_valence_inconsistency, AromaticityConfig, AromaticityContradiction, AromaticityError,
-    AromaticityInconsistency, AromaticityPerceiver,
+    AromaticityConfig, AromaticityContradiction, AromaticityError, AromaticityPerceiver,
 };
 use crate::ops::invariant::{ValenceInvariantsValidator, ValenceMismatch};
 use crate::ops::model::AromaticityModel;
@@ -52,8 +49,9 @@ pub enum AromatizeError {
 /// Transfers localized π electrons into perceived aromatic systems.
 ///
 /// Charge, hydrogens, spin, external bonds, and unrelated state are preserved.
-/// A molecule already containing an aromatic system is unchanged. Fresh perception
-/// need not recover the same system membership as an earlier Kekulé localization.
+/// Existing stored aromatic systems are verified against the selected model and left intact when
+/// reproduced; additional localized Kekulé rings outside stored systems are aromatized. Fresh
+/// perception need not recover the same system membership as an earlier Kekulé localization.
 ///
 /// Required nonliteral contribution or transfer data produces
 /// [`AromatizeError::Underdetermined`]; the molecule need not be wholly ground.
@@ -62,13 +60,13 @@ pub enum AromatizeError {
 ///
 /// # Semantic properties
 ///
-/// On inputs without stored systems, every added system agrees with its members' open evidence
-/// and contains no bond asserting non-aromaticity. Non-aromatic atom evidence
-/// excludes that atom from perception. An incompatible selected contribution or
-/// an unclaimed positive atom or bond assertion is an aromaticity contradiction.
+/// Every added system agrees with its members' open evidence and contains no bond asserting
+/// non-aromaticity. Non-aromatic atom evidence excludes that atom from perception. An
+/// incompatible selected contribution, an unclaimed positive atom or bond assertion, or an
+/// unreproduced stored system is an aromaticity contradiction.
 #[derive(Clone, Debug)]
 pub struct Aromatizer {
-    perception: AromaticityPerceiver,
+    perceiver: AromaticityPerceiver,
     config: AromaticityConfig,
 }
 
@@ -79,105 +77,32 @@ impl Aromatizer {
 
     pub fn with_config(model: &AromaticityModel, config: AromaticityConfig) -> Self {
         Self {
-            perception: AromaticityPerceiver::new(model),
+            perceiver: AromaticityPerceiver::new(model),
             config,
         }
     }
 
     fn plan_transform(&self, molecule: &Molecule) -> Result<Edits, AromatizeError> {
         let mut edits = Edits::new();
-        if molecule.aromatic_systems().count() > 0 {
-            return Ok(edits);
-        }
-        let rings = self.perception.candidate_rings(molecule, self.config);
-        let mut contributions = Vec::with_capacity(if rings.count() == 0 {
-            0
-        } else {
-            molecule.atoms().count()
-        });
-        let mut required_atoms = Vec::new();
-        let mut mismatches = Vec::new();
-        for atom in molecule.atoms().iter() {
-            let evidence = atom
-                .constraints()
-                .evidenced(AtomConstraintKey::AromaticValence)
-                .ok_or_else(|| {
-                    AromaticityContradiction::from(aromatic_valence_inconsistency(
-                        molecule,
-                        atom.id(),
-                    ))
-                })?;
-            if matches!(
-                atom.attributes().constraints.aromatic_valence(),
-                AromaticValenceForm::Aromatic(_)
-            ) {
-                required_atoms.push(atom.id());
-            }
-            if rings.count() == 0 {
-                continue;
-            }
-            let contribution = if matches!(
-                evidence,
-                AtomConstraintForm::AromaticValence(AromaticValenceForm::NotAromatic)
-            ) {
-                AromaticValence::NotAromatic
-            } else {
-                match electrons_from_kekule(molecule, &rings, atom.id()) {
-                    Err(AromatizeError::Underdetermined) if !rings.contains_atom(atom.id()) => {
-                        AromaticValence::NotAromatic
-                    }
-                    result => result?,
-                }
-            };
-            if let AromaticValence::Aromatic(electrons) = contribution {
-                if !evidence.is_undetermined()
-                    && evidence
-                        .meet(&AtomConstraintForm::aromatic_valence(
-                            AromaticValenceForm::aromatic(electrons),
-                        ))
-                        .is_none()
-                {
-                    mismatches.push(atom.id());
-                }
-            }
-            contributions.push(contribution);
-        }
-        if rings.count() == 0 {
-            if let Some(inconsistency) = self
-                .perception
-                .check_aromatic_systems(molecule, &required_atoms, &[])
-                .into_iter()
-                .next()
-            {
-                return Err(AromaticityContradiction::from(inconsistency).into());
-            }
-            return Ok(edits);
-        }
         let derivation = self
-            .perception
-            .derive_from_rings(molecule, &rings, self.config, &required_atoms, |atom| {
-                contributions[atom.index()]
-            })?
+            .perceiver
+            .derive_from_kekule(molecule, self.config)?
             .into_decisive(AromatizeError::Underdetermined)?;
         if let Some(inconsistency) = derivation.inconsistencies.into_iter().next() {
             return Err(AromaticityContradiction::from(inconsistency).into());
         }
-        for (index, (atoms, attributes)) in derivation.aromatic_systems.into_iter().enumerate() {
-            let aromatic_system = AromaticSystemId(index as u32);
-            if !mismatches.is_empty() {
-                if let Some(&atom) = atoms
-                    .iter()
-                    .find(|atom| mismatches.binary_search(atom).is_ok())
-                {
-                    return Err(AromaticityContradiction::from(
-                        AromaticityInconsistency::AromaticValenceMismatch {
-                            atom,
-                            aromatic_system,
-                        },
-                    )
-                    .into());
-                }
+        let stored_count = molecule.aromatic_systems().count();
+        let mut new_index = 0usize;
+        for (atoms, attributes) in derivation.aromatic_systems {
+            if atoms
+                .first()
+                .and_then(|&first| molecule.atom(first).aromatic_system_id())
+                .is_some()
+            {
+                continue;
             }
+            let aromatic_system = AromaticSystemId((stored_count + new_index) as u32);
+            new_index += 1;
             let ElectronCountsForm::Lit(electrons) = &attributes.electrons else {
                 unreachable!("perception supplies literal aromatic contributions");
             };
@@ -292,7 +217,7 @@ impl Aromatizer {
                 }
             }
             for edit in self
-                .perception
+                .perceiver
                 .plan_aromatic_system(molecule, atoms, attributes)
             {
                 edits.push(edit);
@@ -327,69 +252,6 @@ impl Transformer for Aromatizer {
     fn transform_iter<'a>(&'a self, molecule: &'a Molecule) -> impl Iterator<Item = Molecule> + 'a {
         iter::once_with(move || self.transform(molecule.clone()).ok()).flatten()
     }
-}
-
-/// Read localized contributions using the perception's candidate ring set.
-/// Ring double bonds supply one electron; an external double bond remains
-/// localized and leaves a carbon site with zero aromatic electrons.
-/// Donors require an available pair; saturated and cumulated sites are excluded.
-pub(crate) fn electrons_from_kekule(
-    molecule: &Molecule,
-    rings: &RingSet,
-    atom: AtomId,
-) -> Result<AromaticValence, AromatizeError> {
-    let view = molecule.atom(atom);
-    let ElementForm::Lit(element) = view.attributes().element else {
-        return Err(AromatizeError::Underdetermined);
-    };
-    let mut double = None;
-    for neighbor in view.neighbors() {
-        match neighbor
-            .bond()
-            .order()
-            .as_lit()
-            .ok_or(AromatizeError::Underdetermined)?
-        {
-            1 => {}
-            2 if double.is_none() => double = Some(neighbor.bond_id()),
-            _ => return Ok(AromaticValence::NotAromatic),
-        }
-    }
-    if let Some(double) = double {
-        return Ok(
-            if !rings.contains_atom(atom) || rings.contains_bond(double) {
-                AromaticValence::Aromatic(1)
-            } else if element == Element::C {
-                AromaticValence::Aromatic(0)
-            } else {
-                AromaticValence::NotAromatic
-            },
-        );
-    }
-    let donor = match element {
-        Element::C => match view
-            .charge()
-            .as_lit()
-            .ok_or(AromatizeError::Underdetermined)?
-        {
-            1 => return Ok(AromaticValence::Aromatic(0)),
-            -1 => true,
-            _ => false,
-        },
-        Element::N | Element::O | Element::S | Element::Se | Element::P | Element::As => true,
-        _ => false,
-    };
-    if donor {
-        match view
-            .lone_pairs()
-            .as_lit()
-            .ok_or(AromatizeError::Underdetermined)?
-        {
-            pairs if pairs > 0 => return Ok(AromaticValence::Aromatic(2)),
-            _ => {}
-        }
-    }
-    Ok(AromaticValence::NotAromatic)
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

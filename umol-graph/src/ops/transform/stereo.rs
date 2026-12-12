@@ -23,7 +23,7 @@ use umol_graph_ir::ir::{
 use self::enumeration::{AbsoluteStereoAssignments, StereoAssignmentChecks};
 use crate::ops::model::StereoModel;
 use crate::ops::stereo::{
-    StereoInconsistency, StereoPerceiver, StereoPerceptionError, StereoSelection, StereoSite,
+    StereoInconsistency, StereoPerceiveError, StereoPerceiver, StereoSelection, StereoSite,
 };
 use crate::ops::transform::Transformer;
 use crate::ops::validate::constraint::ConstraintInvariantsError;
@@ -70,7 +70,7 @@ impl Default for AddStereoConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum AddStereoError {
     #[error(transparent)]
-    Perception(#[from] StereoPerceptionError),
+    Perception(#[from] StereoPerceiveError),
     #[error(transparent)]
     Inconsistency(#[from] StereoInconsistency),
 }
@@ -102,7 +102,7 @@ pub enum AddStereoError {
 /// entity correspondence.
 #[derive(Clone, Debug)]
 pub struct StereoAdder {
-    perception: StereoPerceiver,
+    perceiver: StereoPerceiver,
     config: AddStereoConfig,
 }
 
@@ -117,13 +117,13 @@ impl StereoAdder {
     /// Site ids are checked against each input molecule during transformation.
     pub fn with_config(model: &StereoModel, config: AddStereoConfig) -> Self {
         Self {
-            perception: StereoPerceiver::new(model),
+            perceiver: StereoPerceiver::new(model),
             config,
         }
     }
 
     fn plan_transform(&self, molecule: &Molecule) -> Result<Edits, AddStereoError> {
-        let derivation = self.perception.recognize(
+        let derivation = self.perceiver.recognize(
             molecule,
             &self.config.selection,
             self.config.automorphism_algorithm,
@@ -242,7 +242,7 @@ impl Default for RemoveStereoConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum RemoveStereoError {
     #[error(transparent)]
-    Perception(#[from] StereoPerceptionError),
+    Perception(#[from] StereoPerceiveError),
 }
 
 /// Remove selected stereo entities and their corresponding #T/#C assertions.
@@ -272,7 +272,7 @@ pub enum RemoveStereoError {
 /// represented result under framed_eq.
 #[derive(Clone, Debug)]
 pub struct StereoRemover {
-    perception: StereoPerceiver,
+    perceiver: StereoPerceiver,
     config: RemoveStereoConfig,
 }
 
@@ -287,7 +287,7 @@ impl StereoRemover {
     /// Site ids are checked against each input molecule during transformation.
     pub fn with_config(model: &StereoModel, config: RemoveStereoConfig) -> Self {
         Self {
-            perception: StereoPerceiver::new(model),
+            perceiver: StereoPerceiver::new(model),
             config,
         }
     }
@@ -301,7 +301,7 @@ impl StereoRemover {
                     StereoSite::Bond(bond) => molecule.bonds().get(bond).is_some(),
                 };
                 if !available {
-                    return Err(StereoPerceptionError::InvalidSite { site }.into());
+                    return Err(StereoPerceiveError::InvalidSite { site }.into());
                 }
             }
         }
@@ -353,7 +353,7 @@ impl StereoRemover {
                         ..Default::default()
                     })
                     .into_graph_symmetry();
-                let classifications = self.perception.classify(molecule, &sites, &symmetry)?;
+                let classifications = self.perceiver.classify(molecule, &sites, &symmetry)?;
                 sites.retain(|site| {
                     let index = classifications
                         .binary_search_by_key(site, |&(site, _)| site)
@@ -496,7 +496,7 @@ impl Default for EnumerateStereoConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum EnumerateStereoError {
     #[error(transparent)]
-    Perception(#[from] StereoPerceptionError),
+    Perception(#[from] StereoPerceiveError),
     #[error(transparent)]
     Constraint(#[from] ConstraintInvariantsError),
     #[error("stereo site order has missing sites {missing:?} and duplicate sites {duplicates:?}")]
@@ -590,7 +590,7 @@ impl StereoEnumerator {
                     StereoSite::Bond(bond) => molecule.bonds().get(bond).is_some(),
                 };
                 if !available {
-                    return Err(StereoPerceptionError::InvalidSite { site }.into());
+                    return Err(StereoPerceiveError::InvalidSite { site }.into());
                 }
             }
         }

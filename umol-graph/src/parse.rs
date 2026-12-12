@@ -257,7 +257,12 @@ M  END
                 tie_break: ValenceTieBreak::MostSaturated,
                 ..ValenceModel::counts(Cow::Borrowed(ValenceTable::default_table()))
             },
-            aromaticity: AromaticityModel { scope: ElementScope::AllowList(vec![Element::C]), rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() }, tie_break: AromaticityTieBreak::Strict },
+            aromaticity: AromaticityModel {
+                element_scope: ElementScope::AllowList(vec![Element::C]),
+                exocyclic_scope: ElementScope::AllowList(vec![]),
+                rule: AromaticityRule::Hueckel { ring_limits: RingLimits::default() },
+                tie_break: AromaticityTieBreak::Strict,
+            },
             stereo: StereoModel::default(),
         },
         ResolveConfig::default(),

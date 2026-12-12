@@ -2,6 +2,8 @@ import pytest
 from umol import (
     AddStereoConfig,
     ContradictionError,
+    Element,
+    ElementScope,
     InvalidatedViewError,
     Molecule,
     MoleculeDefaults,
@@ -12,6 +14,7 @@ from umol import (
     StereogenicSiteKind,
     StereoInconsistency,
     StereoKind,
+    StereoKindModel,
     StereoModel,
     StereoSelection,
     StereoSite,
@@ -188,6 +191,76 @@ def test_molecule_add_stereo_enumeration():
     assert results == expected
     for molecule in results:
         assert molecule.add_stereo(StereoModel.default()) == molecule
+
+
+@pytest.mark.parametrize("method", ["add_stereo", "add_stereo_into"])
+@pytest.mark.parametrize(
+    ("model", "source_dsl", "expected_dsl"),
+    [
+        (
+            StereoModel.default(),
+            '{:atoms ["N#n" "F" "Cl" "Br" "P#n" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [4 5 "1"] [4 6 "1"] [4 7 "1"]]}',
+            '{:atoms ["N#n" "F" "Cl" "Br" "P#n" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [4 5 "1"] [4 6 "1"] [4 7 "1"]] '
+            ':stereo-atoms [{:site 4 :ligands [5 6 7 [:lp 4]] :attrs "Th*"}]}',
+        ),
+        (
+            StereoModel(
+                kind_models={
+                    StereoKind.Tetrahedral: StereoKindModel(
+                        element_scope=ElementScope.Any(),
+                        lone_pair_scope=ElementScope.AllowList([Element("N")]),
+                    ),
+                    StereoKind.CisTrans: StereoKindModel(
+                        element_scope=ElementScope.Any(),
+                        lone_pair_scope=ElementScope.Any(),
+                    ),
+                },
+                stereo_bond_min_ring_size=8,
+                stereo_bond_e_min_ring_size=8,
+            ),
+            '{:atoms ["N#n" "F" "Cl" "Br" "P#n" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [4 5 "1"] [4 6 "1"] [4 7 "1"]]}',
+            '{:atoms ["N#n" "F" "Cl" "Br" "P#n" "F" "Cl" "Br"] '
+            ':bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [4 5 "1"] [4 6 "1"] [4 7 "1"]] '
+            ':stereo-atoms [{:site 0 :ligands [1 2 3 [:lp 0]] :attrs "Th*"}]}',
+        ),
+        (
+            StereoModel(
+                kind_models={
+                    StereoKind.Tetrahedral: StereoKindModel(
+                        element_scope=ElementScope.Any(),
+                        lone_pair_scope=ElementScope.AllowList([]),
+                    ),
+                    StereoKind.CisTrans: StereoKindModel(
+                        element_scope=ElementScope.Any(),
+                        lone_pair_scope=ElementScope.AllowList([]),
+                    ),
+                },
+                stereo_bond_min_ring_size=8,
+                stereo_bond_e_min_ring_size=8,
+            ),
+            '{:atoms ["C#h" "C#h" "F" "Cl" "C#h" "N#n" "F" "C#h3"] '
+            ':bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"] [4 5 "2"] [4 6 "1"] [5 7 "1"]]}',
+            '{:atoms ["C#h" "C#h" "F" "Cl" "C#h" "N#n" "F" "C#h3"] '
+            ':bonds [[0 1 "2"] [0 2 "1"] [1 3 "1"] [4 5 "2"] [4 6 "1"] [5 7 "1"]] '
+            ':stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct*"}]}',
+        ),
+    ],
+    ids=["default_lone_pair_scope", "custom_tetrahedral_nitrogen", "custom_cis_trans_no_lone_pairs"],
+)
+def test_molecule_add_stereo_model(method, model, source_dsl, expected_dsl):
+    molecule = Molecule.parse(source_dsl, defaults=MoleculeDefaults.concrete())
+    original = molecule.copy()
+    expected = Molecule.parse(expected_dsl, defaults=MoleculeDefaults.concrete())
+    result = getattr(molecule, method)(model)
+    if method == "add_stereo":
+        assert result == expected
+        assert molecule == original
+    else:
+        assert result is None
+        assert molecule == expected
 
 
 @pytest.mark.parametrize("method", ["remove_stereo", "remove_stereo_into"])

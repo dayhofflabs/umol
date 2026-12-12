@@ -103,6 +103,7 @@ approximate.
 | `*Error` | operational or setup failure, the `Err` side | 58 | all |
 | `*Validator` | validates a tier-2 invariant or tier-3 conformance property | 12 | graph after the integrity-check migration |
 | `*Resolver` | fills undetermined state under a chemistry model | 5 | graph |
+| `*Perceiver` | applies a chemistry model and algorithms to identify or assess structural entities without recovery policy or mutation | 2 | graph |
 | `*Scratch` | opaque reusable buffer carrier for repeated-call hot loops | 2 | graph-core |
 | `*Expr` | recursive expression algebra (`ArithExpr`, `PredExpr`, `PathExpr`) | 3 | graph-ir, py |
 | `*Value` | computational partial value distinct from IR `*Form` and `Solution` | 1 | graph-ir |
@@ -1497,7 +1498,7 @@ is an entity-level morphism; a transaction is a rollback-capable molecule-level 
 entities. It produces a policy-free derivation.
 
 **Not:** resolution (which applies policy and edits), validation.
-**In code:** `AromaticityPerceiver`.
+**In code:** `AromaticityPerceiver`, `StereoPerceiver`.
 
 ### Permutation and dynamic permutation
 

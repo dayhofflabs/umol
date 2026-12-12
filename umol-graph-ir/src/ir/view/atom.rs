@@ -174,6 +174,11 @@ impl<'a> AtomView<'a> {
         accepted_pairs(self.molecule, self.id)
     }
 
+    /// Count of incident dative bonds, each weighted 1. Always `Lit`.
+    pub fn dative_degree(&self) -> NumForm {
+        NumForm::Lit(self.dative_bonds().len() as i64)
+    }
+
     /// Electron contribution from the aromatic system this atom belongs to.
     /// `NumForm::Lit(0)` if the atom is not in any aromatic system;
     /// `Undetermined` if the system's per-atom electron count is non-`Lit` or missing.
@@ -262,6 +267,15 @@ impl<'a> AtomView<'a> {
     /// `valence + implicit_hydrogens + aromatic_covalence`.
     pub fn covalence(&self) -> Option<NumForm> {
         Some(self.valence()? + read_num(self.implicit_hydrogens())? + self.aromatic_covalence())
+    }
+
+    /// VSEPR electron-domain count (steric number, `m + n` in AX_mE_n):
+    /// `total_degree + lone_pairs + dative_degree`.
+    ///
+    /// Unpaired electrons are excluded (treated as half-domains in VSEPR) and checked separately.
+    /// Collapses to `Undetermined` if a normalized term is non-`Lit`; contradiction is `None`.
+    pub fn steric_number(&self) -> Option<NumForm> {
+        Some(self.total_degree()? + read_num(self.lone_pairs())? + self.dative_degree())
     }
 
     pub fn is_in_dative_bond(&self) -> bool {
@@ -1328,6 +1342,38 @@ mod tests {
     }
 
     #[rstest]
+    #[case::none(mol_dsl!(r#"{:atoms ["C" "N"] :bonds [[0 1 "1"]]}"#), AtomId(0), NumForm::Lit(0))]
+    #[case::donor(
+        mol_dsl!(r#"{:atoms ["N#h3" "B#h3"] :bonds [] :dative-bonds [{:donors [0] :acceptor 1 :attrs "1"}]}"#),
+        AtomId(0),
+        NumForm::Lit(1),
+    )]
+    #[case::acceptor(
+        mol_dsl!(r#"{:atoms ["N#h3" "B#h3"] :bonds [] :dative-bonds [{:donors [0] :acceptor 1 :attrs "1"}]}"#),
+        AtomId(1),
+        NumForm::Lit(1),
+    )]
+    #[case::multiple(
+        mol_dsl!(r#"{:atoms ["Pt" "N#h3" "N#h3"] :bonds []
+            :dative-bonds [{:donors [1] :acceptor 0 :attrs "1"}
+                           {:donors [2] :acceptor 0 :attrs "1"}]}"#),
+        AtomId(0),
+        NumForm::Lit(2),
+    )]
+    #[case::higher_order(
+        mol_dsl!(r#"{:atoms ["N" "B"] :bonds [] :dative-bonds [{:donors [0] :acceptor 1 :attrs "2"}]}"#),
+        AtomId(1),
+        NumForm::Lit(1),
+    )]
+    fn test_atom_view_dative_degree(
+        #[case] mol: Molecule,
+        #[case] atom: AtomId,
+        #[case] expected: NumForm,
+    ) {
+        assert_eq!(mol.atom(atom).dative_degree(), expected);
+    }
+
+    #[rstest]
     #[case::ethane_carbon(mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#), AtomId(0), NumForm::Lit(1))]
     #[case::ethene_carbon(mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "2"]]}"#), AtomId(0), NumForm::Lit(1))]
     #[case::three_bonds(mol_dsl!(r#"{:atoms ["C" "C" "C" "C"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]]}"#), AtomId(0), NumForm::Lit(3))]
@@ -1484,6 +1530,189 @@ mod tests {
         #[case] expected: NumForm,
     ) {
         assert_eq!(dative_pair.atom(atom).covalence(), Some(expected));
+    }
+
+    #[rstest]
+    #[case::methane(mol_dsl!(r#"{:atoms ["C#h4#n0"]}"#), AtomId(0), Some(NumForm::Lit(4)))]
+    #[case::ammonia(mol_dsl!(r#"{:atoms ["N#h3#n"]}"#), AtomId(0), Some(NumForm::Lit(4)))]
+    #[case::water(mol_dsl!(r#"{:atoms ["O#h2#n2"]}"#), AtomId(0), Some(NumForm::Lit(4)))]
+    #[case::ethene(
+        mol_dsl!(r#"{:atoms ["C#h2#n0" "C#h2#n0"] :bonds [[0 1 "2"]]}"#),
+        AtomId(0),
+        Some(NumForm::Lit(3)),
+    )]
+    #[case::pyrrole_kekule(
+        mol_dsl!(r#"{:atoms ["N#h#n" "C#h#n0" "C#h#n0"] :bonds [[0 1 "1"] [0 2 "1"]]}"#),
+        AtomId(0),
+        Some(NumForm::Lit(4)),
+    )]
+    #[case::borane(mol_dsl!(r#"{:atoms ["B#h3#n0"]}"#), AtomId(0), Some(NumForm::Lit(3)))]
+    #[case::radical_unpaired_excluded(
+        mol_dsl!(r#"{:atoms ["C#h3#n0#u"]}"#),
+        AtomId(0),
+        Some(NumForm::Lit(3)),
+    )]
+    #[case::dative_donor(
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::N)
+                    .with_implicit_hydrogens(3)
+                    .with_lone_pairs(0),
+                AtomForm::from_element(Element::B)
+                    .with_implicit_hydrogens(3)
+                    .with_lone_pairs(0),
+            ],
+            dative: vec![(vec![AtomId(0)], AtomId(1), DativeBondForm::from_order(1))],
+            ..Default::default()
+        }),
+        AtomId(0),
+        Some(NumForm::Lit(4)),
+    )]
+    #[case::dative_acceptor(
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::N)
+                    .with_implicit_hydrogens(3)
+                    .with_lone_pairs(0),
+                AtomForm::from_element(Element::B)
+                    .with_implicit_hydrogens(3)
+                    .with_lone_pairs(0),
+            ],
+            dative: vec![(vec![AtomId(0)], AtomId(1), DativeBondForm::from_order(1))],
+            ..Default::default()
+        }),
+        AtomId(1),
+        Some(NumForm::Lit(4)),
+    )]
+    #[case::dative_ring_boron(
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::B)
+                    .with_implicit_hydrogens(0)
+                    .with_lone_pairs(0),
+                AtomForm::from_element(Element::C)
+                    .with_implicit_hydrogens(1)
+                    .with_lone_pairs(0),
+                AtomForm::from_element(Element::C)
+                    .with_implicit_hydrogens(1)
+                    .with_lone_pairs(0),
+                AtomForm::from_element(Element::N)
+                    .with_implicit_hydrogens(3)
+                    .with_lone_pairs(0),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+            ],
+            dative: vec![(vec![AtomId(3)], AtomId(0), DativeBondForm::from_order(1))],
+            ..Default::default()
+        }),
+        AtomId(0),
+        Some(NumForm::Lit(3)),
+    )]
+    #[case::hypervalent_dative_adduct(
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::Si)
+                    .with_implicit_hydrogens(0)
+                    .with_lone_pairs(0),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::F),
+                AtomForm::from_element(Element::N)
+                    .with_implicit_hydrogens(3)
+                    .with_lone_pairs(0),
+            ],
+            bonds: vec![
+                (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                (AtomId(0), AtomId(4), BondForm::from_order(1)),
+            ],
+            dative: vec![(vec![AtomId(5)], AtomId(0), DativeBondForm::from_order(1))],
+            ..Default::default()
+        }),
+        AtomId(0),
+        Some(NumForm::Lit(5)),
+    )]
+    #[case::multicenter_bond(
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm::from_element(Element::C)
+                    .with_implicit_hydrogens(0)
+                    .with_lone_pairs(0),
+                AtomForm::from_element(Element::C),
+                AtomForm::from_element(Element::C),
+            ],
+            multicenter: vec![(
+                vec![AtomId(0), AtomId(1), AtomId(2)],
+                MulticenterBondForm::from_electrons(vec![2, 2, 2]),
+            )],
+            ..Default::default()
+        }),
+        AtomId(0),
+        Some(NumForm::Lit(2)),
+    )]
+    #[case::singleton_sets_normalized(
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![
+                AtomForm {
+                    element: ElementForm::Lit(Element::N),
+                    implicit_hydrogens: NumForm::lit_set([2]),
+                    lone_pairs: NumForm::lit_set([1]),
+                    ..Default::default()
+                },
+                AtomForm::from_element(Element::C),
+            ],
+            bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
+            ..Default::default()
+        }),
+        AtomId(0),
+        Some(NumForm::Lit(4)),
+    )]
+    #[case::undetermined_hydrogens(
+        mol_dsl!(r#"{:atoms ["C#h*#n0"]}"#),
+        AtomId(0),
+        Some(NumForm::Undetermined),
+    )]
+    #[case::undetermined_lone_pairs(
+        mol_dsl!(r#"{:atoms ["C#h3#n*"]}"#),
+        AtomId(0),
+        Some(NumForm::Undetermined),
+    )]
+    #[case::contradictory_hydrogens(
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm {
+                element: ElementForm::Lit(Element::C),
+                implicit_hydrogens: NumForm::lit_set([]),
+                lone_pairs: NumForm::Lit(0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        AtomId(0),
+        None,
+    )]
+    #[case::undetermined_hydrogens_contradictory_lone_pairs(
+        Molecule::from_entries(MoleculeEntries {
+            atoms: vec![AtomForm {
+                element: ElementForm::Lit(Element::C),
+                implicit_hydrogens: NumForm::Undetermined,
+                lone_pairs: NumForm::lit_set([]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        AtomId(0),
+        None,
+    )]
+    fn test_atom_view_steric_number(
+        #[case] molecule: Molecule,
+        #[case] atom: AtomId,
+        #[case] expected: Option<NumForm>,
+    ) {
+        assert_eq!(molecule.atom(atom).steric_number(), expected);
     }
 
     #[rstest]

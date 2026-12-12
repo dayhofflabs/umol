@@ -6,17 +6,17 @@ use thiserror::Error;
 use umol_chem::element::Element;
 use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::{
-    AsLit, AtomConstraintForm, AtomConstraintKey, AtomForm, AtomId, BondConstraintForm,
-    BondConstraintKey, BondId, CisTransStereoForm, Entity, GraphSymmetry, GraphSymmetryConfig,
-    Molecule, Normalize, RingConfig, RingModel, RingSet, StereoCoset, StereoKind,
-    StereogenicSiteKind, TetrahedralStereoForm,
+    AsLit, AtomConstraintKey, AtomForm, AtomId, BondConstraintKey, BondId, CisTransStereoForm,
+    Entity, GraphSymmetry, GraphSymmetryConfig, Molecule, Normalize, NumForm, RingConfig,
+    StereoCoset, StereoKind, StereogenicSiteKind, TetrahedralStereoForm,
 };
 
 use super::{StereoDerivation, StereoInconsistency, StereoPerceiver, StereoSelection, StereoSite};
+use crate::ops::model::StereoKindModel;
 
 /// A stereo query cannot interpret the selected input or requested processing.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
-pub enum StereoPerceptionError {
+pub enum StereoPerceiveError {
     #[error("stereo selection references unavailable site {site:?}")]
     InvalidSite { site: StereoSite },
     #[error("site {site:?} has no stereo entity to classify")]
@@ -40,9 +40,9 @@ impl StereoPerceiver {
     /// Recognize selected missing tetrahedral atoms and cis/trans bonds.
     ///
     /// Positive source evidence requests the kind; new cosets are undetermined.
-    /// Negative evidence excludes a site. Automatic local chemistry rules apply
-    /// to unasserted sites; asserted sites use the structural rules of
-    /// derive_stereo_atom and derive_stereo_bond.
+    /// Negative evidence excludes a site. Unasserted sites are screened by
+    /// steric number and the model's element and lone-pair scopes; asserted
+    /// sites use the structural rules of derive_stereo_atom and derive_stereo_bond.
     /// Existing entities are retained and checked for conflicting site evidence.
     /// Missing stereo bonds on double bonds follow the model's minimum ring size.
     /// Existing entities and source assertions are preserved.
@@ -74,7 +74,7 @@ impl StereoPerceiver {
         automorphism_algorithm: AutomorphismAlgorithm,
         ring_config: RingConfig,
         max_classification_trials: u32,
-    ) -> Result<StereoDerivation, StereoPerceptionError> {
+    ) -> Result<StereoDerivation, StereoPerceiveError> {
         if let Some(sites) = &selection.sites {
             for &site in sites {
                 check_site(molecule, site)?;
@@ -107,173 +107,194 @@ impl StereoPerceiver {
         }
 
         let mut result = StereoDerivation::default();
-        let mut atom_rings = None;
         let mut bond_rings = None;
-        if self.model.kind_model(StereoKind::Tetrahedral).is_some()
-            && (selection.stereogenic_site_kinds.is_some()
+        if let Some(kind_model) = self.model.kind_model(StereoKind::Tetrahedral) {
+            if selection.stereogenic_site_kinds.is_some()
                 || selection
                     .kinds
                     .as_ref()
-                    .is_none_or(|kinds| kinds.contains(&StereoKind::Tetrahedral)))
-        {
-            for atom in molecule.atoms().iter() {
-                let site = StereoSite::Atom(atom.id());
-                if selection.stereogenic_site_kinds.is_none()
-                    && selection
-                        .sites
-                        .as_ref()
-                        .is_some_and(|sites| !sites.contains(&site))
-                {
-                    continue;
-                }
-                let evidence = atom
-                    .constraints()
-                    .evidenced(AtomConstraintKey::TetrahedralStereo);
-                if let Some(existing) = molecule.stereo_atoms().at(atom.id()) {
-                    if evidence.is_none() {
-                        result.inconsistencies.push(
-                            StereoInconsistency::TetrahedralStereoMismatch {
-                                atom: atom.id(),
-                                stereo_atom: existing.id(),
-                            },
-                        );
-                    }
-                    continue;
-                }
-                let asserted = match evidence {
-                    Some(AtomConstraintForm::TetrahedralStereo(TetrahedralStereoForm::Stereo)) => {
-                        true
-                    }
-                    Some(AtomConstraintForm::TetrahedralStereo(
-                        TetrahedralStereoForm::NotStereo,
-                    )) => continue,
-                    Some(_) => false,
-                    None => {
-                        result.inconsistencies.push(
-                            StereoInconsistency::TetrahedralStereoFailure { atom: atom.id() },
-                        );
+                    .is_none_or(|kinds| kinds.contains(&StereoKind::Tetrahedral))
+            {
+                for atom in molecule.atoms().iter() {
+                    let site = StereoSite::Atom(atom.id());
+                    if selection.stereogenic_site_kinds.is_none()
+                        && selection
+                            .sites
+                            .as_ref()
+                            .is_some_and(|sites| !sites.contains(&site))
+                    {
                         continue;
                     }
-                };
-                let eligible = asserted
-                    || self.tetrahedral_eligible(
-                        molecule,
-                        atom.id(),
-                        ring_config,
-                        &mut atom_rings,
-                    )?;
-                if eligible {
-                    require_frame_fields(molecule, atom.id())?;
-                    let candidate = self
-                        .derive_stereo_atom(molecule, atom.id(), &StereoCoset::Undetermined)
-                        .filter(|(_, form)| form.configuration.clone().normalize().is_ok());
-                    if let Some((ligands, form)) = candidate {
-                        result.stereo_atoms.push((atom.id(), ligands, form));
-                    } else if asserted {
-                        result.inconsistencies.push(
-                            StereoInconsistency::TetrahedralStereoFailure { atom: atom.id() },
-                        );
+                    if let Some(existing) = molecule.stereo_atoms().at(atom.id()) {
+                        if atom
+                            .constraints()
+                            .evidenced(AtomConstraintKey::TetrahedralStereo)
+                            .is_none()
+                        {
+                            result.inconsistencies.push(
+                                StereoInconsistency::TetrahedralStereoMismatch {
+                                    atom: atom.id(),
+                                    stereo_atom: existing.id(),
+                                },
+                            );
+                        }
+                        continue;
+                    }
+                    match atom.constraints().tetrahedral_stereo() {
+                        TetrahedralStereoForm::NotStereo => continue,
+                        TetrahedralStereoForm::Stereo => {
+                            require_frame_fields(molecule, atom.id())?;
+                            let candidate = self
+                                .derive_stereo_atom(molecule, atom.id(), &StereoCoset::Undetermined)
+                                .filter(|(_, form)| form.configuration.clone().normalize().is_ok());
+                            if let Some((ligands, form)) = candidate {
+                                result.stereo_atoms.push((atom.id(), ligands, form));
+                            } else {
+                                result.inconsistencies.push(
+                                    StereoInconsistency::TetrahedralStereoFailure {
+                                        atom: atom.id(),
+                                    },
+                                );
+                            }
+                        }
+                        TetrahedralStereoForm::Undetermined => {
+                            if !(2..=4).contains(&atom.neighbors().len())
+                                || atom.is_in_aromatic_system()
+                            {
+                                continue;
+                            }
+                            let element = atom
+                                .element()
+                                .as_lit()
+                                .ok_or_else(|| underdetermined_atom_field(molecule, atom.id()))?;
+                            if kind_model.element_scope.contains(element)
+                                && steric_eligible(molecule, atom.id(), element, kind_model, 4)?
+                            {
+                                if let Some((ligands, form)) = self
+                                    .derive_stereo_atom(
+                                        molecule,
+                                        atom.id(),
+                                        &StereoCoset::Undetermined,
+                                    )
+                                    .filter(|(_, form)| {
+                                        form.configuration.clone().normalize().is_ok()
+                                    })
+                                {
+                                    result.stereo_atoms.push((atom.id(), ligands, form));
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        if self.model.kind_model(StereoKind::CisTrans).is_some()
-            && (selection.stereogenic_site_kinds.is_some()
+        if let Some(kind_model) = self.model.kind_model(StereoKind::CisTrans) {
+            if selection.stereogenic_site_kinds.is_some()
                 || selection
                     .kinds
                     .as_ref()
-                    .is_none_or(|kinds| kinds.contains(&StereoKind::CisTrans)))
-        {
-            for bond in molecule.bonds().iter() {
-                let site = StereoSite::Bond(bond.id());
-                if selection.stereogenic_site_kinds.is_none()
-                    && selection
-                        .sites
-                        .as_ref()
-                        .is_some_and(|sites| !sites.contains(&site))
-                {
-                    continue;
-                }
-                let evidence = bond
-                    .constraints()
-                    .evidenced(BondConstraintKey::CisTransStereo);
-                if let Some(existing) = molecule.stereo_bonds().at(bond.id()) {
-                    if evidence.is_none() {
-                        result
-                            .inconsistencies
-                            .push(StereoInconsistency::CisTransStereoMismatch {
-                                bond: bond.id(),
-                                stereo_bond: existing.id(),
-                            });
-                    }
-                    continue;
-                }
-                let asserted = match evidence {
-                    Some(BondConstraintForm::CisTransStereo(CisTransStereoForm::Stereo)) => true,
-                    Some(BondConstraintForm::CisTransStereo(CisTransStereoForm::NotStereo)) => {
-                        continue
-                    }
-                    Some(_) => false,
-                    None => {
-                        result
-                            .inconsistencies
-                            .push(StereoInconsistency::CisTransStereoFailure { bond: bond.id() });
+                    .is_none_or(|kinds| kinds.contains(&StereoKind::CisTrans))
+            {
+                for bond in molecule.bonds().iter() {
+                    let site = StereoSite::Bond(bond.id());
+                    if selection.stereogenic_site_kinds.is_none()
+                        && selection
+                            .sites
+                            .as_ref()
+                            .is_some_and(|sites| !sites.contains(&site))
+                    {
                         continue;
                     }
-                };
-                let double = match bond.order().as_lit() {
-                    Some(order) => order == 2,
-                    None if asserted => false,
-                    None => {
-                        return Err(StereoPerceptionError::UnderdeterminedBondOrder {
-                            bond: bond.id(),
-                        })
+                    if let Some(existing) = molecule.stereo_bonds().at(bond.id()) {
+                        if bond
+                            .constraints()
+                            .evidenced(BondConstraintKey::CisTransStereo)
+                            .is_none()
+                        {
+                            result.inconsistencies.push(
+                                StereoInconsistency::CisTransStereoMismatch {
+                                    bond: bond.id(),
+                                    stereo_bond: existing.id(),
+                                },
+                            );
+                        }
+                        continue;
                     }
-                };
-                if !asserted && !double {
-                    continue;
-                }
-                if !self.stereo_bond_ring_eligible(
-                    molecule,
-                    bond.id(),
-                    ring_config,
-                    &mut bond_rings,
-                ) {
-                    continue;
-                }
-                let [first, second] = bond.atom_ids();
-                let model = self
-                    .model
-                    .kind_model(StereoKind::CisTrans)
-                    .expect("enabled cis/trans recognition");
-                let mut in_scope = true;
-                for atom in [first, second] {
-                    let element = molecule
-                        .atom(atom)
-                        .element()
-                        .as_lit()
-                        .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
-                    in_scope &= model.scope.contains(element);
-                }
-                if !in_scope {
-                    if asserted {
-                        result
-                            .inconsistencies
-                            .push(StereoInconsistency::CisTransStereoFailure { bond: bond.id() });
+                    match bond.constraints().cis_trans_stereo() {
+                        CisTransStereoForm::NotStereo => continue,
+                        CisTransStereoForm::Stereo => {
+                            if !self.stereo_bond_ring_eligible(
+                                molecule,
+                                bond.id(),
+                                ring_config,
+                                &mut bond_rings,
+                            ) {
+                                continue;
+                            }
+                            let [first, second] = bond.atom_ids();
+                            require_frame_fields(molecule, first)?;
+                            require_frame_fields(molecule, second)?;
+                            let candidate = self
+                                .derive_stereo_bond(molecule, bond.id(), &StereoCoset::Undetermined)
+                                .filter(|(_, form)| form.configuration.clone().normalize().is_ok());
+                            if let Some((ligands, form)) = candidate {
+                                result.stereo_bonds.push((bond.id(), ligands, form));
+                            } else {
+                                result.inconsistencies.push(
+                                    StereoInconsistency::CisTransStereoFailure { bond: bond.id() },
+                                );
+                            }
+                        }
+                        CisTransStereoForm::Undetermined => {
+                            let order = bond.order().as_lit().ok_or(
+                                StereoPerceiveError::UnderdeterminedBondOrder { bond: bond.id() },
+                            )?;
+                            if order != 2
+                                || !self.stereo_bond_ring_eligible(
+                                    molecule,
+                                    bond.id(),
+                                    ring_config,
+                                    &mut bond_rings,
+                                )
+                            {
+                                continue;
+                            }
+                            let [first, second] = bond.atom_ids();
+                            let first_element = molecule
+                                .atom(first)
+                                .element()
+                                .as_lit()
+                                .ok_or_else(|| underdetermined_atom_field(molecule, first))?;
+                            let second_element = molecule
+                                .atom(second)
+                                .element()
+                                .as_lit()
+                                .ok_or_else(|| underdetermined_atom_field(molecule, second))?;
+                            if !kind_model.element_scope.contains(first_element)
+                                || !kind_model.element_scope.contains(second_element)
+                            {
+                                continue;
+                            }
+                            let first_eligible =
+                                steric_eligible(molecule, first, first_element, kind_model, 3)?;
+                            let second_eligible =
+                                steric_eligible(molecule, second, second_element, kind_model, 3)?;
+                            if first_eligible && second_eligible {
+                                if let Some((ligands, form)) = self
+                                    .derive_stereo_bond(
+                                        molecule,
+                                        bond.id(),
+                                        &StereoCoset::Undetermined,
+                                    )
+                                    .filter(|(_, form)| {
+                                        form.configuration.clone().normalize().is_ok()
+                                    })
+                                {
+                                    result.stereo_bonds.push((bond.id(), ligands, form));
+                                }
+                            }
+                        }
                     }
-                    continue;
-                }
-                require_frame_fields(molecule, first)?;
-                require_frame_fields(molecule, second)?;
-                let candidate = self
-                    .derive_stereo_bond(molecule, bond.id(), &StereoCoset::Undetermined)
-                    .filter(|(_, form)| form.configuration.clone().normalize().is_ok());
-                if let Some((ligands, form)) = candidate {
-                    result.stereo_bonds.push((bond.id(), ligands, form));
-                } else if asserted {
-                    result
-                        .inconsistencies
-                        .push(StereoInconsistency::CisTransStereoFailure { bond: bond.id() });
                 }
             }
         }
@@ -370,7 +391,7 @@ impl StereoPerceiver {
         molecule: &Molecule,
         sites: &[StereoSite],
         symmetry: &GraphSymmetry,
-    ) -> Result<Vec<(StereoSite, StereogenicSiteKind)>, StereoPerceptionError> {
+    ) -> Result<Vec<(StereoSite, StereogenicSiteKind)>, StereoPerceiveError> {
         let mut sites = sites.to_vec();
         sites.sort_unstable();
         sites.dedup();
@@ -382,7 +403,7 @@ impl StereoPerceiver {
                     let stereo = molecule
                         .stereo_atoms()
                         .at(atom)
-                        .ok_or(StereoPerceptionError::MissingStereoEntity { site })?;
+                        .ok_or(StereoPerceiveError::MissingStereoEntity { site })?;
                     (
                         Entity::StereoAtom(stereo.id()),
                         &stereo.attributes().configuration,
@@ -396,7 +417,7 @@ impl StereoPerceiver {
                     let stereo = molecule
                         .stereo_bonds()
                         .at(bond)
-                        .ok_or(StereoPerceptionError::MissingStereoEntity { site })?;
+                        .ok_or(StereoPerceiveError::MissingStereoEntity { site })?;
                     (
                         Entity::StereoBond(stereo.id()),
                         &stereo.attributes().configuration,
@@ -408,13 +429,13 @@ impl StereoPerceiver {
                 }
             };
             let Some(kind) = configuration.kind() else {
-                return Err(StereoPerceptionError::UnsupportedConfiguration { site });
+                return Err(StereoPerceiveError::UnsupportedConfiguration { site });
             };
             if match site {
                 StereoSite::Atom(_) => kind == StereoKind::CisTrans,
                 StereoSite::Bond(_) => kind != StereoKind::CisTrans,
             } {
-                return Err(StereoPerceptionError::UnsupportedConfiguration { site });
+                return Err(StereoPerceiveError::UnsupportedConfiguration { site });
             }
             if degree != kind.degree() {
                 return Err(failure.into());
@@ -436,135 +457,37 @@ impl StereoPerceiver {
             })
             .collect())
     }
-
-    fn tetrahedral_eligible(
-        &self,
-        molecule: &Molecule,
-        atom: AtomId,
-        ring_config: RingConfig,
-        rings: &mut Option<RingSet>,
-    ) -> Result<bool, StereoPerceptionError> {
-        let view = molecule.atom(atom);
-        let neighbors = view.neighbors().len();
-        if !(2..=4).contains(&neighbors) || view.is_in_aromatic_system() {
-            return Ok(false);
-        }
-        let element = view
-            .element()
-            .as_lit()
-            .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
-        if !self
-            .model
-            .kind_model(StereoKind::Tetrahedral)
-            .expect("enabled tetrahedral recognition")
-            .scope
-            .contains(element)
-        {
-            return Ok(false);
-        }
-        require_frame_fields(molecule, atom)?;
-        let hydrogens = view
-            .implicit_hydrogens()
-            .as_lit()
-            .expect("literal frame fields");
-        let lone_pairs = view.lone_pairs().as_lit().expect("literal frame fields");
-        if !(0..=1).contains(&hydrogens)
-            || !(0..=1).contains(&lone_pairs)
-            || neighbors as i64 + hydrogens + lone_pairs != 4
-        {
-            return Ok(false);
-        }
-        let mut valence = hydrogens;
-        for neighbor in view.neighbors() {
-            let order = neighbor.bond().order().as_lit().ok_or(
-                StereoPerceptionError::UnderdeterminedBondOrder {
-                    bond: neighbor.bond_id(),
-                },
-            )?;
-            if !(1..=2).contains(&order) {
-                return Ok(false);
-            }
-            valence += order;
-        }
-        let charge = view
-            .charge()
-            .as_lit()
-            .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
-        let bonding = neighbors as i64 + hydrogens;
-        let eligible = match element {
-            Element::B => charge == -1 && valence == 4 && bonding == 4 && lone_pairs == 0,
-            Element::C | Element::Si | Element::Ge | Element::Sn => {
-                charge == 0 && valence == 4 && bonding == 4 && lone_pairs == 0
-            }
-            Element::P | Element::As => {
-                (charge == 0 && valence == 3 && bonding == 3 && lone_pairs == 1)
-                    || (bonding == 4
-                        && lone_pairs == 0
-                        && (charge == 1 && valence == 4 || charge == 0 && valence == 5))
-            }
-            Element::S | Element::Se => {
-                hydrogens == 0
-                    && (bonding == 3
-                        && lone_pairs == 1
-                        && (charge == 0 && valence == 4 || charge == 1 && valence == 3)
-                        || bonding == 4
-                            && lone_pairs == 0
-                            && (charge == 0 && valence == 6 || charge == 1 && valence == 5))
-            }
-            Element::N if bonding == 3 && lone_pairs == 1 && charge == 0 && valence == 3 => {
-                let ids: Vec<_> = view
-                    .neighbors()
-                    .map(|neighbor| neighbor.atom_id())
-                    .collect();
-                let triangle = ids.iter().enumerate().any(|(i, &first)| {
-                    ids[i + 1..].iter().any(|&second| {
-                        molecule
-                            .neighbors(first)
-                            .any(|neighbor| neighbor.atom_id() == second)
-                    })
-                });
-                let rigid = if triangle {
-                    true
-                } else if ids.len() < 3 || ids.iter().any(|&id| molecule.neighbors(id).len() < 2) {
-                    false
-                } else {
-                    let ring_set = rings.get_or_insert_with(|| {
-                        molecule
-                            .rings(RingModel::default(), ring_config)
-                            .into_ring_set()
-                    });
-                    let incident: Vec<_> = ring_set
-                        .iter()
-                        .filter(|ring| ring.atoms().contains(&atom))
-                        .collect();
-                    incident.iter().enumerate().any(|(i, first)| {
-                        incident[i + 1..].iter().any(|second| {
-                            ring_set.are_bridged(first.id, second.id)
-                                && view
-                                    .neighbors()
-                                    .filter(|neighbor| {
-                                        first.bonds().contains(&neighbor.bond_id())
-                                            && second.bonds().contains(&neighbor.bond_id())
-                                    })
-                                    .count()
-                                    == 1
-                        })
-                    })
-                };
-                rigid && !nitrogen_conjugated(molecule, atom)?
-            }
-            Element::N => {
-                bonding == 4
-                    && lone_pairs == 0
-                    && (charge == 1 && valence == 4 || charge == 0 && valence == 5)
-            }
-            _ => bonding == 4 && lone_pairs == 0 && valence == 4,
-        };
-        Ok(eligible)
-    }
 }
 
-fn check_site(molecule: &Molecule, site: StereoSite) -> Result<(), StereoPerceptionError> {
+fn steric_eligible(
+    molecule: &Molecule,
+    atom: AtomId,
+    element: Element,
+    kind_model: &StereoKindModel,
+    steric_number: i64,
+) -> Result<bool, StereoPerceiveError> {
+    let view = molecule.atom(atom);
+    let hydrogens = view
+        .implicit_hydrogens()
+        .as_lit()
+        .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
+    let lone_pairs = view
+        .lone_pairs()
+        .as_lit()
+        .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
+    let unpaired = view
+        .unpaired_electrons()
+        .count
+        .as_lit()
+        .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
+    Ok(unpaired == 0
+        && (0..=1).contains(&hydrogens)
+        && (0..=1).contains(&lone_pairs)
+        && view.steric_number() == Some(NumForm::Lit(steric_number))
+        && (lone_pairs == 0 || kind_model.lone_pair_scope.contains(element)))
+}
+
+fn check_site(molecule: &Molecule, site: StereoSite) -> Result<(), StereoPerceiveError> {
     let available = match site {
         StereoSite::Atom(atom) => molecule.atoms().get(atom).is_some(),
         StereoSite::Bond(bond) => molecule.bonds().get(bond).is_some(),
@@ -572,19 +495,19 @@ fn check_site(molecule: &Molecule, site: StereoSite) -> Result<(), StereoPercept
     if available {
         Ok(())
     } else {
-        Err(StereoPerceptionError::InvalidSite { site })
+        Err(StereoPerceiveError::InvalidSite { site })
     }
 }
 
-fn check_kind(kind: StereoKind) -> Result<(), StereoPerceptionError> {
+fn check_kind(kind: StereoKind) -> Result<(), StereoPerceiveError> {
     if !matches!(kind, StereoKind::Tetrahedral | StereoKind::CisTrans) {
-        return Err(StereoPerceptionError::UnsupportedKind { kind });
+        return Err(StereoPerceiveError::UnsupportedKind { kind });
     }
 
     Ok(())
 }
 
-fn require_frame_fields(molecule: &Molecule, atom: AtomId) -> Result<(), StereoPerceptionError> {
+fn require_frame_fields(molecule: &Molecule, atom: AtomId) -> Result<(), StereoPerceiveError> {
     let view = molecule.atom(atom);
     if view.element().as_lit().is_none()
         || view.implicit_hydrogens().as_lit().is_none()
@@ -595,90 +518,11 @@ fn require_frame_fields(molecule: &Molecule, atom: AtomId) -> Result<(), StereoP
     Ok(())
 }
 
-fn underdetermined_atom_field(molecule: &Molecule, atom: AtomId) -> StereoPerceptionError {
-    StereoPerceptionError::UnderdeterminedAtomField {
+fn underdetermined_atom_field(molecule: &Molecule, atom: AtomId) -> StereoPerceiveError {
+    StereoPerceiveError::UnderdeterminedAtomField {
         atom,
         attributes: Box::new(molecule.atom(atom).attributes().clone()),
     }
-}
-
-fn nitrogen_conjugated(molecule: &Molecule, atom: AtomId) -> Result<bool, StereoPerceptionError> {
-    if !conjugation_eligible(molecule, atom)? {
-        return Ok(false);
-    }
-    for neighbor in molecule.neighbors(atom) {
-        let id = neighbor.atom_id();
-        let view = molecule.atom(id);
-        if view.is_in_aromatic_system() {
-            return Ok(true);
-        }
-        if !(2..=3).contains(&view.neighbors().len()) || !conjugation_eligible(molecule, id)? {
-            continue;
-        }
-        for other in view.neighbors() {
-            if other.atom_id() == atom {
-                continue;
-            }
-            let order = other.bond().order().as_lit().ok_or(
-                StereoPerceptionError::UnderdeterminedBondOrder {
-                    bond: other.bond_id(),
-                },
-            )?;
-            if order > 1 && conjugation_eligible(molecule, other.atom_id())? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
-fn conjugation_eligible(molecule: &Molecule, atom: AtomId) -> Result<bool, StereoPerceptionError> {
-    let view = molecule.atom(atom);
-    if view.neighbors().len() > 3 {
-        return Ok(false);
-    }
-    let element = view
-        .element()
-        .as_lit()
-        .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
-    if !matches!(element.group_base18(), 2 | 13..=16) {
-        return Ok(false);
-    }
-    let hydrogens = view
-        .implicit_hydrogens()
-        .as_lit()
-        .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
-    let count = view.neighbors().len() as i128 + i128::from(hydrogens);
-    if !(0..=3).contains(&hydrogens)
-        || count > 3
-        || (element.period() > 2
-            && matches!(element.group_base18(), 15 | 16)
-            && !(element.group_base18() == 16 && count < 2))
-    {
-        return Ok(false);
-    }
-    let charge = view
-        .charge()
-        .as_lit()
-        .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
-    let unpaired = view
-        .unpaired_electrons()
-        .count
-        .as_lit()
-        .ok_or_else(|| underdetermined_atom_field(molecule, atom))?;
-    let outer = i128::from(element.valence_electrons());
-    let minimum = outer.min(8 - outer);
-    let mut valence = i128::from(hydrogens);
-    for neighbor in view.neighbors() {
-        valence += i128::from(neighbor.bond().order().as_lit().ok_or(
-            StereoPerceptionError::UnderdeterminedBondOrder {
-                bond: neighbor.bond_id(),
-            },
-        )?);
-    }
-    Ok((charge != 0 || valence <= minimum)
-        && minimum - count + (outer - minimum - i128::from(charge)).max(0) - i128::from(unpaired)
-            > 0)
 }
 
 #[cfg(test)]

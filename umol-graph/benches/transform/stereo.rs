@@ -290,7 +290,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
     }
 
     let model = StereoModel::default();
-    let perception = StereoPerceiver::new(&model);
+    let perceiver = StereoPerceiver::new(&model);
     let config = GraphSymmetryConfig::default();
     eprintln!("stereo_config\talgorithm=Nauty\tinclude_constraints=false\tmax_classification_trials=4096\tminimum_ring_size={}", model.stereo_bond_min_ring_size);
     eprintln!("stereo_columns\tcase\tatoms\tbonds\tstereo_atoms\tstereo_bonds\tring_size\tproper_atom_orbits_size_count\tconfigurations\tperceived_atoms\tperceived_bonds\tinconsistencies\tclassifications");
@@ -357,7 +357,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
             ..Default::default()
         };
         assert_eq!(
-            perception.recognize(
+            perceiver.recognize(
                 &source,
                 &selection,
                 AutomorphismAlgorithm::TrailIr,
@@ -382,7 +382,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
                 Some(size)
             );
         }
-        let derivation = perception
+        let derivation = perceiver
             .derive(&molecule, RingConfig::default())
             .into_determined()
             .expect("stereo benchmark fixture has a determined derivation");
@@ -455,7 +455,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
             b.iter(|| black_box(black_box(&molecule)));
         });
         group.bench_function(BenchmarkId::new("perception", &name), |b| {
-            b.iter(|| black_box(perception.derive(black_box(&molecule), RingConfig::default())));
+            b.iter(|| black_box(perceiver.derive(black_box(&molecule), RingConfig::default())));
         });
         group.bench_function(BenchmarkId::new("graph_symmetry", &name), |b| {
             b.iter(|| black_box(black_box(&molecule).graph_symmetry(black_box(&config))));
@@ -679,7 +679,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
         classifications.sort_unstable_by_key(|&(site, _)| site);
         let requested: Vec<_> = sites.iter().copied().collect();
         assert_eq!(
-            perception.classify(&prospective, &requested, &graph),
+            perceiver.classify(&prospective, &requested, &graph),
             Ok(classifications.clone())
         );
         let mut filtered_selection = selection.clone();
@@ -699,7 +699,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
             .1 == StereogenicSiteKind::Constitutional
         });
         assert_eq!(
-            perception.recognize(
+            perceiver.recognize(
                 &source,
                 &filtered_selection,
                 AutomorphismAlgorithm::TrailIr,
@@ -715,7 +715,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("local_candidates", &name), |b| {
             b.iter(|| {
                 black_box(
-                    perception
+                    perceiver
                         .recognize(
                             black_box(&source),
                             black_box(&selection),
@@ -730,7 +730,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("filtered_candidates", &name), |b| {
             b.iter(|| {
                 black_box(
-                    perception
+                    perceiver
                         .recognize(
                             black_box(&source),
                             black_box(&filtered_selection),
@@ -771,7 +771,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("classify", &name), |b| {
             b.iter(|| {
                 black_box(
-                    perception
+                    perceiver
                         .classify(
                             black_box(&prospective),
                             &requested,
@@ -856,7 +856,7 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("classify", name), |b| {
             b.iter(|| {
                 black_box(
-                    perception
+                    perceiver
                         .classify(
                             black_box(&molecule),
                             &requested,

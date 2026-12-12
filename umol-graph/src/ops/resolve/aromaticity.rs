@@ -80,7 +80,7 @@ impl Default for AromaticityResolveConfig {
 /// operations agree on outcomes and determined molecules for the same input and configuration.
 #[derive(Clone, Debug)]
 pub struct AromaticityResolver {
-    pub(super) perception: AromaticityPerceiver,
+    perceiver: AromaticityPerceiver,
     tie_break: AromaticityTieBreak,
     config: AromaticityResolveConfig,
 }
@@ -115,7 +115,7 @@ impl AromaticityResolver {
 
     pub fn with_config(model: &AromaticityModel, config: AromaticityResolveConfig) -> Self {
         Self {
-            perception: AromaticityPerceiver::new(model),
+            perceiver: AromaticityPerceiver::new(model),
             tie_break: model.tie_break,
             config,
         }
@@ -478,9 +478,9 @@ impl AromaticityResolver {
                 continue;
             }
             determined &= accepts(system);
-            for edit in
-                self.perception
-                    .plan_aromatic_system(molecule, atoms.clone(), system.clone())
+            for edit in self
+                .perceiver
+                .plan_aromatic_system(molecule, atoms.clone(), system.clone())
             {
                 edits.push(edit);
             }
@@ -592,9 +592,11 @@ impl AromaticityResolver {
 
         let completions = &mut state.completions;
         let mut fixed = vec![AromaticValence::NotAromatic; molecule.atoms().count()];
-        let any_element_hueckel = match &self.perception {
-            AromaticityPerceiver::Hueckel(model) if model.element_scope == ElementScope::Any => {
-                Some(model)
+        let any_element_hueckel = match &self.perceiver {
+            AromaticityPerceiver::Hueckel(hueckel)
+                if hueckel.element_scope == ElementScope::Any =>
+            {
+                Some(hueckel)
             }
             _ => None,
         };
@@ -656,11 +658,11 @@ impl AromaticityResolver {
                         }
                     }
                 }
-                Ok(None) => match &self.perception {
-                    AromaticityPerceiver::Hueckel(rule)
+                Ok(None) => match &self.perceiver {
+                    AromaticityPerceiver::Hueckel(hueckel)
                         if molecule.atom(atom).attributes().is_wildcard() =>
                     {
-                        if rule.element_scope == ElementScope::Any {
+                        if hueckel.element_scope == ElementScope::Any {
                             missing.insert(atom);
                         }
                     }
@@ -673,7 +675,7 @@ impl AromaticityResolver {
             }
         }
         if let Some(inconsistency) = self
-            .perception
+            .perceiver
             .check_aromatic_bonds(molecule)
             .into_iter()
             .next()
@@ -684,7 +686,7 @@ impl AromaticityResolver {
             return Ok(Solution::Underdetermined(state));
         }
         let rings = self
-            .perception
+            .perceiver
             .candidate_rings(molecule, self.config.perception);
         let required_atoms: Vec<_> = molecule
             .atoms()
@@ -713,8 +715,8 @@ impl AromaticityResolver {
             })
             .collect();
         // Only a request involving an eligible ring can depend on a bare wildcard.
-        let incomplete_rings = any_element_hueckel.map_or_else(Vec::new, |model| {
-            model.systems_missing_contributions(molecule, &rings, &missing, |atom| {
+        let incomplete_rings = any_element_hueckel.map_or_else(Vec::new, |hueckel| {
+            hueckel.systems_missing_contributions(molecule, &rings, &missing, |atom| {
                 completions.get(atom).map_or_else(
                     || matches!(fixed[atom.index()], AromaticValence::Aromatic(_)),
                     |forms| {
@@ -775,7 +777,7 @@ impl AromaticityResolver {
             Solution::Determined(state)
         };
         if flexible.is_empty() {
-            let mut derivation = match self.perception.derive_from_rings(
+            let mut derivation = match self.perceiver.derive_from_rings(
                 molecule,
                 &rings,
                 self.config.perception,
@@ -807,7 +809,7 @@ impl AromaticityResolver {
             }
             if !failed_atoms.is_empty() {
                 let components = self
-                    .perception
+                    .perceiver
                     .candidate_components(molecule, &rings, |atom| {
                         matches!(fixed[atom.index()], AromaticValence::Aromatic(_))
                     });
@@ -828,7 +830,7 @@ impl AromaticityResolver {
             ));
         }
         let components = self
-            .perception
+            .perceiver
             .candidate_components(molecule, &rings, |atom_id| match completions.get(atom_id) {
                 Some(disjuncts) => disjuncts
                     .iter()
@@ -953,7 +955,7 @@ impl AromaticityResolver {
                 let candidates: BTreeSet<_> = aromatic_only
                     .iter()
                     .flat_map(|&atom| {
-                        self.perception
+                        self.perceiver
                             .candidate_aromatic_systems(molecule, &rings, atom, |atom| {
                                 can_contribute(atom, path)
                             })
@@ -988,7 +990,7 @@ impl AromaticityResolver {
                         .iter()
                         .map(|&atom| remaining_contributions(atom, path))
                         .collect();
-                    if self.perception.accepts_contributions(&contributions) {
+                    if self.perceiver.accepts_contributions(&contributions) {
                         unclaimed.retain(|atom| !members.contains(atom));
                         if unclaimed.is_empty() {
                             return false;
@@ -1017,7 +1019,7 @@ impl AromaticityResolver {
                         .zip(&path)
                         .map(|(&(atom, _), &index)| (atom, index))
                         .collect();
-                    let outcome = self.perception.derive_from_rings(
+                    let outcome = self.perceiver.derive_from_rings(
                         molecule,
                         &rings,
                         self.config.perception,
@@ -1293,7 +1295,7 @@ impl AromaticityResolver {
             || (!incomplete_rings.is_empty() && molecule.has_aromatic_systems())
         {
             let inconsistencies =
-                self.perception
+                self.perceiver
                     .check_aromatic_systems(molecule, &missing_atoms, &accepted);
             for inconsistency in inconsistencies {
                 if let AromaticityInconsistency::AromaticBondConstraintFailure { bond } =
@@ -1379,7 +1381,8 @@ mod tests {
     #[fixture]
     fn aromaticity_model() -> AromaticityModel {
         AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -1553,8 +1556,8 @@ mod tests {
     #[case::excluded(AromaticityModel::permissive(), "*#a!", AromaticityFailurePolicy::Error,
         Solution::Contradictory(AromaticityInconsistency::AromaticValenceFailure { atom: AtomId(1) }.into()))]
     #[case::hmo(AromaticityModel { rule: AromaticityRule::Hmo { stabilization_threshold: 0.0 }, ..AromaticityModel::permissive() },
-        "*#a1", AromaticityFailurePolicy::Error, Solution::Contradictory(AromaticityContradiction::HmoInvalidInput(
-            "open-shell pi-system (odd electron count) not supported by HMO".to_string())))]
+        "*#a1", AromaticityFailurePolicy::Error,
+        Solution::Contradictory(AromaticityInconsistency::AromaticValenceFailure { atom: AtomId(0) }.into()))]
     #[case::clar(AromaticityModel { rule: AromaticityRule::Clar, ..AromaticityModel::permissive() },
         "*#a1", AromaticityFailurePolicy::Error, Solution::Contradictory(AromaticityContradiction::ClarNonBenzenoid(
             "Clar model requires benzenoid input but non-carbon aromatic atoms are present".to_string())))]
@@ -2400,7 +2403,7 @@ mod tests {
                 [6 7 "1#a"] [7 8 "1#a"] [8 9 "1#a"] [9 10 "1#a"] [10 11 "1#a"] [11 6 "1#a"]]}"#))]
     fn test_aromaticity_resolver_project(
         #[values(AromaticityModel::daylight(), AromaticityModel {
-            scope: ElementScope::AllowList(vec![]), ..AromaticityModel::daylight()
+            element_scope: ElementScope::AllowList(vec![]), ..AromaticityModel::daylight()
         })]
         model: AromaticityModel,
         #[case] mut molecule: Molecule,
@@ -2764,7 +2767,8 @@ mod tests {
             :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "1"]]}"#
         );
         let model = AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hmo {
                 stabilization_threshold: 0.0,
             },
@@ -3240,7 +3244,8 @@ mod tests {
         // all-pyrrolic 10); the electron component picks the smaller and
         // records the members, with no value key consulted.
         let model = AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -3315,7 +3320,8 @@ mod tests {
         // Keep policy admits the combination without a system alongside the full
         // ring; `MinElectronCount` realizes the full ring and records its members.
         let model = AromaticityModel {
-            scope: ElementScope::Any,
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
             rule: AromaticityRule::Hueckel {
                 ring_limits: RingLimits::default(),
             },
@@ -3589,11 +3595,32 @@ mod tests {
 
     #[rstest]
     #[case::clar_heterocycle(
-        AromaticityModel { scope: ElementScope::Any, rule: AromaticityRule::Clar, tie_break: AromaticityTieBreak::Strict },
+        AromaticityModel {
+            element_scope: ElementScope::Any,
+            exocyclic_scope: ElementScope::Any,
+            rule: AromaticityRule::Clar,
+            tie_break: AromaticityTieBreak::Strict,
+        },
         mol_dsl_concrete!(r#"{:atoms ["N #h #a2" "C #h #a" "C #h #a" "C #h #a" "C #h #a"]
                               :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 0 "1"]]}"#),
         AromaticityContradiction::ClarNonBenzenoid(
             "Clar model requires benzenoid input but non-carbon aromatic atoms are present".to_string()
+        )
+    )]
+    #[case::pyridone_exocyclic_mdl(
+        AromaticityModel::mdl(),
+        mol_dsl_concrete!(r#"{:atoms ["C #a0" "C #h #a" "C #h #a" "C #h #a" "C #h #a" "N #h #a2" "O #n2"]
+                              :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]}"#),
+        AromaticityContradiction::Inconsistency(
+            AromaticityInconsistency::AromaticValenceFailure { atom: AtomId(0) }
+        )
+    )]
+    #[case::exocyclic_methylene_daylight(
+        AromaticityModel::daylight(),
+        mol_dsl_concrete!(r#"{:atoms ["C #a0" "C #h #a" "C #h #a" "C #h #a" "C #h #a" "N #h #a2" "C #h2"]
+                              :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"] [0 6 "2"]]}"#),
+        AromaticityContradiction::Inconsistency(
+            AromaticityInconsistency::AromaticValenceFailure { atom: AtomId(0) }
         )
     )]
     #[case::aromatic_valence_failure(
