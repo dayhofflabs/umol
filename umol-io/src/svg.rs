@@ -1032,6 +1032,33 @@ fn bevel_side_point(
     }
 }
 
+fn hashed_wedge_segment(segment: Segment2D, end: Point2D) -> Segment2D {
+    let Some(axis) = segment.direction() else {
+        return segment;
+    };
+    let length = segment.length();
+    let intervals = (WEDGE_MIN_HASH_COUNT - 1) as f64;
+    // On short wedges share the available space equally between bars and the final gap.
+    let inset = |overlap: f64, scale: f64| {
+        let spacing = (length - overlap) / (intervals + scale);
+        // Two round caps plus one stroke width of clear space.
+        overlap + scale * spacing.min(2.0 * BOND_WIDTH)
+    };
+    let bond = end - segment.end;
+    let back = (-bond.dot(axis)).max(0.0);
+    let across = bond.cross(axis).abs();
+    let half_bar = WEDGE_BASE_HALF_WIDTH - BOND_WIDTH / 2.0;
+    let mut trim = inset(back, 1.0);
+    if back > 0.0 && across > half_bar {
+        // Project the clearance from the sloping bond edge onto the wedge axis.
+        trim = trim.min(inset(half_bar * back / across, bond.length() / across));
+    }
+    if length - trim <= intervals * BOND_WIDTH {
+        return segment;
+    }
+    segment.trim(0.0, trim).unwrap_or(segment)
+}
+
 fn render_wedge(output: &mut String, wedge: &WedgeItem, solid_wedge_join: Option<&[Point2D]>) {
     let segment = Segment2D::new(wedge.tip, wedge.base);
     let perpendicular = segment.unit_left_normal().unwrap_or(Vector2D::zero());
@@ -1062,6 +1089,10 @@ fn render_wedge(output: &mut String, wedge: &WedgeItem, solid_wedge_join: Option
             output.push_str(r#"" fill="currentColor"/>"#);
         }
         WedgeKind::Hashed => {
+            let segment = match wedge.continuation {
+                Some(end) => hashed_wedge_segment(segment, end),
+                None => segment,
+            };
             let length = segment.length();
             let intervals = if length.is_finite() {
                 (length / WEDGE_HASH_SPACING).round().clamp(0.0, 1024.0) as usize
@@ -1259,6 +1290,7 @@ fn write_entity_reference(output: &mut String, frame: &str, entity: Entity) {
 
 #[cfg(test)]
 mod tests {
+    use float_cmp::approx_eq;
     use roxmltree::Document;
     use rstest::rstest;
     use umol_geometric_core::polygon;
@@ -2450,6 +2482,37 @@ mod tests {
     }
 
     #[rstest]
+    #[case::unit(1.0, 1.0)]
+    #[case::short_wedge(0.4, 1.0)]
+    #[case::short_bond(1.0, 0.1)]
+    fn test_hashed_wedge_segment_clearance(#[case] length: f64, #[case] bond_length: f64) {
+        let axis = Segment2D::new(Point2D::new(0.0, 0.0), Point2D::new(0.0, length));
+        for degrees in -150..=150 {
+            let direction = Vector2D::from_angle(f64::from(degrees).to_radians()).left_normal();
+            let bond = Segment2D::new(axis.end, axis.end + direction * bond_length);
+            let span = hashed_wedge_segment(axis, bond.end);
+            let half_bar = Vector2D::new(0.083, 0.0);
+            let last = Segment2D::new(span.end - half_bar, span.end + half_bar);
+
+            assert_eq!(span.start, axis.start);
+            assert!(axis.contains_point(span.end, 1.0e-12));
+            assert!(span.length() > 2.0 * 0.042);
+            let separation = (span.length() / 2.0).min(0.084);
+            assert!(!last.intersects(bond, separation - 1.0e-12), "{degrees}°");
+        }
+    }
+
+    #[rstest]
+    #[case::zero_length(0.0, Point2D::new(0.5, 0.866))]
+    #[case::crowded(0.1, Point2D::new(0.6, 0.866))]
+    #[case::folded(1.0, Point2D::new(0.0, 0.0))]
+    fn test_hashed_wedge_segment_degenerate(#[case] length: f64, #[case] end: Point2D) {
+        let axis = Segment2D::new(Point2D::new(0.0, 0.0), Point2D::new(length, 0.0));
+
+        assert_eq!(hashed_wedge_segment(axis, end), axis);
+    }
+
+    #[rstest]
     #[case::solid(
         WedgeKind::Solid,
         r#"<polygon class="umol-wedge-solid" points="0,-0.021 1,-0.104 1,0.104 0,0.021" fill="currentColor"/>"#
@@ -2488,15 +2551,27 @@ mod tests {
     }
 
     #[rstest]
-    #[case::zero_length(0.0, 3)]
-    #[case::short_bridged(0.4, 3)]
-    #[case::unit(1.0, 7)]
-    #[case::elongated(2.0, 12)]
-    fn test_render_wedge_hashed_spacing(#[case] length: f64, #[case] expected_count: usize) {
+    #[case::zero_length(0.0, None, 3, 0.0)]
+    #[case::short_bridged(0.4, None, 3, 0.4)]
+    #[case::unit(1.0, None, 7, 1.0)]
+    #[case::elongated(2.0, None, 12, 2.0)]
+    #[case::unit_bend(1.0, Some(Point2D::new(1.5, 0.866)), 6, 0.916)]
+    #[case::long_bend(2.0, Some(Point2D::new(2.5, -0.866)), 12, 1.916)]
+    #[case::short_bend(0.18, Some(Point2D::new(0.68, 0.866)), 3, 0.12)]
+    #[case::short_acute(0.3, Some(Point2D::new(-0.4, 0.7)), 3, 0.12711565696503835)]
+    #[case::acute_left(1.0, Some(Point2D::new(0.4, 0.8)), 6, 0.83275)]
+    #[case::acute_right(1.0, Some(Point2D::new(0.4, -0.8)), 6, 0.83275)]
+    #[case::short_continuation(1.0, Some(Point2D::new(0.97, 0.04)), 6, 0.886)]
+    fn test_render_wedge_hashed_spacing(
+        #[case] length: f64,
+        #[case] continuation: Option<Point2D>,
+        #[case] expected_count: usize,
+        #[case] last_center: f64,
+    ) {
         let wedge = WedgeItem {
             tip: Point2D::new(0.0, 0.0),
             base: Point2D::new(length, 0.0),
-            continuation: None,
+            continuation,
             kind: WedgeKind::Hashed,
             references: Vec::new(),
         };
@@ -2509,23 +2584,43 @@ mod tests {
             .children()
             .filter(|node| node.has_tag_name("line"))
             .map(|line| {
-                (
-                    line.attribute("x1").unwrap().parse::<f64>().unwrap(),
-                    line.attribute("y1").unwrap().parse::<f64>().unwrap(),
-                    line.attribute("y2").unwrap().parse::<f64>().unwrap(),
+                assert_eq!(line.attribute("stroke-linecap"), Some("round"));
+                assert_eq!(line.attribute("stroke-width"), Some("0.042"));
+                let coordinate = |name: &str| line.attribute(name).unwrap().parse::<f64>().unwrap();
+                Segment2D::new(
+                    Point2D::new(coordinate("x1"), -coordinate("y1")),
+                    Point2D::new(coordinate("x2"), -coordinate("y2")),
                 )
             })
             .collect::<Vec<_>>();
 
         assert_eq!(bars.len(), expected_count);
-        let first_visual_width = (bars[0].2 - bars[0].1).abs() + BOND_WIDTH;
-        let last = bars[bars.len() - 1];
-        let last_visual_width = (last.2 - last.1).abs() + BOND_WIDTH;
-        assert!((first_visual_width - BOND_WIDTH).abs() < 1.0e-12);
-        if length > 0.0 {
-            assert!((last_visual_width - 2.0 * WEDGE_BASE_HALF_WIDTH).abs() < 1.0e-12);
-            assert!((bars[0].0 - 0.0).abs() < 1.0e-12);
-            assert!((last.0 - length).abs() < 1.0e-12);
+        for (index, bar) in bars.iter().enumerate() {
+            let fraction = index as f64 / (expected_count - 1) as f64;
+            let x = last_center * fraction;
+            let half = if length == 0.0 { 0.0 } else { 0.083 * fraction };
+            assert!(approx_eq!(f64, bar.start.x, x, epsilon = 1e-12));
+            assert!(approx_eq!(f64, bar.start.y, half, epsilon = 1e-12));
+            assert!(approx_eq!(f64, bar.end.x, x, epsilon = 1e-12));
+            assert!(approx_eq!(f64, bar.end.y, -half, epsilon = 1e-12));
+        }
+        if let Some(end) = continuation {
+            let bond = Segment2D::new(wedge.base, end);
+            let last = bars.last().unwrap();
+            let bar_spacing = last_center / (expected_count - 1) as f64;
+            assert!(!last.intersects(bond, 0.042));
+            let separation = last
+                .distance_squared_to_point(bond.start)
+                .min(last.distance_squared_to_point(bond.end))
+                .min(bond.distance_squared_to_point(last.start))
+                .min(bond.distance_squared_to_point(last.end))
+                .sqrt();
+            assert!(approx_eq!(
+                f64,
+                separation,
+                bar_spacing.min(0.084),
+                epsilon = 1e-12
+            ));
         }
     }
 
@@ -2573,15 +2668,17 @@ mod tests {
             panic!("expected two tapered sides joined across the stroke, got {points:?}");
         };
 
-        assert_eq!(*tip_left, Point2D::new(-0.021, 0.0));
-        assert_eq!(*tip_right, Point2D::new(0.021, 0.0));
-        for (sign, corner) in [(1.0, *left), (-1.0, *right)] {
-            let offset = corner - base;
-            assert!((corner.x + sign * (0.021 + 0.083 * corner.y)).abs() < 1.0e-12);
-            assert!((outgoing.cross(offset) - sign * 0.021).abs() < 1.0e-12);
+        for (sign, tip, corner) in [(1.0, tip_left, left), (-1.0, tip_right, right)] {
+            assert!(approx_eq!(f64, tip.x, -sign * 0.021, epsilon = 1e-12));
+            assert!(approx_eq!(f64, tip.y, 0.0, epsilon = 1e-12));
+            let side_x = -sign * (0.021 + 0.083 * corner.y);
+            let offset = outgoing.cross(*corner - base);
+            assert!(approx_eq!(f64, corner.x, side_x, epsilon = 1e-12));
+            assert!(approx_eq!(f64, offset, sign * 0.021, epsilon = 1e-12));
         }
         let outer_start = base - outgoing.left_normal() * (turn * 0.021);
-        assert!(overlap.distance_squared(outer_start) < 1.0e-24);
+        assert!(approx_eq!(f64, overlap.x, outer_start.x, epsilon = 1e-12));
+        assert!(approx_eq!(f64, overlap.y, outer_start.y, epsilon = 1e-12));
     }
 
     #[rstest]
@@ -2612,10 +2709,13 @@ mod tests {
 
         let points = solid_wedge_bond_polygon(Point2D::new(-1.0, 0.0), base, end).unwrap();
 
-        assert_eq!(points[3], Point2D::new(0.0, -0.104));
+        assert!(approx_eq!(f64, points[3].x, 0.0, epsilon = 1e-12));
+        assert!(approx_eq!(f64, points[3].y, -0.104, epsilon = 1e-12));
         let outer_start = Point2D::new(0.0105, 0.021 * 3.0_f64.sqrt() / 2.0);
-        assert!(points[2].distance_squared(outer_start) < 1.0e-24);
-        assert!(((end - base).cross(points[1] - base) - 0.021).abs() < 1.0e-12);
+        assert!(approx_eq!(f64, points[2].x, outer_start.x, epsilon = 1e-12));
+        assert!(approx_eq!(f64, points[2].y, outer_start.y, epsilon = 1e-12));
+        let offset = (end - base).cross(points[1] - base);
+        assert!(approx_eq!(f64, offset, 0.021, epsilon = 1e-12));
     }
 
     #[rstest]

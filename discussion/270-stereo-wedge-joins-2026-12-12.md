@@ -60,11 +60,13 @@ All changes are internal to `umol-io`. Each subitem includes its own `#[rstest]`
   an inner corner beyond the limit or a join that would run past either segment's far end.
   Tests cover both turns, reversed bond order, short segments and acute angles. The hashed
   bend, camphor and norbornanol SVGs matched their pre-change baselines byte for byte.
-- [ ] **S1b** (`src/svg.rs`) — **additive (green)** `[dep: S0b]`
-  In `svg::render_wedge`, allow for the outgoing stroke and round caps when placing the last
-  hash. Redistribute the bars over the available length, preserving the taper. Check positions,
-  widths and clearance on unit and long bonds, the three-bar minimum with reduced clearance
-  on short bonds, and unchanged terminal hashes.
+- [x] **S1b** (`src/svg.rs`) — **additive (green)** `[dep: S0b]`
+  `svg::hashed_wedge_segment` leaves one stroke width of clear space after accounting for
+  the round caps and the outgoing bond's angle. Short wedges share the available space
+  between three bars and the end gap. If shortening would make the bars touch, they use
+  the full length. `svg::render_wedge` spreads the taper across the resulting span with
+  the original tip and base widths. The 120° unit bend has six bars. Terminal hashes
+  retain their original positions and count.
 
 ### S2 — Verify molecule and reaction SVG
 
