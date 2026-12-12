@@ -1,6 +1,6 @@
 # 268 — Explicit stereo model and perception
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-10
 Relates: [242](242-stereo-transformers-2026-10-29.md),
 [267](267-aromaticity-kekule-model-2026-12-10.md),
@@ -325,7 +325,7 @@ Non-breaking; the workspace stays green after each subitem.
     alkenes.
   - Add Python `add_stereo` tests in `umol-py/tests/test_molecule_stereo.py` covering
     `lone_pair_scope` (default amine vs. phosphine and custom `lone_pair_scope`).
-- **S2b — Normative documentation updates and closeout (`docs/development/{operations,python-api}.md`, `discussion/268-stereo-model-perception-2026-12-10.md`, `discussion/000-status.md`)** — **additive (green)** `[dep: S2a]`
+- **S2b** *(done)* — Normative documentation updates and closeout (`docs/development/{operations,python-api}.md`, `discussion/268-stereo-model-perception-2026-12-10.md`, `discussion/000-status.md`) — **additive (green)** `[dep: S2a]`
   - Update `docs/development/operations.md` for `StereoKindModel::{element_scope, lone_pair_scope}`,
     steric-number unasserted recognition, and `StereoPerceiveError`.
   - Update `docs/development/python-api.md` for `StereoKindModel(*, element_scope, lone_pair_scope)`.

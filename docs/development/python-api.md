@@ -512,10 +512,13 @@ accepts the u32 range. It bounds confirmation of one site's classification, with
 retention at the limit; it does not bound the number of batch results or enumerated isomers.
 AddStereoConfig also exposes ring_config; RemoveStereoConfig exposes mode.
 
-StereoModel owns stereo_bond_min_ring_size and stereo_bond_e_min_ring_size, both
-defaulting to 8. Zero disables the corresponding restriction. Both are required
-keyword-only model fields; getters, Rust conversion, equality, and repr preserve
-their values. Addition and resolution apply stereo_bond_min_ring_size when
+StereoKindModel takes required keyword-only element_scope and lone_pair_scope (ElementScope),
+exposed through immutable properties and repr; StereoModel.default() enables Tetrahedral
+(element_scope=ElementScope.Any(), lone_pair_scope=ElementScope.AllowList([P, As, Sb, Bi, S,
+Se, Te])) and CisTrans (ElementScope.Any() for both). StereoModel owns stereo_bond_min_ring_size
+and stereo_bond_e_min_ring_size, both defaulting to 8. Zero disables the corresponding
+restriction. Both are required keyword-only model fields; getters, Rust conversion, equality,
+and repr preserve their values. Addition and resolution apply stereo_bond_min_ring_size when
 creating missing stereo and retain existing descriptions and filtered assertions.
 Ring-size exclusion does not invoke a failure policy. A positive assertion survives
 addition; resolution discharges it when an explicit entity independently entails it.
@@ -560,7 +563,7 @@ silently modify a disconnected copy. Construction extracts iterable members into
 passing a selection to a configuration and reading it back copy its owned sets.
 The supplied values remain reusable, including the immutable getter results.
 
-Stereo addition and removal map Rust's StereoPerceptionError into the existing exception
+Stereo addition and removal map Rust's StereoPerceiveError into the existing exception
 classes while retaining the Rust message:
 
 | Rust failure | Python exception | Additional attributes |
