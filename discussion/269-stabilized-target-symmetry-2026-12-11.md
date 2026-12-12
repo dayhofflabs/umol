@@ -767,7 +767,7 @@ and tests within each subitem so every stage ends green).
     constitutional entity kinds, `UnmatchedMovedEntity` for atoms and overlays, and `map` across
     compaction, extension, adding/removing overlays, `Molecule::tracked_apply`, and
     `ReactionSpan::correspondence()`.
-- **S1b** (`umol-graph-ir/src/ir/substructure/prepared.rs`) — **additive (green)** `[dep: S1a]`
+- **S1b** *(done)* (`umol-graph-ir/src/ir/substructure/prepared.rs`, `umol-graph-ir/src/ir/substructure/symmetry.rs`) — **additive (green)** `[dep: S1a]`
   - Wrap `PreparedSubstructureHost`'s immutable data and `HostCaches` in
     `Arc<PreparedSubstructureHostInner>`, paired with `symmetry_override: Option<HostSymmetry>` for
     true `O(1)` cloning.

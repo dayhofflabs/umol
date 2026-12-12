@@ -45,8 +45,9 @@ struct HostSymmetryInner {
 /// Strategy-independent proper (`DescriptionLevel::Structure`) constitutional host symmetry
 /// subgroup for [`PreparedSubstructureHost`](super::PreparedSubstructureHost).
 ///
-/// Issued by [`PreparedSubstructureHost`](super::PreparedSubstructureHost) and derived via
-/// [`Self::stabilize`] and [`Self::map`]. Cloning is `O(1)` via `Arc`.
+/// Issued by [`PreparedSubstructureHost::symmetry`](super::PreparedSubstructureHost::symmetry) and
+/// [`PreparedSubstructureHost::trivial_symmetry`](super::PreparedSubstructureHost::trivial_symmetry),
+/// and derived via [`Self::stabilize`] and [`Self::map`]. Cloning is `O(1)` via `Arc`.
 ///
 /// # Semantic properties
 ///
@@ -241,12 +242,10 @@ impl HostSymmetry {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn counts(&self) -> [usize; 5] {
         self.0.counts
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn atom_target_symmetry(&self) -> Option<&TargetSymmetry> {
         if self.0.constitution.is_trivial() {
             return None;
@@ -269,7 +268,6 @@ impl HostSymmetry {
         (!atom.is_trivial()).then_some(atom)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn incidence_target_symmetry(&self) -> Option<&TargetSymmetry> {
         (!self.0.constitution.is_trivial()).then_some(&self.0.constitution)
     }
