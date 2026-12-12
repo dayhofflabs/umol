@@ -1,6 +1,6 @@
 # 269 — Stabilized and transported target symmetry for multi-step substructure matching
 
-Status: Proposed
+Status: In Progress
 Date: 2026-12-11
 Relates: [110](110-molecular-symmetry-structure-2026-06-11.md),
 [218](218-mutation-witness-2026-08-31.md),
@@ -693,7 +693,7 @@ and tests within each subitem so every stage ends green).
 
 ### Stage S0 — `TargetSymmetry` stabilization, transport, and restriction (`umol-graph-core`)
 
-- **S0a** (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`) — **additive (green)** `[dep: none]`
+- **S0a** *(done)* (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`) — **additive (green)** `[dep: none]`
   - Add `pub fn TargetSymmetry::stabilize(&self, fixed: &[NodeId]) -> Option<Self>`
     (unconditional out-of-bounds `None` even when trivial, order-independent and duplicate-tolerant,
     trivial/all-fixed clone fast path, isolated disjoint-support involution fast path, general

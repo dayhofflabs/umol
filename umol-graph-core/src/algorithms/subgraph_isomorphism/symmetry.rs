@@ -756,6 +756,15 @@ impl TargetGeneratorMasks {
             }
         }
     }
+
+    #[inline]
+    fn is_moved(&self, node: usize) -> bool {
+        match self {
+            Self::U64 { moved, .. } => ((moved >> node) & 1) != 0,
+            Self::U128 { moved, .. } => ((moved >> node) & 1) != 0,
+            Self::Wide { moved, .. } => ((moved[node / 64] >> (node % 64)) & 1) != 0,
+        }
+    }
 }
 
 /// Operation-issued or generator-validated symmetry carrier for a target (host) graph.
@@ -893,6 +902,144 @@ impl TargetSymmetry {
         };
         Ok(Self::from_orbits_and_generators(
             node_count,
+            orbit_count,
+            orbits,
+            generators,
+        ))
+    }
+
+    /// Compute the exact pointwise stabilizer subgroup fixing every vertex in `fixed`.
+    ///
+    /// Returns `None` if any vertex in `fixed` is outside `0..self.node_count()`, including when
+    /// `self` is trivial.
+    ///
+    /// # Semantic properties
+    ///
+    /// - Order-independent and duplicate-tolerant in `fixed`.
+    /// - Produces the exact same orbit partition, [`Self::orbit_count`], and generated subgroup as
+    ///   recomputing [`Self::from_graph`] with every vertex in `fixed` assigned a distinct unique
+    ///   color, invariant across [`AutomorphismAlgorithm`] variants.
+    pub fn stabilize(&self, fixed: &[NodeId]) -> Option<Self> {
+        let mut any_moved = false;
+        for &node in fixed {
+            let idx = node.index();
+            if idx >= self.node_count {
+                return None;
+            }
+            if !any_moved && !self.is_trivial() && self.gen_masks.is_moved(idx) {
+                any_moved = true;
+            }
+        }
+        if self.is_trivial() || !any_moved {
+            return Some(self.clone());
+        }
+
+        let n = self.node_count;
+        let mut generators = self.generators.clone();
+        let mut inv_generators = self.inv_generators.clone();
+        let mut gen_supports = self.gen_supports.clone();
+        let mut gen_is_involution = self.gen_is_involution.clone();
+
+        let mut bfs_parent_pt = Vec::new();
+        let mut bfs_parent_gen = Vec::new();
+        let mut bfs_orbit = Vec::new();
+        let mut tmp_u_x = Vec::new();
+        let mut tmp_buf = Vec::new();
+        let mut tmp_cand = Vec::new();
+        let mut sims_filter = SimsFilter::default();
+
+        for (step_idx, &node) in fixed.iter().enumerate() {
+            if generators.is_empty() {
+                break;
+            }
+            let base = node.index();
+            let mut moving_count = 0usize;
+            let mut single_mover = 0usize;
+            for (gi, gen) in generators.iter().enumerate() {
+                if gen[base] as usize != base {
+                    moving_count += 1;
+                    single_mover = gi;
+                }
+            }
+            if moving_count == 0 {
+                continue;
+            }
+
+            if moving_count == 1 && gen_is_involution[single_mover] {
+                let supp = &gen_supports[single_mover];
+                let disjoint_from_others = gen_supports
+                    .iter()
+                    .enumerate()
+                    .all(|(i, other)| i == single_mover || supp.is_disjoint(other));
+                if disjoint_from_others {
+                    generators.swap_remove(single_mover);
+                    inv_generators.swap_remove(single_mover);
+                    gen_supports.swap_remove(single_mover);
+                    gen_is_involution.swap_remove(single_mover);
+                    continue;
+                }
+            }
+
+            if bfs_parent_pt.is_empty() {
+                bfs_parent_pt.resize(n, UNVISITED);
+                bfs_parent_gen.resize(n, ROOT_GEN);
+                tmp_u_x.resize(n, 0);
+                tmp_buf.resize(n, 0);
+                tmp_cand.resize(n, 0);
+            } else {
+                bfs_parent_pt.fill(UNVISITED);
+                bfs_parent_gen.fill(ROOT_GEN);
+            }
+            bfs_orbit.clear();
+            bfs_parent_pt[base] = base as u32;
+            bfs_orbit.push(base as u32);
+
+            let mut head = 0;
+            while head < bfs_orbit.len() {
+                let x = bfs_orbit[head] as usize;
+                head += 1;
+                for (gi, gen) in generators.iter().enumerate() {
+                    let y = gen[x] as usize;
+                    if bfs_parent_pt[y] == UNVISITED {
+                        bfs_parent_pt[y] = x as u32;
+                        bfs_parent_gen[y] = gi as u32;
+                        bfs_orbit.push(y as u32);
+                    }
+                }
+            }
+
+            generators = stabilize_point_indexed_scratch(
+                base,
+                n,
+                &generators,
+                &inv_generators,
+                &gen_supports,
+                None,
+                &bfs_orbit,
+                &bfs_parent_pt,
+                &bfs_parent_gen,
+                &mut tmp_u_x,
+                &mut tmp_buf,
+                &mut tmp_cand,
+                &mut sims_filter,
+            );
+            if generators.is_empty() {
+                break;
+            }
+            if step_idx + 1 < fixed.len() {
+                inv_generators = generators.iter().map(|g| invert_perm(g)).collect();
+                gen_supports = generators.iter().map(|g| Support::from_perm(g)).collect();
+                gen_is_involution = generators.iter().map(|g| is_involution(g)).collect();
+            }
+        }
+
+        if generators.is_empty() {
+            return Some(Self::none(n));
+        }
+        let (orbits, orbit_count) = compute_orbits(n, &generators);
+        debug_assert!(orbit_count < n);
+        Some(Self::from_orbits_and_generators(
+            n,
             orbit_count,
             orbits,
             generators,
@@ -2208,7 +2355,7 @@ fn check_double_orbit_recursive(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap, VecDeque};
     use std::ops::ControlFlow;
 
     use pretty_assertions::assert_eq;
@@ -2322,6 +2469,29 @@ mod tests {
 
     fn priority_key(emb: &[usize], priority_order: &[u32]) -> Vec<usize> {
         priority_order.iter().map(|&q| emb[q as usize]).collect()
+    }
+
+    fn generated_group(sym: &TargetSymmetry) -> BTreeSet<Vec<u32>> {
+        let identity: Vec<u32> = (0..sym.node_count() as u32).collect();
+        let mut seen = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        seen.insert(identity.clone());
+        queue.push_back(identity);
+        while let Some(cur) = queue.pop_front() {
+            for gen in &sym.generators {
+                let next: Vec<u32> = cur.iter().map(|&v| gen[v as usize]).collect();
+                if seen.insert(next.clone()) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        seen
+    }
+
+    fn orbit_vector(sym: &TargetSymmetry) -> Vec<NodeId> {
+        (0..sym.node_count() as u32)
+            .map(|v| sym.orbit_of(NodeId(v)))
+            .collect()
     }
 
     #[rstest]
@@ -2540,6 +2710,373 @@ mod tests {
                 0x0000_0000_0000_5555u64,
             ]
         );
+    }
+
+    #[rstest]
+    #[case::path_4_endpoint(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+        1,
+    )]
+    #[case::cycle_4_single_vertex(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(1)],
+        2,
+    )]
+    #[case::cycle_4_opposite_vertices(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0), NodeId(2)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(1)],
+        2,
+    )]
+    #[case::cycle_4_adjacent_vertices(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0), NodeId(1)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+        1,
+    )]
+    #[case::cycle_4_proper_subgroup_c4(
+        TargetSymmetry::try_from_generators(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            &[vec![NodeId(1), NodeId(2), NodeId(3), NodeId(0)]],
+        )
+        .unwrap(),
+        vec![NodeId(0)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+        1,
+    )]
+    #[case::k4_one_vertex(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0)],
+        vec![NodeId(0), NodeId(1), NodeId(1), NodeId(1)],
+        6,
+    )]
+    #[case::k4_two_vertices(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0), NodeId(2)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(1)],
+        2,
+    )]
+    #[case::k4_duplicates_and_reordered(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(2), NodeId(0), NodeId(2), NodeId(0)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(1)],
+        2,
+    )]
+    #[case::disjoint_involutions_single(
+        TargetSymmetry::from_graph(
+            &Graph::new(6, &[[0, 1], [2, 3], [4, 5]]),
+            |n| n.index() / 2,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(2)],
+        vec![NodeId(0), NodeId(0), NodeId(2), NodeId(3), NodeId(4), NodeId(4)],
+        4,
+    )]
+    #[case::disjoint_involutions_two(
+        TargetSymmetry::from_graph(
+            &Graph::new(6, &[[0, 1], [2, 3], [4, 5]]),
+            |n| n.index() / 2,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0), NodeId(4)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(2), NodeId(4), NodeId(5)],
+        2,
+    )]
+    #[case::disjoint_involutions_all(
+        TargetSymmetry::from_graph(
+            &Graph::new(6, &[[0, 1], [2, 3], [4, 5]]),
+            |n| n.index() / 2,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(1), NodeId(3), NodeId(5)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5)],
+        1,
+    )]
+    #[case::cycle_6_single(
+        TargetSymmetry::from_graph(
+            &Graph::new(6, &[[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0)],
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3), NodeId(2), NodeId(1)],
+        2,
+    )]
+    fn test_target_symmetry_stabilize(
+        #[case] sym: TargetSymmetry,
+        #[case] fixed: Vec<NodeId>,
+        #[case] expected_orbits: Vec<NodeId>,
+        #[case] expected_order: usize,
+    ) {
+        let stabilized = sym.stabilize(&fixed).expect("all fixed nodes are in range");
+        assert_eq!(stabilized.node_count(), sym.node_count());
+        assert_eq!(orbit_vector(&stabilized), expected_orbits);
+        let distinct_orbits = expected_orbits
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len();
+        assert_eq!(stabilized.orbit_count(), distinct_orbits);
+        assert_eq!(stabilized.is_trivial(), expected_order == 1);
+
+        let group = generated_group(&stabilized);
+        assert_eq!(group.len(), expected_order);
+        let expected_subgroup: BTreeSet<Vec<u32>> = generated_group(&sym)
+            .into_iter()
+            .filter(|perm| fixed.iter().all(|&v| perm[v.index()] as usize == v.index()))
+            .collect();
+        assert_eq!(group, expected_subgroup);
+    }
+
+    #[rstest]
+    fn test_target_symmetry_stabilize_wide() {
+        let mut edges: Vec<[u32; 2]> = (0..70).map(|i| [2 * i, 2 * i + 1]).collect();
+        edges.extend_from_slice(&[[140, 141], [141, 142], [142, 143], [143, 140]]);
+        let graph = Graph::new(144, &edges);
+        let sym = TargetSymmetry::from_graph(
+            &graph,
+            |n| {
+                if n.index() < 140 {
+                    n.index() / 2
+                } else {
+                    70
+                }
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
+        assert_eq!(sym.orbit_count(), 71);
+
+        let stabilized = sym
+            .stabilize(&[NodeId(0), NodeId(140), NodeId(0)])
+            .expect("wide fixed nodes are in range");
+        assert_eq!(stabilized.node_count(), 144);
+        assert_eq!(stabilized.orbit_count(), 74);
+        assert!(!stabilized.is_trivial());
+        assert_eq!(stabilized.orbit_of(NodeId(0)), NodeId(0));
+        assert_eq!(stabilized.orbit_of(NodeId(1)), NodeId(1));
+        assert_eq!(stabilized.orbit_of(NodeId(2)), NodeId(2));
+        assert_eq!(stabilized.orbit_of(NodeId(3)), NodeId(2));
+        assert_eq!(stabilized.orbit_of(NodeId(140)), NodeId(140));
+        assert_eq!(stabilized.orbit_of(NodeId(141)), NodeId(141));
+        assert_eq!(stabilized.orbit_of(NodeId(142)), NodeId(142));
+        assert_eq!(stabilized.orbit_of(NodeId(143)), NodeId(141));
+        assert_eq!(
+            stabilized.orbit_reps_words(),
+            &[
+                0x5555_5555_5555_5557u64,
+                0x5555_5555_5555_5555u64,
+                0x0000_0000_0000_7555u64,
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::empty_graph(TargetSymmetry::none(0), vec![])]
+    #[case::trivial_domain(TargetSymmetry::none(4), vec![NodeId(0), NodeId(3)])]
+    #[case::non_trivial_empty_fixed(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![],
+    )]
+    #[case::already_fixed_midpoint(
+        TargetSymmetry::from_graph(
+            &Graph::new(5, &[[0, 1], [1, 2], [2, 3], [3, 4]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(2)],
+    )]
+    #[case::already_fixed_wide(
+        TargetSymmetry::from_graph(
+            &Graph::new(136, &[[0, 1], [1, 2], [134, 135]]),
+            |n| match n.index() {
+                0 => 0u8,
+                1 => 1,
+                2 => 2,
+                134 | 135 => 3,
+                x => (4 + x) as u8,
+            },
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0), NodeId(1), NodeId(2)],
+    )]
+    fn test_target_symmetry_stabilize_identity(
+        #[case] sym: TargetSymmetry,
+        #[case] fixed: Vec<NodeId>,
+    ) {
+        let stabilized = sym.stabilize(&fixed).expect("all fixed nodes are in range");
+        assert_eq!(stabilized.node_count(), sym.node_count());
+        assert_eq!(stabilized.orbit_count(), sym.orbit_count());
+        assert_eq!(stabilized.is_trivial(), sym.is_trivial());
+        assert_eq!(orbit_vector(&stabilized), orbit_vector(&sym));
+        assert_eq!(stabilized.orbit_reps_u64(), sym.orbit_reps_u64());
+        assert_eq!(stabilized.orbit_reps_u128(), sym.orbit_reps_u128());
+        assert_eq!(stabilized.orbit_reps_words(), sym.orbit_reps_words());
+        assert_eq!(generated_group(&stabilized), generated_group(&sym));
+    }
+
+    #[rstest]
+    #[case::empty_domain(TargetSymmetry::none(0), vec![NodeId(0)])]
+    #[case::trivial_out_of_bounds(TargetSymmetry::none(4), vec![NodeId(4)])]
+    #[case::non_trivial_out_of_bounds(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(4)],
+    )]
+    #[case::mixed_valid_and_out_of_bounds(
+        TargetSymmetry::from_graph(
+            &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        ),
+        vec![NodeId(0), NodeId(9)],
+    )]
+    #[case::wide_out_of_bounds(TargetSymmetry::none(136), vec![NodeId(0), NodeId(136)])]
+    fn test_target_symmetry_stabilize_error(
+        #[case] sym: TargetSymmetry,
+        #[case] fixed: Vec<NodeId>,
+    ) {
+        assert!(sym.stabilize(&fixed).is_none());
+    }
+
+    #[rstest]
+    #[case::trail_ir(AutomorphismAlgorithm::TrailIr)]
+    #[case::nauty(AutomorphismAlgorithm::Nauty)]
+    fn test_target_symmetry_stabilize_colored_equivalence(
+        #[case] algorithm: AutomorphismAlgorithm,
+    ) {
+        let graphs: Vec<Graph> = SIMPLE_GRAPHS_GRAPH6
+            .lines()
+            .map(parse_graph6)
+            .filter(|g| g.node_count() <= 6)
+            .collect();
+        // 1 + 2 + 4 + 11 + 34 + 156 = 208 simple graphs through order 6.
+        assert_eq!(graphs.len(), 208);
+
+        let mut scratch = AutomorphismScratch::new();
+        for (gi, graph) in graphs.iter().enumerate() {
+            let n = graph.node_count();
+            let base_sym = TargetSymmetry::from_graph_with_scratch(
+                graph,
+                |_| 0u8,
+                |_| 0u8,
+                algorithm,
+                &mut scratch,
+            );
+            for mask in 0..(1usize << n) {
+                let fixed: Vec<NodeId> = (0..n)
+                    .filter(|&v| ((mask >> v) & 1) != 0)
+                    .map(|v| NodeId(v as u32))
+                    .collect();
+                let stabilized = base_sym
+                    .stabilize(&fixed)
+                    .expect("subset vertices are in range");
+
+                let colored = TargetSymmetry::from_graph_with_scratch(
+                    graph,
+                    |v| {
+                        if ((mask >> v.index()) & 1) != 0 {
+                            (v.index() + 1) as u8
+                        } else {
+                            0u8
+                        }
+                    },
+                    |_| 0u8,
+                    algorithm,
+                    &mut scratch,
+                );
+
+                assert_eq!(
+                    stabilized.orbit_count(),
+                    colored.orbit_count(),
+                    "orbit_count mismatch (graph {gi}, mask {mask:#b})"
+                );
+                assert_eq!(
+                    stabilized.is_trivial(),
+                    colored.is_trivial(),
+                    "is_trivial mismatch (graph {gi}, mask {mask:#b})"
+                );
+                assert_eq!(
+                    orbit_vector(&stabilized),
+                    orbit_vector(&colored),
+                    "orbits mismatch (graph {gi}, mask {mask:#b})"
+                );
+                assert_eq!(
+                    stabilized.orbit_reps_u64(),
+                    colored.orbit_reps_u64(),
+                    "orbit_reps_u64 mismatch (graph {gi}, mask {mask:#b})"
+                );
+                assert_eq!(
+                    generated_group(&stabilized),
+                    generated_group(&colored),
+                    "subgroup mismatch (graph {gi}, mask {mask:#b})"
+                );
+
+                if fixed.len() >= 2 {
+                    let mut reversed_with_dup: Vec<NodeId> = fixed.iter().copied().rev().collect();
+                    reversed_with_dup.push(fixed[0]);
+                    let reordered = base_sym
+                        .stabilize(&reversed_with_dup)
+                        .expect("reordered fixed nodes are in range");
+                    assert_eq!(orbit_vector(&reordered), orbit_vector(&stabilized));
+                    assert_eq!(generated_group(&reordered), generated_group(&stabilized));
+                }
+            }
+        }
     }
 
     #[rstest]
