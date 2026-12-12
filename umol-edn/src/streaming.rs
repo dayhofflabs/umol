@@ -176,8 +176,10 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     fn parse_string(&mut self) -> Result<Cow<'de, str>, ParseError> {
-        debug_assert_eq!(self.input.as_bytes()[self.pos], b'"');
-        self.pos += 1;
+        match self.peek() {
+            Some(b'"') => self.pos += 1,
+            other => return Err(unexpected_or_eof(self.pos, other)),
+        }
         let start = self.pos;
         let bytes = self.input.as_bytes();
 
@@ -322,19 +324,15 @@ impl<'de> EdnStreamDeserializer<'de> {
     /// Read a string literal at the current position.
     pub fn read_string(&mut self) -> Result<Cow<'de, str>, ParseError> {
         self.skip_ws()?;
-        if self.peek() != Some(b'"') {
-            return Err(unexpected_or_eof(self.pos, self.peek()));
-        }
         self.parse_string()
     }
 
     /// Read either a string literal or a keyword name (DSL convention for atom names).
     pub fn read_string_or_keyword(&mut self) -> Result<Cow<'de, str>, ParseError> {
-        self.skip_ws()?;
-        match self.peek() {
-            Some(b'"') => self.parse_string(),
-            Some(b':') => self.parse_keyword_name(),
-            other => Err(unexpected_or_eof(self.pos, other)),
+        if self.peek_byte()? == Some(b':') {
+            self.parse_keyword_name()
+        } else {
+            self.parse_string()
         }
     }
 
@@ -361,14 +359,15 @@ impl<'de> EdnStreamDeserializer<'de> {
 
     /// Read a string token and parse its contents via `FromStr`.
     ///
-    /// On failure, wraps the subgrammar error in `DeError::Subgrammar` with
-    /// the byte offset of the string token in the outer EDN source.
+    /// A `FromStr` failure produces `DeError::Subgrammar` with the byte offset
+    /// of the opening quote in the EDN input as the path element `@<offset>`.
     pub fn read_subgrammar<T: FromStr>(&mut self, grammar: &'static str) -> Result<T, EdnError>
     where
         T::Err: fmt::Display,
     {
+        self.skip_ws()?;
         let offset = self.position();
-        let s = self.read_string()?;
+        let s = self.parse_string()?;
         s.parse::<T>().map_err(|e| {
             DeError::Subgrammar {
                 grammar,
@@ -681,55 +680,91 @@ mod tests {
         assert_eq!(d.read_value_slice().unwrap(), expected);
     }
 
-    #[test]
+    #[rstest]
     fn test_edn_stream_deserializer_read_subgrammar() {
-        let mut d = EdnStreamDeserializer::new(r#""123""#);
-        let v: i64 = d.read_subgrammar("test").unwrap();
-        assert_eq!(v, 123);
+        let mut d = EdnStreamDeserializer::new(r#""123", "\"""#);
+        assert_eq!(d.read_subgrammar::<i64>("quantity"), Ok(123));
+        assert_eq!(d.read_subgrammar::<char>("character"), Ok('"'));
+        d.expect_eof().unwrap();
     }
 
-    #[test]
-    fn test_edn_stream_deserializer_read_subgrammar_error() {
-        let mut d = EdnStreamDeserializer::new(r#""not_a_number""#);
-        let err = d.read_subgrammar::<i64>("test").unwrap_err();
-        assert!(matches!(
-            err,
-            EdnError::De(DeError::Subgrammar {
-                grammar: "test",
-                ..
-            })
-        ));
+    #[rstest]
+    #[case::bare(r#""not_a_number""#, "@0")]
+    #[case::spaces(r#"   "oops""#, "@3")]
+    #[case::unicode("\u{2003},\u{a0}\"nope\"", "@6")]
+    #[case::comment(";é\r\n \"oops\"", "@6")]
+    #[case::discard(r#"#_ "é" , "oops""#, "@10")]
+    #[case::nested_discards(r#"#_ #_ 1 2 "nope""#, "@10")]
+    #[case::escaped(r#", "1\"2""#, "@2")]
+    fn test_edn_stream_deserializer_read_subgrammar_error(#[case] input: &str, #[case] path: &str) {
+        let error = EdnError::De(DeError::Subgrammar {
+            grammar: "quantity",
+            message: "invalid digit found in string".into(),
+            path: vec![path.into()],
+        });
+        let mut single = EdnStreamDeserializer::new(input);
+        let mut all = EdnStreamDeserializer::new(input);
+        assert_eq!(
+            single.read_subgrammar::<i64>("quantity"),
+            Err(error.clone())
+        );
+        assert_eq!(all.read_subgrammar_all::<i64>("quantity"), Err(error));
     }
 
-    #[test]
-    fn test_edn_stream_deserializer_read_subgrammar_all() {
-        let mut d = EdnStreamDeserializer::new(r#""3""#);
-        let v: i64 = d.read_subgrammar_all("test").unwrap();
-        assert_eq!(v, 3);
+    #[rstest]
+    fn test_edn_stream_deserializer_read_subgrammar_field() {
+        let mut d = EdnStreamDeserializer::new(r#"{:qty "oops"}"#);
+        d.consume_byte(b'{').unwrap();
+        assert_eq!(d.read_keyword_name().unwrap(), "qty");
+        assert_eq!(
+            d.read_subgrammar::<i64>("quantity"),
+            Err(EdnError::De(DeError::Subgrammar {
+                grammar: "quantity",
+                message: "invalid digit found in string".into(),
+                path: vec!["@6".into()],
+            }))
+        );
+        d.consume_byte(b'}').unwrap();
+        d.expect_eof().unwrap();
     }
 
-    #[test]
-    fn test_edn_stream_deserializer_read_subgrammar_all_trailing_content() {
-        // Trailing content after the string literal must be rejected (expect_eof).
-        let mut d = EdnStreamDeserializer::new(r#""5" extra"#);
-        let err = d.read_subgrammar_all::<i64>("test").unwrap_err();
-        assert!(matches!(
-            err,
-            EdnError::Parse(ParseError::TrailingContent { .. })
-        ));
+    #[rstest]
+    #[case::not_string(r#" #_ 1 :qty"#, ParseError::UnexpectedToken { offset: 6, found: ':' })]
+    #[case::escape(r#"#_ 0 "\q""#, ParseError::InvalidEscape { offset: 6 })]
+    #[case::discard_only(r#"#_ "é""#, ParseError::UnexpectedEof { offset: 7 })]
+    fn test_edn_stream_deserializer_read_subgrammar_parse_error(
+        #[case] input: &str,
+        #[case] error: ParseError,
+    ) {
+        let mut d = EdnStreamDeserializer::new(input);
+        assert_eq!(
+            d.read_subgrammar::<i64>("quantity"),
+            Err(EdnError::Parse(error))
+        );
     }
 
-    #[test]
-    fn test_edn_stream_deserializer_read_subgrammar_all_subgrammar_error() {
-        let mut d = EdnStreamDeserializer::new(r#""nope""#);
-        let err = d.read_subgrammar_all::<i64>("test").unwrap_err();
-        assert!(matches!(
-            err,
-            EdnError::De(DeError::Subgrammar {
-                grammar: "test",
-                ..
-            })
-        ));
+    #[rstest]
+    #[case::bare(r#""3""#)]
+    #[case::discards(r#"#_ 1, "3" #_ 2"#)]
+    fn test_edn_stream_deserializer_read_subgrammar_all(#[case] input: &str) {
+        let mut d = EdnStreamDeserializer::new(input);
+        assert_eq!(d.read_subgrammar_all::<i64>("quantity"), Ok(3));
+        assert_eq!(d.position(), input.len());
+    }
+
+    #[rstest]
+    #[case::trailing(r#""5" extra"#, ParseError::TrailingContent { offset: 4 })]
+    #[case::discarded_string(r#""5" #_ "é" extra"#, ParseError::TrailingContent { offset: 12 })]
+    #[case::dangling_discard(r#""5" #_"#, ParseError::UnexpectedEof { offset: 6 })]
+    fn test_edn_stream_deserializer_read_subgrammar_all_error(
+        #[case] input: &str,
+        #[case] error: ParseError,
+    ) {
+        let mut d = EdnStreamDeserializer::new(input);
+        assert_eq!(
+            d.read_subgrammar_all::<i64>("quantity"),
+            Err(EdnError::Parse(error))
+        );
     }
 
     #[test]

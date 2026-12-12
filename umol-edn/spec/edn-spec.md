@@ -15,6 +15,11 @@ Parse offsets count UTF-8 bytes from zero in the original input, including
 preceding forms and separators. An unexpected end of input is at the byte
 length of the input.
 
+When an embedded grammar rejects a decoded string, the native stream records
+the opening quote's byte offset in the `DeError::Subgrammar` path. For example,
+with three spaces before `"oops"`, the path is `["@3"]`. Conversion from an
+already constructed `Edn` value has no source position.
+
 The umol-edn readers allow up to 128 simultaneously open forms. Each list,
 vector, map, set, tag or discard counts once. Scalars add no depth. A tag or
 discard stays open until its value is complete. For example, `#_ a #_ b c`

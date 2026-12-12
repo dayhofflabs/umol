@@ -796,10 +796,15 @@ editing them. The plan does not introduce a second reader API.
   32 pairs alternated the order of the parsers. The median increase in time
   within each run's pairs was 0.8–1.0% for vector tree construction and
   1.7–2.3% for Datalog iteration.
-- **S1c · Breaking** [dep: S1a] In `streaming.rs`, measure the opening quote
-  after skipping separators for `read_subgrammar` and `read_subgrammar_all`.
-  Verify multibyte prefixes, escaped text and the offset after a discard.
-  Preserve `DeError::Subgrammar` and its grammar and path.
+- **S1c · Breaking** [dep: S1a] **Completed.** The [native stream](../umol-edn/src/streaming.rs)
+  skips separators, comments and discards before recording the opening quote
+  for `read_subgrammar` and `read_subgrammar_all` (Decision 21). Tests check
+  the exact `DeError::Subgrammar` grammar, message and path with multibyte
+  prefixes and escaped text. Invalid EDN retains its own parse error.
+  A probe of all six graph-IR callers covered all 26 separators. For
+  `{:qty "C#z"}`, reading the atom on the original stream reports `@6`.
+  A derived field still reports `@0` relative to its slice. S4a covers that
+  boundary.
 
 ### S2 — Tokens and output
 
