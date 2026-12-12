@@ -804,8 +804,8 @@ and tests within each subitem so every stage ends green).
 
 ### Stage S2 — Breaking symmetry-naming and provenance cleanups (`umol-graph-core`)
 
-- **S2a** (`umol-graph-core/src/algorithms/subgraph_isomorphism/{symmetry,prepared,bitset_ri,glasgow}.rs`,
-  `umol-graph-ir/src/ir/substructure/symmetry.rs`) — **breaking (red→green)** `[dep: S0c, S1a]`
+- **S2a** *(done)* (`umol-graph-core/src/algorithms/subgraph_isomorphism/{symmetry,prepared,bitset_ri,glasgow}.rs`,
+  `umol-graph-ir/src/ir/substructure/{symmetry,prepared}.rs`) — **breaking (red→green)** `[dep: S0c, S1a]`
   - Rename `QuerySymmetryConstraints::none` and `TargetSymmetry::none` to `trivial`.
   - Migrate all call sites across `umol-graph-core` (8 existing sites plus `S0` code/tests) and
     `umol-graph-ir` (`S1a`), restoring green within the subitem.

@@ -2688,7 +2688,7 @@ mod tests {
         let pt = PreparedSubgraphTarget::new(&Graph::new(3, &[[0, 1], [1, 2]]));
         let pq =
             PreparedSubgraphQuery::new(&Graph::new(0, &[]), SubgraphIsomorphismAlgorithm::BitsetRi);
-        let wrong_sym = TargetSymmetry::none(4);
+        let wrong_sym = TargetSymmetry::trivial(4);
         let mut scratch = SubgraphIsomorphismScratch::new();
         let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
         let _ = count_prepared(&pt, &pq, Some(&wrong_sym), &mut pred, &mut scratch);

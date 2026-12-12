@@ -71,7 +71,7 @@ impl HostSymmetry {
 
     pub(super) fn trivial(counts: [usize; 5]) -> Self {
         let total = counts.iter().sum();
-        Self::from_constitution(counts, TargetSymmetry::none(total))
+        Self::from_constitution(counts, TargetSymmetry::trivial(total))
     }
 
     /// Number of atoms in the host domain (`0..atom_count()`).
@@ -339,7 +339,7 @@ mod tests {
             algorithm,
         );
         let constitution = if gens.is_trivial() {
-            TargetSymmetry::none(counts.iter().sum())
+            TargetSymmetry::trivial(counts.iter().sum())
         } else if counts[1..].iter().all(|&c| c == 0) {
             gens.to_target_symmetry(molecule.raw_graph())
         } else {

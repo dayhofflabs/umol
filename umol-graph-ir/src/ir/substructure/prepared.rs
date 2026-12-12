@@ -643,7 +643,7 @@ impl PreparedSubstructureHost {
             algorithm,
         );
         let constitution = if gens.is_trivial() {
-            TargetSymmetry::none(counts.iter().sum())
+            TargetSymmetry::trivial(counts.iter().sum())
         } else if counts[1..].iter().all(|&count| count == 0) {
             gens.to_target_symmetry(self.inner.molecule.raw_graph())
         } else if let Some(inc_host) = self.inner.caches.incidence.get() {

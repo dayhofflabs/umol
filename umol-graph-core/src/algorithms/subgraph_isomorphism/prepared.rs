@@ -246,7 +246,7 @@ impl PreparedSubgraphQuery {
                 PreparedQueryPlan::Dynamic
             }
         };
-        let symmetry = QuerySymmetryConstraints::none(node_count);
+        let symmetry = QuerySymmetryConstraints::trivial(node_count);
         let empty_offsets = vec![0u32; node_count + 1];
 
         Self {
@@ -959,7 +959,7 @@ mod tests {
 
         // Trivial symmetry with matching node count accepted.
         assert!(pq
-            .try_with_symmetry(QuerySymmetryConstraints::none(4))
+            .try_with_symmetry(QuerySymmetryConstraints::trivial(4))
             .is_some());
     }
 
@@ -968,7 +968,7 @@ mod tests {
     fn test_prepared_subgraph_query_with_symmetry_error() {
         let path4 = Graph::new(4, &[[0, 1], [1, 2], [2, 3]]);
         let pq = PreparedSubgraphQuery::new(&path4, SubgraphIsomorphismAlgorithm::Vf2Rdkit);
-        let _ = pq.with_symmetry(QuerySymmetryConstraints::none(3));
+        let _ = pq.with_symmetry(QuerySymmetryConstraints::trivial(3));
     }
 
     #[rstest]
@@ -1083,7 +1083,7 @@ mod tests {
 
         let pt = PreparedSubgraphTarget::new(&Graph::new(3, &[[0, 1], [1, 2]]));
         let pq = PreparedSubgraphQuery::new(&Graph::new(0, &[]), alg);
-        let wrong_sym = TargetSymmetry::none(4);
+        let wrong_sym = TargetSymmetry::trivial(4);
         let mut scratch = SubgraphIsomorphismScratch::new();
         let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
         let _ = pq.has_match(&pt, Some(&wrong_sym), &mut pred, &mut scratch);

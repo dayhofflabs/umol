@@ -599,7 +599,7 @@ pub struct QuerySymmetryConstraints {
 
 impl QuerySymmetryConstraints {
     /// Trivial symmetry constraints (`{1}`, zero inequalities) for a query with `node_count` nodes.
-    pub fn none(node_count: usize) -> Self {
+    pub fn trivial(node_count: usize) -> Self {
         Self {
             node_count,
             constraints: Vec::new(),
@@ -879,7 +879,7 @@ impl TargetSymmetry {
 
     /// Trivial symmetry (`{1}`, every vertex in its own singleton orbit) for a target with
     /// `node_count` nodes.
-    pub fn none(node_count: usize) -> Self {
+    pub fn trivial(node_count: usize) -> Self {
         let orbits: Vec<NodeId> = (0..node_count as u32).map(NodeId).collect();
         Self::from_orbits_and_generators(node_count, node_count, orbits, Vec::new())
     }
@@ -940,7 +940,7 @@ impl TargetSymmetry {
         let node_count = target.node_count();
         let validated = validate_generators(target, generators)?;
         if validated.is_empty() {
-            return Ok(Self::none(node_count));
+            return Ok(Self::trivial(node_count));
         }
         let mut filter = SimsFilter::new(node_count);
         for gen in validated {
@@ -1087,7 +1087,7 @@ impl TargetSymmetry {
         }
 
         if generators.is_empty() {
-            return Some(Self::none(n));
+            return Some(Self::trivial(n));
         }
         let (orbits, orbit_count) = compute_orbits(n, &generators);
         debug_assert!(orbit_count < n);
@@ -1132,7 +1132,7 @@ impl TargetSymmetry {
             });
         }
         if self.is_trivial() {
-            return Ok(Self::none(correspondence.right_count()));
+            return Ok(Self::trivial(correspondence.right_count()));
         }
 
         let mut left_to_right = vec![None; self.node_count];
@@ -1186,7 +1186,7 @@ impl TargetSymmetry {
             });
         }
         if self.is_trivial() {
-            return Ok(Self::none(correspondence.right_count()));
+            return Ok(Self::trivial(correspondence.right_count()));
         }
 
         let mut left_to_right = vec![None; self.node_count];
@@ -1228,7 +1228,7 @@ impl TargetSymmetry {
         }
         let filtered = filter.into_generators();
         if filtered.is_empty() {
-            return Self::none(right_count);
+            return Self::trivial(right_count);
         }
         let (orbits, orbit_count) = compute_orbits(right_count, &filtered);
         debug_assert!(orbit_count < right_count);
@@ -2693,8 +2693,8 @@ mod tests {
     #[case::empty(0)]
     #[case::singleton(1)]
     #[case::five(5)]
-    fn test_query_symmetry_constraints_none(#[case] node_count: usize) {
-        let sym = QuerySymmetryConstraints::none(node_count);
+    fn test_query_symmetry_constraints_trivial(#[case] node_count: usize) {
+        let sym = QuerySymmetryConstraints::trivial(node_count);
         assert_eq!(sym.node_count(), node_count);
         assert!(sym.is_trivial());
         assert_eq!(sym.constraints(), &[]);
@@ -2834,7 +2834,7 @@ mod tests {
 
     #[rstest]
     fn test_target_symmetry_from_graph() {
-        let empty = TargetSymmetry::none(0);
+        let empty = TargetSymmetry::trivial(0);
         assert!(empty.is_trivial());
         assert_eq!(empty.node_count(), 0);
         assert_eq!(empty.orbit_count(), 0);
@@ -3109,8 +3109,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::empty_graph(TargetSymmetry::none(0), vec![])]
-    #[case::trivial_domain(TargetSymmetry::none(4), vec![NodeId(0), NodeId(3)])]
+    #[case::empty_graph(TargetSymmetry::trivial(0), vec![])]
+    #[case::trivial_domain(TargetSymmetry::trivial(4), vec![NodeId(0), NodeId(3)])]
     #[case::non_trivial_empty_fixed(
         TargetSymmetry::from_graph(
             &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
@@ -3160,8 +3160,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::empty_domain(TargetSymmetry::none(0), vec![NodeId(0)])]
-    #[case::trivial_out_of_bounds(TargetSymmetry::none(4), vec![NodeId(4)])]
+    #[case::empty_domain(TargetSymmetry::trivial(0), vec![NodeId(0)])]
+    #[case::trivial_out_of_bounds(TargetSymmetry::trivial(4), vec![NodeId(4)])]
     #[case::non_trivial_out_of_bounds(
         TargetSymmetry::from_graph(
             &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
@@ -3180,7 +3180,7 @@ mod tests {
         ),
         vec![NodeId(0), NodeId(9)],
     )]
-    #[case::wide_out_of_bounds(TargetSymmetry::none(136), vec![NodeId(0), NodeId(136)])]
+    #[case::wide_out_of_bounds(TargetSymmetry::trivial(136), vec![NodeId(0), NodeId(136)])]
     fn test_target_symmetry_stabilize_error(
         #[case] sym: TargetSymmetry,
         #[case] fixed: Vec<NodeId>,
@@ -3399,13 +3399,13 @@ mod tests {
         6,
     )]
     #[case::trivial_all_left_unmatched(
-        TargetSymmetry::none(4),
+        TargetSymmetry::trivial(4),
         Correspondence::new(vec![], 4, 3).unwrap(),
         vec![NodeId(0), NodeId(1), NodeId(2)],
         1,
     )]
     #[case::trivial_to_empty(
-        TargetSymmetry::none(4),
+        TargetSymmetry::trivial(4),
         Correspondence::new(vec![], 4, 0).unwrap(),
         vec![],
         1,
@@ -3500,8 +3500,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::empty(TargetSymmetry::none(0))]
-    #[case::trivial(TargetSymmetry::none(4))]
+    #[case::empty(TargetSymmetry::trivial(0))]
+    #[case::trivial(TargetSymmetry::trivial(4))]
     #[case::cycle_4(TargetSymmetry::from_graph(
         &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
         |_| 0u8,
@@ -3535,7 +3535,7 @@ mod tests {
 
     #[rstest]
     #[case::domain_mismatch_trivial(
-        TargetSymmetry::none(4),
+        TargetSymmetry::trivial(4),
         Correspondence::new(vec![], 3, 3).unwrap(),
         TargetSymmetryMapError::DomainMismatch {
             expected: 4,
@@ -3840,7 +3840,7 @@ mod tests {
         1,
     )]
     #[case::trivial_partial_correspondence(
-        TargetSymmetry::none(5),
+        TargetSymmetry::trivial(5),
         Correspondence::new(vec![(NodeId(1), NodeId(0)), (NodeId(4), NodeId(2))], 5, 3).unwrap(),
         vec![NodeId(0), NodeId(1), NodeId(2)],
         1,
@@ -4043,7 +4043,7 @@ mod tests {
 
     #[rstest]
     #[case::domain_mismatch_trivial(
-        TargetSymmetry::none(4),
+        TargetSymmetry::trivial(4),
         Correspondence::new(vec![], 3, 3).unwrap(),
         TargetSymmetryRestrictError::DomainMismatch {
             expected: 4,
