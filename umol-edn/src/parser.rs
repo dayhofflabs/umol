@@ -3,9 +3,10 @@
 use std::borrow::Cow;
 
 use memchr::memchr2;
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 use winnow::error::ErrMode;
 use winnow::stream::{Location, Stream};
-use winnow::token::{any, one_of, take_while};
+use winnow::token::{any, take_while};
 use winnow::{LocatingSlice, Parser};
 
 use crate::collections::{EdnMap, EdnSeq, EdnSet};
@@ -185,52 +186,88 @@ fn edn_value_dispatch<'a>(input: &mut Input<'a>, context: ParseContext<'_>) -> P
     }
 }
 
-pub(crate) fn is_symbol_start(c: char) -> bool {
-    matches!(
-        c,
-        'a'..='z' | 'A'..='Z' | '.' | '*' | '+' | '!' | '-' | '_' | '?' | '$' | '%' | '&' | '=' | '<' | '>' | '/'
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdentifierKind {
+    Symbol,
+    Keyword,
+    Tag,
 }
 
-pub(crate) fn is_symbol_char(c: char) -> bool {
-    is_symbol_start(c) || matches!(c, '0'..='9' | '#' | ':' | '\'')
+/// Scan a name starting at `offset`, after any `:` or `#` prefix.
+#[inline]
+pub(crate) fn scan_identifier(
+    input: &str,
+    offset: usize,
+    kind: IdentifierKind,
+) -> Result<&str, ParseError> {
+    if input.is_empty() {
+        return Err(ParseError::UnexpectedEof { offset });
+    }
+    if kind == IdentifierKind::Symbol && input.starts_with('/') {
+        return if is_token_boundary(&input[1..]) {
+            Ok(&input[..1])
+        } else {
+            Err(ParseError::InvalidSymbol { offset })
+        };
+    }
+
+    let mut component_start = 0;
+    let mut number_allowed = false;
+    for (pos, c) in input.char_indices() {
+        let initial = pos == component_start;
+        let valid = match c {
+            'a'..='z' | 'A'..='Z' => true,
+            '0'..='9' => number_allowed,
+            '.' | '*' | '+' | '!' | '-' | '_' | '?' | '$' | '%' | '&' | '=' | '<' | '>' => {
+                pos != 0 || kind != IdentifierKind::Tag
+            }
+            '#' | ':' => !initial,
+            '/' if !initial && component_start == 0 => {
+                component_start = pos + 1;
+                number_allowed = false;
+                continue;
+            }
+            _ if c.is_ascii() => false,
+            _ => match c.general_category() {
+                GeneralCategory::UppercaseLetter
+                | GeneralCategory::LowercaseLetter
+                | GeneralCategory::TitlecaseLetter
+                | GeneralCategory::ModifierLetter
+                | GeneralCategory::OtherLetter => true,
+                GeneralCategory::DecimalNumber
+                | GeneralCategory::LetterNumber
+                | GeneralCategory::OtherNumber => number_allowed,
+                GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark => !initial,
+                _ => false,
+            },
+        };
+        if !valid {
+            if pos == 0 {
+                return Err(ParseError::UnexpectedToken { offset, found: c });
+            }
+            if !initial && is_token_boundary(&input[pos..]) {
+                return Ok(&input[..pos]);
+            }
+            return Err(ParseError::InvalidSymbol { offset });
+        }
+        number_allowed = !initial || !matches!(c, '+' | '-' | '.');
+    }
+    if component_start == input.len() {
+        return Err(ParseError::InvalidSymbol { offset });
+    }
+    Ok(input)
 }
 
 #[inline]
-fn raw_symbol<'a>(input: &mut Input<'a>) -> PResult<&'a str> {
-    let s: &str = (one_of(is_symbol_start), take_while(0.., is_symbol_char))
-        .take()
-        .parse_next(input)?;
-    let start = input.current_token_start() - s.len();
-    validate_symbol(s, start).map_err(ErrMode::Cut)?;
-    Ok(s)
-}
-
-#[inline]
-pub(crate) fn validate_symbol(s: &str, offset: usize) -> Result<(), ParseError> {
-    if s == "/" {
-        return Ok(());
-    }
-    if let Some(slash_pos) = s.find('/') {
-        let prefix = &s[..slash_pos];
-        let name = &s[slash_pos + 1..];
-        if prefix.is_empty() || name.is_empty() {
-            return Err(ParseError::InvalidSymbol { offset });
-        }
-        let first_name_char = name.chars().next().unwrap();
-        if first_name_char.is_ascii_digit()
-            || name.contains('/')
-            || !is_symbol_start(first_name_char)
-        {
-            return Err(ParseError::InvalidSymbol { offset });
-        }
-    }
-    Ok(())
+fn edn_identifier<'a>(input: &mut Input<'a>, kind: IdentifierKind) -> PResult<&'a str> {
+    let name =
+        scan_identifier(rest(input), input.current_token_start(), kind).map_err(ErrMode::Cut)?;
+    Ok(input.next_slice(name.len()))
 }
 
 #[inline]
 fn edn_symbol_or_literal<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
-    let s = raw_symbol(input)?;
+    let s = edn_identifier(input, IdentifierKind::Symbol)?;
     match s {
         "nil" => Ok(Edn::Nil),
         "true" => Ok(Edn::Bool(true)),
@@ -242,14 +279,7 @@ fn edn_symbol_or_literal<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
 #[inline]
 fn edn_keyword<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
     let _ = ':'.parse_next(input)?;
-    let start = input.current_token_start() - 1;
-    let s: &str = (
-        one_of(|c: char| is_symbol_start(c) && c != '/'),
-        take_while(0.., is_symbol_char),
-    )
-        .take()
-        .parse_next(input)?;
-    validate_symbol(s, start).map_err(ErrMode::Cut)?;
+    let s = edn_identifier(input, IdentifierKind::Keyword)?;
     Ok(Edn::Keyword(EdnKeyword::new(s)))
 }
 
@@ -613,7 +643,7 @@ fn edn_dispatch<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>
             b'{' => edn_set(context).parse_next(input),
             _ => {
                 let offset = input.current_token_start();
-                let tag = raw_symbol(input)?;
+                let tag = edn_identifier(input, IdentifierKind::Tag)?;
 
                 // Built-in tags pass through as Tagged(...) even without features.
                 const BUILTIN_TAGS: &[&str] = &["inst", "uuid"];

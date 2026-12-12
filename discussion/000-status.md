@@ -320,4 +320,4 @@ the statuses recorded here remain authoritative.
 | [268-stereo-model-perception-2026-12-10.md](268-stereo-model-perception-2026-12-10.md)                           | Completed     | 2026-12-11   | |
 | [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | Completed     | 2026-12-11   | |
 | [270-stereo-wedge-joins-2026-12-12.md](270-stereo-wedge-joins-2026-12-12.md)                                     | Completed     | 2026-12-12   | |
-| [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | In Progress   | 2026-12-12   | Apply the identifier and tag rules in S2b. |
+| [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | In Progress   | 2026-12-12   | Align string escapes and character output in S2c. |

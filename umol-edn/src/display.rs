@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::edn::Edn;
-use crate::parser::{is_symbol_char, is_symbol_start, is_ws, validate_symbol};
+use crate::parser::{is_ws, scan_identifier, IdentifierKind};
 
 impl fmt::Display for Edn<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -58,16 +58,7 @@ impl fmt::Display for Edn<'_> {
 }
 
 fn is_valid_tag(s: &str) -> bool {
-    let mut chars = s.chars();
-    match chars.next() {
-        None => return false,
-        Some(c) if !is_symbol_start(c) => return false,
-        _ => {}
-    }
-    if !chars.all(is_symbol_char) {
-        return false;
-    }
-    validate_symbol(s, 0).is_ok()
+    scan_identifier(s, 0, IdentifierKind::Tag).is_ok_and(|tag| tag.len() == s.len())
 }
 
 fn format_float(f: &mut fmt::Formatter<'_>, v: f64) -> fmt::Result {
@@ -125,6 +116,7 @@ fn format_seq(
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
+    use std::fmt::{self, Write};
 
     use rstest::rstest;
 
@@ -282,10 +274,15 @@ mod tests {
     #[case::empty("")]
     #[case::numeric("123")]
     #[case::leading_slash("/bad")]
-    fn test_display_tagged_invalid(#[case] tag: &str) {
-        use std::fmt::Write;
+    #[case::slash("/")]
+    #[case::punctuation("+ns/t")]
+    #[case::number("Ⅳ/t")]
+    #[case::name("ns/-٢")]
+    #[case::apostrophe("ns/t'")]
+    #[case::delimiter("my/tag[]")]
+    fn test_edn_fmt_tag_error(#[case] tag: &str) {
         let tagged = Edn::Tagged(Cow::Borrowed(tag), Box::new(Edn::Nil));
         let mut buf = String::new();
-        assert!(write!(buf, "{tagged}").is_err());
+        assert_eq!(write!(buf, "{tagged}"), Err(fmt::Error));
     }
 }

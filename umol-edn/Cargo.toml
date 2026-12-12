@@ -19,6 +19,7 @@ zmij = "1.0"
 memchr = "2.7"
 hashbrown = { version = "0.17", features = ["default-hasher"] }
 thiserror = "2.0"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 winnow = "1.0"
 
 indexmap = { version = "2", optional = true }

@@ -299,11 +299,12 @@ fn test_termination() {
 }
 
 #[rstest]
-#[case::bare("foo", "foo")]
-#[case::namespaced("ns/name", "ns/name")]
-#[case::dotted_ns("my.ns/sym", "my.ns/sym")]
-fn test_symbols(#[case] input: &str, #[case] name: &str) {
-    assert_eq!(parse(input).unwrap(), Edn::Symbol(EdnSymbol::new(name)));
+#[case::bare("foo")]
+#[case::namespaced("ns/name")]
+#[case::dotted_ns("my.ns/sym")]
+#[case::interior("foo+bar-baz#qux:quux")]
+fn test_read_string_with_symbol(#[case] input: &str) {
+    assert_eq!(parse(input).unwrap(), Edn::symbol(input));
 }
 
 #[test]
@@ -325,14 +326,6 @@ fn test_slash_alone() {
 #[case::greater_than(">", ">")]
 fn test_start_chars(#[case] input: &str, #[case] name: &str) {
     assert_eq!(parse(input).unwrap(), Edn::Symbol(EdnSymbol::new(name)));
-}
-
-#[test]
-fn test_interior_chars() {
-    assert_eq!(
-        parse("foo+bar-baz#qux:quux'end").unwrap(),
-        Edn::Symbol(EdnSymbol::new("foo+bar-baz#qux:quux'end"))
-    );
 }
 
 #[test]

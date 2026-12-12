@@ -829,14 +829,36 @@ editing them. The plan does not introduce a second reader API.
   For a single `+12345` followed by a space, the median change ranged
   from −5.5% to +2.3%. All 47 allocation cases matched S1b in request count,
   requested bytes and retained bytes. Peak live bytes varied by up to six.
-- **S2b · Breaking** [dep: S2a] Apply Decisions 6–10 to symbol, keyword and
-  tag scanning and each qualified component. Decode UTF-8 scalars, preserve
-  byte positions and retain the ASCII fast path. Check the category source,
-  Unicode version and workspace Rust version before selecting a dependency.
-  Test letters, all three number categories, `Mn`, `Mc`, excluded `Me`,
-  apostrophes, signed and dotted starts, standalone `/` and tag initials.
-  Extend the valid property generators and move disallowed examples into
-  rejection tests. Verify distinct spellings in lookup, hashing and round trips.
+- **S2b · Breaking** [dep: S2a] **Completed.** The [tree reader](../umol-edn/src/parser.rs),
+  [native keyword reader](../umol-edn/src/streaming.rs) and [tag formatter](../umol-edn/src/display.rs)
+  share one scanner (Decisions 6–10). It checks both components, borrows
+  the original spelling and skips category lookup for ASCII. Identifier
+  errors point to the start of the name, after any `:` or `#`.
+  [Token tests](../umol-edn/tests/tokens.rs) cover the grammar, exact lookup,
+  hashing and round trips. The [property tests](../umol-edn/tests/property.rs)
+  generate Unicode names in both parts of qualified identifiers.
+
+  `unicode-properties` 0.1.5 with only `general-category` enabled supplies the
+  [Unicode 18.0 data](https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedGeneralCategory.txt)
+  on Rust 1.87.0 and 1.99.1. Temporary probes checked every non-ASCII scalar
+  in eleven identifier positions and 23,602 short ASCII spellings. Both
+  graph-IR readers preserved distinct atom IDs and the bond between them
+  for four pairs, including the two spellings of `café`.
+
+  Direct construction still permits invalid tag names. For example, given
+  `Edn::Tagged` with the name `ex/ab'`, `Display` returns `fmt::Error` and
+  `to_string` panics. The [pretty printer](../umol-edn/src/formatter.rs)
+  emits the name verbatim. The text reader rejects it.
+
+  A stripped `read_all` executable grew by 32 KiB relative to S2a (`7644d269c`).
+  All 47 allocation cases matched in request count, requested bytes and
+  retained bytes. Peak live bytes varied by up to six. Two all-feature
+  executables each compared both revisions in two runs of 32 alternating
+  pairs per input. Median time for `read_all` fell by 1.6–2.9% on the S0c
+  Datalog sample. The effect on `read_keyword_name` for 1,024 ASCII keywords
+  varied with the executable, from a 2.4% to a 16.5% decrease. The executable
+  that also measured `FromEdn` derives took about 6% less time to read the
+  map with 1,024 ignored fields through `from_edn_str`.
 - **S2c · Breaking** [dep: S2a] Apply Decision 11 in both string readers.
   Keep Unicode escapes for characters. Correct compact character output in
   `ser.rs` and compare with `display.rs` and `formatter.rs`. Check all separators

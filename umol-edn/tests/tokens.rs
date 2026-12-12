@@ -1,11 +1,18 @@
-//! Boundaries of numeric tokens and character literals across EDN readers.
+//! Numeric, character and identifier tokens across EDN readers.
+
+use std::borrow::Cow;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::sync::Arc;
 
 use rstest::rstest;
 #[cfg(feature = "serde")]
 use umol_edn::serde;
 #[cfg(feature = "bignum")]
 use umol_edn::serde::EdnBigDecimal;
-use umol_edn::{read_all, read_string, Edn, EdnError, EdnStreamDeserializer, ParseError, Reader};
+use umol_edn::{
+    read_all, read_string, read_string_with, Edn, EdnError, EdnKeyRef, EdnStreamDeserializer,
+    FormatConfig, ParseConfig, ParseError, Reader,
+};
 
 fn assert_token_error(input: &str, error: ParseError) {
     let expected = EdnError::Parse(error.clone());
@@ -219,4 +226,240 @@ fn test_edn_stream_deserializer_read_i64_boundary(#[case] after: &str) {
     let mut stream = EdnStreamDeserializer::new(&input);
     assert_eq!(stream.read_i64(), Ok(17));
     assert_eq!(stream.position(), 3);
+}
+
+#[rstest]
+#[case::lowercase("λ", None, "λ")]
+#[case::question("?α", None, "?α")]
+#[case::uppercase("mol/Δ", Some("mol"), "Δ")]
+#[case::titlecase("ǅ/例", Some("ǅ"), "例")]
+#[case::modifier_letter("\u{2bc}name", None, "\u{2bc}name")]
+#[case::unicode_18("\u{558}\u{5c8}\u{1246f}", None, "\u{558}\u{5c8}\u{1246f}")]
+#[case::supplementary("𐐀/𐐨", Some("𐐀"), "𐐨")]
+#[case::decimal("x٢", None, "x٢")]
+#[case::letter_number("xⅣ", None, "xⅣ")]
+#[case::other_number("H₂O", None, "H₂O")]
+#[case::fraction("x½", None, "x½")]
+#[case::nonspacing("cafe\u{301}", None, "cafe\u{301}")]
+#[case::spacing("कि", None, "कि")]
+#[case::qualified_marks("कि/e\u{301}", Some("कि"), "e\u{301}")]
+#[case::signed("-/-", Some("-"), "-")]
+#[case::leading_dot("./.a2", Some("."), ".a2")]
+#[case::plus("+α/+β٢", Some("+α"), "+β٢")]
+#[case::interior("a-2:a#b/.#2", Some("a-2:a#b"), ".#2")]
+fn test_read_string_identifier(
+    #[case] name: &str,
+    #[case] prefix: Option<&str>,
+    #[case] local: &str,
+) {
+    let Edn::Symbol(symbol) = read_string(name).unwrap() else {
+        panic!("expected a symbol for {name}");
+    };
+    assert_eq!(symbol.namespace(), prefix);
+    assert_eq!(symbol.name(), local);
+    assert!(matches!(symbol.into_cow(), Cow::Borrowed(s) if s == name));
+    let input = format!(":{name}");
+    let Edn::Keyword(keyword) = read_string(&input).unwrap() else {
+        panic!("expected a keyword for {input}");
+    };
+    assert_eq!(keyword.namespace(), prefix);
+    assert_eq!(keyword.name(), local);
+    assert!(matches!(keyword.into_cow(), Cow::Borrowed(s) if s == name));
+
+    let surrounded = format!("\u{2003}{input}\"x\"");
+    let mut stream = EdnStreamDeserializer::new(&surrounded);
+    assert!(matches!(stream.read_keyword_name(), Ok(Cow::Borrowed(s)) if s == name));
+    assert_eq!(stream.position(), 3 + input.len());
+    assert_eq!(stream.read_string(), Ok(Cow::Borrowed("x")));
+    let mut stream = EdnStreamDeserializer::new(&surrounded);
+    assert!(matches!(stream.read_string_or_keyword(), Ok(Cow::Borrowed(s)) if s == name));
+    assert_eq!(stream.position(), 3 + input.len());
+    assert_eq!(
+        read_all(&surrounded).unwrap(),
+        [Edn::keyword(name), Edn::string("x")]
+    );
+}
+
+#[rstest]
+#[case::unicode("例/type")]
+#[case::second_component("ex/+α")]
+#[case::qualified("ǅ٢/कि")]
+#[case::decomposed("cafe\u{301}/Δ")]
+#[case::namespace("λ#/.-1")]
+fn test_read_string_tag(#[case] tag: &str) {
+    let input = format!("#{tag} 3");
+    let value = read_string(&input).unwrap();
+    assert!(
+        matches!(&value, Edn::Tagged(Cow::Borrowed(s), payload) if *s == tag && **payload == Edn::Int(3))
+    );
+    assert_eq!(value.to_string(), input);
+    assert_eq!(value.to_string_with(&FormatConfig::default()), input);
+    assert_eq!(
+        EdnStreamDeserializer::new(&input).read_value_slice(),
+        Ok(input.as_str())
+    );
+}
+
+#[rstest]
+#[case::slash("/", Edn::symbol("/"))]
+#[case::plus("+", Edn::symbol("+"))]
+#[case::minus("-", Edn::symbol("-"))]
+#[case::signed_integer("+2", Edn::Int(2))]
+#[case::apostrophe(r"\'", Edn::Char('\''))]
+#[case::string(r#""don't""#, Edn::string("don't"))]
+fn test_read_string_punctuation(#[case] input: &str, #[case] expected: Edn<'_>) {
+    assert_eq!(read_string(input), Ok(expected));
+}
+
+#[rstest]
+#[case::digit("٢x", '٢')]
+#[case::roman("Ⅳx", 'Ⅳ')]
+#[case::fraction("½", '½')]
+#[case::nonspacing("\u{301}x", '\u{301}')]
+#[case::alphabetic_mark("\u{345}x", '\u{345}')]
+#[case::spacing("\u{93f}क", '\u{93f}')]
+#[case::enclosing("\u{20dd}", '\u{20dd}')]
+#[case::circled_letter("Ⓐ", 'Ⓐ')]
+#[case::emoji("😀", '😀')]
+#[case::apostrophe("'x", '\'')]
+fn test_read_string_identifier_start_error(#[case] name: &str, #[case] found: char) {
+    assert_token_error(name, ParseError::UnexpectedToken { offset: 0, found });
+    let keyword = format!(":{name}");
+    let error = ParseError::UnexpectedToken { offset: 1, found };
+    assert_token_error(&keyword, error.clone());
+    assert_eq!(
+        EdnStreamDeserializer::new(&keyword).read_keyword_name(),
+        Err(error.clone())
+    );
+    assert_token_error(&format!("#{name}/t 1"), error);
+}
+
+#[rstest]
+#[case::dot_number(".5")]
+#[case::plus_nd("+٢")]
+#[case::minus_no("-½")]
+#[case::plus_nl("+Ⅳ")]
+#[case::dot_no(".₂")]
+#[case::prefix("+Ⅳ/ok")]
+#[case::after_slash("ns/+9")]
+#[case::name_dot("n/.4")]
+#[case::name_number("ns/Ⅳx")]
+#[case::name_signed("ns/-٢")]
+#[case::name_nonspacing("ns/\u{301}a")]
+#[case::name_spacing("ns/\u{93f}")]
+#[case::enclosing("a\u{20dd}")]
+#[case::emoji("a😀")]
+#[case::zero_width("x\u{200b}y")]
+#[case::symbol("x'")]
+#[case::query("?x'")]
+#[case::keyword("name'")]
+#[case::interior("foo+bar-baz#qux:quux'end")]
+#[case::namespace("ns'/name")]
+#[case::name("ns/na'me")]
+#[case::double_slash("a/b/c")]
+#[case::empty_name("a/")]
+#[case::empty_component("a//b")]
+fn test_read_string_identifier_error(#[case] name: &str) {
+    assert_token_error(name, ParseError::InvalidSymbol { offset: 0 });
+    let input = format!(":{name}");
+    let error = ParseError::InvalidSymbol { offset: 1 };
+    assert_token_error(&input, error.clone());
+    assert_eq!(
+        EdnStreamDeserializer::new(&input).read_keyword_name(),
+        Err(error.clone())
+    );
+    assert_eq!(
+        EdnStreamDeserializer::new(&input).read_string_or_keyword(),
+        Err(error)
+    );
+}
+
+#[rstest]
+#[case::minus(":-2")]
+#[case::plus(":+2")]
+#[case::prefix(":-2/x")]
+#[case::name(":α/-½")]
+fn test_read_string_keyword_error(#[case] token: &str) {
+    let input = format!(r#"["é" {token}]"#);
+    let error = ParseError::InvalidSymbol { offset: 7 };
+    assert_token_error(&input, error.clone());
+    let mut stream = EdnStreamDeserializer::new(&input);
+    stream.consume_byte(b'[').unwrap();
+    assert_eq!(stream.read_string().unwrap(), "é");
+    assert_eq!(stream.read_keyword_name(), Err(error));
+}
+
+#[rstest]
+#[case::slash("#/ 1", ParseError::UnexpectedToken { offset: 1, found: '/' })]
+#[case::plus("#+ns/t 2", ParseError::UnexpectedToken { offset: 1, found: '+' })]
+#[case::dot("#.ns/t 2", ParseError::UnexpectedToken { offset: 1, found: '.' })]
+#[case::query("#?a/x 2", ParseError::UnexpectedToken { offset: 1, found: '?' })]
+#[case::digit("#1/t 3", ParseError::UnexpectedToken { offset: 1, found: '1' })]
+#[case::apostrophe("#ex/t' 1", ParseError::InvalidSymbol { offset: 1 })]
+#[case::namespace("#ex'/t 1", ParseError::InvalidSymbol { offset: 1 })]
+#[case::numeric("#ex/Ⅳ 1", ParseError::InvalidSymbol { offset: 1 })]
+#[case::signed("#ex/+1 1", ParseError::InvalidSymbol { offset: 1 })]
+fn test_read_string_tag_error(#[case] input: &str, #[case] error: ParseError) {
+    assert_token_error(input, error.clone());
+    let config = ParseConfig {
+        allow_unknown_tags: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        read_string_with(input, &config),
+        Err(EdnError::Parse(error))
+    );
+}
+
+#[rstest]
+#[case::nfc("app/café", "app/cafe\u{301}")]
+#[case::angstrom("Å/id", "Å/id")]
+#[case::combining("Å/id", "A\u{30a}/id")]
+#[case::compatibility("app/H₂O", "app/H2O")]
+fn test_read_string_identifier_equality(#[case] a: &str, #[case] b: &str) {
+    let keys = format!("{a} {b} :{a} :{b} #{a} nil #{b} nil");
+    let input = format!("{{{a} 1 {b} 2 :{a} 3 :{b} 4 #{a} nil 5 #{b} nil 6}}");
+    let members = format!("#{{{keys}}}");
+    let map = read_string(&input).unwrap();
+    let set = read_string(&members).unwrap();
+    let (Edn::Map(entries), Edn::Set(elements)) = (&map, &set) else {
+        panic!("expected a map and a set");
+    };
+    assert_eq!(entries.len(), 6);
+    assert_eq!(elements.len(), 6);
+    let expected = [
+        Edn::symbol(a),
+        Edn::symbol(b),
+        Edn::keyword(a),
+        Edn::keyword(b),
+        Edn::Tagged(a.into(), Box::new(Edn::Nil)),
+        Edn::Tagged(b.into(), Box::new(Edn::Nil)),
+    ];
+    assert_eq!(read_all(&keys).unwrap(), expected);
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    for (key, n) in expected.iter().zip(1..=6) {
+        assert_eq!(entries.get_ref(EdnKeyRef::from(key)), Some(&Edn::Int(n)));
+        assert!(elements.contains_ref(EdnKeyRef::from(key)));
+        assert_eq!(hasher.hash_one(key), hasher.hash_one(EdnKeyRef::from(key)));
+    }
+    for value in [map, set] {
+        for text in [
+            value.to_string(),
+            value.to_string_with(&FormatConfig::default()),
+        ] {
+            assert_eq!(read_string(&text).unwrap(), value);
+        }
+    }
+
+    let mut config = ParseConfig::default();
+    config.tag_readers.insert(a, Arc::new(|_| Ok(Edn::Int(7))));
+    config.tag_readers.insert(b, Arc::new(|_| Ok(Edn::Int(8))));
+    assert_eq!(
+        read_string_with(&format!("#{a} nil"), &config),
+        Ok(Edn::Int(7))
+    );
+    assert_eq!(
+        read_string_with(&format!("#{b} nil"), &config),
+        Ok(Edn::Int(8))
+    );
 }

@@ -41,10 +41,10 @@ whitespace.
 Whitespace separates tokens and is otherwise insignificant. Leading and trailing
 whitespace around values is ignored.
 
-A number or character literal ends at whitespace, a collection delimiter
-(`(`, `)`, `[`, `]`, `{`, `}`), a comment (`;`), or end of input. The reader
-also treats an opening double quote (`"`) and a character-literal backslash
-(`\`) as delimiters. Neither `#` nor `:` ends a number or character literal.
+A number, character literal or identifier ends at whitespace, a collection
+delimiter (`(`, `)`, `[`, `]`, `{`, `}`), a comment (`;`), or end of input.
+The reader also treats an opening double quote (`"`) and a character-literal
+backslash (`\`) as delimiters. Neither `#` nor `:` ends a token.
 For example, `[1 #_ 2]` yields `[1]`, while `[1#_ 2]` is invalid.
 
 **Ambiguity resolution:** The informal EDN specification does not enumerate
@@ -175,31 +175,40 @@ for other whitespace characters, comma, ASCII control characters, and DEL.
 
 ## 9. Keywords
 
-Grammar: `:` followed by a symbol name.
-
-The name follows symbol rules: must start with a letter or permitted
-punctuation. Digit-starting keywords (`:0`, `:1`) are not valid.
-
-Keywords may be namespace-qualified: `:ns/name`. The `/` separates the namespace
-from the name. A bare `:` with no following name is an error.
+A keyword starts with `:` followed immediately by a name or a qualified
+name as defined in section 10. Examples include `:name`, `:café`, `:mol/Δ`
+and `:nil`. The standalone slash exception is specific to symbols.
+`:`, `::foo`, `:/`, `:/foo`, `:0` and `:-2` are invalid keywords.
 
 ## 10. Symbols
 
-Grammar: starts with a letter or one of `. * ! _ ? $ % & = < > /`, followed by
-any of those characters plus digits, `+`, `-`, `#`, `:`, `'`.
+A symbol is a single name, a namespace and name separated by one `/`,
+or the standalone symbol `/`. Both components of a qualified symbol must
+be nonempty. The following rules apply independently to each component.
 
-If `-`, `+` or `.` are the first character, the second character (if any) must
-be non-numeric.
+- The first character must be a letter or one of `. * + ! - _ ? $ % & = < >`.
+- Later characters may also be numbers, `:`, `#` or the combining marks
+  described below.
+- A number cannot immediately follow an initial `+`, `-` or `.`. This rules
+  out `.5`, `+Ⅳ` and `ns/-2`. At the start of a value, `+2` and `-2` are numbers
+  under section 5.
+- The ASCII apostrophe (U+0027) is invalid anywhere in an identifier.
+  For example, `x'` and `:name'` are errors. The character `\'` and the
+  string `"don't"` remain valid.
 
-Reserved symbols: `nil`, `true`, `false` are parsed as their respective
-literals, not as symbols.
+The reader checks the complete token before returning a value. The unqualified
+spellings `nil`, `true` and `false` denote the literals in section 4.
 
-`/` alone is a valid symbol (the division symbol in Clojure).
+**Unicode interpretation.** The [EDN symbol rules](https://github.com/edn-format/edn#symbols)
+leave the extent of “alphanumeric” open. The reader uses the Unicode
+`General_Category` property. The workspace currently uses
+[Unicode 18.0 data](https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedGeneralCategory.txt).
+Letters comprise `Lu`, `Ll`, `Lt`, `Lm` and `Lo`. Numbers comprise `Nd`, `Nl` and
+`No`, including the final characters in `x٢`, `xⅣ` and `x½`. Numeric literals
+still use only ASCII digits.
 
-Symbols may be namespace-qualified: `ns/name`. `/` can be used once only in the
-middle of a symbol. Neither the prefix nor the name part can be empty when `/`
-is present. The name after `/` must follow first-character restrictions for
-symbols.
+As an extension, nonspacing marks (`Mn`) and spacing combining marks (`Mc`)
+may follow the first character, as in `कि`. Enclosing marks (`Me`) are excluded.
 
 ## 11. Lists
 
@@ -248,12 +257,17 @@ output sorts elements for deterministic formatting.
 
 ## 15. Tagged literals
 
-Grammar: `#` followed by a symbol (the tag), then a value.
+A tagged literal consists of `#` followed immediately by a tag name, then a
+value. The first character after `#` must be a letter as defined in section 10.
+The remaining spelling follows the symbol rules, including the component
+rules after `/`. For example, `#例/type 1` and `#ex/+α 2` are valid. `#+ns/t 2`
+and `#/ 1` are invalid. The dispatches `#{` and `#_` introduce sets and
+discards respectively.
 
-The tag symbol must follow symbol rules. Unqualified tags are reserved for
-built-in use; user-defined tags must be namespace-qualified
-(`#myapp/Person {...}`). Unqualified tags that are neither built-in nor
-registered in `TagReaders` are rejected.
+EDN reserves unqualified tags for built-ins. User tags take a namespace,
+as in `#myapp/Person {...}`. The reader also accepts unqualified tags
+registered in `TagReaders`. With `allow_unknown_tags` it accepts unregistered
+names as well. Both modes enforce the same tag syntax.
 
 Built-in tags:
 
@@ -278,8 +292,13 @@ the payload to be `nil`; non-nil payloads are rejected.
 
 Per the EDN spec, equality is defined per type:
 
-- `nil`, booleans, strings, characters, symbols: equal when same type and same
+- `nil`, booleans, strings and characters are equal for the same type and
   representation.
+- Symbols and keywords each compare the exact Unicode scalar sequence of
+  the full name, including the namespace. Tag lookup uses the same rule.
+  The text reader applies no Unicode normalization. For example, `:café`
+  ending in U+00E9 and `:café` ending in U+0065 U+0301 remain distinct
+  as map keys and set members.
 - Integers and floats: equal only when same magnitude, type, and precision.
   `Int(1)` is never equal to `Float(1.0)`.
 - **Sequences:** Lists and vectors are equal to other sequences with the same
@@ -313,7 +332,8 @@ Summary of decisions on underspecified areas of the EDN spec:
 | `#_` + tagged literal                 | Discards entire tagged form                   | 3       |
 | Leading zeros (`007`)                 | Rejected                                      | 5       |
 | `-0` / `-0.0`                         | Valid                                         | 5, 6    |
-| `/` as symbol                         | Valid                                         | 10      |
+| Unicode identifiers                   | Letters, numbers and selected combining marks  | 10      |
+| Identifier normalization              | Preserve the exact spelling                   | 16      |
 | Non-string map keys in structs        | Stringified; serde handles as unknown fields  | 13      |
 | `#inst` equality                      | String comparison, not semantic timestamp      | 16      |
 

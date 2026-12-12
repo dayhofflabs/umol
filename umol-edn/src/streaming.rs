@@ -12,8 +12,7 @@ use std::str::{from_utf8, FromStr};
 
 use crate::error::{DeError, EdnError, ParseError};
 use crate::parser::{
-    is_symbol_char, is_symbol_start, parse_next, scan_number, skip_ws_and_comments,
-    validate_symbol, ParseContext,
+    parse_next, scan_identifier, scan_number, skip_ws_and_comments, IdentifierKind, ParseContext,
 };
 use crate::reader::default_config;
 
@@ -82,45 +81,16 @@ impl<'de> EdnStreamDeserializer<'de> {
     #[inline]
     fn parse_keyword_name(&mut self) -> Result<Cow<'de, str>, ParseError> {
         debug_assert_eq!(self.input.as_bytes()[self.pos], b':');
-        self.pos += 1;
-
-        // :/ and :/foo are not legal keywords per the EDN spec.
-        if self.input.as_bytes().get(self.pos) == Some(&b'/') {
-            return Err(ParseError::UnexpectedToken {
-                offset: self.pos,
-                found: '/',
-            });
-        }
-        self.parse_symbol_str().map(Cow::Borrowed)
-    }
-
-    #[inline]
-    fn parse_symbol_str(&mut self) -> Result<&'de str, ParseError> {
-        let start = self.pos;
-        let bytes = self.input.as_bytes();
-        if self.pos >= bytes.len() {
-            return Err(ParseError::UnexpectedEof { offset: start });
-        }
-        let first = bytes[self.pos] as char;
-        if !is_symbol_start(first) {
-            return Err(ParseError::UnexpectedToken {
-                offset: start,
-                found: first,
-            });
-        }
-        self.pos += 1;
-        while self.pos < bytes.len() && is_symbol_char(bytes[self.pos] as char) {
-            self.pos += 1;
-        }
-        let s = &self.input[start..self.pos];
-        validate_symbol(s, start)?;
-        Ok(s)
+        let offset = self.pos + 1;
+        let name = scan_identifier(&self.input[offset..], offset, IdentifierKind::Keyword)?;
+        self.pos = offset + name.len();
+        Ok(Cow::Borrowed(name))
     }
 
     fn parse_string(&mut self) -> Result<Cow<'de, str>, ParseError> {
         match self.peek() {
             Some(b'"') => self.pos += 1,
-            other => return Err(unexpected_or_eof(self.pos, other)),
+            _ => return Err(unexpected_or_eof(self.input, self.pos)),
         }
         let start = self.pos;
         let bytes = self.input.as_bytes();
@@ -229,7 +199,7 @@ impl<'de> EdnStreamDeserializer<'de> {
         if self.try_consume_byte(expected)? {
             Ok(())
         } else {
-            Err(unexpected_or_eof(self.pos, self.peek()))
+            Err(unexpected_or_eof(self.input, self.pos))
         }
     }
 
@@ -255,10 +225,11 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     /// Read a keyword (`:foo`) at the current position; returns its name without `:`.
+    #[inline]
     pub fn read_keyword_name(&mut self) -> Result<Cow<'de, str>, ParseError> {
         self.skip_ws()?;
         if self.peek() != Some(b':') {
-            return Err(unexpected_or_eof(self.pos, self.peek()));
+            return Err(unexpected_or_eof(self.input, self.pos));
         }
         self.parse_keyword_name()
     }
@@ -348,12 +319,12 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 }
 
-fn unexpected_or_eof(offset: usize, b: Option<u8>) -> ParseError {
-    match b {
-        Some(b) => ParseError::UnexpectedToken {
-            offset,
-            found: b as char,
-        },
+fn unexpected_or_eof(input: &str, offset: usize) -> ParseError {
+    let Some(rest) = input.get(offset..) else {
+        return ParseError::InvalidUtf8 { offset };
+    };
+    match rest.chars().next() {
+        Some(found) => ParseError::UnexpectedToken { offset, found },
         None => ParseError::UnexpectedEof { offset },
     }
 }
@@ -458,6 +429,8 @@ mod tests {
 
     #[rstest]
     #[case::not_keyword("foo", ParseError::UnexpectedToken { offset: 0, found: 'f' })]
+    #[case::unicode_symbol(" λ", ParseError::UnexpectedToken { offset: 1, found: 'λ' })]
+    #[case::bare_slash(":/", ParseError::UnexpectedToken { offset: 1, found: '/' })]
     #[case::leading_slash(":/foo", ParseError::UnexpectedToken { offset: 1, found: '/' })]
     #[case::single_digit(":0", ParseError::UnexpectedToken { offset: 1, found: '0' })]
     #[case::leading_zero(":01", ParseError::UnexpectedToken { offset: 1, found: '0' })]
@@ -527,6 +500,7 @@ mod tests {
     #[rstest]
     #[case::eof("", ParseError::UnexpectedEof { offset: 0 })]
     #[case::number("123", ParseError::UnexpectedToken { offset: 0, found: '1' })]
+    #[case::unicode_symbol(" 例", ParseError::UnexpectedToken { offset: 1, found: '例' })]
     #[case::leading_zero(":01", ParseError::UnexpectedToken { offset: 1, found: '0' })]
     #[case::digit_namespace(":1/name", ParseError::UnexpectedToken { offset: 1, found: '1' })]
     fn test_edn_stream_deserializer_read_string_or_keyword_error(
@@ -616,6 +590,10 @@ mod tests {
         d.consume_byte(0xc3).unwrap();
         assert_eq!(d.peek_byte(), Ok(Some(0xa9)));
         assert_eq!(d.read_i64(), Err(ParseError::InvalidUtf8 { offset: 1 }));
+        assert_eq!(
+            d.read_keyword_name(),
+            Err(ParseError::InvalidUtf8 { offset: 1 })
+        );
         assert_eq!(
             d.read_skip_value(),
             Err(ParseError::InvalidUtf8 { offset: 1 })

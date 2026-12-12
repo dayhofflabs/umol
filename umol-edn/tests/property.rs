@@ -3,10 +3,13 @@
 //! Whitespace insertion preserves the value at token boundaries. The vector
 //! uses one run around arbitrary integers. The map varies each run independently
 //! and checks that the same characters inside a string remain data.
+//! The round-trip and ordering properties include Unicode identifiers and
+//! qualified names. The keyword readers also receive arbitrary strings.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::iter;
 
 use proptest::prelude::*;
 use umol_edn::{
@@ -16,67 +19,37 @@ use umol_edn::{
 const WHITESPACE: &str =
     r"[\u0009-\u000D ,\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]{1,12}";
 
-const SYMBOL_START: &[char] = &[
-    'a', 'b', 'c', 'z', 'A', 'B', 'Z', '.', '*', '+', '!', '-', '_', '?', '$', '%', '&', '=', '<',
-    '>',
-];
+const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZλΔǅʰ例क𐐀";
+const PUNCTUATION: &str = ".*+!-_?$%&=<>";
+const NUMBERS: &str = "0123456789٢Ⅳ₂½";
+const MARKS: &str = "\u{301}\u{93f}";
 
-const SYMBOL_CONT: &[char] = &[
-    'a', 'b', 'c', 'z', 'A', 'B', 'Z', '0', '1', '9', '.', '*', '+', '!', '-', '_', '?', '$', '%',
-    '&', '=', '<', '>', '#', ':', '\'',
-];
-
-fn is_ambiguous_symbol(s: &str) -> bool {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some('+' | '-' | '.') => chars.next().is_some_and(|c| c.is_ascii_digit()),
-        _ => false,
-    }
+fn component_strategy(initials: &str) -> impl Strategy<Value = String> {
+    let rest = format!("{LETTERS}{PUNCTUATION}#:{NUMBERS}{MARKS}");
+    (
+        prop::sample::select(initials.chars().collect::<Vec<_>>()),
+        prop::collection::vec(prop::sample::select(rest.chars().collect::<Vec<_>>()), 0..6),
+    )
+        .prop_filter("no number after an initial sign or dot", |(first, rest)| {
+            !matches!(first, '+' | '-' | '.') || rest.first().is_none_or(|c| !NUMBERS.contains(*c))
+        })
+        .prop_map(|(first, rest)| iter::once(first).chain(rest).collect())
 }
 
 fn symbol_name_strategy() -> impl Strategy<Value = String> {
-    let simple = prop::sample::select(SYMBOL_START)
-        .prop_flat_map(|first| {
-            prop::collection::vec(prop::sample::select(SYMBOL_CONT), 0..6).prop_map(move |rest| {
-                let mut s = String::new();
-                s.push(first);
-                for c in &rest {
-                    s.push(*c);
-                }
-                s
-            })
-        })
-        .prop_filter("ambiguous with number", |s| !is_ambiguous_symbol(s));
-
-    let qualified = (
-        prop::sample::select(&SYMBOL_START[..7]), // letters only (a,b,c,z,A,B,Z)
-        prop::collection::vec(prop::sample::select(&SYMBOL_CONT[..15]), 0..4),
-        prop::sample::select(&SYMBOL_START[..7]),
-        prop::collection::vec(prop::sample::select(&SYMBOL_CONT[..15]), 0..4),
-    )
-        .prop_map(|(ns_first, ns_rest, name_first, name_rest)| {
-            let mut s = String::new();
-            s.push(ns_first);
-            for c in &ns_rest {
-                s.push(*c);
-            }
-            s.push('/');
-            s.push(name_first);
-            for c in &name_rest {
-                s.push(*c);
-            }
-            s
-        });
-
-    prop_oneof![9 => simple, 1 => qualified]
-}
-
-fn keyword_name_strategy() -> impl Strategy<Value = String> {
-    symbol_name_strategy().prop_filter("keywords cannot be / alone", |s| s != "/")
+    let initials = format!("{LETTERS}{PUNCTUATION}");
+    prop_oneof![
+        9 => component_strategy(&initials),
+        1 => (component_strategy(&initials), component_strategy(&initials))
+            .prop_map(|(ns, name)| format!("{ns}/{name}")),
+    ]
 }
 
 fn tag_strategy() -> impl Strategy<Value = String> {
-    ("[a-zA-Z][a-zA-Z0-9]{0,5}", "[a-zA-Z][a-zA-Z0-9]{0,5}")
+    (
+        component_strategy(LETTERS),
+        component_strategy(&format!("{LETTERS}{PUNCTUATION}")),
+    )
         .prop_map(|(ns, name)| format!("{ns}/{name}"))
 }
 
@@ -138,7 +111,7 @@ fn edn_leaf() -> impl Strategy<Value = Edn<'static>> {
             })
             .prop_map(Edn::Char),
         string_strategy().prop_map(|s| Edn::Str(Cow::Owned(s))),
-        keyword_name_strategy().prop_map(|s| Edn::Keyword(EdnKeyword::owned(s))),
+        symbol_name_strategy().prop_map(|s| Edn::Keyword(EdnKeyword::owned(s))),
         symbol_name_strategy()
             .prop_filter("not a reserved word", |s| {
                 s != "nil" && s != "true" && s != "false"
@@ -284,7 +257,7 @@ proptest! {
     #[test]
     fn test_edn_stream_deserializer_read_keyword_name_parity(
         name in prop_oneof![
-            keyword_name_strategy(),
+            symbol_name_strategy(),
             "[0-9][a-zA-Z0-9/_-]{0,20}",
             any::<String>(),
         ],
