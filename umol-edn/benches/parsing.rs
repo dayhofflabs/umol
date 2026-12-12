@@ -1,13 +1,23 @@
+#[cfg(feature = "macros")]
+use std::fmt::Debug;
 use std::hint::black_box;
 
-use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use serde::{Deserialize, Serialize};
+use ::serde::{Deserialize, Serialize};
+#[cfg(feature = "chrono")]
+use chrono::DateTime;
+#[cfg(feature = "macros")]
+use criterion::measurement::WallTime;
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 use umol_edn::serde::{
-    from_str, from_str_with, from_value, to_string, DynEdn, EdnList, EdnSet, EdnStreamDeserializer,
+    self, from_str, from_str_with, from_value, to_string, to_value, DynEdn, EdnList, EdnSet,
     EdnTagged,
 };
+#[cfg(feature = "macros")]
+use umol_edn::FromEdn;
 use umol_edn::{
-    read_all, read_string, Edn, EdnKeyRef, EdnKeyword, EdnMap, EdnSymbol, FormatConfig, ParseConfig,
+    read_all, read_string, read_string_with, DuplicateKeyPolicy, Edn, EdnError, EdnKeyRef,
+    EdnKeyword, EdnMap, EdnStreamDeserializer, EdnSymbol, FormatConfig, ParseConfig, ParseError,
+    Reader,
 };
 
 const MOLECULE_SMALL: &str = r#"{:atoms [C O] :bonds [["0" "1" :single]]}"#;
@@ -139,6 +149,216 @@ fn bench_read_all(c: &mut Criterion) {
     group.finish();
 }
 
+#[cfg(feature = "macros")]
+fn bench_derived<T>(
+    group: &mut criterion::BenchmarkGroup<'_, WallTime>,
+    label: &str,
+    input: &str,
+    expected: T,
+) where
+    T: for<'de> FromEdn<'de> + PartialEq + Debug,
+{
+    assert_eq!(T::from_edn(&read_string(input).unwrap()).unwrap(), expected);
+    assert_eq!(T::from_edn_str(input).unwrap(), expected);
+    group.bench_function(format!("{label}/tree_then_from_edn"), |b| {
+        b.iter(|| T::from_edn(&read_string(black_box(input)).unwrap()).unwrap())
+    });
+    group.bench_function(format!("{label}/generated"), |b| {
+        b.iter(|| T::from_edn_str(black_box(input)).unwrap())
+    });
+}
+
+fn bench_conformance(c: &mut Criterion) {
+    let mut group = c.benchmark_group("conformance");
+    let datalog = include_str!("datalog.edn");
+    let ascii = many_values(1024);
+    for (label, input, count) in [("datalog", datalog, 12), ("ascii", ascii.as_str(), 1024)] {
+        let all = read_all(input).unwrap();
+        assert_eq!(all.len(), count);
+        assert!(Reader::new(input).map(Result::unwrap).eq(all));
+        group.bench_function(format!("{label}/read_all"), |b| {
+            b.iter(|| read_all(black_box(input)).unwrap())
+        });
+        group.bench_function(format!("{label}/iter"), |b| {
+            b.iter(|| {
+                for item in Reader::new(black_box(input)) {
+                    black_box(item.unwrap());
+                }
+            })
+        });
+    }
+
+    let mut map = String::from("{:n 3");
+    for i in 0..1024 {
+        map.push_str(&format!(" :extra{i} 8"));
+    }
+    map.push('}');
+    let last_wins = ParseConfig {
+        duplicate_keys: DuplicateKeyPolicy::LastWins,
+        ..Default::default()
+    };
+    let unique = read_string(&map).unwrap();
+    assert_eq!(unique.as_map().unwrap().len(), 1025);
+    assert_eq!(read_string_with(&map, &last_wins).unwrap(), unique);
+    let repeated = format!("{} :n 4}}", &map[..map.len() - 1]);
+    assert_eq!(
+        read_string(&repeated).unwrap_err(),
+        EdnError::Parse(ParseError::DuplicateKey { offset: map.len() })
+    );
+    group.bench_function("duplicates/check", |b| {
+        b.iter(|| read_string(black_box(&map)).unwrap())
+    });
+    group.bench_function("duplicates/last_wins", |b| {
+        b.iter(|| read_string_with(black_box(&map), &last_wins).unwrap())
+    });
+    group.bench_function("duplicates/reject_last", |b| {
+        b.iter(|| read_string(black_box(&repeated)).unwrap_err())
+    });
+
+    let rows = format!("[{}]", "[1 2 3] ".repeat(1024));
+    let discard = format!("#_ {rows} nil");
+    assert_eq!(read_string(&rows).unwrap().as_vector().unwrap().len(), 1024);
+    let mut reader = EdnStreamDeserializer::new(&rows);
+    reader.read_skip_value().unwrap();
+    assert_eq!(reader.position(), rows.len());
+    assert_eq!(
+        EdnStreamDeserializer::new(&rows)
+            .read_value_slice()
+            .unwrap(),
+        rows
+    );
+    assert_eq!(read_string(&discard).unwrap(), Edn::Nil);
+    group.bench_function("vector/tree", |b| {
+        b.iter(|| read_string(black_box(&rows)).unwrap())
+    });
+    group.bench_function("vector/skip", |b| {
+        b.iter(|| {
+            EdnStreamDeserializer::new(black_box(&rows))
+                .read_skip_value()
+                .unwrap()
+        })
+    });
+    group.bench_function("vector/slice", |b| {
+        b.iter(|| {
+            EdnStreamDeserializer::new(black_box(&rows))
+                .read_value_slice()
+                .unwrap()
+        })
+    });
+    group.bench_function("vector/discard", |b| {
+        b.iter(|| read_string(black_box(&discard)).unwrap())
+    });
+
+    #[cfg(feature = "macros")]
+    {
+        #[derive(Debug, PartialEq, FromEdn)]
+        struct Number {
+            n: i64,
+        }
+        #[derive(Debug, PartialEq, FromEdn)]
+        struct Rows {
+            rows: Vec<Vec<i64>>,
+        }
+        bench_derived(&mut group, "small", "{:n 3}", Number { n: 3 });
+        bench_derived(&mut group, "ignored", &map, Number { n: 3 });
+        bench_derived(
+            &mut group,
+            "rows",
+            &format!("{{:rows {rows}}}"),
+            Rows {
+                rows: vec![vec![1, 2, 3]; 1024],
+            },
+        );
+    }
+    group.finish();
+}
+
+fn bench_tagged_keys(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tagged_keys");
+    let seconds = (0..1024).map(|i| i * 613 % 1024);
+    let inst: Vec<_> = seconds
+        .clone()
+        .map(|s| format!("2026-02-01T00:{:02}:{:02}.123456789+01:00", s / 60, s % 60))
+        .collect();
+    let uuid: Vec<_> = seconds
+        .map(|s| format!("00000000-0000-4000-8000-{s:012x}"))
+        .collect();
+    #[cfg(feature = "chrono")]
+    for timestamp in &inst {
+        let parsed = DateTime::parse_from_rfc3339(timestamp).unwrap();
+        assert_eq!(parsed.to_rfc3339(), *timestamp);
+    }
+    #[cfg(feature = "chrono")]
+    group.bench_function("instant_conversion", |b| {
+        b.iter(|| {
+            for timestamp in black_box(&inst) {
+                black_box(DateTime::parse_from_rfc3339(timestamp).unwrap());
+            }
+        })
+    });
+    for (tag, payloads) in [("inst", inst), ("uuid", uuid)] {
+        let mut input = String::from("{");
+        let mut keys = Vec::new();
+        for (i, payload) in payloads.iter().enumerate() {
+            let key = format!(r#"#{tag} "{payload}""#);
+            keys.push(read_string(&key).unwrap().into_owned());
+            input.push_str(&format!("{key} {i} "));
+        }
+        input.push('}');
+        let value = read_string(&input).unwrap();
+        let map = value.as_map().unwrap();
+        assert_eq!(map.len(), keys.len());
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(map.get_ref(EdnKeyRef::from(key)), Some(&Edn::Int(i as i64)));
+        }
+        assert_eq!(read_string(&value.to_string()).unwrap(), value);
+        group.bench_function(format!("{tag}/parse"), |b| {
+            b.iter(|| read_string(black_box(&input)).unwrap())
+        });
+        group.bench_function(format!("{tag}/lookup"), |b| {
+            b.iter(|| {
+                for key in black_box(&keys) {
+                    black_box(map.get_ref(EdnKeyRef::from(key)));
+                }
+            })
+        });
+        group.bench_function(format!("{tag}/display"), |b| {
+            b.iter(|| black_box(&value).to_string())
+        });
+    }
+    group.finish();
+}
+
+fn bench_enum_shapes(c: &mut Criterion) {
+    let mut group = c.benchmark_group("enum_shapes");
+    let cfg = permissive_config();
+    let vector = format!("[{}]", "1 ".repeat(64));
+    for (label, payload) in [("scalar", "5"), ("vector", vector.as_str())] {
+        let expected = read_string(payload).unwrap();
+        for (shape, item) in [
+            ("tagged", format!("#Circle {payload}")),
+            ("map", format!("{{:Circle {payload}}}")),
+        ] {
+            let input = format!("[{}]", vec![item; 1024].join(" "));
+            let tree = read_string_with(&input, &cfg).unwrap();
+            let items = tree.as_vector().unwrap();
+            assert_eq!(items.len(), 1024);
+            for item in items {
+                let actual = match (shape, item) {
+                    ("tagged", Edn::Tagged(tag, inner)) if tag == "Circle" => inner.as_ref(),
+                    ("map", Edn::Map(map)) if map.len() == 1 => map.get_keyword("Circle").unwrap(),
+                    _ => panic!("unexpected variant {item}"),
+                };
+                assert_eq!(actual, &expected);
+            }
+            group.bench_function(format!("{label}/{shape}"), |b| {
+                b.iter(|| read_string_with(black_box(&input), &cfg).unwrap())
+            });
+        }
+    }
+    group.finish();
+}
+
 fn bench_display(c: &mut Criterion) {
     let edn_small = read_string(MOLECULE_SMALL).unwrap();
     let edn_large = read_string(MOLECULE_LARGE).unwrap();
@@ -219,7 +439,7 @@ fn bench_roundtrip(c: &mut Criterion) {
     group.finish();
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
 struct Molecule {
     atoms: Vec<String>,
     bonds: Vec<(String, String, String)>,
@@ -228,25 +448,41 @@ struct Molecule {
 const MOLECULE_SMALL_JSON: &str = r#"{"atoms":["C","O"],"bonds":[["0","1","single"]]}"#;
 
 fn bench_deserialize(c: &mut Criterion) {
+    let edn = read_string(MOLECULE_SMALL).unwrap();
+    let json: serde_json::Value = serde_json::from_str(MOLECULE_SMALL_JSON).unwrap();
+    let expected = serde_json::from_str::<Molecule>(MOLECULE_SMALL_JSON).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Molecule>(json.clone()).unwrap(),
+        expected
+    );
+    assert_eq!(from_str::<Molecule>(MOLECULE_SMALL).unwrap(), expected);
+    assert_eq!(from_value::<Molecule>(edn.clone()).unwrap(), expected);
+
     let mut group = c.benchmark_group("deserialize");
 
-    group.bench_function("streaming_struct", |b| {
+    group.bench_function("serde_from_str", |b| {
         b.iter(|| from_str::<Molecule>(black_box(MOLECULE_SMALL)).unwrap())
     });
 
-    group.bench_function("tree_then_struct", |b| {
+    group.bench_function("read_string", |b| {
+        b.iter(|| read_string(black_box(MOLECULE_SMALL)).unwrap())
+    });
+
+    group.bench_function("read_string_then_from_value", |b| {
         b.iter(|| {
             let edn = read_string(black_box(MOLECULE_SMALL)).unwrap();
             from_value::<Molecule>(edn).unwrap()
         })
     });
 
-    let edn = read_string(MOLECULE_SMALL).unwrap();
     group.bench_function("from_value_only", |b| {
-        b.iter(|| {
-            let val = black_box(&edn).clone();
-            from_value::<Molecule>(val).unwrap()
-        })
+        b.iter_batched(
+            || edn.clone(),
+            |val| {
+                black_box(from_value::<Molecule>(val).unwrap());
+            },
+            BatchSize::LargeInput,
+        )
     });
 
     group.bench_function("json_from_str_struct", |b| {
@@ -259,12 +495,14 @@ fn bench_deserialize(c: &mut Criterion) {
         })
     });
 
-    let json_val: serde_json::Value = serde_json::from_str(MOLECULE_SMALL_JSON).unwrap();
     group.bench_function("json_value_to_struct", |b| {
-        b.iter(|| {
-            let val = black_box(&json_val).clone();
-            serde_json::from_value::<Molecule>(val).unwrap()
-        })
+        b.iter_batched(
+            || json.clone(),
+            |val| {
+                black_box(serde_json::from_value::<Molecule>(val).unwrap());
+            },
+            BatchSize::LargeInput,
+        )
     });
 
     group.finish();
@@ -272,21 +510,24 @@ fn bench_deserialize(c: &mut Criterion) {
 
 fn bench_serialize(c: &mut Criterion) {
     let proxy = from_str::<Molecule>(MOLECULE_SMALL).unwrap();
-
-    let mut group = c.benchmark_group("serialize");
-    group.bench_function("to_string_small", |b| {
-        b.iter(|| to_string(black_box(&proxy)).unwrap())
-    });
-
     let large_proxy = Molecule {
         atoms: (0..100).map(|i| format!("C{i}")).collect(),
         bonds: (0..99)
             .map(|i| (i.to_string(), (i + 1).to_string(), "single".into()))
             .collect(),
     };
-    group.bench_function("to_string_large", |b| {
-        b.iter(|| to_string(black_box(&large_proxy)).unwrap())
-    });
+    let mut group = c.benchmark_group("serialize");
+    for (label, value) in [("small", proxy), ("large", large_proxy)] {
+        let text = to_string(&value).unwrap();
+        assert_eq!(read_string(&text).unwrap(), to_value(&value).unwrap());
+        assert_eq!(from_str::<Molecule>(&text).unwrap(), value);
+        group.bench_function(format!("to_string_{label}"), |b| {
+            b.iter(|| to_string(black_box(&value)).unwrap())
+        });
+        group.bench_function(format!("to_value_{label}"), |b| {
+            b.iter(|| to_value(black_box(&value)).unwrap())
+        });
+    }
 
     group.finish();
 }
@@ -306,12 +547,17 @@ fn bench_stream_throughput(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("stream_throughput");
 
-    for (label, stream) in [("1k", &stream_1k), ("10k", &stream_10k)] {
+    for (label, stream, count) in [("1k", &stream_1k, 1_000), ("10k", &stream_10k, 10_000)] {
+        let all = read_all(stream).unwrap();
+        assert_eq!(all.len(), count);
+        assert!(serde::EdnStreamDeserializer::<Molecule>::new(stream)
+            .map(Result::unwrap)
+            .eq(all.into_iter().map(|v| from_value::<Molecule>(v).unwrap())));
         group.throughput(Throughput::Bytes(stream.len() as u64));
 
-        group.bench_function(format!("direct_stream_{label}"), |b| {
+        group.bench_function(format!("serde_iter_{label}"), |b| {
             b.iter(|| {
-                let iter = EdnStreamDeserializer::<Molecule>::new(black_box(stream));
+                let iter = serde::EdnStreamDeserializer::<Molecule>::new(black_box(stream));
                 let mut count = 0usize;
                 for r in iter {
                     black_box(r.unwrap());
@@ -426,11 +672,16 @@ fn bench_value_native(c: &mut Criterion) {
     let mut group = c.benchmark_group("value_native");
 
     let cfg = permissive_config();
+    let value = DynEdn::parse_with(VALUE_MIXED, &cfg).unwrap();
+    assert_eq!(from_str_with::<DynEdn>(VALUE_MIXED, &cfg).unwrap(), value);
+    assert_eq!(
+        DynEdn::parse_with(&to_string(&value).unwrap(), &cfg).unwrap(),
+        value
+    );
     group.bench_function("parse_mixed", |b| {
         b.iter(|| DynEdn::parse_with(black_box(VALUE_MIXED), &cfg).unwrap())
     });
 
-    let value = DynEdn::parse_with(VALUE_MIXED, &cfg).unwrap();
     group.bench_function("display_mixed", |b| {
         b.iter(|| black_box(&value).to_string())
     });
@@ -469,7 +720,7 @@ fn bench_value_serde(c: &mut Criterion) {
     group.finish();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct WrapperHeavy {
     name: EdnKeyword<'static>,
     ns: EdnSymbol<'static>,
@@ -499,12 +750,15 @@ fn bench_wrappers_serde(c: &mut Criterion) {
 
     let fixture = wrapper_heavy_fixture();
     let serialized = to_string(&fixture).unwrap();
+    let cfg = permissive_config();
+    assert_eq!(
+        from_str_with::<WrapperHeavy>(&serialized, &cfg).unwrap(),
+        fixture
+    );
 
     group.bench_function("serialize_wrappers", |b| {
         b.iter(|| to_string(black_box(&fixture)).unwrap())
     });
-
-    let cfg = permissive_config();
 
     group.bench_function("deserialize_wrappers", |b| {
         b.iter(|| from_str_with::<WrapperHeavy>(black_box(&serialized), &cfg).unwrap())
@@ -525,6 +779,9 @@ criterion_group!(
     bench_parse_atoms,
     bench_parse_collections,
     bench_read_all,
+    bench_conformance,
+    bench_tagged_keys,
+    bench_enum_shapes,
     bench_display,
     bench_nested_ordering,
     bench_roundtrip,

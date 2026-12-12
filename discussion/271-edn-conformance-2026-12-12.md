@@ -377,11 +377,11 @@ input construction. Elapsed time and retained memory are separate measures.
 | Deserialize the wrapped input through a tree and the derived conversion | 377,052 |
 | Deserialize the wrapped input through the derived `from_edn_str` | 671,264 |
 
-[serde::from_str](../umol-edn/src/de.rs) builds a tree before conversion. The
-[memory benchmark](../umol-edn/benches/memory.rs) and the single-struct comparison in
-[parsing benchmarks](../umol-edn/benches/parsing.rs) label that path as streaming. Both
-serde paths allocated 376,544 bytes on the unwrapped vector. Iterating over multiple
-top-level forms is a separate comparison.
+[serde::from_str](../umol-edn/src/de.rs) builds a tree before conversion. At review
+time the [memory benchmark](../umol-edn/benches/memory.rs) and the single-struct
+comparison in [parsing benchmarks](../umol-edn/benches/parsing.rs) labeled that path
+as streaming. Both serde paths allocated 376,544 bytes on the unwrapped vector.
+Iterating over multiple top-level forms is a separate comparison.
 
 ### Generated reader timings
 
@@ -518,6 +518,112 @@ Decisions 20 and 21 require depth and source position during reading. Neither
 requires storing locations on every value. Decision 22 allows most token checks
 at expansion time. Decision 24 leaves the canonical keyword path intact.
 
+## S0c release baseline
+
+These measurements use the library at `33dd2085f`, Rust 1.99.1 on Apple Silicon
+and the optimized bench profile. Ranges span the rounded central estimates from
+two Criterion runs. Each timing includes processing the complete input and
+dropping the result. The [timing benchmarks](../umol-edn/benches/parsing.rs)
+check comparable outputs first. The [allocation benchmark](../umol-edn/benches/memory.rs)
+runs separately after warmup. Requested bytes count every allocation and the full
+new size on reallocation. Peak and retained bytes measure live heap above the
+starting level, at the high point and immediately before dropping the result.
+Input construction is excluded. The benchmark checks that dropping the result
+restores the starting level. Run each timing command twice.
+
+```bash
+args=(--warm-up-time 0.3 --measurement-time 1 --sample-size 30 --nresamples 10000 --noplot --discard-baseline)
+cargo bench --locked -p umol-edn --all-features --bench parsing -- \
+  '^(conformance|tagged_keys|enum_shapes|deserialize|serialize|stream_throughput)/' "${args[@]}"
+cargo bench --locked -p umol-graph-ir --bench parsing -- edn_defaults "${args[@]}"
+cargo bench --locked -p umol-edn --all-features --bench memory
+```
+
+### Reading and uniqueness
+
+The [Datalog input](../umol-edn/benches/datalog.edn) contains the twelve S0a forms.
+The ASCII input contains 1,024 keywords. Iteration drops each value as it goes.
+Both map policies read the same 1,025 distinct keys. The rejection case appends
+a second `:n` and checks its byte offset. The vector contains 1,024 rows of
+`[1 2 3]`. Discard reads `#_` and the vector followed by `nil`.
+
+| Input and operation | Time | Requested B | Peak B | Retained B |
+| --- | ---: | ---: | ---: | ---: |
+| Datalog, `read_all` | 5.81–5.86 µs | 15,276 | 13,548 | 13,548 |
+| Datalog, `Reader` | 5.80–5.91 µs | 14,100 | 1,896 | 0 |
+| ASCII, `read_all` | 31.9 µs | 98,112 | 49,152 | 49,152 |
+| ASCII, `Reader` | 32.0–32.2 µs | 168 | 168 | 0 |
+| Map, duplicate check | 93.7–93.8 µs | 397,004 | 298,000 | 198,664 |
+| Map, `LastWins` | 86.2–87.0 µs | 397,004 | 298,000 | 198,664 |
+| Map, reject last key | 93.8–96.0 µs | 397,004 | 298,000 | 0 |
+| Vector, build tree | 124–125 µs | 294,720 | 245,760 | 245,760 |
+| Vector, skip | 121–123 µs | 294,720 | 245,760 | 0 |
+| Vector, take source slice | 122–125 µs | 294,720 | 245,760 | 0 |
+| Vector, discard | 122–123 µs | 294,720 | 245,760 | 0 |
+
+### Native conversions
+
+Each pair gives `read_string` followed by `from_edn` first and the generated
+`from_edn_str` second. Both must reproduce the original value. The ignored fields
+are the 1,024 extra entries from the duplicate check. The last three inputs come
+from the [graph-IR benchmark](../umol-graph-ir/benches/parsing.rs), with
+`macros,indexmap` on EDN. A temporary optimized consumer linked the same two
+crate artifacts and applied the allocation benchmark's allocator and `measure`
+to those two calls on the same `to_edn().to_string()` inputs.
+
+| Input | Tree / generated time | Requested B | Peak B | Retained B |
+| --- | ---: | ---: | ---: | ---: |
+| `{:n 3}` | 212 / 84 ns | 505 / 0 | 505 / 0 | 0 / 0 |
+| Same with ignored fields | 93.2–95.3 / 48.8–49.0 µs | 448,213 / 0 | 298,000 / 0 | 0 / 0 |
+| Vector in a `:rows` field | 145–146 / 265 µs | 377,052 / 671,264 | 303,612 / 303,104 | 57,344 / 57,344 |
+| `IsotopeDefault::Natural` | 34 / 17–19 ns | 0 / 0 | 0 / 0 | 0 / 0 |
+| `AtomDefaults::concrete()` | 1.87 / 0.84–0.94 µs | 3,306 / 0 | 2,344 / 0 | 0 / 0 |
+| `MoleculeDefaults::concrete()` | 5.18–5.64 / 4.15 µs | 9,062 / 4,712 | 5,674 / 2,344 | 0 / 0 |
+
+The generated reader is faster for all three configurations. For the nested rows
+it reads the field twice and requests 78% more heap for the same result. It
+currently skips ignored fields without checking their keys for duplicates.
+
+### Tags and enum representations
+
+Chrono conversion covers 1,024 shuffled RFC 3339 strings with nine fractional
+digits and a numeric offset. Each tagged map contains 1,024 keys. Lookup uses
+independently parsed keys. Display includes ordering and text output. The enum
+cases parse vectors of 1,024 tags or single-entry maps with identical `Circle`
+payloads under the same permissive configuration. They measure tree construction.
+
+| Operation | Time | Requested B | Peak B | Retained B |
+| --- | ---: | ---: | ---: | ---: |
+| Timestamp conversion | 21.9–22.0 µs | 0 | 0 | 0 |
+| `#inst` map, parse | 191–195 µs | 446,156 | 341,056 | 247,816 |
+| `#inst` map, lookup | 22.6–23.2 µs | 0 | 0 | 0 |
+| `#inst` map, display | 379–381 µs | 163,832 | 81,920 | 65,536 |
+| `#uuid` map, parse | 192–194 µs | 446,156 | 341,056 | 247,816 |
+| `#uuid` map, lookup | 23.4–23.8 µs | 0 | 0 | 0 |
+| `#uuid` map, display | 371–376 µs | 163,832 | 81,920 | 65,536 |
+| `#Circle 5` | 74–75 µs | 147,264 | 98,304 | 98,304 |
+| `{:Circle 5}` | 136–138 µs | 503,616 | 454,656 | 454,656 |
+| Tag, 64 integers | 1.82–1.86 ms | 6,242,112 | 3,244,032 | 3,244,032 |
+| Map, 64 integers | 1.93–1.98 ms | 6,598,464 | 3,600,384 | 3,600,384 |
+
+### Serde
+
+The small molecule has two atoms and one bond. Conversion alone takes
+270–278 ns with the input tree cloned outside the timed batch. The memory runs
+include building the consumed tree. Both full deserialization paths requested
+1,366 bytes and retained 394. Peak varied by six bytes across runs. The last two
+rows consume and drop 1,000 records.
+
+| Operation | Time | Requested B | Peak B | Retained B |
+| --- | ---: | ---: | ---: | ---: |
+| `read_string` | 374 ns | 972 | 972 | 972 |
+| `serde::from_str` | 580–582 ns | 1,366 | 1,070–1,076 | 394 |
+| `read_string` then `serde::from_value` | 571–605 ns | 1,366 | 1,070–1,076 | 394 |
+| Direct text, `serde::to_string` | 170–175 ns | 136 | 80 | 64 |
+| Owned tree, `serde::to_value` | 313–316 ns | 704 | 704 | 704 |
+| Serde iterator | 564–566 µs | 1,366,168 | 1,244 | 0 |
+| `read_all` then `serde::from_value` | 629–638 µs | 1,464,112 | 1,021,256 | 0 |
+
 ## Datalog examples
 
 The sample draws on [Datomic queries and rules](https://docs.datomic.com/query/query-data-reference.html),
@@ -651,14 +757,11 @@ editing them. The plan does not introduce a second reader API.
   law and independently vary runs in a map containing a string and a tagged
   character, with 1,000 cases per property. Trailing iterator input and compact
   serde character output remain with their fixes in S1a and S2c.
-- **S0c · Additive** [dep: S0a] In `benches/parsing.rs` and `benches/memory.rs`,
-  correct the serde labels. Check equal outputs before timing. Record a release
-  baseline for Datalog, ASCII identifiers, small records, ignored fields,
-  nested rows, skip, discard, duplicate checks, timestamp conversion, tagged
-  keys and enum shapes. Distinguish direct output, tree construction,
-  conversion and iteration.
-  Measure actual graph-IR configurations from the consumer side to avoid a
-  reverse dependency. Keep time, allocated bytes and retained bytes separate.
+- **S0c · Additive** [dep: S0a] **Completed.** The [release baseline](#s0c-release-baseline)
+  records timings, requested bytes, peak and retained heap for the reader,
+  native conversions, tagged keys, enum shapes and serde. The benchmarks check
+  equivalent results before timing and separate direct output, tree construction,
+  conversion and iteration. Graph-IR configurations run in the consumer crate.
 
 ### S1 — Form boundaries and source positions
 

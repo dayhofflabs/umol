@@ -1,0 +1,13 @@
+[:find ?e :where [?e :artist/name "The Beatles"]]
+[:find (count ?e) . :in $ % :where (known ?e) (not-join [?e] [?e :artist/alias _])]
+[:find [?id ...] :in $ [?id ...] :where [?id :age _]]
+[:find [?n ?a] :in $db [[?e ?a]] :where [$db ?e :person/name ?n] [(>= ?a 18)]]
+[:find (pull ?e [* {:person/_parent ...}]) :where [?e :person/name _]]
+[[(ancestor ?x ?y) [?x :parent ?y]]
+ [(ancestor ?x ?y) [?x :parent ?z] (ancestor ?z ?y)]]
+{:find [?e] :in [$ ?attr ?value] :where [[?e ?attr ?value]]}
+{:find [n] :where [[p :last-name n]]}
+{:find [(/ total (count e))] :where [[e :cost total]]}
+[[:db/add "r" :artist/name "River"]]
+#{[1 "A"] [2 "B"]}
+[:find ?e :in $ :where [?e :event/start ?d] [(< ?d #inst "2020-12-31T00:00:00Z")]]
