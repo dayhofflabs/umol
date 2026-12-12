@@ -1,6 +1,6 @@
 # 270 — Solid wedge joins and hashed wedge termination
 
-Status: Proposed
+Status: In Progress
 Date: 2026-12-12
 Relates: [264](264-iupac-acs-depiction-style-2026-12-03.md)
 
@@ -37,10 +37,13 @@ All changes are internal to `umol-io`. Each subitem includes its own `#[rstest]`
 
 ### S0 — Identify the continuation
 
-- [ ] **S0a** (`src/depict/molecule.rs`, `benches/svg.rs`) — **additive (green)** `[dep: none]`
-  Use the 120° bend in `acyclic_smaller_branch` with both tetrahedral configurations. Check
-  the selected bond, endpoints, wedge kind and references. Benchmark both cases with
-  `cargo bench -p umol-io --features depiction --bench svg` before changing the renderer.
+- [x] **S0a** (`src/depict/molecule.rs`, `benches/svg.rs`) — **additive (green)** `[dep: none]`
+  At the 120° bend in `acyclic_smaller_branch`, both configurations select bond 7 and
+  leave bond 8 plain. The tests check both segments' endpoints and references. Local
+  Criterion estimates for rendering the prepared depictions were 4.153 µs for
+  `hashed_wedge_bend` (Th0) and 2.435 µs for `solid_wedge_bend` (Th1) with
+  `cargo bench --locked -p umol-io --features depiction --bench svg`
+  (Rust 1.99.1, aarch64-apple-darwin).
 - [ ] **S0b** (`src/depict.rs`, `src/depict/molecule.rs`) — **breaking (red→green)** `[dep: S0a]`
   Carry the optional far endpoint of the continuation on WedgeItem. In `molecule::depict`,
   use the unlabeled base atom's two incident bonds. The other bond must be a plain single

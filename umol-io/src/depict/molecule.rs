@@ -3620,23 +3620,61 @@ mod tests {
     }
 
     #[rstest]
+    #[case::hashed("Th0", WedgeKind::Hashed)]
+    #[case::solid("Th1", WedgeKind::Solid)]
+    fn test_depict_acyclic_smaller_branch(#[case] attributes: &str, #[case] kind: WedgeKind) {
+        let molecule = mol_dsl!(&format!(
+            r#"{{:atoms ["C#h3" "C#h2" "C#h2" "C#h2" "C#h" "C#h2" "C#h3" "C#h2" "C#h2" "C#h3"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]
+                        [4 7 "1"] [7 8 "1"] [8 9 "1"] [4 5 "1"] [5 6 "1"]]
+                :stereo-atoms [{{:site 4 :ligands [3 5 7 [:h 4]] :attrs "{attributes}"}}]}}"#
+        ));
+        let layout = layout(&[
+            [-3.464, 0.0],
+            [-2.598, -0.5],
+            [-1.732, 0.0],
+            [-0.866, -0.5],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [0.866, 1.5],
+            [0.866, -0.5],
+            [1.732, 0.0],
+            [2.598, -0.5],
+        ]);
+
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        assert_eq!(
+            wedges(&depiction),
+            [WedgeItem {
+                tip: Point2D::new(0.0, 0.0),
+                base: Point2D::new(0.0, 1.0),
+                kind,
+                references: vec![
+                    DepictionReference::Molecule(Entity::Bond(BondId(7))),
+                    DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
+                ],
+            }]
+        );
+        assert_eq!(
+            depiction.items()[8],
+            DepictionItem::Bond(BondItem {
+                start: Point2D::new(0.0, 1.0),
+                end: Point2D::new(0.866, 1.5),
+                line_count: 1,
+                double_alignment: DoubleBondAlignment::default(),
+                references: vec![DepictionReference::Molecule(Entity::Bond(BondId(8)))],
+            })
+        );
+    }
+
+    #[rstest]
     #[case::acyclic_two_butanol(
         r#"{:atoms ["C#h3" "C#h" "O#h" "C#h2" "C#h3"]
             :bonds [[0 1 "1"] [1 3 "1"] [3 4 "1"] [1 2 "1"]]
             :stereo-atoms [{:site 1 :ligands [0 2 3 [:h 1]] :attrs "Th0"}]}"#,
         &[[-0.866, -0.5], [0.0, 0.0], [0.0, 1.0], [0.866, -0.5], [1.732, 0.0]],
         &[BondId(3)]
-    )]
-    #[case::acyclic_smaller_branch(
-        r#"{:atoms ["C#h3" "C#h2" "C#h2" "C#h2" "C#h" "C#h2" "C#h3" "C#h2" "C#h2" "C#h3"]
-            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]
-                    [4 7 "1"] [7 8 "1"] [8 9 "1"] [4 5 "1"] [5 6 "1"]]
-            :stereo-atoms [{:site 4 :ligands [3 5 7 [:h 4]] :attrs "Th0"}]}"#,
-        &[
-            [-3.464, 0.0], [-2.598, -0.5], [-1.732, 0.0], [-0.866, -0.5], [0.0, 0.0],
-            [0.0, 1.0], [0.866, 1.5], [0.866, -0.5], [1.732, 0.0], [2.598, -0.5],
-        ],
-        &[BondId(7)]
     )]
     #[case::simple_ring_chloro_methyl(
         r#"{:atoms ["C#h" "C#h" "C#h2" "C#h2" "C#h2" "C#h2" "Cl" "C#h3"]
