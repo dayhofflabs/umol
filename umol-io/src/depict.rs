@@ -307,6 +307,8 @@ pub(crate) struct WedgeItem {
     pub(crate) tip: Point2D,
     /// Center of the wide endpoint at the ligand.
     pub(crate) base: Point2D,
+    /// Far endpoint if the base is unlabeled and its only other bond is a plain single bond.
+    pub(crate) continuation: Option<Point2D>,
     /// Visible wedge treatment.
     pub(crate) kind: WedgeKind,
     /// Structured source references carried into rendered output.
@@ -495,6 +497,7 @@ mod tests {
             DepictionItem::Wedge(WedgeItem {
                 tip: Point2D::new(-4.0, -5.0),
                 base: Point2D::new(7.0, 2.0),
+                continuation: None,
                 kind: WedgeKind::Solid,
                 references: vec![DepictionReference::Molecule(Entity::StereoAtom(
                     StereoAtomId(0),
@@ -604,6 +607,7 @@ mod tests {
         DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(0.0, 0.0),
             base: Point2D::new(1.0, 0.0),
+            continuation: None,
             kind: WedgeKind::Hashed,
             references: vec![
                 DepictionReference::Molecule(Entity::Bond(BondId(2))),

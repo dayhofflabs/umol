@@ -115,9 +115,22 @@ pub(crate) fn depict(
         let [first, second] = bond.atom_ids();
         let bond_reference = DepictionReference::Molecule(Entity::Bond(bond.id()));
         if let Some(wedge) = wedges[bond.id().index()] {
+            let mut neighbors = molecule.neighbors(wedge.base);
+            let continuation = if atom_labels[wedge.base.index()].is_none() && neighbors.len() == 2
+            {
+                neighbors
+                    .find(|neighbor| {
+                        wedges[neighbor.bond_id().index()].is_none()
+                            && neighbor.bond().order().as_lit() == Some(1)
+                    })
+                    .map(|neighbor| position(layout, neighbor.atom_id()))
+            } else {
+                None
+            };
             items.push(DepictionItem::Wedge(WedgeItem {
                 tip: position(layout, wedge.tip),
                 base: position(layout, wedge.base),
+                continuation,
                 kind: wedge.kind,
                 references: vec![
                     bond_reference,
@@ -3310,6 +3323,7 @@ mod tests {
                 WedgeItem {
                     tip: Point2D::new(0.0, 0.0),
                     base: Point2D::new(1.0, 0.0),
+                    continuation: None,
                     kind: first_kind,
                     references: vec![
                         DepictionReference::Molecule(Entity::Bond(BondId(0))),
@@ -3319,6 +3333,7 @@ mod tests {
                 WedgeItem {
                     tip: Point2D::new(0.0, 0.0),
                     base: Point2D::new(0.0, 1.0),
+                    continuation: None,
                     kind: second_kind,
                     references: vec![
                         DepictionReference::Molecule(Entity::Bond(BondId(1))),
@@ -3503,6 +3518,7 @@ mod tests {
             [WedgeItem {
                 tip: Point2D::new(0.0, 0.0),
                 base: Point2D::new(1.0, 0.0),
+                continuation: None,
                 kind: WedgeKind::Solid,
                 references: vec![
                     DepictionReference::Molecule(Entity::Bond(BondId(0))),
@@ -3620,23 +3636,120 @@ mod tests {
     }
 
     #[rstest]
+    #[case::hashed("Th0", WedgeKind::Hashed)]
+    #[case::solid("Th1", WedgeKind::Solid)]
+    fn test_depict_acyclic_smaller_branch(#[case] attributes: &str, #[case] kind: WedgeKind) {
+        let molecule = mol_dsl!(&format!(
+            r#"{{:atoms ["C#h3" "C#h2" "C#h2" "C#h2" "C#h" "C#h2" "C#h3" "C#h2" "C#h2" "C#h3"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]
+                        [4 7 "1"] [7 8 "1"] [8 9 "1"] [4 5 "1"] [5 6 "1"]]
+                :stereo-atoms [{{:site 4 :ligands [3 5 7 [:h 4]] :attrs "{attributes}"}}]}}"#
+        ));
+        let layout = layout(&[
+            [-3.464, 0.0],
+            [-2.598, -0.5],
+            [-1.732, 0.0],
+            [-0.866, -0.5],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [0.866, 1.5],
+            [0.866, -0.5],
+            [1.732, 0.0],
+            [2.598, -0.5],
+        ]);
+
+        let depiction = depict(&molecule, &layout).unwrap();
+
+        assert_eq!(
+            wedges(&depiction),
+            [WedgeItem {
+                tip: Point2D::new(0.0, 0.0),
+                base: Point2D::new(0.0, 1.0),
+                continuation: Some(Point2D::new(0.866, 1.5)),
+                kind,
+                references: vec![
+                    DepictionReference::Molecule(Entity::Bond(BondId(7))),
+                    DepictionReference::Molecule(Entity::StereoAtom(StereoAtomId(0))),
+                ],
+            }]
+        );
+        assert_eq!(
+            depiction.items()[8],
+            DepictionItem::Bond(BondItem {
+                start: Point2D::new(0.0, 1.0),
+                end: Point2D::new(0.866, 1.5),
+                line_count: 1,
+                double_alignment: DoubleBondAlignment::default(),
+                references: vec![DepictionReference::Molecule(Entity::Bond(BondId(8)))],
+            })
+        );
+    }
+
+    #[rstest]
+    #[case::reversed_bonds(
+        r#"{:atoms ["F" "C#h2" "C#h" "C#h2" "O"]
+            :bonds [[0 1 "1"] [2 3 "1"] [3 4 "1"] [1 2 "1"] [4 2 "1"]]
+            :stereo-atoms [{:site 2 :ligands [3 4 1 [:h 2]] :attrs "Th0"}]}"#,
+        &[[0.866, 1.5], [0.0, 1.0], [0.0, 0.0], [-0.5, -0.866], [0.5, -0.866]],
+        Some(Point2D::new(0.866, 1.5))
+    )]
+    #[case::terminal_at_unrelated_bond(
+        r#"{:atoms ["C#h" "C#h2" "O" "C#h3" "C#h3" "C#h2" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"] [4 5 "1"] [5 6 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#,
+        &[
+            [0.0, 0.0], [-0.5, -0.866], [0.5, -0.866], [0.0, 1.0],
+            [0.0, 1.0], [0.866, 1.5], [1.732, 1.0],
+        ],
+        None
+    )]
+    #[case::labeled_carbon(
+        r#"{:atoms ["C#h" "C#h2" "O" "C#h2" "F"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"] [3 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#,
+        &[[0.0, 0.0], [-0.5, -0.866], [0.5, -0.866], [0.0, 1.0], [0.0, 2.0]],
+        None
+    )]
+    #[case::branched(
+        r#"{:atoms ["C#h" "C#h2" "O" "C" "O#h" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"] [3 4 "1"] [3 5 "2"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#,
+        &[[0.0, 0.0], [-0.5, -0.866], [0.5, -0.866], [0.0, 1.0], [0.866, 1.5], [-0.866, 1.5]],
+        None
+    )]
+    #[case::double_bond(
+        r#"{:atoms ["C#h" "C#h2" "O" "C#h" "O"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"] [3 4 "2"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#,
+        &[[0.0, 0.0], [-0.5, -0.866], [0.5, -0.866], [0.0, 1.0], [0.866, 1.5]],
+        None
+    )]
+    #[case::nonliteral_order(
+        r#"{:atoms ["C#h" "C#h2" "O" "C" "C"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"] [3 4 "*"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#,
+        &[[0.0, 0.0], [-0.5, -0.866], [0.5, -0.866], [0.0, 1.0], [0.866, 1.5]],
+        None
+    )]
+    fn test_depict_wedge_continuation(
+        #[case] input: &str,
+        #[case] positions: &[[f64; 2]],
+        #[case] expected: Option<Point2D>,
+    ) {
+        let molecule = mol_dsl!(input);
+        let depiction = depict(&molecule, &layout(positions)).unwrap();
+
+        assert_eq!(wedged_bond_ids(&depiction), [BondId(3)]);
+        assert_eq!(wedges(&depiction)[0].continuation, expected);
+    }
+
+    #[rstest]
     #[case::acyclic_two_butanol(
         r#"{:atoms ["C#h3" "C#h" "O#h" "C#h2" "C#h3"]
             :bonds [[0 1 "1"] [1 3 "1"] [3 4 "1"] [1 2 "1"]]
             :stereo-atoms [{:site 1 :ligands [0 2 3 [:h 1]] :attrs "Th0"}]}"#,
         &[[-0.866, -0.5], [0.0, 0.0], [0.0, 1.0], [0.866, -0.5], [1.732, 0.0]],
         &[BondId(3)]
-    )]
-    #[case::acyclic_smaller_branch(
-        r#"{:atoms ["C#h3" "C#h2" "C#h2" "C#h2" "C#h" "C#h2" "C#h3" "C#h2" "C#h2" "C#h3"]
-            :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]
-                    [4 7 "1"] [7 8 "1"] [8 9 "1"] [4 5 "1"] [5 6 "1"]]
-            :stereo-atoms [{:site 4 :ligands [3 5 7 [:h 4]] :attrs "Th0"}]}"#,
-        &[
-            [-3.464, 0.0], [-2.598, -0.5], [-1.732, 0.0], [-0.866, -0.5], [0.0, 0.0],
-            [0.0, 1.0], [0.866, 1.5], [0.866, -0.5], [1.732, 0.0], [2.598, -0.5],
-        ],
-        &[BondId(7)]
     )]
     #[case::simple_ring_chloro_methyl(
         r#"{:atoms ["C#h" "C#h" "C#h2" "C#h2" "C#h2" "C#h2" "Cl" "C#h3"]
@@ -3802,6 +3915,9 @@ mod tests {
         let depiction = molecule.depict_layout(&layout).unwrap();
 
         assert_eq!(wedged_bond_ids(&depiction), expected_bonds);
+        for wedge in wedges(&depiction) {
+            assert_eq!(wedge.continuation, None);
+        }
         let raised = raise_depicted_tetrahedral(&molecule, &layout, &depiction);
         assert_eq!(
             raised.stereo_atoms().count(),

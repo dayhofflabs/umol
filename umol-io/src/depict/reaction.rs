@@ -277,6 +277,7 @@ mod tests {
         let wedge = DepictionItem::Wedge(WedgeItem {
             tip: Point2D::new(1.0, 2.0),
             base: Point2D::new(3.0, 4.0),
+            continuation: Some(Point2D::new(5.0, 3.0)),
             kind: WedgeKind::Hashed,
             references: vec![
                 DepictionReference::Molecule(Entity::Bond(BondId(2))),
@@ -294,6 +295,7 @@ mod tests {
             DepictionItem::Wedge(WedgeItem {
                 tip: Point2D::new(1.0, 2.0),
                 base: Point2D::new(3.0, 4.0),
+                continuation: Some(Point2D::new(5.0, 3.0)),
                 kind: WedgeKind::Hashed,
                 references: vec![
                     DepictionReference::ReactionLhs(Entity::Bond(BondId(2))),
@@ -590,6 +592,70 @@ mod tests {
         assert_eq!(layout.arrow_start(), Point2D::new(-0.75, 0.0));
         assert_eq!(layout.arrow_end(), Point2D::new(0.75, 0.0));
         assert_eq!(reaction.verify_layout(&layout), Ok(()));
+    }
+
+    #[cfg(feature = "coordgen")]
+    #[rstest]
+    fn test_reaction_depict_layout_wedge_continuation() {
+        let molecule = mol_dsl!(
+            r#"{:atoms ["C#h" "C#h2" "O" "C#h2" "C#h3"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"] [3 4 "1"]]
+                :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#
+        );
+        let reaction = Reaction::new(molecule, Deltas::new());
+        let lhs = MoleculeLayout::try_new(vec![
+            Point2D::new(0.0, 0.0),
+            Point2D::new(-0.5, -0.866),
+            Point2D::new(0.5, -0.866),
+            Point2D::new(0.0, 1.0),
+            Point2D::new(0.866, 1.5),
+        ])
+        .unwrap();
+        let rhs = MoleculeLayout::try_new(
+            lhs.positions()
+                .iter()
+                .map(|p| Point2D::new(-p.x, p.y))
+                .collect(),
+        )
+        .unwrap();
+        let layout = ReactionLayout::arrange(lhs, rhs).unwrap();
+        let depiction = reaction.depict_layout(&layout).unwrap();
+        let wedges = depiction
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DepictionItem::Wedge(wedge) => Some(wedge),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        let lhs = layout.lhs().positions();
+        let rhs = layout.rhs().positions();
+        assert_eq!(
+            wedges,
+            [
+                &WedgeItem {
+                    tip: lhs[0],
+                    base: lhs[3],
+                    continuation: Some(lhs[4]),
+                    kind: WedgeKind::Solid,
+                    references: vec![
+                        DepictionReference::ReactionLhs(Entity::Bond(BondId(3))),
+                        DepictionReference::ReactionLhs(Entity::StereoAtom(StereoAtomId(0))),
+                    ],
+                },
+                &WedgeItem {
+                    tip: rhs[0],
+                    base: rhs[3],
+                    continuation: Some(rhs[4]),
+                    kind: WedgeKind::Hashed,
+                    references: vec![
+                        DepictionReference::ReactionRhs(Entity::Bond(BondId(3))),
+                        DepictionReference::ReactionRhs(Entity::StereoAtom(StereoAtomId(0))),
+                    ],
+                },
+            ]
+        );
     }
 
     #[cfg(feature = "coordgen")]

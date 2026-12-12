@@ -4,12 +4,14 @@ use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use umol_chem::element::Element;
+use umol_geometric_core::Point2D;
 use umol_graph_ir::ir::{
     AtomForm, AtomId, BondDelta, BondFieldChange, BondForm, BondId, Delta, Deltas, Molecule,
     MoleculeEntries, NumForm, Reaction,
 };
 use umol_graph_ir::mol_dsl;
 use umol_io::depict::{Depict, Depiction};
+use umol_io::layout::MoleculeLayout;
 
 struct SvgCase {
     name: &'static str,
@@ -75,7 +77,7 @@ fn svg_cases() -> Vec<SvgCase> {
         })]),
     );
 
-    vec![
+    let mut cases = vec![
         SvgCase::new("labeled_atoms", molecule_depiction(&labeled)),
         SvgCase::new("tetrahedral_stereo", molecule_depiction(&tetrahedral)),
         SvgCase::new("fused_aromatic", molecule_depiction(&fused_aromatic)),
@@ -85,7 +87,31 @@ fn svg_cases() -> Vec<SvgCase> {
                 .depict()
                 .expect("benchmark reaction must be depictable"),
         ),
-    ]
+    ];
+
+    let bend = MoleculeLayout::try_new(vec![
+        Point2D::new(-3.464, 0.0),
+        Point2D::new(-2.598, -0.5),
+        Point2D::new(-1.732, 0.0),
+        Point2D::new(-0.866, -0.5),
+        Point2D::new(0.0, 0.0),
+        Point2D::new(0.0, 1.0),
+        Point2D::new(0.866, 1.5),
+        Point2D::new(0.866, -0.5),
+        Point2D::new(1.732, 0.0),
+        Point2D::new(2.598, -0.5),
+    ])
+    .unwrap();
+    for (name, attributes) in [("hashed_wedge_bend", "Th0"), ("solid_wedge_bend", "Th1")] {
+        let molecule = mol_dsl!(&format!(
+            r#"{{:atoms ["C#h3" "C#h2" "C#h2" "C#h2" "C#h" "C#h2" "C#h3" "C#h2" "C#h2" "C#h3"]
+                :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"]
+                        [4 7 "1"] [7 8 "1"] [8 9 "1"] [4 5 "1"] [5 6 "1"]]
+                :stereo-atoms [{{:site 4 :ligands [3 5 7 [:h 4]] :attrs "{attributes}"}}]}}"#
+        ));
+        cases.push(SvgCase::new(name, molecule.depict_layout(&bend).unwrap()));
+    }
+    cases
 }
 
 fn bench_svg_render(c: &mut Criterion) {

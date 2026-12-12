@@ -6,7 +6,8 @@ Relates: [220](220-readable-depiction-2026-09-02.md),
 [221](221-depiction-api-2026-09-03.md),
 [224](224-smiles-ring-closure-frame-2026-09-08.md),
 [153](153-format-parsing-outstanding-tasks-2026-07-18.md),
-[262](262-iupac-depiction-rules-2026-12-03.md)
+[262](262-iupac-depiction-rules-2026-12-03.md),
+[270](270-stereo-wedge-joins-2026-12-12.md)
 
 ## Scope
 
@@ -118,3 +119,13 @@ Update label bounds and bond masking with the chosen arrangement so bonds end at
 atom, not the hydrogen or charge. Settle ambiguous directions and multiple connections, and verify
 left/right examples with hydrogen counts, charges, and isotopes. This concerns visible labels;
 it does not require exposing every skeletal carbon as a methyl label.
+
+## 4. Crowding in generated layouts
+
+The wedge review in 270 identified two cases where the layout leaves little room for
+the drawing. Both are deferred. Keep CoordGen and leave its coordinates unchanged.
+
+- **Bridged rings.** In camphor, the two methyl bonds at the bridge are each 37% of a
+  nominal bond length and only 27° apart.
+- **Label clearance.** In CH₃S(=O)Br, the S and Br label masks can hide every bar of the
+  hashed S–Br bond.
