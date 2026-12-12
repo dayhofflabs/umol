@@ -698,6 +698,53 @@ record IDs rather than topology site IDs. Kindless records are omitted without r
 No stereo records or only kindless records yields an empty vector. The caller can retain the
 batch for iteration or binary search. The operation does not introduce an internal result cache.
 
+### Target and host symmetry carriers
+
+`TargetSymmetry` (`umol-graph-core`) represents a subgroup of target-graph automorphisms for
+`PreparedSubgraphQuery` orbit reduction, omitting `PartialEq` so equality never conflates
+generating bases. `TargetSymmetry::trivial` and `QuerySymmetryConstraints::trivial` construct
+the identity subgroup `{1}`. `TargetSymmetry` supports three panic-free algebraic transformations:
+
+- `TargetSymmetry::stabilize(&self, fixed: &[NodeId]) -> Option<Self>` computes the exact
+  pointwise stabilizer fixing `fixed`, returning `None` unconditionally if any node is outside
+  `0..self.node_count()` (even when trivial).
+- `TargetSymmetry::map(&self, correspondence: &Correspondence<NodeId>) -> Result<Self, TargetSymmetryMapError>`
+  conjugates every generator onto `0..right_count` and extends by identity on unmatched right nodes,
+  checking left-domain count agreement before any trivial fast path and rejecting any unmatched
+  moved node deterministically by smallest `NodeId`.
+- `TargetSymmetry::restrict(&self, correspondence: &Correspondence<NodeId>) -> Result<Self, TargetSymmetryRestrictError>`
+  restricts the group action to a `G`-invariant matched left domain and conjugates it onto
+  `0..right_count`, reporting `SplitOrbit { representative }` for the smallest split orbit
+  representative independently of generating basis.
+
+`map` and `restrict` check domain and group-action invariants without re-verifying edge
+preservation on a destination graph; ensuring that the transported subgroup remains a valid
+automorphism subgroup of a rewritten target graph is the caller's obligation (external generators
+requiring graph-edge validation continue to use `TargetSymmetry::try_from_generators`).
+`PreparedSubgraphQuery::{visit_matches, has_match, first_match, count_matches}` follow the same
+provenance contract as `GraphSymmetry`: `target_symmetry` must describe `target` for meaningful
+orbit reduction, while pairing a mismatched or non-automorphism `target_symmetry` never panics and
+has no specified semantic result (mismatched node counts degrade locally to unreduced matching).
+
+`HostSymmetry` (`umol-graph-ir`) is an operation-issued, strategy-independent constitutional host
+symmetry subgroup (`Arc`-shared `O(1)` `Clone`, `Send + Sync`, omitting `PartialEq`) with no public
+constructors. It is issued by `PreparedSubstructureHost::symmetry` and
+`PreparedSubstructureHost::trivial_symmetry` and derived via `HostSymmetry::stabilize` and
+`HostSymmetry::map`:
+
+- `HostSymmetry::stabilize(&self, fixed: &[AtomId]) -> Option<Self>` enforces
+  `atom.index() < self.atom_count()` unconditionally (never accepting overlay pseudonode indices).
+- `HostSymmetry::map(&self, correspondence: &MoleculeCorrespondence) -> Result<Self, HostSymmetryMapError>`
+  checks left-domain counts across all five constitutional entity kinds (`Atom`, `DativeBond`,
+  `AromaticSystem`, `MulticenterBond`, `NoncovalentBond`) before any trivial fast path and rejects
+  any unmatched moved entity in constitutional incidence order without re-verifying destination
+  edges or attributes.
+- `PreparedSubstructureHost::with_symmetry(self, symmetry: HostSymmetry) -> Self` attaches an
+  explicit host symmetry in `O(1)` while sharing the underlying snapshot and lazy caches. It is
+  infallible and follows the same provenance contract: mismatched or non-automorphism symmetry
+  never panics and has no specified semantic result (mismatched constitutional entity counts
+  degrade locally to unreduced matching).
+
 ### Containing fallibility
 
 Fallibility is not propagated merely because an implementation calls another fallible operation.

@@ -1,6 +1,6 @@
 # 269 — Stabilized and transported target symmetry for multi-step substructure matching
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-11
 Relates: [110](110-molecular-symmetry-structure-2026-06-11.md),
 [218](218-mutation-witness-2026-08-31.md),
@@ -823,7 +823,7 @@ and tests within each subitem so every stage ends green).
 
 ### Stage S3 — Normative documentation, closeout, and full verification gate
 
-- **S3a** (`docs/development/data-types.md`, `docs/development/operations.md`,
+- **S3a** *(done)* (`docs/development/data-types.md`, `docs/development/operations.md`,
   `discussion/269-stabilized-target-symmetry-2026-12-11.md`, `discussion/000-status.md`) —
   **additive (green)** `[dep: S0d, S1c, S2b]`
   - Update `docs/development/data-types.md` (recording `TargetSymmetry::{trivial, stabilize, map,
