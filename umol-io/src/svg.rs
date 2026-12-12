@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use umol_geometric_core::{Bounds2D, Point2D, Segment2D, Vector2D};
+use umol_geometric_core::{line_intersection, Bounds2D, Point2D, Segment2D, Vector2D};
 use umol_graph_ir::ir::Entity;
 
 use crate::depict::{
@@ -809,15 +809,20 @@ enum WedgeSideJoin {
 }
 
 fn solid_wedge_join_polygons(items: &[DepictionItem]) -> Vec<Option<Vec<Point2D>>> {
-    let solid_indices = items
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| match item {
-            DepictionItem::Wedge(wedge) if wedge.kind == WedgeKind::Solid => Some((index, wedge)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
     let mut polygons = vec![None; items.len()];
+    let mut solid_indices = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let DepictionItem::Wedge(wedge) = item else {
+            continue;
+        };
+        if wedge.kind == WedgeKind::Solid {
+            if let Some(end) = wedge.continuation {
+                polygons[index] = solid_wedge_bond_polygon(wedge.tip, wedge.base, end);
+            } else {
+                solid_indices.push((index, wedge));
+            }
+        }
+    }
     if solid_indices.len() < 2 {
         return polygons;
     }
@@ -846,6 +851,51 @@ fn solid_wedge_join_polygons(items: &[DepictionItem]) -> Vec<Option<Vec<Point2D>
     }
 
     polygons
+}
+
+fn solid_wedge_bond_polygon(tip: Point2D, base: Point2D, end: Point2D) -> Option<Vec<Point2D>> {
+    let incoming = Segment2D::new(tip, base).direction()?;
+    let bond = Segment2D::new(base, end);
+    let outgoing = bond.direction()?;
+    let turn = incoming.cross(outgoing);
+    if turn.abs() <= WEDGE_JOIN_EPSILON {
+        return None;
+    }
+
+    let corner = |side: f64| {
+        let normal = incoming.left_normal() * side;
+        let side_tip = tip + normal * WEDGE_TIP_HALF_WIDTH;
+        let side_base = base + normal * WEDGE_BASE_HALF_WIDTH;
+        let edge = bond.offset(side * BOND_WIDTH / 2.0)?;
+        let mut point = line_intersection(
+            side_base,
+            (side_base - side_tip).normalize()?,
+            edge.start,
+            outgoing,
+            WEDGE_JOIN_EPSILON,
+        )?;
+        if (point - side_tip).dot(incoming) <= 0.0 {
+            return None;
+        }
+        let offset = point - base;
+        let along = offset.dot(outgoing);
+        let beyond_limit = offset.length() > MAX_WEDGE_MITER * WEDGE_BASE_HALF_WIDTH;
+        if side * turn > 0.0 {
+            if along <= 0.0 || along >= bond.length() || beyond_limit {
+                return None;
+            }
+        } else if along >= 0.0 {
+            return None;
+        } else if beyond_limit {
+            point = side_base;
+        }
+        Some((side_tip, point, edge.start))
+    };
+    let (left_tip, left, left_start) = corner(1.0)?;
+    let (right_tip, right, right_start) = corner(-1.0)?;
+    // The outer intersection lies behind the start of the stroke.
+    let outer_start = if turn > 0.0 { right_start } else { left_start };
+    Some(vec![left_tip, left, outer_start, right, right_tip])
 }
 
 fn joined_solid_wedge_polygon(wedge: &WedgeItem, partner: &WedgeItem) -> Option<Vec<Point2D>> {
@@ -1211,6 +1261,7 @@ fn write_entity_reference(output: &mut String, frame: &str, entity: Entity) {
 mod tests {
     use roxmltree::Document;
     use rstest::rstest;
+    use umol_geometric_core::polygon;
     use umol_graph_ir::ir::{AromaticSystemId, AtomId, BondId, Entity, Molecule};
     #[cfg(feature = "coordgen")]
     use umol_graph_ir::ir::{Deltas, Reaction};
@@ -2486,6 +2537,115 @@ mod tests {
                 Point2D::new(x.parse::<f64>().unwrap(), -y.parse::<f64>().unwrap())
             })
             .collect()
+    }
+
+    #[rstest]
+    #[case::forward(
+        r#"{:atoms ["C#h" "C#h2" "O" "C#h2" "C#h3"]
+            :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"] [0 3 "1"] [3 4 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#
+    )]
+    #[case::reversed(
+        r#"{:atoms ["C#h" "C#h2" "O" "C#h2" "C#h3"]
+            :bonds [[4 3 "1"] [0 1 "1"] [1 2 "1"] [2 0 "1"] [3 0 "1"]]
+            :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]}"#
+    )]
+    fn test_render_solid_wedge_continuation(#[case] input: &str, #[values(-1.0, 1.0)] turn: f64) {
+        let molecule = mol_dsl!(input);
+        let base = Point2D::new(0.0, 1.0);
+        let outgoing = Vector2D::new(-turn * 3.0_f64.sqrt() / 2.0, 0.5);
+        let layout = MoleculeLayout::try_new(vec![
+            Point2D::new(0.0, 0.0),
+            Point2D::new(-0.5, -0.866),
+            Point2D::new(0.5, -0.866),
+            base,
+            base + outgoing,
+        ])
+        .unwrap();
+        let svg = depict(&molecule, &layout).unwrap().render_svg();
+        let document = Document::parse(&svg).unwrap();
+        let wedge = document
+            .descendants()
+            .find(|node| node.attribute("class") == Some("umol-wedge-solid"))
+            .unwrap();
+        let points = parse_svg_polygon_points(wedge.attribute("points").unwrap());
+        let [tip_left, left, overlap, right, tip_right] = points.as_slice() else {
+            panic!("expected two tapered sides joined across the stroke, got {points:?}");
+        };
+
+        assert_eq!(*tip_left, Point2D::new(-0.021, 0.0));
+        assert_eq!(*tip_right, Point2D::new(0.021, 0.0));
+        for (sign, corner) in [(1.0, *left), (-1.0, *right)] {
+            let offset = corner - base;
+            assert!((corner.x + sign * (0.021 + 0.083 * corner.y)).abs() < 1.0e-12);
+            assert!((outgoing.cross(offset) - sign * 0.021).abs() < 1.0e-12);
+        }
+        let outer_start = base - outgoing.left_normal() * (turn * 0.021);
+        assert!(overlap.distance_squared(outer_start) < 1.0e-24);
+    }
+
+    #[rstest]
+    #[case::zero_wedge(0.0, Point2D::new(0.5, 0.866))]
+    #[case::zero_bond(1.0, Point2D::new(0.0, 0.0))]
+    #[case::straight(1.0, Point2D::new(1.0, 0.0))]
+    #[case::folded(1.0, Point2D::new(-1.0, 0.0))]
+    #[case::parallel_side(1.0, Point2D::new(1.0, 0.083))]
+    #[case::shallow_turn(1.0, Point2D::new(1.0, 0.2))]
+    #[case::past_bond_end(1.0, Point2D::new(0.0, 0.05))]
+    #[case::past_wedge_tip(0.015, Point2D::new(0.0, 1.0))]
+    fn test_solid_wedge_join_polygons_degenerate(#[case] length: f64, #[case] end: Point2D) {
+        let items = [DepictionItem::Wedge(WedgeItem {
+            tip: Point2D::new(-length, 0.0),
+            base: Point2D::new(0.0, 0.0),
+            continuation: Some(end),
+            kind: WedgeKind::Solid,
+            references: Vec::new(),
+        })];
+
+        assert_eq!(solid_wedge_join_polygons(&items), [None]);
+    }
+
+    #[rstest]
+    fn test_solid_wedge_bond_polygon_bevel() {
+        let base = Point2D::new(0.0, 0.0);
+        let end = Point2D::new(-3.0_f64.sqrt() / 2.0, 0.5);
+
+        let points = solid_wedge_bond_polygon(Point2D::new(-1.0, 0.0), base, end).unwrap();
+
+        assert_eq!(points[3], Point2D::new(0.0, -0.104));
+        let outer_start = Point2D::new(0.0105, 0.021 * 3.0_f64.sqrt() / 2.0);
+        assert!(points[2].distance_squared(outer_start) < 1.0e-24);
+        assert!(((end - base).cross(points[1] - base) - 0.021).abs() < 1.0e-12);
+    }
+
+    #[rstest]
+    #[case::unit(1.0, 1.0)]
+    #[case::short_wedge(0.35, 1.0)]
+    #[case::short_bond(1.0, 0.2)]
+    fn test_solid_wedge_join_polygons_bends(#[case] length: f64, #[case] bond_length: f64) {
+        let base = Point2D::new(0.0, 0.0);
+        for degrees in 1..180 {
+            let direction = Vector2D::from_angle(f64::from(degrees).to_radians());
+            let items = [DepictionItem::Wedge(WedgeItem {
+                tip: Point2D::new(-length, 0.0),
+                base,
+                continuation: Some(base + direction * bond_length),
+                kind: WedgeKind::Solid,
+                references: Vec::new(),
+            })];
+            let polygons = solid_wedge_join_polygons(&items);
+            let Some(points) = &polygons[0] else {
+                assert!(!(45..=135).contains(&degrees), "{degrees}°");
+                continue;
+            };
+            assert!(!polygon::self_intersects(points, 1.0e-12), "{degrees}°");
+            assert!(polygon::contains_point(points, base, 1.0e-12), "{degrees}°");
+            for point in &points[1..points.len() - 1] {
+                assert!(point.x > -length);
+                assert!((*point - base).dot(direction) < bond_length);
+                assert!((*point - base).length() <= MAX_WEDGE_MITER * WEDGE_BASE_HALF_WIDTH);
+            }
+        }
     }
 
     #[rstest]

@@ -53,12 +53,13 @@ All changes are internal to `umol-io`. Each subitem includes its own `#[rstest]`
 
 ### S1 — Render the junction
 
-- [ ] **S1a** (`src/svg.rs`) — **additive (green)** `[dep: S0b]`
-  Use Segment2D::offset to locate the outgoing bond edges half a stroke width from its axis.
-  Intersect each edge with the corresponding wedge side using
-  `umol_geometric_core::line_intersection`. Close the polygon against the stroke without a gap.
-  Bound acute joins and retain the flat base for degenerate geometry. Check both turns with
-  a single wedge in the scene, reversed bond order, short segments and unchanged shared-base joins.
+- [x] **S1a** (`src/svg.rs`) — **additive (green)** `[dep: S0b]`
+  `svg::solid_wedge_bond_polygon` intersects each tapered side with the corresponding stroke
+  edge and closes the polygon through the start of the outer edge to avoid a notch. An outer
+  corner beyond the miter limit gets a bevel. The base stays flat for degenerate geometry,
+  an inner corner beyond the limit or a join that would run past either segment's far end.
+  Tests cover both turns, reversed bond order, short segments and acute angles. The hashed
+  bend, camphor and norbornanol SVGs matched their pre-change baselines byte for byte.
 - [ ] **S1b** (`src/svg.rs`) — **additive (green)** `[dep: S0b]`
   In `svg::render_wedge`, allow for the outgoing stroke and round caps when placing the last
   hash. Redistribute the bars over the available length, preserving the taper. Check positions,
