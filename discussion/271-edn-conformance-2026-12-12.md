@@ -347,8 +347,7 @@ single-entry maps.
 
 ### Reader observations
 
-- The [FromEdn contract](../umol-edn/src/traits.rs) requires an override to preserve the
-  default result or error variant. For a derived struct with one required integer field `n`,
+- For a derived struct with one required integer field `n`,
   `{:n 1 :n 2}` produces `DuplicateKey` through the tree and `n = 2` through the
   [generated reader](../umol-edn-macros/src/derive_from_edn.rs). Duplicate unknown keys also
   escape detection. For `{:n 3 5 8}` the tree ignores the extra pair and the override fails.
@@ -425,8 +424,8 @@ value took 147–149 µs. For `AtomDefaults` as a field the same comparison was
 a field twice. It excludes parsing the enclosing map.
 
 Which generated overrides earn their cost is an implementation question. Compare
-each with the default reader on the same inputs after checking value and error
-parity. A field reader that reuses an existing tree must still account for
+each with the default reader after checking that both accept the same inputs
+and produce identical values. A field reader that reuses an existing tree must still account for
 Decision 21. For example, [AtomDsl](../umol-graph-ir/src/dsl/atom.rs) can report
 the source position of a malformed embedded string through `read_subgrammar_all`.
 Its tree conversion alone has no access to that position.
@@ -745,10 +744,11 @@ for internal helpers and track open findings in this worklist.
   Neither successful skipping nor round-trip equality proves the right shape.
   Match list and vector variants, names, original tag payloads and borrowed strings
   explicitly where equality hides the distinction.
-- For native derives compare `from_edn_str` to `read_string` followed by `from_edn`.
-  Require the same value or error variant, including the `EdnError` wrapper.
-  Test syntax errors after an earlier conversion failure. The default path parses
-  the whole form first. Check offsets separately wherever source is available.
+- Compare [FromEdn::from_edn_str](../umol-edn/src/traits.rs) to `read_string`
+  followed by `from_edn`. Both must accept the same inputs and produce identical
+  values. A successful read must check the entire input. On failure the stream
+  may stop immediately. Error variants, wrappers and which error appears first
+  can differ. Check source offsets for the errors each reader reports.
 - `Edn` remains openly constructible. `Edn::Tagged`, custom reader output,
   `EdnTagged` conversions and `DynEdn::new` can supply payloads a text reader
   would reject. Parsing validates input. Ownership conversion preserves values.
@@ -1184,32 +1184,29 @@ for internal helpers and track open findings in this worklist.
   fuzz targets replayed 260 existing seeds and 61 temporary inputs.
   The affected Clippy checks, EDN all-feature rustdoc, Rust 1.87 checks,
   formatting and `git diff --check` passed.
+- **S4e · Breaking** [dep: S4d] **Completed.** The
+  [native contract](../umol-edn/spec/edn-spec.md#0-encoding-and-reader-limits)
+  requires agreement on acceptance and successful values. In
+  `{:atoms ["C#z"] :atoms []}` the stream can stop at the bad atom at
+  byte 9 while the tree parser reports the duplicate at byte 16. Matching
+  diagnostics would require extra work such as buffering field errors
+  or reading the form again. The [molecule](../umol-graph-ir/src/dsl/molecule/tests.rs),
+  [reaction](../umol-graph-ir/src/dsl/reaction.rs) and
+  [span](../umol-graph-ir/src/dsl/reaction_span.rs) tests check rejection
+  of invalid keys, sections, entries, duplicates and trailing content.
+  The [structural reference property](../umol-graph-ir/tests/property/molecule/serialization.rs)
+  still covers non-keyword keys in either position.
+
+  In [constraints](../umol-graph-ir/src/dsl/constraint.rs), both readers
+  narrowed ring sizes to `u8`, so `256` became `0`. The stream also narrowed
+  ligand positions to `u32`, accepting `-1` where the tree rejected it.
+  Both conversions now check the range. The stream reads a pair of positions
+  directly and [borrows single-key map names](../umol-graph-ir/src/dsl/edn_utils.rs)
+  for constraints and reaction deltas. All 3,264 graph IR DSL tests passed.
+  S7b covers the extra work in earlier readers to select a diagnostic.
 
 #### Open issues in S4
 
-- **S4e · Breaking** [dep: S4d] **Open. Match compound reader errors.**
-  In [edn_utils.rs](../umol-graph-ir/src/dsl/edn_utils.rs) and its callers,
-  distinguish malformed EDN from valid EDN of the wrong type. Check all
-  25 `edn_utils::read_map` and 41 `edn_utils::read_vec` calls across constraints,
-  references, molecules, reactions and spans, plus the single-key map readers. Keep
-  the key sets specified by the [DSL](../umol-graph-ir/spec/umol-dsl-spec.md).
-  Compare the independent paths at the [FromEdn](../umol-edn/src/traits.rs)
-  boundary, including the `EdnError` wrapper.
-
-  | Molecule input | Tree | Stream |
-  | --- | --- | --- |
-  | `{"atoms" []}` | `TypeMismatch`, string key in `molecule` | `UnexpectedToken` at byte 1 |
-  | `{:atoms 7}` | `TypeMismatch`, integer where `:atoms` expects a vector | `UnexpectedToken` at byte 8 |
-  | `{:atoms [7]}` | `TypeMismatch`, `int` in `atom-entry` | `TypeMismatch`, `number` in `atom-spec` |
-  | `{:atoms ["C#z"] :atoms []}` | `DuplicateKey` at byte 16 | `Subgrammar` at `@9` |
-  | `{:atoms ["C#z"]} 8` | `TrailingContent` at byte 17 | `Subgrammar` at `@9` |
-
-  Cover the same cases inside `:lhs` and in spans. Preserve the
-  [property](../umol-graph-ir/tests/property/molecule/serialization.rs)
-  that a structural reference rejects a non-keyword key in either position.
-  Update its error assertion and the molecule and constraint examples
-  together. Check later syntax errors, depth and duplicate offsets even
-  after an earlier conversion failure.
 - **S4f · Breaking** [dep: S4e] **Open. Locate embedded grammar errors.**
   [Reaction spans](../umol-graph-ir/src/dsl/reaction_span.rs) use the tree
   conversion for each of nine entry kinds. In
@@ -1276,7 +1273,7 @@ for internal helpers and track open findings in this worklist.
   unresolved links to optional serde and bignum exports with warnings denied.
 - **S6b · Additive** [dep: S6a] Run the verification below. Repeat S0c on
   identical inputs and feature sets, substituting `jiff` for `chrono` in
-  timestamp builds. Record value and error parity, allocations, timing ranges
+  timestamp builds. Record acceptance and value agreement, allocations, timing ranges
   and any remaining limitations here. Review the full diff and check the
   status index.
 
@@ -1321,15 +1318,20 @@ to decide which remaining costs justify further work.
   source slices. Retest readability, duplicate checks, callback suppression
   in discards, exact slice bounds, offsets and the depth limit. Compare
   the nested-row case and a case with structured keys.
-- **S7b · Additive** [dep: S6b] If large derived fields still parse twice,
-  compare each affected override with the default `FromEdn` implementation
-  after any S7a change. Remove redundant work where value, error, position
-  and borrowing guarantees survive. Repeat the small configuration and
-  large vector comparisons. S4d and S4f cover reaction-span entries.
+- **S7b · Additive** [dep: S6b] **Open. Simplify native readers.**
+  [Derived readers](../umol-edn-macros/src/derive_from_edn.rs) validate
+  slices before decoding fields (S4a), select the least unknown key in EDN order for strict
+  records (S4b) and can reparse a rejected enum map through the tree (S4c).
+  The [entity reader](../umol-graph-ir/src/dsl/edn_utils.rs) also scans
+  trailing input after conversion fails (S4d). Remove work done solely to
+  match diagnostics. Preserve accepted values, rejection, borrowing, depth,
+  duplicate checks and the source positions of reported errors. Compare the
+  small configuration and large vector with the default reader after S7a.
+  Check that an invalid first field can fail without reading a large tail.
 - **S7c · Additive** [dep: S6b] **Open.** Measure the cost of reading
   quoted bonds and keyword shorthands in isolation and inside molecules.
   Recheck the S4d increase on `"1"` against the string-only operation
-  on the same build. Keep keyword support, exact conversion errors and
+  on the same build. Keep keyword support, accepted values and
   byte locations. Verify any improvement across sample sizes and inputs.
 
 **Critical path.** Establish the S0 baselines, then form boundaries, lexical

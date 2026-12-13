@@ -117,6 +117,9 @@ Discussion documents are non-normative and must not be cited from source comment
   signatures and genuinely unresolved design decisions into one review before the affected edits.
   Show bare signatures and wait for confirmation. Reuse approvals already given. For staged work,
   present foreseeable decisions for the next subitem at the preceding handoff when possible.
+- When a requirement would materially change behavior, cost or scope, check whether the user has
+  settled the tradeoff. If it remains open, flag it in the grouped review with the concrete cost
+  and the simpler option. This applies even when the requirement appears in existing documentation.
 - Choose internal helpers, including cross-module helpers, and make mechanical caller migrations
   without further approval. Apply the same design and naming rules and report the Symbol Diff.
 - Once work starts, carry it through verification without requiring the user to monitor progress.
@@ -176,3 +179,5 @@ Start from the status index and follow relevant links; never read the archive ch
 
 Use narrow checks while iterating, then the plan's gate. Run feature-gated property and conformance
 suites explicitly; the default workspace test does not cover them.
+Keep verification proportional to the change. Check available space before repeated builds and
+limit cache growth with `CARGO_INCREMENTAL=0` or a temporary target directory as appropriate.

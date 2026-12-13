@@ -19,8 +19,8 @@
 //! [`FromEdn::from_edn_str`] has a default implementation that calls
 //! [`read_string`] to build a tree and then dispatches to `from_edn`. This
 //! is correct for every type. Hot types may override `from_edn_str` to fuse
-//! parsing and deserialization. The override must preserve the default
-//! value or error variant and may report additional source positions.
+//! parsing and deserialization. Both paths must accept the same inputs
+//! and produce the same values. Their diagnostics may differ.
 //!
 //! ## Lifetimes
 //!
@@ -56,8 +56,8 @@ use crate::reader::read_string;
 /// `from_edn`, which is correct for all types.
 ///
 /// Performance-critical types may override [`from_edn_str`] to fuse parsing
-/// and deserialization. The override must return the same value or error
-/// variant as the default. It may also report locations available in the text.
+/// and deserialization. The override must accept the same inputs as the
+/// default and return the same value for each accepted input.
 ///
 /// # Lifetime
 ///
@@ -84,10 +84,11 @@ pub trait FromEdn<'de>: Sized {
     /// tree, then dispatches to [`from_edn`]. This is the canonical path
     /// and supports the full EDN data model uniformly.
     ///
-    /// Overrides must preserve the default value or error variant. EDN
-    /// syntax errors, including trailing input, precede conversion errors.
-    /// Report byte positions relative to `input`. When parsing a subslice,
-    /// use [`EdnError::shift_offset`] to translate its errors.
+    /// An override must validate the complete input before returning success.
+    /// On failure it may stop at the first error it encounters. The error
+    /// variant and the order in which errors are detected may differ from
+    /// the default. Report byte positions relative to `input`. When parsing
+    /// a subslice, use [`EdnError::shift_offset`] to translate its errors.
     ///
     /// [`from_edn`]: FromEdn::from_edn
     fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {

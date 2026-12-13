@@ -32,10 +32,13 @@ the original position across field boundaries, so a quantity reader rejecting
 the string in `{:qty "oops"}` reports `["@6"]`. Conversion from an already
 constructed `Edn` value has no source position.
 
-Derived struct readers check EDN syntax and trailing input before converting
-fields in declaration order. For example, when `n` is an integer field,
-`{:n [] :text "é\u0041"}` reports `InvalidEscape` at byte 16 before the
-type mismatch on `:n`.
+Native `FromEdn::from_edn_str` implementations accept the same inputs as
+`read_string` followed by `FromEdn::from_edn` and return the same values.
+Success requires one complete form with no trailing input other than
+separators, comments and discards. On invalid input a streaming reader may
+stop at the first error it detects. For example, if `n` expects an integer,
+either the type mismatch on `:n` or the invalid escape in `:text` can
+explain rejection of `{:n [] :text "é\u0041"}`.
 
 The umol-edn readers allow up to 128 simultaneously open forms. Each list,
 vector, map, set, tag or discard counts once. Scalars add no depth. A tag or

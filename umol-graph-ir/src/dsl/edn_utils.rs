@@ -204,14 +204,12 @@ pub(super) fn read_edn_map_keys(
     Ok(())
 }
 
-/// Consume `{:key value}` as a single-key map, returning the key and
-/// leaving the stream positioned at the opening-map byte (caller has already
-/// read the value). Errors if the map contains more than one key.
-pub(super) fn read_single_key_map_header(
-    de: &mut EdnStreamDeserializer<'_>,
-) -> Result<String, EdnError> {
+/// Read the opening brace and keyword, leaving the cursor before the value.
+pub(super) fn read_single_key_map_header<'de>(
+    de: &mut EdnStreamDeserializer<'de>,
+) -> Result<Cow<'de, str>, EdnError> {
     de.consume_byte(b'{')?;
-    Ok(de.read_keyword_name()?.into_owned())
+    Ok(de.read_keyword_name()?)
 }
 
 pub(super) fn consume_single_key_map_close(

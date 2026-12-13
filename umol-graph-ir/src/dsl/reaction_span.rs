@@ -2519,6 +2519,19 @@ mod tests {
     }
 
     #[rstest]
+    #[case::key(r#"{"atoms" []}"#)]
+    #[case::section(r#"{:atoms 7}"#)]
+    #[case::entry(r#"{:atoms [7]}"#)]
+    #[case::duplicate(r#"{:atoms ["C#z"] :atoms []}"#)]
+    #[case::trailing(r#"{:atoms ["C#z"]} 8"#)]
+    fn test_reaction_span_dsl_from_edn_str_invalid_input(#[case] input: &str) {
+        let tree = read_string(input)
+            .and_then(|edn| ReactionSpanDsl::from_edn(&edn).map_err(EdnError::De));
+        assert!(tree.is_err(), "{input}");
+        assert!(ReactionSpanDsl::from_edn_str(input).is_err(), "{input}");
+    }
+
+    #[rstest]
     #[case::atoms(r#"{:atoms [] :atoms ["C"]}"#, ":atoms")]
     #[case::constraints("{:constraints [] :constraints []}", ":constraints")]
     #[case::bond_entry(

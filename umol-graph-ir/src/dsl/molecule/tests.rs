@@ -888,7 +888,7 @@ fn test_molecule_dsl_from_edn_str_keyword_error(#[case] source: &str) {
 }
 
 #[rstest]
-fn test_molecule_dsl_from_edn_map_key_regression() {
+fn test_molecule_dsl_from_edn_structural_key() {
     let source = r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]] :constraints [{:bond [{:atoms [0 1] [[0 1 "1"]] :cons} {:aromatic true}]}]}"#;
     assert_eq!(
         MoleculeDsl::from_edn(&read_string(source).unwrap()),
@@ -1170,6 +1170,10 @@ fn test_molecule_dsl_streaming_per_variant_parity(#[case] source: &str) {
 #[rstest]
 #[case::missing_key_value(r##"{:atoms}"##)]
 #[case::string_key(r##"{"atoms" []}"##)]
+#[case::section("{:atoms 7}")]
+#[case::entry("{:atoms [7]}")]
+#[case::duplicate(r#"{:atoms ["C#z"] :atoms []}"#)]
+#[case::trailing(r#"{:atoms ["C#z"]} 8"#)]
 #[case::truncated_map(r##"{:atoms ["C""##)]
 #[case::truncated_outer(r##"{:atoms []"##)]
 #[case::unknown_top_key(r##"{:atoms [] :bonds [] :bogus 1}"##)]
@@ -1189,17 +1193,11 @@ fn test_molecule_dsl_streaming_per_variant_parity(#[case] source: &str) {
 #[case::stereo_atom_wrong_arity(
     r##"{:atoms ["C" "F"] :stereo-atoms [{:site 0 :ligands [1] :attrs "Th1"}]}"##
 )]
-fn test_molecule_dsl_streaming_error_parity(#[case] source: &str) {
-    let via_str_err = MoleculeDsl::from_edn_str(source).is_err();
-    let via_tree_err = read_string(source)
-        .map_err(|_| ())
-        .and_then(|edn| MoleculeDsl::from_edn(&edn).map_err(|_| ()))
-        .is_err();
-    assert!(
-        via_str_err,
-        "{source:?}: streaming path should have errored"
-    );
-    assert!(via_tree_err, "{source:?}: tree path should have errored");
+fn test_molecule_dsl_from_edn_str_invalid_input(#[case] source: &str) {
+    let tree =
+        read_string(source).and_then(|edn| MoleculeDsl::from_edn(&edn).map_err(EdnError::De));
+    assert!(tree.is_err(), "{source}");
+    assert!(MoleculeDsl::from_edn_str(source).is_err(), "{source}");
 }
 
 /// Top-level EDN maps are unordered: any permutation of the section keys parses

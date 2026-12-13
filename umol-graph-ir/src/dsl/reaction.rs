@@ -1203,7 +1203,7 @@ fn parse_reaction_input(edn: &Edn<'_>) -> Result<ReactionInput, DeError> {
 
 fn read_delta_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, EdnError> {
     let entity = read_single_key_map_header(de)?;
-    let input = match entity.as_str() {
+    let input = match entity.as_ref() {
         "atom" => read_delta_atom_input(de)?,
         "bond" => read_delta_bond_input(de)?,
         "dative-bond" => read_delta_dative_bond_input(de)?,
@@ -1221,7 +1221,7 @@ fn read_delta_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, Ed
 
 fn read_delta_atom_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::AtomAdd(read_atom_entry(de)?),
         "remove" => DeltaInput::AtomRemove(read_atom_ref(de)?),
         "modify" => {
@@ -1241,7 +1241,7 @@ fn read_delta_atom_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInpu
 
 fn read_delta_bond_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::BondAdd(read_bond_entry(de)?),
         "remove" => DeltaInput::BondRemove(read_bond_ref(de)?),
         "modify" => {
@@ -1263,7 +1263,7 @@ fn read_delta_dative_bond_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::DativeBondAdd(read_dative_bond_entry(de)?),
         "remove" => DeltaInput::DativeBondRemove(read_dative_bond_ref(de)?),
         "modify" => {
@@ -1285,7 +1285,7 @@ fn read_delta_aromatic_system_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::AromaticSystemAdd(read_aromatic_system_entry(de)?),
         "remove" => DeltaInput::AromaticSystemRemove(read_aromatic_system_ref(de)?),
         "modify" => {
@@ -1309,7 +1309,7 @@ fn read_delta_multicenter_bond_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::MulticenterBondAdd(read_multicenter_bond_entry(de)?),
         "remove" => DeltaInput::MulticenterBondRemove(read_multicenter_bond_ref(de)?),
         "modify" => {
@@ -1333,7 +1333,7 @@ fn read_delta_noncovalent_bond_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::NoncovalentBondAdd(read_noncovalent_bond_entry(de)?),
         "remove" => DeltaInput::NoncovalentBondRemove(read_noncovalent_bond_ref(de)?),
         "modify" => {
@@ -1357,7 +1357,7 @@ fn read_delta_stereo_atom_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::StereoAtomAdd(read_stereo_atom_entry(de)?),
         "remove" => DeltaInput::StereoAtomRemove(read_stereo_atom_ref(de)?),
         "modify" => {
@@ -1379,7 +1379,7 @@ fn read_delta_stereo_bond_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::StereoBondAdd(read_stereo_bond_entry(de)?),
         "remove" => DeltaInput::StereoBondRemove(read_stereo_bond_ref(de)?),
         "modify" => {
@@ -1399,7 +1399,7 @@ fn read_delta_stereo_bond_input(
 
 fn read_delta_constraint_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::ConstraintAdd(read_constraint_dsl(de)?),
         "remove" => DeltaInput::ConstraintRemove(read_constraint_dsl(de)?),
         o => return Err(DeError::Custom(format!("unknown constraint delta op :{o}")).into()),
@@ -3888,6 +3888,19 @@ mod tests {
             Err(expected.clone())
         );
         assert_eq!(ReactionDsl::from_edn_str(source), Err(expected.into()));
+    }
+
+    #[rstest]
+    #[case::key(r#"{:lhs {"atoms" []}}"#)]
+    #[case::section(r#"{:lhs {:atoms 7}}"#)]
+    #[case::entry(r#"{:lhs {:atoms [7]}}"#)]
+    #[case::duplicate(r#"{:lhs {:atoms ["C#z"] :atoms []}}"#)]
+    #[case::trailing(r#"{:lhs {:atoms ["C#z"]}} 8"#)]
+    fn test_reaction_dsl_from_edn_str_invalid_input(#[case] input: &str) {
+        let tree =
+            read_string(input).and_then(|edn| ReactionDsl::from_edn(&edn).map_err(EdnError::De));
+        assert!(tree.is_err(), "{input}");
+        assert!(ReactionDsl::from_edn_str(input).is_err(), "{input}");
     }
 
     #[rstest]
