@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::convert::identity;
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, Index};
 use std::str::FromStr;
@@ -15,6 +16,7 @@ use ::serde::ser::Serializer;
 use ::serde::{Deserialize, Serialize};
 #[cfg(feature = "bignum")]
 use bigdecimal::BigDecimal;
+use hashbrown::Equivalent;
 #[cfg(feature = "bignum")]
 use num_bigint::BigInt;
 
@@ -25,6 +27,7 @@ use crate::error::EdnError;
 use crate::reader::read_string;
 #[cfg(feature = "serde")]
 use crate::serde::{KEYWORD_TOKEN, SYMBOL_TOKEN};
+use crate::tags::TagKey;
 
 /// A keyword value (`:name` or `:ns/name`).
 #[derive(Clone, Debug, Eq)]
@@ -307,6 +310,14 @@ fn variant_ord(v: &Edn<'_>) -> u8 {
 }
 
 /// An EDN value.
+///
+/// # Semantic properties
+///
+/// Tagged values retain their payloads. For equal tags, valid `#inst` strings
+/// compare by timestamp with `jiff`, and valid `#uuid` strings compare by
+/// UUID with `uuid`. All other payloads compare as EDN values. For a given
+/// tag, valid interpreted values sort before malformed payloads constructed
+/// in Rust. Hashing and borrowed lookup use the same equality rules.
 #[derive(Clone, Debug, Default)]
 pub enum Edn<'a> {
     #[default]
@@ -623,7 +634,9 @@ impl PartialEq for Edn<'_> {
             (Edn::List(a) | Edn::Vector(a), Edn::List(b) | Edn::Vector(b)) => a == b,
             (Edn::Map(a), Edn::Map(b)) => a == b,
             (Edn::Set(a), Edn::Set(b)) => a == b,
-            (Edn::Tagged(ta, va), Edn::Tagged(tb, vb)) => ta == tb && va == vb,
+            (Edn::Tagged(tag, payload), Edn::Tagged(..)) => {
+                EdnKeyRef::Tagged(tag, payload).equivalent(other)
+            }
             _ => {
                 debug_assert!(false, "variant_ord should prevent cross-variant pairing");
                 false
@@ -662,7 +675,9 @@ impl Ord for Edn<'_> {
             (Edn::List(a) | Edn::Vector(a), Edn::List(b) | Edn::Vector(b)) => a.cmp(b),
             (Edn::Map(a), Edn::Map(b)) => a.cmp(b),
             (Edn::Set(a), Edn::Set(b)) => a.cmp(b),
-            (Edn::Tagged(ta, va), Edn::Tagged(tb, vb)) => ta.cmp(tb).then_with(|| va.cmp(vb)),
+            (Edn::Tagged(ta, va), Edn::Tagged(tb, vb)) => ta
+                .cmp(tb)
+                .then_with(|| TagKey::new(ta, va, identity).cmp(&TagKey::new(tb, vb, identity))),
             _ => {
                 debug_assert!(false, "variant_ord should prevent cross-variant pairing");
                 Ordering::Equal
@@ -692,7 +707,7 @@ impl Hash for Edn<'_> {
             Edn::Set(s) => s.hash(state),
             Edn::Tagged(tag, inner) => {
                 tag.hash(state);
-                inner.hash(state);
+                TagKey::new(tag, inner, identity).hash(state);
             }
         }
     }

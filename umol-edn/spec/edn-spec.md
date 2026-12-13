@@ -354,12 +354,26 @@ Per the EDN spec, equality is defined per type:
   discriminant.
 - Sets: equal when they contain the same elements.
 - Maps: equal when they have the same key-value entries.
-- Tagged elements: equal when the tag and inner value are equal.
+- Tagged elements require identical tag names. User tags compare their
+  payloads as EDN values.
 
-**`#inst` equality.** The [EDN equality rules](https://github.com/edn-format/edn#equality)
-compare instants by timestamp. The crate currently compares the payload strings
-even with `jiff` enabled. For example, `#inst "2024-01-01T00:00:00Z"` and
-`#inst "2024-01-01T00:00:00+00:00"` compare unequal.
+**Built-in tags.** With the corresponding feature enabled, the crate applies
+the [EDN equality rules](https://github.com/edn-format/edn#equality) to the
+values described in section 15.
+
+- With `jiff`, `#inst` compares by timestamp. For example,
+  `#inst "2026-02-01T00:00:00Z"` equals `#inst "2026-02-01T01:00:00+01:00"`.
+- With `uuid`, `#uuid` compares by UUID. The case of hexadecimal digits
+  makes no difference.
+
+Without the corresponding feature, the decoded strings must match exactly.
+Hashing, ordering, map keys and set membership follow the same rules.
+Enabling a feature can therefore make two map keys duplicates. Printing
+preserves the stored string in either case.
+
+**Rust construction.** A built-in tag constructed directly with a malformed
+payload compares structurally with other malformed values of that tag.
+When validation is enabled, valid values sort before malformed ones.
 
 ## 17. Ambiguity resolutions
 
@@ -378,7 +392,7 @@ Summary of decisions on underspecified areas of the EDN spec:
 | Unicode identifiers                   | Letters, numbers and selected combining marks  | 10      |
 | Identifier normalization              | Preserve the exact spelling                   | 16      |
 | Non-string map keys in structs        | Stringified; serde handles as unknown fields  | 13      |
-| `#inst` equality                      | String comparison, not semantic timestamp      | 16      |
+| Built-in tags without their feature   | Compare the exact decoded strings             | 16      |
 
 ## Round-tripping
 

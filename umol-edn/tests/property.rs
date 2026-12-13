@@ -6,7 +6,8 @@
 //! The round-trip and ordering properties include Unicode identifiers and
 //! qualified names. The keyword readers also receive arbitrary strings.
 //! With Jiff, timestamps across its range exercise the UTC year limit and
-//! round-trip through EDN text to the same instant.
+//! round-trip through EDN text to the same instant. Equivalent offsets
+//! preserve the hash and the order relative to a third instant.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -331,6 +332,22 @@ proptest! {
         prop_assert_eq!(order, reference_cmp(&a, &b));
         prop_assert_eq!(order, b.cmp(&a).reverse());
         prop_assert_eq!(order == Ordering::Equal, a == b);
+    }
+
+    #[cfg(feature = "jiff")]
+    #[test]
+    fn test_edn_cmp_inst(offset in 1u8..24, minute in 0u8..60, other in 0u8..60) {
+        let forms = [
+            format!(r#"#inst "2026-02-01T00:{minute:02}:00Z""#),
+            format!(r#"#inst "2026-02-01T{offset:02}:{minute:02}:00+{offset:02}:00""#),
+            format!(r#"#inst "2026-02-01T00:{other:02}:00Z""#),
+        ];
+        let [a, b, c] = forms.each_ref().map(|s| read_string(s).unwrap());
+        prop_assert_eq!(&a, &b);
+        prop_assert_eq!(hash_of(&a), hash_of(&b));
+        prop_assert_eq!(a.cmp(&b), Ordering::Equal);
+        prop_assert_eq!(a.cmp(&c), minute.cmp(&other));
+        prop_assert_eq!(b.cmp(&c), minute.cmp(&other));
     }
 
     #[test]

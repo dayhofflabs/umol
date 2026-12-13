@@ -101,8 +101,8 @@
 //! |---|---|
 //! | `serde` | [`serde::from_str`], [`serde::to_string`], [`serde::EdnDeserializer`], [`serde::EdnSerializer`] |
 //! | `bignum` | `Edn::BigInt`, `Edn::BigDecimal`, [`serde::EdnBigInt`], [`serde::EdnBigDecimal`] |
-//! | `jiff` | Validate `#inst` strings and convert `jiff::Timestamp` with `inst_to_edn` |
-//! | `uuid` | Validate `#uuid` strings and convert `uuid::Uuid` with `uuid_to_edn` |
+//! | `jiff` | Validate and compare `#inst` by timestamp, convert `jiff::Timestamp` with `inst_to_edn` |
+//! | `uuid` | Validate and compare `#uuid` by UUID, convert `uuid::Uuid` with `uuid_to_edn` |
 //! | `macros` | `#[derive(FromEdn, ToEdn)]`, `edn!` literal macro, field/container attributes |
 //!
 //! # Derive attributes

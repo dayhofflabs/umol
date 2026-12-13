@@ -6,35 +6,65 @@ use std::borrow::Cow;
 #[cfg(feature = "jiff")]
 use jiff::Timestamp;
 #[cfg(feature = "uuid")]
-use uuid::Uuid;
+use uuid::{fmt::Hyphenated, Uuid};
 
-#[cfg(any(feature = "jiff", feature = "uuid"))]
 use crate::edn::Edn;
 #[cfg(feature = "jiff")]
 use crate::error::ParseError;
 
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum TagKey<T> {
+    #[cfg(feature = "jiff")]
+    Inst(Timestamp),
+    #[cfg(feature = "uuid")]
+    Uuid(Uuid),
+    Other(T),
+}
+
+impl<T> TagKey<T> {
+    pub(crate) fn new<'a>(
+        tag: &str,
+        payload: &'a Edn<'a>,
+        other: impl FnOnce(&'a Edn<'a>) -> T,
+    ) -> Self {
+        let key = match (tag, payload) {
+            #[cfg(feature = "jiff")]
+            ("inst", Edn::Str(text)) if is_inst_format(text) => text.parse().ok().map(Self::Inst),
+            #[cfg(feature = "uuid")]
+            ("uuid", Edn::Str(text)) if text.len() == Hyphenated::LENGTH => {
+                Uuid::parse_str(text).ok().map(Self::Uuid)
+            }
+            _ => None,
+        };
+        key.unwrap_or_else(|| Self::Other(other(payload)))
+    }
+}
+
 #[cfg(feature = "jiff")]
-pub(crate) fn parse_inst(text: &str, offset: usize) -> Result<Timestamp, ParseError> {
-    let invalid_format = || ParseError::InvalidInst {
-        offset,
-        reason: format!("\"{text}\": expected an RFC 3339 timestamp"),
-    };
+fn is_inst_format(text: &str) -> bool {
     // Jiff also accepts compact fields, optional seconds, wider offsets and annotations.
     let local = match text.as_bytes() {
         [local @ .., b'Z' | b'z'] => local,
         [local @ .., b'+' | b'-', b'0' | b'1', _, b':', _, _]
         | [local @ .., b'+' | b'-', b'2', b'0'..=b'3', b':', _, _] => local,
-        _ => return Err(invalid_format()),
+        _ => return false,
     };
-    if local.len() < 19
-        || local[4] != b'-'
-        || local[7] != b'-'
-        || !matches!(local[10], b'T' | b't')
-        || local[13] != b':'
-        || local[16] != b':'
-        || (local.len() > 19 && local[19] != b'.')
-    {
-        return Err(invalid_format());
+    local.len() >= 19
+        && local[4] == b'-'
+        && local[7] == b'-'
+        && matches!(local[10], b'T' | b't')
+        && local[13] == b':'
+        && local[16] == b':'
+        && (local.len() == 19 || local[19] == b'.')
+}
+
+#[cfg(feature = "jiff")]
+pub(crate) fn parse_inst(text: &str, offset: usize) -> Result<Timestamp, ParseError> {
+    if !is_inst_format(text) {
+        return Err(ParseError::InvalidInst {
+            offset,
+            reason: format!("\"{text}\": expected an RFC 3339 timestamp"),
+        });
     }
     text.parse().map_err(|e| ParseError::InvalidInst {
         offset,

@@ -574,14 +574,13 @@ fn edn_map<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> 
                     let key = edn_value_dispatch(input, context)?;
                     skip_ws_and_discards(input, context)?;
                     let val = edn_value_dispatch(input, context)?;
-                    if context.config.duplicate_keys == DuplicateKeyPolicy::Error
-                        && map.contains_key(&key)
+                    if map.insert(key, val).is_some()
+                        && context.config.duplicate_keys == DuplicateKeyPolicy::Error
                     {
                         return Err(ErrMode::Cut(ParseError::DuplicateKey {
                             offset: key_offset,
                         }));
                     }
-                    map.insert(key, val);
                 }
             }
         }

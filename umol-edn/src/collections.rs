@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet as StdHashSet;
+use std::convert::identity;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Deref;
 use std::slice::Iter as SliceIter;
@@ -15,6 +16,7 @@ use crate::edn::Edn;
 #[cfg(feature = "bignum")]
 use crate::edn::EdnBigDecimal;
 use crate::error::DeError;
+use crate::tags::TagKey;
 use crate::traits::FromEdn;
 
 /// Borrowed key representation for looking up values in [`EdnMap`] and [`EdnSet`]
@@ -125,7 +127,7 @@ impl Hash for EdnKeyRef<'_> {
             Self::Set(s) => s.hash(state),
             Self::Tagged(tag, inner) => {
                 tag.hash(state);
-                (*inner).hash(state);
+                TagKey::new(tag, inner, identity).hash(state);
             }
         }
     }
@@ -149,7 +151,11 @@ impl hashbrown::Equivalent<Edn<'_>> for EdnKeyRef<'_> {
             (Self::List(a) | Self::Vector(a), Edn::List(b) | Edn::Vector(b)) => *a == &**b,
             (Self::Map(a), Edn::Map(b)) => *a == b,
             (Self::Set(a), Edn::Set(b)) => *a == b,
-            (Self::Tagged(ta, va), Edn::Tagged(tb, vb)) => *ta == &**tb && *va == &**vb,
+            (Self::Tagged(ta, va), Edn::Tagged(tb, vb)) => {
+                *ta == tb.as_ref()
+                    && (matches!((*va, vb.as_ref()), (Edn::Str(a), Edn::Str(b)) if a == b)
+                        || TagKey::new(ta, va, identity) == TagKey::new(tb, vb, identity))
+            }
             _ => false,
         }
     }
@@ -161,7 +167,7 @@ enum EdnSortKey<'a> {
     Sequence(Vec<Self>),
     Map(Vec<(Self, Self)>),
     Set(Vec<Self>),
-    Tagged(&'a str, Box<Self>),
+    Tagged(&'a str, TagKey<Box<Self>>),
 }
 
 impl<'a> EdnSortKey<'a> {
@@ -172,7 +178,9 @@ impl<'a> EdnSortKey<'a> {
             }
             Edn::Map(map) => Self::from_map(map),
             Edn::Set(set) => Self::from_set(set),
-            Edn::Tagged(tag, value) => Self::Tagged(tag, Box::new(Self::new(value))),
+            Edn::Tagged(tag, value) => {
+                Self::Tagged(tag, TagKey::new(tag, value, |v| Box::new(Self::new(v))))
+            }
             Edn::Nil
             | Edn::Bool(_)
             | Edn::Int(_)
@@ -200,6 +208,18 @@ impl<'a> EdnSortKey<'a> {
         items.sort();
         Self::Set(items)
     }
+}
+
+pub(crate) fn sort_by_edn<'a, T>(items: &mut [T], key: impl Fn(&T) -> &'a Edn<'a>) {
+    #[cfg(any(feature = "jiff", feature = "uuid"))]
+    if items.iter().any(|item| {
+        matches!(key(item), Edn::Tagged(tag, _) if
+            (cfg!(feature = "jiff") && tag == "inst") || (cfg!(feature = "uuid") && tag == "uuid"))
+    }) {
+        items.sort_by_cached_key(|item| EdnSortKey::new(key(item)));
+        return;
+    }
+    items.sort_by_key(key);
 }
 
 /// An unordered map of EDN values.

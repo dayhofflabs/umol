@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::collections::sort_by_edn;
 use crate::edn::Edn;
 use crate::parser::{is_ws, scan_identifier, IdentifierKind};
 
@@ -26,7 +27,7 @@ impl fmt::Display for Edn<'_> {
             Edn::Map(m) => {
                 write!(f, "{{")?;
                 let mut entries: Vec<_> = m.iter().collect();
-                entries.sort_by_key(|(k, _)| *k);
+                sort_by_edn(&mut entries, |(key, _)| *key);
                 for (i, (k, v)) in entries.iter().enumerate() {
                     if i > 0 {
                         write!(f, " ")?;
@@ -38,7 +39,7 @@ impl fmt::Display for Edn<'_> {
             Edn::Set(s) => {
                 write!(f, "#{{")?;
                 let mut elems: Vec<_> = s.iter().collect();
-                elems.sort();
+                sort_by_edn(&mut elems, |item| *item);
                 for (i, v) in elems.iter().enumerate() {
                     if i > 0 {
                         write!(f, " ")?;

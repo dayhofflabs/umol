@@ -945,18 +945,46 @@ is already approved. The plan does not introduce a second reader API.
   0.1–0.2 µs per batch. Vectors of 1,024 short strings and keywords
   took 3% and 4–5% longer respectively in these runs. The integer vector
   result changed direction in a separate build.
-- **S3c · Breaking** [dep: S3b] Implement Decision 15 together in `edn.rs`
-  and `collections.rs`. Cover `Edn`, `EdnKeyRef` hashing and equivalence,
-  `EdnSortKey`, nested maps and sets, `DynEdn` and sorted output. Test equal
-  instants with different offsets, UUID case, disabled features, unrelated
-  tags and directly constructed invalid payloads. Check that equal values hash
-  alike and that comparison gives `Equal` exactly for equal values. Check
-  transitivity, borrowed lookup and preserved payload text. Two spellings of
-  one instant must compare the same way to a malformed third value, even if
-  its text falls between them lexically. Measure actual tagged-key sorting
-  and lookup before considering stored state.
-- **S3d · Breaking** [dep: S3c] Use map and set insertion results in
-  `parser.rs` for Decision 19. Report the second occurrence at its start.
+- **S3c · Breaking** [dep: S3b] **Completed.** `Edn`, `DynEdn`, borrowed
+  lookups and nested collection ordering follow Decision 15. The
+  [tag key](../umol-edn/src/tags.rs) interprets valid strings with the
+  corresponding feature enabled. Other payloads compare structurally.
+  Within the same tag, interpreted values sort before malformed payloads
+  constructed in Rust. Two spellings of the same instant therefore compare
+  identically to a malformed string even when it falls between them lexically.
+  The [tag tests](../umol-edn/tests/tags.rs) cover both features independently,
+  hashing, membership, lookup and original spellings in sorted output.
+  A [property test](../umol-edn/tests/property.rs) varies the offset and
+  compares both spellings to a third instant.
+
+  The [parser](../umol-edn/src/parser.rs) now detects duplicate keys from
+  the map insertion result, bringing that part of S3d forward. This saves
+  a hash lookup per entry. Both formatters use `collections::sort_by_edn`.
+  When a map key or set member has an enabled built-in tag, the sort
+  computes each key once. Other collections keep the ordinary sort.
+  Hashing still interprets the stored string on demand. Matching strings
+  need no conversion for equality. `Edn` stores no additional state.
+
+  Two all-feature [benchmark](../umol-edn/benches/parsing.rs) runs per build
+  on the 1,024-key maps gave the following times in µs. The S3c rows show
+  the effect of the insertion and sorting changes. Lookup visits every key
+  using its original spelling. Display includes sorting.
+
+  | Key | Build | Parse | Lookup | Display |
+  | --- | --- | ---: | ---: | ---: |
+  | `#inst` | S3b (`ae484a9da`) | 185–187 | 30 | 377 |
+  | `#inst` | S3c before | 333–335 | 62–64 | 1,234–1,240 |
+  | `#inst` | S3c after | 277–290 | 63 | 371 |
+  | `#uuid` | S3b | 160–161 | 31 | 369–376 |
+  | `#uuid` | S3c before | 253–256 | 47 | 873–892 |
+  | `#uuid` | S3c after | 214–217 | 47 | 366–369 |
+
+  Reading the 1,025-entry keyword map took 71–72 µs, down from 78–79 µs.
+  Sorting either tagged map requested 32 KiB more temporary storage.
+  Peak live bytes stayed at 80 KiB for both display cases. Allocation
+  counts and retained bytes matched across all 47 S0c cases.
+- **S3d · Breaking** [dep: S3c] Use the set insertion result in `parser.rs`
+  for Decision 19. Report the second occurrence at its start.
   The current `DuplicateKey` message names a map key. Include the set diagnostic
   in the `ParseError` review and check its offset through every reader.
   Cover `LastWins` for maps, repeated set members, equivalent list and vector

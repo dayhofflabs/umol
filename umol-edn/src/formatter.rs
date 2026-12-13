@@ -8,7 +8,7 @@ use ::serde::Serialize;
 use itoa::Buffer as ItoaBuffer;
 use zmij::Buffer as ZmijBuffer;
 
-use crate::collections::EdnMap;
+use crate::collections::{sort_by_edn, EdnMap};
 use crate::edn::Edn;
 #[cfg(feature = "serde")]
 use crate::error::EdnError;
@@ -75,7 +75,7 @@ fn write_edn(out: &mut String, edn: &Edn<'_>, fmt: &FormatConfig, depth: usize) 
         Edn::Set(s) => {
             let mut items: Vec<&Edn<'_>> = s.iter().collect();
             if fmt.sort_sets {
-                items.sort();
+                sort_by_edn(&mut items, |item| *item);
             }
             write_set(out, &items, fmt, depth);
         }
@@ -278,7 +278,7 @@ fn write_map(out: &mut String, m: &EdnMap<'_>, fmt: &FormatConfig, depth: usize)
 
     let mut entries: Vec<_> = m.iter().collect();
     if fmt.sort_maps {
-        entries.sort_by(|a, b| a.0.cmp(b.0));
+        sort_by_edn(&mut entries, |(key, _)| *key);
     }
 
     let separator = if fmt.commas { ", " } else { " " };
