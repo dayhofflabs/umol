@@ -340,6 +340,11 @@ fields. A field with `skip_if` can still be written and must have its own key.
 non-nil payload in the map form. Always write `:empty`. The rule applies
 whether or not the enum also contains data-carrying variants.
 
+Both native derives reject conflicting variant names at compile time.
+Check each enum after renaming or kebab-case conversion. A unit variant
+and a data-carrying variant also need separate names because both accept
+single-entry maps.
+
 ### Reader observations
 
 - The [FromEdn contract](../umol-edn/src/traits.rs) requires an override to preserve the
@@ -1084,11 +1089,35 @@ is already approved. The plan does not introduce a second reader API.
   zero to [147 KiB peak heap](../umol-edn/benches/memory.rs). Tracking
   borrowed keyword names separately took 89 µs and 51 KiB. A single
   `EdnSet` was faster and covers arbitrary keys.
-- **S4c · Breaking** [dep: S4b] Reconcile unit-only and mixed enum expansion
-  in both derive modules (Decision 24). Test the three accepted unit forms,
-  non-nil payload rejection, wrong map cardinality, renames and canonical
-  keyword output. Retest newtype, tuple, named and transparent conversions
-  through both entry points, including nested failures.
+- **S4c · Breaking** [dep: S4b] **Completed.** The [native derive](../umol-edn-macros/src/derive_from_edn.rs)
+  uses one expansion for all enums (Decision 24). Both readers accept
+  `:empty`, `"empty"` and `{:empty nil}` for a unit variant. Any other
+  payload gives `TypeMismatch` with `expected: "nil"`. The [writer](../umol-edn-macros/src/derive_to_edn.rs)
+  emits `:empty`. For an incompatible map the text reader can reparse the
+  original input through the tree to preserve error precedence. For example,
+  `{:int [] :int 1}` fails with `DuplicateKey` at byte 9 before conversion.
+
+  With `Red` and `#[edn(rename = "red")] Count(i64)`, writing `Count(3)`
+  produced `{:red 3}` and both readers returned `Red`. Both derives now
+  [check variant names](../umol-edn-macros/src/lib.rs) at compile time.
+  A downstream build verified six diagnostics at the second variant.
+  The derives still accept arbitrary rename strings. For example,
+  `#[edn(rename = "bad key")]` writes `:bad key`, which the text reader
+  rejects with `TrailingContent` at byte 5.
+
+  The [derive tests](../umol-edn/tests/derives.rs) cover renames, map size,
+  payload types, output and nested conversions. Across all 26 separators,
+  a downstream check matched 1,456 values and outputs, 4,056 payload
+  errors, 520 map size errors and 3,588 syntax errors against explicit
+  expectations. In a Rust 2024 crate the readers agreed in all 50,616
+  comparisons.
+
+  Two [benchmark](../umol-graph-ir/benches/parsing.rs) runs per build compared
+  S4b (`751b54629`) with S4c. Reading `:natural` directly went from
+  18.8–19.0 ns to 19.4 ns. `AtomDefaults` went from 1.00–1.04 µs to
+  1.03–1.05 µs and `MoleculeDefaults` from 4.48–4.49 µs to 4.63 µs.
+  Simple keyword, string and map inputs for a unit variant took no heap
+  allocations in the text reader for either unit-only or mixed enums.
 - **S4d · Additive** [dep: S4c] In `umol-graph-ir`, exercise configuration
   derives, `AtomDsl` subgrammar diagnostics, `dsl/edn_utils.rs` map reading
   and `dsl/reaction_span.rs` entry slices. Check molecule, reaction and

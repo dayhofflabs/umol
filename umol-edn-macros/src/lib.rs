@@ -39,15 +39,16 @@ pub fn derive_to_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
         .into()
 }
 
-fn check_field_keys<'a>(
-    fields: impl Iterator<Item = (&'a syn::Ident, &'a str)>,
+fn check_keys<'a>(
+    kind: &str,
+    keys: impl Iterator<Item = (&'a syn::Ident, &'a str)>,
 ) -> syn::Result<()> {
-    let mut keys = HashMap::new();
-    for (field, key) in fields {
-        if let Some(first) = keys.insert(key, field) {
+    let mut seen = HashMap::new();
+    for (ident, key) in keys {
+        if let Some(first) = seen.insert(key, ident) {
             return Err(syn::Error::new(
-                field.span(),
-                format!("fields `{first}` and `{field}` both map to `:{key}`"),
+                ident.span(),
+                format!("{kind} `{first}` and `{ident}` both map to `:{key}`"),
             ));
         }
     }
@@ -365,9 +366,25 @@ mod tests {
         r#"struct Row { n: Option<i64>, #[edn(rename = "n", skip_if = "is_zero")] count: i64 }"#,
         "fields `n` and `count` both map to `:n`"
     )]
-    #[case::variant(
+    #[case::variant_fields(
         r#"enum Data { Row { #[edn(rename = "item-id")] id: i64, item_id: i64 } }"#,
         "fields `id` and `item_id` both map to `:item-id`"
+    )]
+    #[case::units(
+        r#"enum Color { Red, #[edn(rename = "red")] Crimson }"#,
+        "variants `Red` and `Crimson` both map to `:red`"
+    )]
+    #[case::mixed(
+        r#"enum Value { Red, #[edn(rename = "red")] Count(i64) }"#,
+        "variants `Red` and `Count` both map to `:red`"
+    )]
+    #[case::data(
+        r#"enum Data { #[edn(rename = "row")] Entry { n: i64 }, Row(i64, i64) }"#,
+        "variants `Entry` and `Row` both map to `:row`"
+    )]
+    #[case::initials(
+        "enum Format { HttpStatus, HTTPStatus }",
+        "variants `HttpStatus` and `HTTPStatus` both map to `:http-status`"
     )]
     fn test_expand_error(#[case] input: &str, #[case] expected: &str) {
         let item = syn::parse_str::<DeriveInput>(input).unwrap();

@@ -35,7 +35,7 @@
 //! - Struct variants as single-key maps with map values: `{:variant-name {:field v}}`
 //!
 //! Variant naming: Rust `PascalCase` → `kebab-case` by default.
-//! Override with `#[edn(rename = "...")]`.
+//! Override with `#[edn(rename = "...")]`. Each variant must have a distinct name.
 
 use heck::ToKebabCase;
 use proc_macro2::TokenStream as TokenStream2;
@@ -45,7 +45,7 @@ use syn::{
     Type,
 };
 
-use crate::check_field_keys;
+use crate::check_keys;
 
 pub fn expand(input: DeriveInput) -> Result<TokenStream2, syn::Error> {
     if has_container_attr(&input.attrs, "transparent") {
@@ -121,6 +121,7 @@ fn expand_struct(
 // Enums
 fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::Error> {
     let mut arms = Vec::new();
+    let mut keys = Vec::with_capacity(data.variants.len());
 
     for variant in &data.variants {
         let ident = &variant.ident;
@@ -238,7 +239,12 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::
         };
 
         arms.push(arm);
+        keys.push((ident, key));
     }
+    check_keys(
+        "variants",
+        keys.iter().map(|(ident, key)| (*ident, key.as_str())),
+    )?;
 
     Ok(quote! {
         impl ::umol_edn::ToEdn for #name {
@@ -355,7 +361,8 @@ fn parse_fields(fields: &FieldsNamed) -> syn::Result<Vec<FieldInfo>> {
 
         parsed.push(FieldInfo { ident, key, ser });
     }
-    check_field_keys(
+    check_keys(
+        "fields",
         parsed
             .iter()
             .filter(|field| !matches!(field.ser, FieldSer::Skip))

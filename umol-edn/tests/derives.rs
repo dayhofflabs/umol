@@ -9,10 +9,6 @@ use umol_edn::{
     read_string, DeError, Edn, EdnError, EdnStreamDeserializer, FromEdn, ParseError, ToEdn,
 };
 
-// ---------------------------------------------------------------------------
-// Unit enum
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, FromEdn, ToEdn)]
 enum Color {
     Red,
@@ -21,125 +17,149 @@ enum Color {
 }
 
 #[rstest]
-#[case::red(":red", Color::Red)]
-#[case::dark_blue(":dark-blue", Color::DarkBlue)]
-#[case::light_green(":light-green", Color::LightGreen)]
-fn test_unit_enum_from_edn(#[case] input: &str, #[case] expected: Color) {
-    let tree = read_string(input).unwrap();
-    assert_eq!(Color::from_edn(&tree).unwrap(), expected);
-}
-
-#[rstest]
-#[case::keyword(":dark-blue", Color::DarkBlue)]
-#[case::string(r#""dark-blue""#, Color::DarkBlue)]
-#[case::discard(r#"#_ "red" "light-green""#, Color::LightGreen)]
-fn test_color_from_edn_str(#[case] input: &str, #[case] expected: Color) {
+#[case::red(":red", Color::Red, "red")]
+#[case::compound(":dark-blue", Color::DarkBlue, "dark-blue")]
+#[case::green(":light-green", Color::LightGreen, "light-green")]
+#[case::string(r#""dark-blue""#, Color::DarkBlue, "dark-blue")]
+#[case::discard(r#"#_ "red" "light-green""#, Color::LightGreen, "light-green")]
+#[case::map("{:dark-blue nil}", Color::DarkBlue, "dark-blue")]
+#[case::comments("{#_ :blue :red ;value\r\n #_ false nil, #_ 3}", Color::Red, "red")]
+fn test_color_from_edn_str_roundtrip(
+    #[case] input: &str,
+    #[case] expected: Color,
+    #[case] key: &str,
+) {
     let tree = read_string(input).unwrap();
     assert_eq!(Color::from_edn(&tree).unwrap(), expected);
     assert_eq!(Color::from_edn_str(input).unwrap(), expected);
+    let output = expected.to_edn();
+    assert_eq!(output, Edn::keyword(key));
+    assert_eq!(Color::from_edn(&output).unwrap(), expected);
+    assert_eq!(Color::from_edn_str(&output.to_string()).unwrap(), expected);
 }
 
 #[rstest]
-#[case::red(Color::Red, ":red")]
-#[case::dark_blue(Color::DarkBlue, ":dark-blue")]
-#[case::light_green(Color::LightGreen, ":light-green")]
-fn test_unit_enum_to_edn(#[case] value: Color, #[case] expected_edn: &str) {
-    let edn = value.to_edn();
-    assert_eq!(edn.to_string(), expected_edn);
+#[case::unknown(":magenta", DeError::Custom(r#"unknown Color variant: "magenta""#.into()))]
+#[case::unknown_map("{:magenta nil}", DeError::Custom(r#"unknown Color variant: "magenta""#.into()))]
+#[case::integer("7", DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] })]
+#[case::empty("{}", DeError::Custom("expected single-key map for Color variant, got 0 keys".into()))]
+#[case::multiple("{:red 1 :dark-blue nil}", DeError::Custom("expected single-key map for Color variant, got 2 keys".into()))]
+#[case::string_key(r#"{"red" nil}"#, DeError::TypeMismatch { expected: "keyword", got: "string", path: vec![] })]
+#[case::symbol_key("{red nil}", DeError::TypeMismatch { expected: "keyword", got: "symbol", path: vec![] })]
+#[case::number("{:red 3}", DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] })]
+#[case::string(r#"{:red "nil"}"#, DeError::TypeMismatch { expected: "nil", got: "string", path: vec![] })]
+#[case::keyword("{:red :nil}", DeError::TypeMismatch { expected: "nil", got: "keyword", path: vec![] })]
+#[case::vector("{:dark-blue []}", DeError::TypeMismatch { expected: "nil", got: "vector", path: vec![] })]
+fn test_color_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Color::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Color::from_edn_str(input), Err(EdnError::De(error)));
 }
 
-#[test]
-fn test_unit_enum_roundtrip() {
-    for color in [Color::Red, Color::DarkBlue, Color::LightGreen] {
-        let edn = color.to_edn();
-        let back = Color::from_edn(&edn).unwrap();
-        assert_eq!(color, back);
-    }
+#[rstest]
+#[case::missing("{:red}", ParseError::UnexpectedToken { offset: 5, found: '}' })]
+#[case::escape(r#""r\u0065d""#, ParseError::InvalidEscape { offset: 2 })]
+#[case::duplicate("{:red nil :red nil}", ParseError::DuplicateKey { offset: 10 })]
+#[case::trailing("{:red nil} tail", ParseError::TrailingContent { offset: 11 })]
+#[case::discard("{:red nil} #_ [", ParseError::UnexpectedEof { offset: 15 })]
+fn test_color_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
+    let expected = EdnError::Parse(error);
+    assert_eq!(read_string(input), Err(expected.clone()));
+    assert_eq!(Color::from_edn_str(input), Err(expected));
 }
-
-#[test]
-fn test_unit_enum_unknown_variant() {
-    let tree = read_string(":magenta").unwrap();
-    let err = Color::from_edn(&tree).unwrap_err();
-    assert!(err.to_string().contains("unknown Color variant"));
-}
-
-#[test]
-fn test_unit_enum_wrong_type() {
-    let tree = read_string("42").unwrap();
-    assert!(Color::from_edn(&tree).is_err());
-}
-
-// ---------------------------------------------------------------------------
-// Unit enum with rename
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, FromEdn, ToEdn)]
 enum Bond {
-    #[edn(rename = "single")]
+    #[edn(rename = "bond/single")]
     Single,
     #[edn(rename = "double")]
     Double,
 }
 
 #[rstest]
-#[case::single(":single", Bond::Single)]
-#[case::double(":double", Bond::Double)]
-fn test_unit_enum_rename(#[case] input: &str, #[case] expected: Bond) {
+#[case::single(":bond/single", Bond::Single, "bond/single")]
+#[case::double(":double", Bond::Double, "double")]
+#[case::string(r#""bond/single""#, Bond::Single, "bond/single")]
+#[case::map("{:bond/single nil}", Bond::Single, "bond/single")]
+fn test_bond_from_edn_str(#[case] input: &str, #[case] expected: Bond, #[case] key: &str) {
     let tree = read_string(input).unwrap();
     assert_eq!(Bond::from_edn(&tree).unwrap(), expected);
-    assert_eq!(expected.to_edn().to_string(), input);
+    assert_eq!(Bond::from_edn_str(input).unwrap(), expected);
+    assert_eq!(expected.to_edn(), Edn::keyword(key));
 }
-
-// ---------------------------------------------------------------------------
-// Mixed enum (unit + newtype + tuple + struct variants)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, FromEdn, ToEdn)]
 enum Value {
     Nil,
-    Int(i64),
+    #[edn(rename = "item/empty")]
+    Empty,
+    #[edn(rename = "int")]
+    Integer(Score),
     Pair(i64, i64),
-    Named { name: String, value: i64 },
+    Named {
+        name: String,
+        value: i64,
+    },
 }
 
 #[rstest]
-#[case::unit(":nil", Value::Nil)]
-#[case::string(r#""nil""#, Value::Nil)]
-#[case::newtype("{:int 7}", Value::Int(7))]
-#[case::tuple("{:pair [3 5]}", Value::Pair(3, 5))]
-#[case::struct_variant("{:named {:name \"x\" :value 10}}", Value::Named { name: "x".into(), value: 10 })]
-fn test_value_from_edn(#[case] input: &str, #[case] expected: Value) {
+#[case::unit(":nil", Value::Nil, ":nil")]
+#[case::string(r#""nil""#, Value::Nil, ":nil")]
+#[case::map("{:nil nil}", Value::Nil, ":nil")]
+#[case::renamed(":item/empty", Value::Empty, ":item/empty")]
+#[case::renamed_string(r#""item/empty""#, Value::Empty, ":item/empty")]
+#[case::renamed_map("{:item/empty #_ [1] nil}", Value::Empty, ":item/empty")]
+#[case::newtype("{:int 7}", Value::Integer(Score(7)), "{:int 7}")]
+#[case::tuple("{:pair [3 5]}", Value::Pair(3, 5), "{:pair [3 5]}")]
+#[case::named(r#"{:named {:value 10 :name "x"}}"#, Value::Named { name: "x".into(), value: 10 }, r#"{:named {:name "x" :value 10}}"#)]
+fn test_value_from_edn_str_roundtrip(
+    #[case] input: &str,
+    #[case] expected: Value,
+    #[case] canonical: &str,
+) {
     let tree = read_string(input).unwrap();
     assert_eq!(Value::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Value::from_edn_str(input).unwrap(), expected);
+    let output = expected.to_edn();
+    assert_eq!(output.to_string(), canonical);
+    assert_eq!(Value::from_edn(&output).unwrap(), expected);
+    assert_eq!(Value::from_edn_str(canonical).unwrap(), expected);
 }
 
 #[rstest]
-#[case::unit(":nil", Value::Nil)]
-#[case::string(r#""nil""#, Value::Nil)]
-#[case::newtype("{:int 7}", Value::Int(7))]
-#[case::tuple("{:pair [3 5]}", Value::Pair(3, 5))]
-#[case::struct_variant("{:named {:name \"x\" :value 10}}", Value::Named { name: "x".into(), value: 10 })]
-fn test_value_from_edn_str(#[case] input: &str, #[case] expected: Value) {
-    assert_eq!(Value::from_edn_str(input).unwrap(), expected);
+#[case::unknown(":bogus", DeError::Custom(r#"unknown Value variant: "bogus""#.into()))]
+#[case::rename("{:empty nil}", DeError::Custom(r#"unknown Value variant: "empty""#.into()))]
+#[case::bare_data(r#""int""#, DeError::Custom(r#"unknown Value variant: "int""#.into()))]
+#[case::integer("123", DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] })]
+#[case::empty("{}", DeError::Custom("expected single-key map for Value variant, got 0 keys".into()))]
+#[case::multiple("{:nil nil :int 1}", DeError::Custom("expected single-key map for Value variant, got 2 keys".into()))]
+#[case::multiple_data("{:int [] :nil nil}", DeError::Custom("expected single-key map for Value variant, got 2 keys".into()))]
+#[case::discarded("{#_ :int #_ 5}", DeError::Custom("expected single-key map for Value variant, got 0 keys".into()))]
+#[case::string_key(r#"{"nil" nil}"#, DeError::TypeMismatch { expected: "keyword", got: "string", path: vec![] })]
+#[case::number("{:nil 5}", DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] })]
+#[case::boolean("{:item/empty false}", DeError::TypeMismatch { expected: "nil", got: "bool", path: vec![] })]
+#[case::vector("{:nil [1 2]}", DeError::TypeMismatch { expected: "nil", got: "vector", path: vec![] })]
+#[case::newtype(r#"{:int "3"}"#, DeError::TypeMismatch { expected: "int", got: "string", path: vec![] })]
+#[case::tuple("{:pair [3 nil]}", DeError::TypeMismatch { expected: "int", got: "nil", path: vec![] })]
+#[case::named("{:named {:name 3 :value 1}}", DeError::TypeMismatch { expected: "string", got: "int", path: vec![] })]
+fn test_value_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Value::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Value::from_edn_str(input), Err(EdnError::De(error)));
 }
 
-#[test]
-fn test_mixed_enum_roundtrip() {
-    let values = vec![
-        Value::Nil,
-        Value::Int(7),
-        Value::Pair(3, 5),
-        Value::Named {
-            name: "x".into(),
-            value: 10,
-        },
-    ];
-    for v in values {
-        let edn = v.to_edn();
-        let back = Value::from_edn(&edn).unwrap();
-        assert_eq!(v, back);
-    }
+#[rstest]
+#[case::unit("{:nil nil :nil 5}", ParseError::DuplicateKey { offset: 10 })]
+#[case::newtype("{:int [] :int 1}", ParseError::DuplicateKey { offset: 9 })]
+#[case::tuple("{:pair [1 2] :pair [3 4]}", ParseError::DuplicateKey { offset: 13 })]
+#[case::named("{:named {} :named {}}", ParseError::DuplicateKey { offset: 11 })]
+#[case::missing("{:nil #_ 5}", ParseError::UnexpectedToken { offset: 10, found: '}' })]
+#[case::value(r#"{:nil 8 :n "\q"}"#, ParseError::InvalidEscape { offset: 12 })]
+#[case::trailing("{:nil 1} more", ParseError::TrailingContent { offset: 9 })]
+fn test_value_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
+    let expected = EdnError::Parse(error);
+    assert_eq!(read_string(input), Err(expected.clone()));
+    assert_eq!(Value::from_edn_str(input), Err(expected));
 }
 
 // ---------------------------------------------------------------------------
@@ -290,39 +310,6 @@ fn test_edn_default_attr_from_edn_str() {
 }
 
 // ---------------------------------------------------------------------------
-// Mixed enum fused streaming path
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_mixed_enum_from_edn_str_roundtrip() {
-    let values = vec![
-        Value::Nil,
-        Value::Int(7),
-        Value::Pair(3, 5),
-        Value::Named {
-            name: "x".into(),
-            value: 10,
-        },
-    ];
-    for v in values {
-        let edn_str = v.to_edn().to_string();
-        let back = Value::from_edn_str(&edn_str).unwrap();
-        assert_eq!(v, back);
-    }
-}
-
-#[test]
-fn test_mixed_enum_from_edn_str_unknown_variant() {
-    let err = Value::from_edn_str(":bogus").unwrap_err();
-    assert!(err.to_string().contains("unknown"));
-}
-
-#[test]
-fn test_mixed_enum_from_edn_str_wrong_type() {
-    assert!(Value::from_edn_str("123").is_err());
-}
-
-// ---------------------------------------------------------------------------
 // Struct field rename
 // ---------------------------------------------------------------------------
 
@@ -393,40 +380,29 @@ fn test_counts_from_edn_str_roundtrip(#[case] input: &str, #[case] expected: Cou
     assert_eq!(expected.to_edn(), tree);
 }
 
-// ---------------------------------------------------------------------------
-// Transparent newtype (tuple struct)
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, FromEdn, ToEdn)]
 #[edn(transparent)]
 struct Score(i64);
 
-#[test]
-fn test_transparent_tuple_from_edn() {
-    let tree = read_string("7").unwrap();
-    assert_eq!(Score::from_edn(&tree).unwrap(), Score(7));
+#[rstest]
+#[case::number("7", Score(7))]
+#[case::discard("#_ 9 13", Score(13))]
+fn test_score_from_edn_str_roundtrip(#[case] input: &str, #[case] expected: Score) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Score::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Score::from_edn_str(input).unwrap(), expected);
+    let output = expected.to_edn();
+    assert_eq!(output, tree);
+    assert_eq!(Score::from_edn_str(&output.to_string()).unwrap(), expected);
 }
 
-#[test]
-fn test_transparent_tuple_to_edn() {
-    assert_eq!(Score(7).to_edn().to_string(), "7");
+#[rstest]
+#[case::vector("[7]", DeError::TypeMismatch { expected: "int", got: "vector", path: vec![] })]
+fn test_score_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Score::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Score::from_edn_str(input), Err(EdnError::De(error)));
 }
-
-#[test]
-fn test_transparent_tuple_from_edn_str() {
-    assert_eq!(Score::from_edn_str("7").unwrap(), Score(7));
-}
-
-#[test]
-fn test_transparent_tuple_roundtrip() {
-    let s = Score(13);
-    let back = Score::from_edn(&s.to_edn()).unwrap();
-    assert_eq!(s, back);
-}
-
-// ---------------------------------------------------------------------------
-// Transparent newtype (named struct)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, FromEdn, ToEdn)]
 #[edn(transparent)]
@@ -434,25 +410,27 @@ struct Label {
     value: String,
 }
 
-#[test]
-fn test_transparent_named_from_edn() {
-    let tree = read_string(r#""hello""#).unwrap();
-    let l = Label::from_edn(&tree).unwrap();
-    assert_eq!(l.value, "hello");
-}
-
-#[test]
-fn test_transparent_named_to_edn() {
-    let l = Label {
-        value: "hello".into(),
+#[rstest]
+#[case::string(r#""hello""#, "hello")]
+#[case::escape(r#""a\tb""#, "a\tb")]
+fn test_label_from_edn_str_roundtrip(#[case] input: &str, #[case] value: &str) {
+    let expected = Label {
+        value: value.into(),
     };
-    assert_eq!(l.to_edn().to_string(), r#""hello""#);
+    let tree = read_string(input).unwrap();
+    assert_eq!(Label::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Label::from_edn_str(input).unwrap(), expected);
+    let output = expected.to_edn();
+    assert_eq!(output, tree);
+    assert_eq!(Label::from_edn_str(&output.to_string()).unwrap(), expected);
 }
 
-#[test]
-fn test_transparent_named_from_edn_str() {
-    let l = Label::from_edn_str(r#""world""#).unwrap();
-    assert_eq!(l.value, "world");
+#[rstest]
+#[case::map(r#"{:value "hello"}"#, DeError::TypeMismatch { expected: "string", got: "map", path: vec![] })]
+fn test_label_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Label::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Label::from_edn_str(input), Err(EdnError::De(error)));
 }
 
 // ---------------------------------------------------------------------------
@@ -646,29 +624,6 @@ fn test_record_from_edn_str_error(#[case] input: &str, #[case] offset: usize) {
 // ---------------------------------------------------------------------------
 
 #[rstest]
-#[case::red(":red")]
-#[case::dark_blue(":dark-blue")]
-#[case::light_green(":light-green")]
-fn test_from_edn_str_agrees_with_from_edn_unit_enum(#[case] input: &str) {
-    let tree = read_string(input).unwrap();
-    let via_tree = Color::from_edn(&tree).unwrap();
-    let via_str = Color::from_edn_str(input).unwrap();
-    assert_eq!(via_tree, via_str);
-}
-
-#[rstest]
-#[case::unit(":nil")]
-#[case::newtype("{:int 7}")]
-#[case::tuple("{:pair [3 5]}")]
-#[case::struct_variant("{:named {:name \"x\" :value 10}}")]
-fn test_from_edn_str_agrees_with_from_edn_mixed_enum(#[case] input: &str) {
-    let tree = read_string(input).unwrap();
-    let via_tree = Value::from_edn(&tree).unwrap();
-    let via_str = Value::from_edn_str(input).unwrap();
-    assert_eq!(via_tree, via_str);
-}
-
-#[rstest]
 #[case::minimal(r#"{:name "a"}"#)]
 #[case::with_items(r#"{:name "a" :items [1 2]}"#)]
 #[case::all_fields(r#"{:name "a" :items [1] :tags #{"x"} :metadata {"k" 3} :label "l"}"#)]
@@ -726,14 +681,6 @@ fn test_renamed_struct_roundtrip() {
 }
 
 #[test]
-fn test_transparent_roundtrip_via_str() {
-    let s = Score(17);
-    let text = s.to_edn().to_string();
-    let back = Score::from_edn_str(&text).unwrap();
-    assert_eq!(s, back);
-}
-
-#[test]
 fn test_skip_if_roundtrip() {
     // Non-zero score survives roundtrip
     let r = Record {
@@ -768,16 +715,30 @@ struct Settings {
     label: Option<String>,
 }
 
-#[test]
-fn test_enum_in_struct() {
-    let input = r#"{:color :dark-blue :label "foo"}"#;
+#[rstest]
+#[case::keyword(r#"{:color :dark-blue :label "sea"}"#)]
+#[case::string(r#"{:color "dark-blue" :label "sea"}"#)]
+#[case::map(r#"{:color {:dark-blue nil} :label "sea"}"#)]
+fn test_settings_from_edn_str_roundtrip(#[case] input: &str) {
+    let expected = Settings {
+        color: Color::DarkBlue,
+        label: Some("sea".into()),
+    };
     let tree = read_string(input).unwrap();
-    let s = Settings::from_edn(&tree).unwrap();
-    assert_eq!(s.color, Color::DarkBlue);
-    assert_eq!(s.label, Some("foo".into()));
+    assert_eq!(Settings::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Settings::from_edn_str(input).unwrap(), expected);
+    let output = expected.to_edn();
+    assert_eq!(output.to_string(), r#"{:color :dark-blue :label "sea"}"#);
+    assert_eq!(Settings::from_edn(&output).unwrap(), expected);
+}
 
-    let back = Settings::from_edn(&s.to_edn()).unwrap();
-    assert_eq!(s, back);
+#[rstest]
+#[case::payload("{:color {:red {}}}", DeError::TypeMismatch { expected: "nil", got: "map", path: vec![] })]
+#[case::multiple("{:color {:red nil :light-green nil}}", DeError::Custom("expected single-key map for Color variant, got 2 keys".into()))]
+fn test_settings_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Settings::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Settings::from_edn_str(input), Err(EdnError::De(error)));
 }
 
 #[derive(Debug, PartialEq, FromEdn)]
@@ -953,6 +914,7 @@ enum Pair {
 
 #[rstest]
 #[case::color(r#"{:color [1 "red"]}"#, Pair::Color(1, Color::Red))]
+#[case::unit_map("{:color [1 {:red nil}]}", Pair::Color(1, Color::Red))]
 #[case::item("{:item [1 {:n 3 5 8}]}", Pair::Item(1, Item { n: 3 }))]
 fn test_pair_from_edn_str(#[case] input: &str, #[case] expected: Pair) {
     let tree = read_string(input).unwrap();
@@ -962,7 +924,10 @@ fn test_pair_from_edn_str(#[case] input: &str, #[case] expected: Pair) {
 
 #[rstest]
 #[case::record("{:item [1 []]}", DeError::TypeMismatch { expected: "Item map", got: "vector", path: vec![] })]
-#[case::unit("{:color [1 0]}", DeError::TypeMismatch { expected: "keyword or string", got: "int", path: vec![] })]
+#[case::unit("{:color [1 0]}", DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] })]
+#[case::payload("{:color [1 {:red 2}]}", DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] })]
+#[case::keyword(":color", DeError::TypeMismatch { expected: "single-key map", got: "keyword", path: vec![] })]
+#[case::string(r#""color""#, DeError::TypeMismatch { expected: "single-key map", got: "string", path: vec![] })]
 #[case::list("{:item (1 {:n 3})}", DeError::TypeMismatch { expected: "vector", got: "list", path: vec![] })]
 #[case::short("{:item [1]}", DeError::Custom("expected 2 elements for Pair variant item, got 1".into()))]
 #[case::long("{:item [1 {:n 3} 4]}", DeError::Custom("expected 2 elements for Pair variant item, got 3".into()))]

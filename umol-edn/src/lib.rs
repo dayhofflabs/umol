@@ -131,6 +131,10 @@
 //!
 //! ## Variant attributes (`#[edn(...)]` on an enum variant)
 //!
+//! Each variant must have a distinct EDN name. For a unit variant named
+//! `DarkBlue`, `FromEdn` accepts `:dark-blue`, `"dark-blue"` and
+//! `{:dark-blue nil}`. `ToEdn` always writes `:dark-blue`.
+//!
 //! | Attribute | Derives | Effect |
 //! |---|---|---|
 //! | `rename = "key"` | Both | Override the variant's kebab-case name |

@@ -194,9 +194,16 @@ and `:nil`. The standalone slash exception is specific to symbols.
 `:`, `::foo`, `:/`, `:/foo`, `:0` and `:-2` are invalid keywords.
 
 **Native Rust enums.** For a unit variant named `DarkBlue`, the derived
-`FromEdn` accepts both `:dark-blue` and `"dark-blue"`. The derived `ToEdn`
-writes `:dark-blue`. This convention applies to enums with or without
-data-carrying variants.
+`FromEdn` accepts `:dark-blue`, `"dark-blue"` and `{:dark-blue nil}`.
+The map must contain exactly one entry with a keyword key and a `nil`
+value. The derived `ToEdn` always writes `:dark-blue`. These rules apply
+whether or not the enum also has data-carrying variants.
+
+Both derives use the variant's kebab-case name unless
+`#[edn(rename = "...")]` supplies the name. Two variants in one enum
+that resolve to the same name are a compile-time error. The derives
+use renames verbatim. Supply a valid keyword name without the leading
+`:` so the text reader can read the output.
 
 ## 10. Symbols
 
@@ -271,6 +278,13 @@ check required fields and convert values in declaration order before
 reporting an unknown field. If several keys are unrecognized, `UnknownField`
 identifies the least one in `Edn` order. It gives the keyword name without
 `:` or the EDN display of any other key.
+
+**Native Rust enums.** For a variant carrying data, the derives read and
+write a single-entry map keyed by the variant keyword. A newtype carries
+its value directly, as in `{:count 3}`. A tuple carries a vector of the
+declared length, as in `{:point [3 5]}`. A named variant carries a field
+map, as in `{:size {:width 3 :height 5}}`. Unit variants also accept a map
+on input as described in [section 9](#9-keywords).
 
 **Serde structs.** The deserializer passes keyword and symbol names and
 string contents to serde as field names. It uses the `Display` representation
