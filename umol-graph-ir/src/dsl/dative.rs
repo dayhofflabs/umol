@@ -14,7 +14,7 @@ use winnow::Parser;
 use super::boolean::{boolean, BooleanDsl};
 use super::config::DativeBondDefaults;
 use super::constraint::RingMembershipDsl;
-use super::edn_utils::single_key_map;
+use super::edn_utils::{read_entity, read_subgrammar_or_keyword, single_key_map};
 use super::error::{PResult, ParseError};
 use super::num::{fmt_num, num};
 use super::predicate::{fmt_ring_membership, ring_membership};
@@ -84,7 +84,7 @@ impl<'de> FromEdn<'de> for DativeBondDsl {
     }
 
     fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
-        EdnStreamDeserializer::new(input).read_subgrammar_all("dative")
+        read_entity(input, read_dative_dsl)
     }
 }
 
@@ -96,8 +96,7 @@ impl<'de> FromEdn<'de> for DativeBondDsl {
 /// - `:triple` → `"3"`
 /// - `:quadruple` → `"4"`
 ///
-/// Returns `None` for unrecognized keywords. Input sugar only — the form
-/// renders back to dative-string form.
+/// Returns `None` for unrecognized keywords.
 pub(crate) fn expand_dative_keyword(name: &str) -> Option<&'static str> {
     match name {
         "single" => Some("1"),
@@ -106,6 +105,17 @@ pub(crate) fn expand_dative_keyword(name: &str) -> Option<&'static str> {
         "quadruple" => Some("4"),
         _ => None,
     }
+}
+
+pub(super) fn read_dative_dsl(
+    de: &mut EdnStreamDeserializer<'_>,
+) -> Result<DativeBondDsl, EdnError> {
+    read_subgrammar_or_keyword(
+        de,
+        "dative",
+        "string or dative-keyword",
+        expand_dative_keyword,
+    )
 }
 
 impl ToEdn for DativeBondDsl {
@@ -554,19 +564,22 @@ mod tests {
     #[case::triple_keyword(":triple", DativeBondDsl(DativeBondForm::from_order(3)))]
     #[case::quadruple_keyword(":quadruple", DativeBondDsl(DativeBondForm::from_order(4)))]
     fn test_dative_bond_dsl_from_edn(#[case] input: &str, #[case] expected: DativeBondDsl) {
-        assert_eq!(
-            DativeBondDsl::from_edn(&read_string(input).unwrap()).unwrap(),
-            expected,
-        );
+        let tree = read_string(input).unwrap();
+        assert_eq!(DativeBondDsl::from_edn(&tree), Ok(expected.clone()));
+        assert_eq!(DativeBondDsl::from_edn_str(input), Ok(expected.clone()));
+        assert_eq!(expected.to_edn(), tree);
     }
 
     #[rstest]
     #[case::unknown_keyword(":bogus", DeError::Custom("unknown dative keyword :bogus".to_string()))]
+    #[case::aromatic(":aromatic", DeError::Custom("unknown dative keyword :aromatic".into()))]
     #[case::wrong_type("3", DeError::TypeMismatch { expected: "string or dative-keyword", got: "int", path: Vec::new() })]
     fn test_dative_bond_dsl_from_edn_error(#[case] input: &str, #[case] expected: DeError) {
+        let tree = read_string(input).unwrap();
+        assert_eq!(DativeBondDsl::from_edn(&tree), Err(expected.clone()));
         assert_eq!(
-            DativeBondDsl::from_edn(&read_string(input).unwrap()).unwrap_err(),
-            expected,
+            DativeBondDsl::from_edn_str(input),
+            Err(EdnError::De(expected))
         );
     }
 

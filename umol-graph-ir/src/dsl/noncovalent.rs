@@ -529,10 +529,13 @@ mod tests {
 
     #[rstest]
     #[case::wrong_type("1", DeError::TypeMismatch { expected: "string", got: "int", path: Vec::new() })]
+    #[case::keyword(":Hbd", DeError::TypeMismatch { expected: "string", got: "keyword", path: vec![] })]
     fn test_noncovalent_bond_dsl_from_edn_error(#[case] input: &str, #[case] expected: DeError) {
+        let tree = read_string(input).unwrap();
+        assert_eq!(NoncovalentBondDsl::from_edn(&tree), Err(expected.clone()));
         assert_eq!(
-            NoncovalentBondDsl::from_edn(&read_string(input).unwrap()).unwrap_err(),
-            expected,
+            NoncovalentBondDsl::from_edn_str(input),
+            Err(EdnError::De(expected))
         );
     }
 

@@ -23,7 +23,7 @@ use super::atom::{lower_atom, raise_atom, AtomDsl};
 use super::bond::{lower_bond, raise_bond, read_bond_dsl, BondDsl};
 use super::config::MoleculeDefaults;
 use super::constraint::{read_constraints_dsl, ConstraintDsl, ConstraintsDsl};
-use super::dative::{expand_dative_keyword, DativeBondDsl};
+use super::dative::{read_dative_dsl, DativeBondDsl};
 use super::edn_utils::{
     atoms_pair, atoms_vec, eof_err, missing, optional_id_keyword, parse_vec, read_edn_map_keys,
     read_map, read_vec, required_key, two_atom_refs, unexpected_byte_kind,
@@ -236,11 +236,7 @@ pub(super) fn read_atom_entry(
 fn read_atom_spec(de: &mut EdnStreamDeserializer<'_>) -> Result<AtomSpecInput, EdnError> {
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b'"' => {
-            let s = de.read_string()?;
-            let dsl: AtomDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("atom", e))?;
+            let dsl: AtomDsl = de.read_subgrammar("atom")?;
             Ok(AtomSpecInput::Bare(Box::new(dsl)))
         }
         b':' => {
@@ -254,22 +250,6 @@ fn read_atom_spec(de: &mut EdnStreamDeserializer<'_>) -> Result<AtomSpecInput, E
         }
         .into()),
     }
-}
-
-fn read_dative_dsl(de: &mut EdnStreamDeserializer<'_>) -> Result<DativeBondDsl, EdnError> {
-    let byte = de.peek_byte()?.ok_or_else(eof_err)?;
-    let text: Cow<'_, str> = match byte {
-        b':' => {
-            let name = de.read_keyword_name()?;
-            let expanded = expand_dative_keyword(name.as_ref())
-                .ok_or_else(|| DeError::Custom(format!("unknown dative keyword :{}", name)))?;
-            Cow::Borrowed(expanded)
-        }
-        _ => de.read_string()?,
-    };
-    text.as_ref()
-        .parse()
-        .map_err(|e| DeError::subgrammar("dative", e).into())
 }
 
 /// A two-endpoint `:atoms` vector for a binary relation: exactly two refs.
@@ -368,14 +348,7 @@ pub(super) fn read_aromatic_system_entry(
         match key {
             "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
             "atoms" => atoms = Some(read_vec(de, read_atom_ref)?),
-            "attrs" => {
-                let s = de.read_string()?;
-                system = Some(
-                    s.as_ref()
-                        .parse::<AromaticSystemDsl>()
-                        .map_err(|e| DeError::subgrammar("aromatic", e))?,
-                );
-            }
+            "attrs" => system = Some(de.read_subgrammar("aromatic")?),
             other => {
                 return Err(DeError::UnknownField {
                     key: other.to_string(),
@@ -404,14 +377,7 @@ pub(super) fn read_multicenter_bond_entry(
         match key {
             "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
             "atoms" => atoms = Some(read_vec(de, read_atom_ref)?),
-            "attrs" => {
-                let s = de.read_string()?;
-                bond = Some(
-                    s.as_ref()
-                        .parse::<MulticenterBondDsl>()
-                        .map_err(|e| DeError::subgrammar("multicenter", e))?,
-                );
-            }
+            "attrs" => bond = Some(de.read_subgrammar("multicenter")?),
             other => {
                 return Err(DeError::UnknownField {
                     key: other.to_string(),
@@ -440,14 +406,7 @@ pub(super) fn read_noncovalent_bond_entry(
         match key {
             "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
             "atoms" => atoms = Some(read_vec(de, read_atom_ref)?),
-            "attrs" => {
-                let text = de.read_string_or_keyword()?;
-                bond = Some(
-                    text.as_ref()
-                        .parse::<NoncovalentBondDsl>()
-                        .map_err(|e| DeError::subgrammar("noncovalent", e))?,
-                );
-            }
+            "attrs" => bond = Some(de.read_subgrammar("noncovalent")?),
             other => {
                 return Err(DeError::UnknownField {
                     key: other.to_string(),
@@ -546,11 +505,7 @@ pub(super) fn read_atom_aliases(
             )
             .into());
         }
-        let s = de.read_string()?;
-        let dsl: AtomDsl = s
-            .as_ref()
-            .parse()
-            .map_err(|e| DeError::subgrammar("atom", e))?;
+        let dsl: AtomDsl = de.read_subgrammar("atom")?;
         out.push((name, Box::new(dsl)));
     }
     Ok(out)
@@ -1393,7 +1348,7 @@ pub(super) fn parse_atom_entry(edn: &Edn<'_>) -> Result<AtomEntryInput, DeError>
     }
 }
 
-fn parse_atom_spec(edn: &Edn<'_>) -> Result<AtomSpecInput, DeError> {
+pub(super) fn parse_atom_spec(edn: &Edn<'_>) -> Result<AtomSpecInput, DeError> {
     match edn {
         Edn::Str(s) => {
             let dsl: AtomDsl = s.parse().map_err(|e| DeError::subgrammar("atom", e))?;

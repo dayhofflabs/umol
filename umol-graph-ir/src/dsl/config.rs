@@ -649,17 +649,20 @@ pub enum StereoDefault {
 #[cfg(test)]
 mod tests {
     use rstest::*;
-    use umol_edn::{read_string, FromEdn, ToEdn};
+    use umol_edn::{read_string, DeError, EdnError, FromEdn, ParseError, ToEdn};
 
     use super::*;
 
     #[rstest]
     #[case::verbatim(MoleculeDefaults::new())]
     #[case::concrete(MoleculeDefaults::concrete())]
-    fn test_molecule_config_roundtrip(#[case] cfg: MoleculeDefaults) {
+    fn test_molecule_defaults_from_edn_str_roundtrip(#[case] cfg: MoleculeDefaults) {
         let edn = cfg.to_edn();
-        let back = MoleculeDefaults::from_edn(&edn).unwrap();
-        assert_eq!(back, cfg);
+        assert_eq!(MoleculeDefaults::from_edn(&edn).unwrap(), cfg);
+        assert_eq!(
+            MoleculeDefaults::from_edn_str(&edn.to_string()).unwrap(),
+            cfg
+        );
     }
 
     #[rstest]
@@ -720,11 +723,61 @@ mod tests {
     }
 
     #[rstest]
+    #[case::keywords("{:atom {:isotope :natural :charge :zero}}")]
+    #[case::mixed(r#"{:atom {:isotope "natural" :charge {:zero nil}}}"#)]
+    #[case::ignored(r#"{"atom" 3 :atom {:isotope :natural, [1] 5 :charge #_ :required :zero}}"#)]
+    fn test_molecule_overrides_from_edn_str(#[case] input: &str) {
+        let expected = MoleculeDefaults {
+            atom: AtomDefaults {
+                isotope: IsotopeDefault::Natural,
+                charge: NumDefault::Zero,
+                ..AtomDefaults::new()
+            },
+            ..MoleculeDefaults::new()
+        };
+        let tree = read_string(input).unwrap();
+        for overrides in [
+            MoleculeOverrides::from_edn(&tree).unwrap(),
+            MoleculeOverrides::from_edn_str(input).unwrap(),
+        ] {
+            assert_eq!(MoleculeDefaults::new().with_overrides(overrides), expected);
+        }
+    }
+
+    #[rstest]
+    #[case::payload("{:atom {:isotope {:natural false}}}", DeError::TypeMismatch {
+        expected: "nil", got: "bool", path: vec![]
+    })]
+    fn test_molecule_overrides_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+        let tree = read_string(input).unwrap();
+        assert_eq!(MoleculeOverrides::from_edn(&tree).unwrap_err(), error);
+        assert_eq!(
+            MoleculeOverrides::from_edn_str(input).unwrap_err(),
+            EdnError::De(error)
+        );
+    }
+
+    #[rstest]
+    #[case::known("{:atom {:charge :zero :charge :required}}", 22)]
+    #[case::optional("{:atom {:isotope :required :charge nil :charge :zero}}", 39)]
+    #[case::ignored("{:atom {(:x) 1 [:x] 3}}", 15)]
+    fn test_molecule_overrides_from_edn_str_duplicate(#[case] input: &str, #[case] offset: usize) {
+        let expected = EdnError::Parse(ParseError::DuplicateKey { offset });
+        assert_eq!(read_string(input), Err(expected.clone()));
+        assert_eq!(
+            MoleculeOverrides::from_edn_str(input).unwrap_err(),
+            expected
+        );
+    }
+
+    #[rstest]
     #[case::required(ReactionDefaults::new())]
     #[case::concrete(ReactionDefaults::concrete())]
-    fn test_reaction_defaults_roundtrip(#[case] defaults: ReactionDefaults) {
+    fn test_reaction_defaults_from_edn_str_roundtrip(#[case] defaults: ReactionDefaults) {
+        let edn = defaults.to_edn();
+        assert_eq!(ReactionDefaults::from_edn(&edn).unwrap(), defaults);
         assert_eq!(
-            ReactionDefaults::from_edn(&defaults.to_edn()).unwrap(),
+            ReactionDefaults::from_edn_str(&edn.to_string()).unwrap(),
             defaults
         );
     }

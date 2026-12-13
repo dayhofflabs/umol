@@ -730,9 +730,9 @@ Keep the specification, code and tests for each rule together. Work in
 above. Every subitem includes the indicated tests and any affected callers.
 **Additive** stays green. **Breaking** can go red during the edit and must be
 green with its migrations in the same stage. Each stage ends with passing tests.
-Confirm bare signatures for changed public items and cross-module helpers before
-editing them. For this worklist, making an existing local helper `pub(crate)`
-is already approved. The plan does not introduce a second reader API.
+Review new public signatures, public signature changes and unresolved design
+decisions together before the affected edits. Follow the repository rules
+for internal helpers and track open findings in this worklist.
 
 ### Contracts across stages
 
@@ -1118,26 +1118,125 @@ is already approved. The plan does not introduce a second reader API.
   1.03–1.05 µs and `MoleculeDefaults` from 4.48–4.49 µs to 4.63 µs.
   Simple keyword, string and map inputs for a unit variant took no heap
   allocations in the text reader for either unit-only or mixed enums.
-- **S4d · Additive** [dep: S4c] In `umol-graph-ir`, exercise configuration
-  derives, `AtomDsl` subgrammar diagnostics, `dsl/edn_utils.rs` map reading
-  and `dsl/reaction_span.rs` entry slices. Check molecule, reaction and
-  reaction-span parity, including duplicate offsets and depth. Keep the
-  hand-written DSL's allowed keys and the independent parsing paths intact.
-  Migrate affected calls with the producing change. Do not relax DSL rules
-  to match the generic derive's treatment of unknown fields.
+- **S4d · Breaking** [dep: S4c] **Completed.**
+  The [native stream](../umol-edn/src/streaming.rs) exposes
+  `EdnStreamDeserializer::read_value` to return the value it already parses
+  with the enclosing depth and original byte offsets. `read_subgrammar`
+  consumes a valid non-string and reports `DeError::TypeMismatch`. A
+  standalone entity reader checks trailing syntax before returning a
+  conversion error. For example, `7 8` gives `TrailingContent` at byte 2.
 
-  Fix the two [FromEdn](../umol-edn/src/traits.rs) discrepancies found in S4a.
+  All eight graph IR entity readers report `EdnError::De` with
+  `TypeMismatch` and the actual kind `int` for `7`.
+  [Bonds](../umol-graph-ir/src/dsl/bond.rs) accept all five keywords
+  emitted by the writer. [Dative bonds](../umol-graph-ir/src/dsl/dative.rs)
+  accept the four order keywords. [Stereo atoms and bonds](../umol-graph-ir/src/dsl/stereo.rs)
+  use the same dispatch with their own keyword tables. Embedded entity
+  strings, aliases and reaction updates read directly from the stream
+  report the opening quote on conversion failure. Noncovalent attributes
+  require a string such as `"Hbd"` under the [DSL grammar](../umol-graph-ir/spec/umol-dsl-spec.md#4-molecule-map).
+  The molecule and reaction text readers previously also accepted `:Hbd`.
 
-  - Make [BondDsl::from_edn_str](../umol-graph-ir/src/dsl/bond.rs) accept
-    all five shorthands emitted by `to_edn`. Check that `:single`, `:double`,
-    `:triple`, `:quadruple` and `:aromatic` each decode to the expected bond
-    through both readers and round-trip to the same keyword.
-  - For [AtomDsl](../umol-graph-ir/src/dsl/atom.rs) and `BondDsl`, make
-    `from_edn_str` report the same `DeError::TypeMismatch` as `from_edn`
-    for valid EDN of the wrong type. Check the integer `7` through both
-    readers, including the `EdnError::De` wrapper on the text path. Check
-    that trailing input in `7 8` takes precedence and produces
-    `ParseError::TrailingContent` at byte 2.
+  [Configuration derives](../umol-graph-ir/src/dsl/config.rs) ignore extra
+  fields by default. The handwritten [map reader](../umol-graph-ir/src/dsl/edn_utils.rs)
+  keeps each DSL's allowed keys. It validates a repeated key's value
+  before reporting the duplicate and skips the second callback.
+  [Reaction spans](../umol-graph-ir/src/dsl/reaction_span.rs) read each
+  entry once. All seven `:modify` map shapes reject unrecognized keys.
+  An atom ID belongs outside the verb, as in `[:a {:add "C"}]`.
+  Both readers used to accept `{:add [:a "C"]}` and drop the ID.
+
+  Temporary downstream checks across all 26 separators covered 10,114
+  entity inputs, 624 embedded quote locations and 624 trailing syntax
+  errors. The 141 molecule, reaction and span seeds produced 3,807
+  comparisons with and without surrounding comments and discards.
+  Both paths agreed on 546 duplicate and malformed inputs and on
+  468 examples at each of depths 128 and 129 across all six nesting
+  forms. The [span tests](../umol-graph-ir/src/dsl/reaction_span.rs)
+  check 28 invalid keys and the placement and preservation of atom IDs.
+
+  Two [benchmark](../umol-graph-ir/benches/parsing.rs) runs per build
+  compared S4c (`ed8fba8a3`) with S4d. Reading the quoted bond `"1"`
+  took 49.9–50.0 ns and 64.9–65.6 ns. Four additional runs with varying
+  sample counts and filters gave 56–69 ns on S4d. Reading `"C"` went
+  from 26.8 to 25.1–25.2 ns and the dative `"*"` from 61–62 to 47 ns.
+  Reading the small molecule went from 1.25 to 1.22–1.23 µs and the
+  large molecule with all IDs from 67.3–69.5 to 66.9–67.5 µs.
+
+  In a separate release build, 13 alternating batches gave medians of
+  51.6 ns for `BondDsl::from_edn_str` on `"1"` and 49.4 ns for
+  `read_subgrammar_all` on the same input. For `:single`, the text reader
+  took 56.4 ns and tree construction and conversion took 65.1 ns.
+  S7c tracks the variation between builds and measurement methods.
+
+  A release probe compared reading span entry slices twice with using
+  each parsed entry once. With 128 copies of `{:modify ["C" "N"]}` in
+  `:atoms`, the median of 13 batches went from 74.85 to 52.12 µs.
+  Allocation requests fell from 845 to 589 and requested bytes from
+  357,600 to 282,336. Peak and retained bytes stayed at 99,328 and
+  46,976. Parsing the entire tree and converting it took 52.51 µs
+  and peaked at 181,132 bytes.
+
+  The EDN builds passed with default features, the feature combinations
+  in S6 and all features. Each graph IR run with property tests passed
+  14,849 tests with seven ignored, both with and without `jiff,uuid`.
+  The graph conformance suites passed 4,325 cases. The five graph IR
+  fuzz targets replayed 260 existing seeds and 61 temporary inputs.
+  The affected Clippy checks, EDN all-feature rustdoc, Rust 1.87 checks,
+  formatting and `git diff --check` passed.
+
+#### Open issues in S4
+
+- **S4e · Breaking** [dep: S4d] **Open. Match compound reader errors.**
+  In [edn_utils.rs](../umol-graph-ir/src/dsl/edn_utils.rs) and its callers,
+  distinguish malformed EDN from valid EDN of the wrong type. Check all
+  25 `edn_utils::read_map` and 41 `edn_utils::read_vec` calls across constraints,
+  references, molecules, reactions and spans, plus the single-key map readers. Keep
+  the key sets specified by the [DSL](../umol-graph-ir/spec/umol-dsl-spec.md).
+  Compare the independent paths at the [FromEdn](../umol-edn/src/traits.rs)
+  boundary, including the `EdnError` wrapper.
+
+  | Molecule input | Tree | Stream |
+  | --- | --- | --- |
+  | `{"atoms" []}` | `TypeMismatch`, string key in `molecule` | `UnexpectedToken` at byte 1 |
+  | `{:atoms 7}` | `TypeMismatch`, integer where `:atoms` expects a vector | `UnexpectedToken` at byte 8 |
+  | `{:atoms [7]}` | `TypeMismatch`, `int` in `atom-entry` | `TypeMismatch`, `number` in `atom-spec` |
+  | `{:atoms ["C#z"] :atoms []}` | `DuplicateKey` at byte 16 | `Subgrammar` at `@9` |
+  | `{:atoms ["C#z"]} 8` | `TrailingContent` at byte 17 | `Subgrammar` at `@9` |
+
+  Cover the same cases inside `:lhs` and in spans. Preserve the
+  [property](../umol-graph-ir/tests/property/molecule/serialization.rs)
+  that a structural reference rejects a non-keyword key in either position.
+  Update its error assertion and the molecule and constraint examples
+  together. Check later syntax errors, depth and duplicate offsets even
+  after an earlier conversion failure.
+- **S4f · Breaking** [dep: S4e] **Open. Locate embedded grammar errors.**
+  [Reaction spans](../umol-graph-ir/src/dsl/reaction_span.rs) use the tree
+  conversion for each of nine entry kinds. In
+  `{:atoms [{:modify ["C" "C#z"]}]}`, both paths report an empty
+  `Subgrammar` path. The text reader has the source and should report
+  `@23` (Decision 21). It already reports `@19` for the alias in
+  `{:atom-aliases [:c "C#z"] :atoms [:c]}`.
+
+  Give the stream its own entry readers. Cover both sides of `:modify`,
+  unchanged entries, additions, removals, aliases, escaped strings,
+  repeated text, multibyte comments and discards. Include numeric and
+  boolean grammar strings inside constraints. Require exact quote offsets
+  on text input and preserve position-free tree conversion. Repeat the
+  depth, allowed-key and span cost checks from S4d.
+- **S4g · Additive** [dep: S4c] **Open. Check derived keyword names.**
+  The [native derives](../umol-edn-macros/src/lib.rs) turn the Rust field
+  `_1` into `{:1 1}` for the value 1 and the unit variant `_1` into `:1`.
+  Both trees convert back, but reading their text fails at bytes 2 and 1
+  respectively. The explicit rename `"bad key"` also produces unreadable
+  text. The [keyword rules](../umol-edn/spec/edn-spec.md#9-keywords)
+  require valid renames.
+
+  Check final names after kebab-case conversion and renaming on struct
+  fields, enum variants and their named fields. Include `app/é` as a valid name
+  and `id/1` as an invalid one. Establish how to diagnose invalid names
+  before changing the derives. Verify both derives against the keyword
+  reader and check the emitted text through both conversion paths.
 
 ### S5 — Serde and the literal macro
 
@@ -1167,7 +1266,7 @@ is already approved. The plan does not introduce a second reader API.
 
 ### S6 — Specification and verification
 
-- **S6a · Additive** [dep: S4d, S5b, S5c] Cross-check all 24 decisions against
+- **S6a · Additive** [dep: S4f, S4g, S5b, S5c] Cross-check all 24 decisions against
   the updated crate specification, especially sections 13–17 and the round-trip
   claims. Reconcile the README, crate and macro rustdoc, import tests and
   examples. Explain feature-dependent equality and duplicate detection,
@@ -1226,8 +1325,12 @@ to decide which remaining costs justify further work.
   compare each affected override with the default `FromEdn` implementation
   after any S7a change. Remove redundant work where value, error, position
   and borrowing guarantees survive. Repeat the small configuration and
-  large vector comparisons. Apply the same check to reaction-span entries
-  before changing their existing reader.
+  large vector comparisons. S4d and S4f cover reaction-span entries.
+- **S7c · Additive** [dep: S6b] **Open.** Measure the cost of reading
+  quoted bonds and keyword shorthands in isolation and inside molecules.
+  Recheck the S4d increase on `"1"` against the string-only operation
+  on the same build. Keep keyword support, exact conversion errors and
+  byte locations. Verify any improvement across sample sizes and inputs.
 
 **Critical path.** Establish the S0 baselines, then form boundaries, lexical
 rules, built-in validation, equality and uniqueness. Native derives, serde

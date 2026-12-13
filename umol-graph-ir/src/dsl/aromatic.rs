@@ -645,9 +645,11 @@ mod tests {
     #[rstest]
     #[case::wrong_type("1", DeError::TypeMismatch { expected: "string", got: "int", path: Vec::new() })]
     fn test_aromatic_system_dsl_from_edn_error(#[case] input: &str, #[case] expected: DeError) {
+        let tree = read_string(input).unwrap();
+        assert_eq!(AromaticSystemDsl::from_edn(&tree), Err(expected.clone()));
         assert_eq!(
-            AromaticSystemDsl::from_edn(&read_string(input).unwrap()).unwrap_err(),
-            expected,
+            AromaticSystemDsl::from_edn_str(input),
+            Err(EdnError::De(expected))
         );
     }
 

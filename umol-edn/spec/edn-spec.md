@@ -15,6 +15,16 @@ Parse offsets count UTF-8 bytes from zero in the original input, including
 preceding forms and separators. An unexpected end of input is at the byte
 length of the input.
 
+The native `EdnStreamDeserializer::read_value` consumes one EDN value after
+leading whitespace, comments and discards. The returned `Edn` can borrow
+from the input. The enclosing collections still count toward the depth
+limit. A stream with no remaining value gives `UnexpectedEof`.
+
+`read_subgrammar` consumes one value and expects a string. For any other
+valid EDN value it returns `DeError::TypeMismatch` with the actual EDN kind.
+`read_subgrammar_all` also checks for trailing input. For example, `7` gives
+a type mismatch and `7 8` gives `TrailingContent` at byte 2.
+
 When an embedded grammar rejects a decoded string, the native stream records
 the opening quote's byte offset in the `DeError::Subgrammar` path. With three
 spaces before `"oops"`, the path is `["@3"]`. A derived struct reader preserves

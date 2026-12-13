@@ -112,8 +112,18 @@ Discussion documents are non-normative and must not be cited from source comment
   not `module/mod.rs`.
 - In prose, use bare type/trait/constant names and parent-qualified free functions.
 - Apply `ir-literal-extraction` before graph-IR literal extraction in `umol-graph` or higher crates.
-- Before editing a subitem that adds or changes public types/methods or cross-module helpers, show
-  the bare signatures first and wait for confirmation (skip for mechanical caller migrations).
+- Before implementation, inspect the whole requested subitem. Resolve routine choices from the
+  specifications, repository rules and prior decisions. Group any new or changed public API
+  signatures and genuinely unresolved design decisions into one review before the affected edits.
+  Show bare signatures and wait for confirmation. Reuse approvals already given. For staged work,
+  present foreseeable decisions for the next subitem at the preceding handoff when possible.
+- Choose internal helpers, including cross-module helpers, and make mechanical caller migrations
+  without further approval. Apply the same design and naming rules and report the Symbol Diff.
+- Once work starts, carry it through verification without requiring the user to monitor progress.
+  Interrupt only for a decision that blocks the agreed work. Continue independent work while waiting.
+- Fix in-scope issues. Track each unresolved finding as an explicit open item in the active worklist
+  with evidence and a way to verify resolution. Surface open items at handoff, including any for
+  which there is no worklist. Keep incomplete scope open.
 - Before declaring any code edit or staged subitem complete, inspect the full diff and report a
   compact **Symbol Diff** listing every added or renamed non-test item (`struct`, `enum`, `trait`,
   `type`, `fn`, `mod`, Python `class`/`def`) across all visibilities with a one-line reason and any
@@ -127,7 +137,8 @@ Discussion documents are non-normative and must not be cited from source comment
   guides. Treat plans as claims to verify. Distinguish explicit user decisions, implemented facts,
   consequences settled by repo rules, and unresolved questions. Preserve approved decisions and
   expose conflicting requirements; existing code or plan text does not establish design approval.
-- Keep SIN audits read-only unless edits are requested; present unresolved questions one at a time.
+- Keep SIN audits read-only unless edits are requested. In a dedicated SIN discussion, present
+  unresolved questions one at a time. For implementation, use the grouped review above.
   Before declaring all SIN settled, state the checked coverage and any unexamined areas. Resolving
   the questions surfaced so far does not establish that the audit is complete.
 

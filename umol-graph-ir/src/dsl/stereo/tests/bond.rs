@@ -56,11 +56,21 @@ fn test_stereo_bond_dsl_from_edn(#[case] input: &str, #[case] expected: StereoBo
 #[case::unknown_keyword(":xyz", DeError::Custom("unknown stereo bond keyword :xyz".to_string()))]
 #[case::wrong_type("5", DeError::TypeMismatch { expected: "string or stereo bond keyword", got: "int", path: Vec::new() })]
 fn test_stereo_bond_dsl_from_edn_error(#[case] input: &str, #[case] expected: DeError) {
-    assert_eq!(StereoBondDsl::from_edn(&read_string(input).unwrap()).unwrap_err(), expected);
+    let tree = read_string(input).unwrap();
+    assert_eq!(StereoBondDsl::from_edn(&tree), Err(expected.clone()));
+    assert_eq!(StereoBondDsl::from_edn_str(input), Err(EdnError::De(expected)));
 }
 
 #[rstest]
-#[case::unknown_keyword(":xyz", EdnError::De(DeError::Custom("unknown stereo bond keyword :xyz".to_string())))]
+#[case::empty("", EdnError::Parse(EdnParseError::UnexpectedEof { offset: 0 }))]
+#[case::integer("7 8", EdnError::Parse(EdnParseError::TrailingContent { offset: 2 }))]
+#[case::unknown(":xyz 3", EdnError::Parse(EdnParseError::TrailingContent { offset: 5 }))]
+#[case::invalid(r#""bad" 8"#, EdnError::Parse(EdnParseError::TrailingContent { offset: 6 }))]
+#[case::comment(";é\r\n \"bad\"", EdnError::De(DeError::Subgrammar {
+    grammar: "stereo bond",
+    message: ParseError::Syntax.to_string(),
+    path: vec!["@6".into()],
+}))]
 #[case::keyword_trailing(":z 0", EdnError::Parse(EdnParseError::TrailingContent { offset: 3 }))]
 #[case::string_trailing("\"*\" 0", EdnError::Parse(EdnParseError::TrailingContent { offset: 4 }))]
 fn test_stereo_bond_dsl_from_edn_str_error(#[case] input: &str, #[case] expected: EdnError) {

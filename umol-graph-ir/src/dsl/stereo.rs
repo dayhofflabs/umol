@@ -17,7 +17,9 @@ use winnow::Parser;
 
 use super::boolean::{boolean, fmt_boolean, BooleanDsl};
 use super::config::{StereoAtomDefaults, StereoBondDefaults};
-use super::edn_utils::{eof_err, read_edn_map_keys, single_key_map};
+use super::edn_utils::{
+    read_edn_map_keys, read_entity, read_subgrammar_or_keyword, single_key_map,
+};
 use super::error::{PResult, ParseError};
 use super::num::variable_name;
 use crate::ir::boolean::BooleanForm;
@@ -104,29 +106,19 @@ impl<'de> FromEdn<'de> for StereoAtomDsl {
     }
 
     fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
-        let mut de = EdnStreamDeserializer::new(input);
-        let value = read_stereo_atom(&mut de)?;
-        de.expect_eof()?;
-        Ok(value)
+        read_entity(input, read_stereo_atom)
     }
 }
 
 pub(super) fn read_stereo_atom(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<StereoAtomDsl, EdnError> {
-    if de.peek_byte()?.ok_or_else(eof_err)? == b':' {
-        let kw = de.read_keyword_name()?;
-        let expanded = expand_stereo_atom_keyword(kw.as_ref())
-            .ok_or_else(|| DeError::Custom(format!("unknown stereo atom keyword :{kw}")))?;
-        expanded
-            .parse::<StereoAtomDsl>()
-            .map_err(|e| DeError::subgrammar("stereo atom", e).into())
-    } else {
-        de.read_string()?
-            .as_ref()
-            .parse::<StereoAtomDsl>()
-            .map_err(|e| DeError::subgrammar("stereo atom", e).into())
-    }
+    read_subgrammar_or_keyword(
+        de,
+        "stereo atom",
+        "string or stereo atom keyword",
+        expand_stereo_atom_keyword,
+    )
 }
 
 /// Expand a stereo atom keyword shorthand to its equivalent stereo atom string payload.
@@ -346,29 +338,19 @@ impl<'de> FromEdn<'de> for StereoBondDsl {
     }
 
     fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
-        let mut de = EdnStreamDeserializer::new(input);
-        let value = read_stereo_bond(&mut de)?;
-        de.expect_eof()?;
-        Ok(value)
+        read_entity(input, read_stereo_bond)
     }
 }
 
 pub(super) fn read_stereo_bond(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<StereoBondDsl, EdnError> {
-    if de.peek_byte()?.ok_or_else(eof_err)? == b':' {
-        let kw = de.read_keyword_name()?;
-        let expanded = expand_stereo_bond_keyword(kw.as_ref())
-            .ok_or_else(|| DeError::Custom(format!("unknown stereo bond keyword :{kw}")))?;
-        expanded
-            .parse::<StereoBondDsl>()
-            .map_err(|e| DeError::subgrammar("stereo bond", e).into())
-    } else {
-        de.read_string()?
-            .as_ref()
-            .parse::<StereoBondDsl>()
-            .map_err(|e| DeError::subgrammar("stereo bond", e).into())
-    }
+    read_subgrammar_or_keyword(
+        de,
+        "stereo bond",
+        "string or stereo bond keyword",
+        expand_stereo_bond_keyword,
+    )
 }
 
 /// Expand a stereo bond keyword shorthand to its equivalent bond string payload.

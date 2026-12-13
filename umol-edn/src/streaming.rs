@@ -10,6 +10,7 @@ use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::str::FromStr;
 
+use crate::edn::Edn;
 use crate::error::{DeError, EdnError, ParseError};
 use crate::parser::{
     parse_next, scan_identifier, scan_number, scan_string, skip_ws_and_comments, IdentifierKind,
@@ -19,8 +20,8 @@ use crate::reader::default_config;
 
 /// A byte-level reader for EDN input. Consumed collection delimiters count
 /// toward the same nesting limit as discarded, skipped and sliced forms.
-/// Read tagged forms as whole values with [`Self::read_value_slice`] or
-/// [`Self::read_skip_value`].
+/// Read tagged forms as whole values with [`Self::read_value`],
+/// [`Self::read_value_slice`] or [`Self::read_skip_value`].
 pub struct EdnStreamDeserializer<'de> {
     input: &'de str,
     pos: usize,
@@ -62,7 +63,7 @@ impl<'de> EdnStreamDeserializer<'de> {
             let mut discard = *self.context;
             discard.enter_scope(self.pos)?;
             self.pos += 2;
-            self.skip_value(discard)?;
+            self.parse_value(discard)?;
         }
         Ok(())
     }
@@ -85,14 +86,13 @@ impl<'de> EdnStreamDeserializer<'de> {
         Ok(value)
     }
 
-    fn skip_value(&mut self, context: ParseContext<'_>) -> Result<(), ParseError> {
+    fn parse_value(&mut self, context: ParseContext<'_>) -> Result<Edn<'de>, ParseError> {
         if !self.input.is_char_boundary(self.pos) {
             return Err(ParseError::InvalidUtf8 { offset: self.pos });
         }
         parse_next(self.input, &mut self.pos, context)?.ok_or(ParseError::UnexpectedEof {
             offset: self.input.len(),
-        })?;
-        Ok(())
+        })
     }
 }
 
@@ -144,8 +144,7 @@ impl<'de> EdnStreamDeserializer<'de> {
     /// Read a keyword (`:foo`) at the current position; returns its name without `:`.
     #[inline]
     pub fn read_keyword_name(&mut self) -> Result<Cow<'de, str>, ParseError> {
-        self.skip_ws()?;
-        if self.peek() != Some(b':') {
+        if self.peek() != Some(b':') && self.peek_byte()? != Some(b':') {
             return Err(unexpected_or_eof(self.input, self.pos));
         }
         self.parse_keyword_name()
@@ -184,9 +183,17 @@ impl<'de> EdnStreamDeserializer<'de> {
         Ok(value)
     }
 
+    /// Read one EDN value, skipping leading separators, comments and discards.
+    /// The result can borrow from the input. Enclosing collections count toward
+    /// the depth limit and errors use byte offsets in the original input.
+    /// Returns [`ParseError::UnexpectedEof`] if no value remains.
+    pub fn read_value(&mut self) -> Result<Edn<'de>, ParseError> {
+        self.parse_value(*self.context)
+    }
+
     /// Skip an arbitrary EDN value at the current position.
     pub fn read_skip_value(&mut self) -> Result<(), ParseError> {
-        self.skip_value(*self.context)
+        self.read_value().map(drop)
     }
 
     /// Return the source slice spanning one EDN value at the current position.
@@ -195,19 +202,27 @@ impl<'de> EdnStreamDeserializer<'de> {
     pub fn read_value_slice(&mut self) -> Result<&'de str, ParseError> {
         self.skip_ws()?;
         let start = self.pos;
-        self.skip_value(*self.context)?;
+        self.read_skip_value()?;
         Ok(&self.input[start..self.pos])
     }
 
-    /// Read a string token and parse its contents via `FromStr`.
+    /// Read one EDN string and parse its contents via `FromStr`.
     ///
+    /// A valid non-string is consumed and gives [`DeError::TypeMismatch`].
     /// A `FromStr` failure produces `DeError::Subgrammar` with the byte offset
     /// of the opening quote in the EDN input as the path element `@<offset>`.
     pub fn read_subgrammar<T: FromStr>(&mut self, grammar: &'static str) -> Result<T, EdnError>
     where
         T::Err: fmt::Display,
     {
-        self.skip_ws()?;
+        if self.peek() != Some(b'"') && self.peek_byte()? != Some(b'"') {
+            return Err(DeError::TypeMismatch {
+                expected: "string",
+                got: self.read_value()?.kind(),
+                path: Vec::new(),
+            }
+            .into());
+        }
         let offset = self.position();
         let s = self.parse_string()?;
         s.parse::<T>().map_err(|e| {
@@ -221,8 +236,8 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     /// Like [`read_subgrammar`], but requires the string to be the only
-    /// value in the input. EDN syntax errors take precedence over a
-    /// `FromStr` error in the decoded string. Use this to implement
+    /// value in the input. EDN syntax errors take precedence over
+    /// conversion errors. Use this to implement
     /// `FromEdn::from_edn_str` on a wrapper type whose EDN form is a single
     /// string literal handed to another grammar.
     ///
@@ -458,6 +473,37 @@ mod tests {
     }
 
     #[rstest]
+    #[case::plain(r#"["é" 5]"#, 5)]
+    #[case::discard("[#_ 1 ;x\r\n \"é\" 5]", 15)]
+    fn test_edn_stream_deserializer_read_value(#[case] input: &str, #[case] end: usize) {
+        let mut de = EdnStreamDeserializer::new(input);
+        de.consume_byte(b'[').unwrap();
+        let value = de.read_value().unwrap();
+        assert_eq!(de.position(), end);
+        assert_eq!(de.read_value(), Ok(Edn::Int(5)));
+        de.consume_byte(b']').unwrap();
+        de.expect_eof().unwrap();
+        let Edn::Str(Cow::Borrowed(text)) = value else {
+            panic!("expected a borrowed string");
+        };
+        assert_eq!(text, "é");
+        assert_eq!(text.as_ptr(), input[end - 3..].as_ptr());
+    }
+
+    #[rstest]
+    #[case::discard("[#_ 1", ParseError::UnexpectedEof { offset: 5 })]
+    #[case::map("[{:a 1 :a 2}]", ParseError::DuplicateKey { offset: 7 })]
+    #[case::string("[;é\r\"\\q\"]", ParseError::InvalidEscape { offset: 6 })]
+    fn test_edn_stream_deserializer_read_value_error(
+        #[case] input: &str,
+        #[case] error: ParseError,
+    ) {
+        let mut de = EdnStreamDeserializer::new(input);
+        de.consume_byte(b'[').unwrap();
+        assert_eq!(de.read_value(), Err(error));
+    }
+
+    #[rstest]
     #[case::number("123")]
     #[case::boolean("true")]
     #[case::string(r#""hello""#)]
@@ -516,6 +562,7 @@ mod tests {
             d.read_keyword_name(),
             Err(ParseError::InvalidUtf8 { offset: 1 })
         );
+        assert_eq!(d.read_value(), Err(ParseError::InvalidUtf8 { offset: 1 }));
         assert_eq!(
             d.read_skip_value(),
             Err(ParseError::InvalidUtf8 { offset: 1 })
@@ -583,7 +630,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::not_string(r#" #_ 1 :qty"#, ParseError::UnexpectedToken { offset: 6, found: ':' })]
+    #[case::keyword(" #_ 1 :3", ParseError::UnexpectedToken { offset: 7, found: '3' })]
     #[case::escape(r#"#_ 0 "\q""#, ParseError::InvalidEscape { offset: 6 })]
     #[case::discard_only(r#"#_ "é""#, ParseError::UnexpectedEof { offset: 7 })]
     fn test_edn_stream_deserializer_read_subgrammar_parse_error(
@@ -607,6 +654,33 @@ mod tests {
     }
 
     #[rstest]
+    #[case::integer("7", "int")]
+    #[case::keyword("#_ 7 :qty", "keyword")]
+    #[case::list("(3) #_ [5]", "list")]
+    #[case::map("{:qty 3}", "map")]
+    fn test_edn_stream_deserializer_read_subgrammar_type(
+        #[case] input: &str,
+        #[case] got: &'static str,
+    ) {
+        let expected = EdnError::De(DeError::TypeMismatch {
+            expected: "string",
+            got,
+            path: vec![],
+        });
+        let mut single = EdnStreamDeserializer::new(input);
+        assert_eq!(
+            single.read_subgrammar::<i64>("quantity"),
+            Err(expected.clone())
+        );
+        single.expect_eof().unwrap();
+        let mut all = EdnStreamDeserializer::new(input);
+        assert_eq!(all.read_subgrammar_all::<i64>("quantity"), Err(expected));
+    }
+
+    #[rstest]
+    #[case::integer("7 8", ParseError::TrailingContent { offset: 2 })]
+    #[case::invalid_number("07", ParseError::InvalidNumber { offset: 0 })]
+    #[case::invalid_map("{:x}", ParseError::UnexpectedToken { offset: 3, found: '}' })]
     #[case::trailing(r#""5" extra"#, ParseError::TrailingContent { offset: 4 })]
     #[case::conversion(r#""oops" extra"#, ParseError::TrailingContent { offset: 7 })]
     #[case::conversion_discard(r#""oops" #_ ["#, ParseError::UnexpectedEof { offset: 11 })]

@@ -6,9 +6,7 @@ use std::borrow::Cow;
 use std::fmt::{self, Display};
 use std::str::FromStr;
 
-use umol_edn::{
-    read_string, DeError, Edn, EdnError, EdnKeyword, EdnMap, EdnStreamDeserializer, FromEdn, ToEdn,
-};
+use umol_edn::{DeError, Edn, EdnError, EdnKeyword, EdnMap, EdnStreamDeserializer, FromEdn, ToEdn};
 use umol_graph_core::EdgeId;
 
 use super::aromatic::AromaticSystemDsl;
@@ -18,13 +16,13 @@ use super::config::MoleculeDefaults;
 use super::constraint::ConstraintDsl;
 use super::dative::DativeBondDsl;
 use super::edn_utils::{
-    optional_id_keyword, pair, parse_vec, read_map, read_vec, required_key, single_key_map,
-    two_atom_refs,
+    atoms_pair, atoms_vec, optional_id_keyword, pair, parse_vec, read_edn_map_keys, read_map,
+    read_vec, required_key, single_key_map,
 };
 use super::error::ParseError;
 use super::metadata::{MetadataError, MoleculeMetadata};
 use super::molecule::{
-    parse_aromatic_system_entry, parse_atom_aliases, parse_atom_entry, parse_bond_entry,
+    parse_aromatic_system_entry, parse_atom_aliases, parse_atom_spec, parse_bond_entry,
     parse_dative_bond_entry, parse_multicenter_bond_entry, parse_noncovalent_bond_entry,
     parse_stereo_atom_entry, parse_stereo_bond_entry, read_atom_aliases, render_aromatic_entry,
     render_atom_value, render_bond_entry, render_dative_entry, render_multicenter_entry,
@@ -413,14 +411,14 @@ fn parse_atom_span_entry(
 ) -> Result<(Option<String>, EntitySpan<AtomSpecInput>), DeError> {
     let (keyword, body) = split_span_entry(edn);
     let span = match verb_wrapper(body) {
-        None => EntitySpan::Unchanged(parse_atom_entry(body)?.spec),
-        Some(("add", p)) => EntitySpan::Added(parse_atom_entry(p)?.spec),
-        Some(("remove", p)) => EntitySpan::Removed(parse_atom_entry(p)?.spec),
+        None => EntitySpan::Unchanged(parse_atom_spec(body)?),
+        Some(("add", p)) => EntitySpan::Added(parse_atom_spec(p)?),
+        Some(("remove", p)) => EntitySpan::Removed(parse_atom_spec(p)?),
         Some(("modify", p)) => {
             let (left, right) = pair(p, "atom span :modify")?;
             EntitySpan::Modified {
-                lhs: parse_atom_entry(left)?.spec,
-                rhs: parse_atom_entry(right)?.spec,
+                lhs: parse_atom_spec(left)?,
+                rhs: parse_atom_spec(right)?,
             }
         }
         Some((verb, _)) => {
@@ -458,16 +456,14 @@ fn split_bond_frame<'e>(
             [AtomRef::from_edn(&v[0])?, AtomRef::from_edn(&v[1])?],
             &v[2],
         )),
-        Edn::Map(m) => Ok((
-            optional_id_keyword(m)?,
-            two_atom_refs(
-                parse_vec(required_key(m, "atoms", "bond span")?, ":atoms", |e| {
-                    AtomRef::from_edn(e)
-                })?,
-                "bond span",
-            )?,
-            required_key(m, "attrs", "bond span")?,
-        )),
+        Edn::Map(m) => {
+            read_edn_map_keys(m, &["id", "atoms", "attrs"], "bond span")?;
+            Ok((
+                optional_id_keyword(m)?,
+                atoms_pair(m, "bond span")?,
+                required_key(m, "attrs", "bond span")?,
+            ))
+        }
         other => Err(DeError::TypeMismatch {
             expected: "bond :modify [a b [left right]] or map",
             got: other.kind(),
@@ -547,6 +543,7 @@ fn parse_dative_span_entry(
                     path: vec!["dative span".into()],
                 });
             };
+            read_edn_map_keys(m, &["id", "donors", "acceptor", "attrs"], "dative span")?;
             let donors = parse_vec(required_key(m, "donors", "dative span")?, ":donors", |e| {
                 AtomRef::from_edn(e)
             })?;
@@ -591,9 +588,8 @@ fn parse_aromatic_span_entry(
                     path: vec!["aromatic span".into()],
                 });
             };
-            let atoms = parse_vec(required_key(m, "atoms", "aromatic span")?, ":atoms", |e| {
-                AtomRef::from_edn(e)
-            })?;
+            read_edn_map_keys(m, &["id", "atoms", "attrs"], "aromatic span")?;
+            let atoms = atoms_vec(m, "aromatic span")?;
             let (left, right) = pair(
                 required_key(m, "attrs", "aromatic span")?,
                 "aromatic span :modify",
@@ -642,11 +638,8 @@ fn parse_multicenter_span_entry(
                     path: vec!["multicenter span".into()],
                 });
             };
-            let atoms = parse_vec(
-                required_key(m, "atoms", "multicenter span")?,
-                ":atoms",
-                |e| AtomRef::from_edn(e),
-            )?;
+            read_edn_map_keys(m, &["id", "atoms", "attrs"], "multicenter span")?;
+            let atoms = atoms_vec(m, "multicenter span")?;
             let (left, right) = pair(
                 required_key(m, "attrs", "multicenter span")?,
                 "multicenter span :modify",
@@ -695,14 +688,8 @@ fn parse_noncovalent_span_entry(
                     path: vec!["noncovalent span".into()],
                 });
             };
-            let atoms = two_atom_refs(
-                parse_vec(
-                    required_key(m, "atoms", "noncovalent span")?,
-                    ":atoms",
-                    |e| AtomRef::from_edn(e),
-                )?,
-                "noncovalent span",
-            )?;
+            read_edn_map_keys(m, &["id", "atoms", "attrs"], "noncovalent span")?;
+            let atoms = atoms_pair(m, "noncovalent span")?;
             let (left, right) = pair(
                 required_key(m, "attrs", "noncovalent span")?,
                 "noncovalent span :modify",
@@ -750,6 +737,7 @@ fn parse_stereo_atom_span_entry(
                     path: vec!["stereo-atom span".into()],
                 });
             };
+            read_edn_map_keys(m, &["id", "site", "ligands", "attrs"], "stereo-atom span")?;
             let site = AtomRef::from_edn(required_key(m, "site", "stereo-atom span")?)?;
             let ligands = parse_vec(
                 required_key(m, "ligands", "stereo-atom span")?,
@@ -804,6 +792,7 @@ fn parse_stereo_bond_span_entry(
                     path: vec!["stereo-bond span".into()],
                 });
             };
+            read_edn_map_keys(m, &["id", "site", "ligands", "attrs"], "stereo-bond span")?;
             let site = BondRef::from_edn(required_key(m, "site", "stereo-bond span")?)?;
             let ligands = parse_vec(
                 required_key(m, "ligands", "stereo-bond span")?,
@@ -917,68 +906,38 @@ fn read_span_input(de: &mut EdnStreamDeserializer<'_>) -> Result<SpanInput, EdnE
     let mut atom_aliases = Vec::new();
     read_map(de, |de, key| {
         match key {
-            "atoms" => {
-                atoms = read_vec(de, |de| {
-                    Ok(parse_atom_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
-                })?
-            }
-            "bonds" => {
-                bonds = read_vec(de, |de| {
-                    Ok(parse_bond_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
-                })?
-            }
+            "atoms" => atoms = read_vec(de, |de| Ok(parse_atom_span_entry(&de.read_value()?)?))?,
+            "bonds" => bonds = read_vec(de, |de| Ok(parse_bond_span_entry(&de.read_value()?)?))?,
             "dative-bonds" => {
-                dative_bonds = read_vec(de, |de| {
-                    Ok(parse_dative_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
-                })?
+                dative_bonds = read_vec(de, |de| Ok(parse_dative_span_entry(&de.read_value()?)?))?
             }
             "aromatic-systems" => {
-                aromatic_systems = read_vec(de, |de| {
-                    Ok(parse_aromatic_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
-                })?
+                aromatic_systems =
+                    read_vec(de, |de| Ok(parse_aromatic_span_entry(&de.read_value()?)?))?
             }
             "multicenter-bonds" => {
                 multicenter_bonds = read_vec(de, |de| {
-                    Ok(parse_multicenter_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
+                    Ok(parse_multicenter_span_entry(&de.read_value()?)?)
                 })?
             }
             "noncovalent-bonds" => {
                 noncovalent_bonds = read_vec(de, |de| {
-                    Ok(parse_noncovalent_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
+                    Ok(parse_noncovalent_span_entry(&de.read_value()?)?)
                 })?
             }
             "stereo-atoms" => {
                 stereo_atoms = read_vec(de, |de| {
-                    Ok(parse_stereo_atom_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
+                    Ok(parse_stereo_atom_span_entry(&de.read_value()?)?)
                 })?
             }
             "stereo-bonds" => {
                 stereo_bonds = read_vec(de, |de| {
-                    Ok(parse_stereo_bond_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
+                    Ok(parse_stereo_bond_span_entry(&de.read_value()?)?)
                 })?
             }
             "constraints" => {
-                constraints = read_vec(de, |de| {
-                    Ok(parse_constraint_span_entry(&read_string(
-                        de.read_value_slice()?,
-                    )?)?)
-                })?
+                constraints =
+                    read_vec(de, |de| Ok(parse_constraint_span_entry(&de.read_value()?)?))?
             }
             "atom-aliases" => atom_aliases = read_atom_aliases(de)?,
             other => return Err(DeError::Custom(format!("unknown span key :{other}")).into()),
@@ -2399,20 +2358,21 @@ mod tests {
     }
 
     #[rstest]
-    #[case::atom_lhs(r##"{:atoms [{:modify ["C#T@" "C#T+"]}]}"##, "atom")]
-    #[case::atom_rhs(r##"{:atoms [{:modify ["C#T+" "C#T@"]}]}"##, "atom")]
+    #[case::atom_lhs(r##"{:atoms [{:modify ["C#T@" "C#T+"]}]}"##, "atom", vec![])]
+    #[case::atom_rhs(r##"{:atoms [{:modify ["C#T+" "C#T@"]}]}"##, "atom", vec![])]
     #[case::bond_lhs(
         r##"{:atoms ["C" "C"] :bonds [{:modify [0 1 ["2#C@" "2#C+"]]}]}"##,
-        "bond"
+        "bond", vec![]
     )]
     #[case::bond_rhs(
         r##"{:atoms ["C" "C"] :bonds [{:modify [0 1 ["2#C+" "2#C@"]]}]}"##,
-        "bond"
+        "bond", vec![]
     )]
-    #[case::alias(r##"{:atom-aliases [:c "C#T@"] :atoms [:c]}"##, "atom")]
+    #[case::alias(r##"{:atom-aliases [:c "C#T@"] :atoms [:c]}"##, "atom", vec!["@19".into()])]
     fn test_reaction_span_dsl_from_edn_stereo_error(
         #[case] template: &str,
         #[case] grammar: &'static str,
+        #[case] path: Vec<String>,
         #[values(
             "0",
             "1",
@@ -2426,12 +2386,101 @@ mod tests {
         payload: &str,
     ) {
         let source = template.replace('@', payload);
-        let expected = DeError::subgrammar(grammar, ParseError::Syntax);
         assert_eq!(
             ReactionSpanDsl::from_edn(&read_string(&source).unwrap()),
-            Err(expected.clone())
+            Err(DeError::subgrammar(grammar, ParseError::Syntax))
         );
+        assert_eq!(
+            ReactionSpanDsl::from_edn_str(&source),
+            Err(EdnError::De(DeError::Subgrammar {
+                grammar,
+                message: ParseError::Syntax.to_string(),
+                path,
+            }))
+        );
+    }
+
+    #[rstest]
+    #[case::bond(
+        r#"{:atoms ["C" "N"] :bonds [{:modify {:id :b :atoms [0 1] :attrs [:single :double]}}]}"#,
+        "bond span"
+    )]
+    #[case::dative(
+        r#"{:atoms ["N" "B"] :dative-bonds [{:modify {:id :d :donors [0] :acceptor 1 :attrs ["1" "2"]}}]}"#,
+        "dative span"
+    )]
+    #[case::aromatic(
+        r#"{:atoms ["C" "C" "C"] :aromatic-systems [{:modify {:id :ar :atoms [0 1 2] :attrs ["*#e2" "*#e6"]}}]}"#,
+        "aromatic span"
+    )]
+    #[case::multicenter(
+        r#"{:atoms ["C" "C" "C"] :multicenter-bonds [{:modify {:id :m :atoms [0 1 2] :attrs ["*#e2" "*#e4"]}}]}"#,
+        "multicenter span"
+    )]
+    #[case::noncovalent(
+        r#"{:atoms ["N" "H"] :noncovalent-bonds [{:modify {:id :n :atoms [0 1] :attrs ["Hbd" "*"]}}]}"#,
+        "noncovalent span"
+    )]
+    #[case::stereo_atom(
+        r#"{:atoms ["C" "F" "Cl" "Br" "I"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]] :stereo-atoms [{:modify {:id :s :site 0 :ligands [1 2 3 4] :attrs ["Th0" "Th1"]}}]}"#,
+        "stereo-atom span"
+    )]
+    #[case::stereo_bond(
+        r#"{:atoms ["C" "C" "F" "Cl" "Br" "I"] :bonds [[0 1 "2"] [0 2 "1"] [0 3 "1"] [1 4 "1"] [1 5 "1"]] :stereo-bonds [{:modify {:id :s :site 0 :ligands [2 3 4 5] :attrs ["Ct0" "Ct1"]}}]}"#,
+        "stereo-bond span"
+    )]
+    fn test_reaction_span_dsl_from_edn_map_keys(
+        #[case] source: &str,
+        #[case] context: &str,
+        #[values(":extra", ":other/id", "\"id\"", "[]")] key: &str,
+    ) {
+        let valid = ReactionSpanDsl::from_edn(&read_string(source).unwrap()).unwrap();
+        assert_eq!(ReactionSpanDsl::from_edn_str(source).unwrap(), valid);
+        let source = source.replace("{:id", &format!("{{{key} 9 :id"));
+        let expected = if let Some(name) = key.strip_prefix(':') {
+            DeError::UnknownField {
+                key: name.into(),
+                path: vec![context.into()],
+            }
+        } else {
+            DeError::TypeMismatch {
+                expected: "keyword key",
+                got: if key == "[]" { "vector" } else { "string" },
+                path: vec![context.into()],
+            }
+        };
+        let tree = read_string(&source).unwrap();
+        assert_eq!(ReactionSpanDsl::from_edn(&tree), Err(expected.clone()));
         assert_eq!(ReactionSpanDsl::from_edn_str(&source), Err(expected.into()));
+    }
+
+    #[rstest]
+    #[case::add(r#"{:atoms [[:a {:add "C"}]]}"#)]
+    #[case::remove(r#"{:atoms [[:a {:remove "N"}]]}"#)]
+    #[case::modify(r#"{:atoms [[:a {:modify ["C" "N"]}]]}"#)]
+    fn test_reaction_span_dsl_from_edn_atom_id(#[case] source: &str) {
+        let tree = read_string(source).unwrap();
+        let span = ReactionSpanDsl::from_edn(&tree).unwrap();
+        assert_eq!(ReactionSpanDsl::from_edn_str(source).unwrap(), span);
+        assert_eq!(span.metadata().keyword(Entity::Atom(AtomId(0))), Some("a"));
+        assert_eq!(span.to_edn(), tree);
+    }
+
+    #[rstest]
+    #[case::nested(r#"{:atoms [[:a [:b "C"]]]}"#)]
+    #[case::add(r#"{:atoms [{:add [:a "C"]}]}"#)]
+    #[case::remove(r#"{:atoms [{:remove [:a "C"]}]}"#)]
+    #[case::left(r#"{:atoms [{:modify [[:a "C"] "N"]}]}"#)]
+    #[case::right(r#"{:atoms [{:modify ["C" [:a "N"]]}]}"#)]
+    fn test_reaction_span_dsl_from_edn_atom_id_error(#[case] source: &str) {
+        let expected = DeError::TypeMismatch {
+            expected: "atom-string or keyword alias",
+            got: "vector",
+            path: vec!["atom-spec".into()],
+        };
+        let tree = read_string(source).unwrap();
+        assert_eq!(ReactionSpanDsl::from_edn(&tree), Err(expected.clone()));
+        assert_eq!(ReactionSpanDsl::from_edn_str(source), Err(expected.into()));
     }
 
     #[rstest]
@@ -2482,6 +2531,52 @@ mod tests {
         });
         assert_eq!(read_string(source), Err(expected.clone()));
         assert_eq!(ReactionSpanDsl::from_edn_str(source), Err(expected));
+    }
+
+    #[rstest]
+    #[case::escape(r#"{:atoms [[:é "C"] {:modify ["N" "\q"]}]}"#, 34)]
+    #[case::discard("{:atoms [;é\r\n #_ \"O\" {:add \"\\q\"}]}", 29)]
+    fn test_reaction_span_dsl_from_edn_str_escape(#[case] input: &str, #[case] offset: usize) {
+        let expected = EdnError::Parse(umol_edn::ParseError::InvalidEscape { offset });
+        assert_eq!(read_string(input), Err(expected.clone()));
+        assert_eq!(ReactionSpanDsl::from_edn_str(input), Err(expected));
+    }
+
+    #[rstest]
+    #[case::entry("{:atoms [{:add #_ ", " \"O\"}]}", 124)]
+    #[case::section("{:atoms [;é\r\n #_ ", " {:add \"O\"}]}", 125)]
+    fn test_reaction_span_dsl_from_edn_str_depth(
+        #[case] prefix: &str,
+        #[case] suffix: &str,
+        #[case] levels: usize,
+    ) {
+        let input = format!(
+            "{prefix}{}nil{}{suffix}",
+            "[".repeat(levels),
+            "]".repeat(levels)
+        );
+        let expected = ReactionSpanDsl::new(
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Added(AtomForm::from_element(Element::O))],
+                ..Default::default()
+            }),
+            MoleculeMetadata::new(),
+        )
+        .unwrap();
+        let tree = read_string(&input).unwrap();
+        assert_eq!(ReactionSpanDsl::from_edn(&tree), Ok(expected.clone()));
+        assert_eq!(ReactionSpanDsl::from_edn_str(&input), Ok(expected));
+
+        let input = format!(
+            "{prefix}{}nil{}{suffix}",
+            "[".repeat(levels + 1),
+            "]".repeat(levels + 1)
+        );
+        let error = EdnError::Parse(umol_edn::ParseError::RecursionLimit {
+            offset: prefix.len() + levels,
+        });
+        assert_eq!(read_string(&input), Err(error.clone()));
+        assert_eq!(ReactionSpanDsl::from_edn_str(&input), Err(error));
     }
 
     #[rstest]
