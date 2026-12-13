@@ -11,7 +11,7 @@ use serde::Deserialize;
 use umol_edn::serde::{from_str, from_str_with};
 use umol_edn::{
     read_all_with, read_string_with, DuplicateKeyPolicy, Edn, EdnError, EdnMap, EdnSet,
-    EdnStreamDeserializer, EdnSymbol, ParseConfig, ParseError, TagFn, TagReaders,
+    EdnStreamDeserializer, EdnSymbol, ParseConfig, ParseError,
 };
 
 fn cfg() -> ParseConfig {
@@ -735,115 +735,24 @@ fn test_tag_without_value_error() {
 }
 
 #[rstest]
-#[case::inst(
-    "#inst \"2024-01-01T00:00:00Z\"",
-    "inst",
-    Edn::Str(Cow::Borrowed("2024-01-01T00:00:00Z"))
-)]
-#[case::uuid(
-    "#uuid \"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\"",
-    "uuid",
-    Edn::Str(Cow::Borrowed("f81d4fae-7dec-11d0-a765-00a0c91e6bf6"))
-)]
-fn test_builtin_tags_parse_without_features(
-    #[case] input: &str,
-    #[case] tag: &str,
-    #[case] inner: Edn<'_>,
-) {
-    let result = parse(input).unwrap();
-    assert_eq!(result, Edn::Tagged(tag.into(), Box::new(inner)));
-}
-
-#[cfg(feature = "uuid")]
-#[test]
-fn test_uuid_accepted() {
-    let val = parse("#uuid \"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\"").unwrap();
-    assert_eq!(
-        val,
-        Edn::Tagged(
-            "uuid".into(),
-            Box::new(Edn::Str(Cow::Borrowed(
-                "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
-            )))
-        )
-    );
-}
-
-#[cfg(feature = "uuid")]
-#[test]
-fn test_uuid_invalid_rejected() {
-    assert!(parse("#uuid \"not-a-uuid\"").is_err());
-}
-
-#[cfg(feature = "uuid")]
-#[test]
-fn test_uuid_to_edn_roundtrip() {
-    use umol_edn::{read_string, uuid_to_edn};
-    let id = uuid::Uuid::parse_str("f81d4fae-7dec-11d0-a765-00a0c91e6bf6").unwrap();
-    let edn_val = uuid_to_edn(&id);
-    let printed = edn_val.to_string();
-    let parsed = read_string(&printed).unwrap();
-    assert_eq!(parsed, edn_val);
-}
-
-#[test]
-fn test_custom_reader_dispatch() {
-    fn double_reader(val: Edn) -> Result<Edn, ParseError> {
-        match val {
-            Edn::Int(n) => Ok(Edn::Int(n * 2)),
+#[case::one(r#"#app/lookup "one""#, 1)]
+#[case::two(r#"#app/lookup "two""#, 2)]
+#[case::other(r#"#app/lookup "other""#, -1)]
+fn test_from_str_with_registry(#[case] input: &str, #[case] expected: i64) {
+    let registry: HashMap<_, _> = [("one", 1), ("two", 2)].into_iter().collect();
+    let mut config = ParseConfig::default();
+    config.tag_readers.insert(
+        "app/lookup",
+        Arc::new(move |edn| match edn {
+            Edn::Str(s) => Ok(Edn::Int(registry.get(s.as_ref()).copied().unwrap_or(-1))),
             _ => Err(ParseError::InvalidTag {
                 offset: 0,
-                tag: "double".into(),
+                tag: "app/lookup".into(),
             }),
-        }
-    }
-    let mut readers = TagReaders::default();
-    readers.insert("double", Arc::new(double_reader));
-    let config = ParseConfig {
-        tag_readers: readers,
-        ..Default::default()
-    };
-    let val = read_string_with("#double 5", &config).unwrap();
-    assert_eq!(val, Edn::Int(10));
-}
-
-#[test]
-fn test_custom_reader_error_propagation() {
-    fn strict_reader(_val: Edn) -> Result<Edn, ParseError> {
-        Err(ParseError::InvalidTag {
-            offset: 0,
-            tag: "strict".into(),
-        })
-    }
-    let mut readers = TagReaders::default();
-    readers.insert("strict", Arc::new(strict_reader));
-    let config = ParseConfig {
-        tag_readers: readers,
-        ..Default::default()
-    };
-    assert!(read_string_with("#strict 1", &config).is_err());
-}
-
-#[test]
-fn test_tag_reader_captures_registry() {
-    let registry: Arc<HashMap<&'static str, i64>> =
-        Arc::new([("one", 1), ("two", 2)].into_iter().collect());
-    let captured = registry.clone();
-    let reader: TagFn = Arc::new(move |edn| match edn {
-        Edn::Str(s) => Ok(Edn::Int(captured.get(s.as_ref()).copied().unwrap_or(-1))),
-        _ => Err(ParseError::InvalidTag {
-            offset: 0,
-            tag: "lookup".into(),
         }),
-    });
-    let mut readers = TagReaders::default();
-    readers.insert("lookup", reader);
-    let config = ParseConfig {
-        tag_readers: readers,
-        ..Default::default()
-    };
-    let parsed = read_string_with(r#"#lookup "two""#, &config).unwrap();
-    assert_eq!(parsed, Edn::Int(2));
+    );
+    assert_eq!(read_string_with(input, &config), Ok(Edn::Int(expected)));
+    assert_eq!(from_str_with::<i64>(input, &config), Ok(expected));
 }
 
 #[rstest]

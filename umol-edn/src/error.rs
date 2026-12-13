@@ -59,10 +59,10 @@ pub enum ParseError {
     DuplicateKey { offset: usize },
     #[error("invalid tag '{tag}' at byte {offset}")]
     InvalidTag { offset: usize, tag: String },
-    #[error("invalid #inst: {reason}")]
-    InvalidInst { reason: String },
-    #[error("invalid #uuid: {reason}")]
-    InvalidUuid { reason: String },
+    #[error("invalid #inst at byte {offset}: {reason}")]
+    InvalidInst { offset: usize, reason: String },
+    #[error("invalid #uuid at byte {offset}: {reason}")]
+    InvalidUuid { offset: usize, reason: String },
     #[error("trailing content at byte {offset}")]
     TrailingContent { offset: usize },
     #[error("unsupported feature '{feature}' at byte {offset}")]

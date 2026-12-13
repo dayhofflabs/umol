@@ -63,10 +63,11 @@ separate tokens outside comments and remain part of the text inside a comment.
 
 ## 3. Discard
 
-`#_` followed by a value discards that value. The discarded value must be
-syntactically valid. `#_ #_ a b` discards both `a` and `b`. `#_` applied to a
-tagged literal discards the entire tagged form (e.g., `#_ #inst "2024"` discards
-the whole `#inst` form).
+`#_` discards the next complete value. For example, `#_ #_ a b c` yields
+`c`, and `#_ #inst "2024-01-01T00:00:00Z" 7` yields `7`. Every discarded
+form must be readable, including any built-in tags inside it. The reader
+applies the same validation as for retained input and runs no custom tag
+readers anywhere in the discarded form.
 
 Whitespace, comments and complete discards yield no values. When they exhaust
 the input, `read_all` and the iterators finish normally. The single-value
@@ -268,26 +269,32 @@ rules after `/`. For example, `#例/type 1` and `#ex/+α 2` are valid. `#+ns/t 2
 and `#/ 1` are invalid. The dispatches `#{` and `#_` introduce sets and
 discards respectively.
 
-EDN reserves unqualified tags for built-ins. User tags take a namespace,
-as in `#myapp/Person {...}`. The reader also accepts unqualified tags
-registered in `TagReaders`. With `allow_unknown_tags` it accepts unregistered
-names as well. Both modes enforce the same tag syntax.
+EDN reserves unqualified tags for built-ins. User tags require a namespace,
+as in `#myapp/Person {...}`, even when a reader is registered for the name.
+The extension `ParseConfig::allow_unknown_tags = true` also admits unqualified
+user tags such as `#Person`. Both modes enforce the same tag syntax and
+built-in payload rules.
 
-The default registry provides two optional built-in readers.
+### Built-in validation and custom readers
 
-| Tag     | Feature | Native type       |
-| ------- | ------- | ----------------- |
-| `#inst` | `jiff`  | `jiff::Timestamp` |
-| `#uuid` | `uuid`  | `uuid::Uuid`      |
+`#inst` and `#uuid` require a string literal in every build. The corresponding
+feature enables validation of the decoded string. Without it, any string
+is accepted. `InvalidInst` and `InvalidUuid` point to the first byte of the
+payload after separators and discards, including the opening quote for
+an invalid string value. A missing payload at end of input produces
+`UnexpectedEof`.
 
-Each reader validates its payload and returns `Edn::Tagged` with the original
-string. Without the corresponding feature, the default registry leaves the
-payload uninterpreted. The `jiff` feature does not enable Jiff's serde
-integration.
+`TagReaders::default` and `TagReaders::empty` both start empty.
+`TagReaders::get` returns only explicitly registered readers. Built-in
+validation runs before dispatch, independently of the registry. A custom
+reader receives the original parsed payload and its result replaces the
+whole tagged form. For example, a reader for `inst` receives an `Edn::Str`
+with the original timestamp spelling. Without a custom reader, the result
+is `Edn::Tagged` with the original tag and payload.
 
 ### Instants
 
-With `jiff`, the default `#inst` reader requires the
+With `jiff`, the `#inst` payload must follow the
 [RFC 3339 grammar](https://www.rfc-editor.org/rfc/rfc3339#section-5.6).
 The date and time are separated by `T` or `t`. Seconds are required. A
 fraction starts with a period. The offset is `Z`, `z` or a signed `HH:MM`
@@ -300,19 +307,33 @@ fractional digits, including trailing zeros, and interprets second `60` as
 fractional digits and any leap second. For example, reading and printing
 `#inst "2016-12-31T23:59:60.250Z"` retains that text.
 
+The `jiff` feature leaves Jiff's serde integration disabled.
 To obtain a native value, parse the string payload as `jiff::Timestamp`.
 Conversely, `umol_edn::inst_to_edn` writes a timestamp in UTC with a `Z`
 suffix. It returns `None` if the UTC year falls outside `0000` through `9999`.
 For example, the timestamp of the leap second above converts to
 `#inst "2016-12-31T23:59:59.25Z"`.
 
+### UUIDs
+
+With `uuid`, the `#uuid` payload must use the
+[canonical UUID representation](https://www.rfc-editor.org/rfc/rfc9562#section-4).
+The five groups contain 8, 4, 4, 4 and 12 hexadecimal digits separated by
+hyphens. Uppercase, lowercase and mixed case are accepted and preserved.
+For example, `#uuid "f81D4FAe-7dEc-11d0-a765-00a0C91E6bF6"` is valid.
+Forms without hyphens, with braces or with a `urn:uuid:` prefix are invalid.
+
+To obtain a native value, parse the string payload as `uuid::Uuid`.
+Conversely, `umol_edn::uuid_to_edn` writes a UUID in lowercase with hyphens.
+
 ### Serde enum mapping
 
 Rust enums serialize/deserialize using tagged literals
 for data-carrying variants (`#Circle 3.14`, `#Rect [1.0 2.0]`,
 `#Named {:width 5.0 :height 10.0}`). Unit variants use keyword syntax
-(`:red`). A tagged literal `#Tag value` deserialized as a unit variant requires
-the payload to be `nil`; non-nil payloads are rejected.
+(`:red`). Reading unqualified variant tags requires `allow_unknown_tags = true`.
+A tagged literal `#Tag value` deserialized as a unit variant requires a
+`nil` payload.
 
 ## 16. Equality
 

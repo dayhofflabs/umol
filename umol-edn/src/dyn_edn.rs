@@ -80,10 +80,9 @@ impl DynEdn {
 
     /// Parse an EDN string into a `DynEdn` using the default config.
     ///
-    /// Unknown tags are rejected with `InvalidTag`. Callers that need to
-    /// preserve arbitrary tagged literals must supply a config with
-    /// `allow_unknown_tags = true` via [`DynEdn::parse_with`] or register
-    /// the relevant tag readers.
+    /// User tags require a namespace by default. To accept unqualified
+    /// user tags, enable [`ParseConfig::allow_unknown_tags`] and use
+    /// [`DynEdn::parse_with`].
     pub fn parse(input: &str) -> Result<Self, EdnError> {
         Self::parse_with(input, &ParseConfig::default())
     }

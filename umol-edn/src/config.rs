@@ -5,10 +5,6 @@ use std::sync::Arc;
 
 use crate::edn::Edn;
 use crate::error::ParseError;
-#[cfg(feature = "jiff")]
-use crate::tags::read_inst;
-#[cfg(feature = "uuid")]
-use crate::tags::read_uuid;
 
 /// Behavior on duplicate map keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,12 +21,12 @@ pub enum DuplicateKeyPolicy {
 /// can keep its `Clone` impl.
 pub type TagFn = Arc<dyn for<'a> Fn(Edn<'a>) -> Result<Edn<'a>, ParseError> + Send + Sync>;
 
-/// Registry of tag readers.
+/// Custom tag readers, initially empty.
 ///
-/// When the parser encounters `#tag value`, it looks up `tag` in this registry.
-/// If found, the handler is called with the parsed value. If not found, the
-/// value is wrapped as `Edn::Tagged(tag, value)`.
-#[derive(Clone)]
+/// The parser validates built-in tags before calling a reader with the
+/// original payload. Without a reader it preserves the tag and payload in
+/// [`Edn::Tagged`]. Discarded forms never invoke these readers.
+#[derive(Clone, Default)]
 pub struct TagReaders {
     readers: Vec<(Box<str>, TagFn)>,
 }
@@ -49,9 +45,7 @@ impl fmt::Debug for TagReaders {
 impl TagReaders {
     /// Create a registry with no readers.
     pub fn empty() -> Self {
-        Self {
-            readers: Vec::new(),
-        }
+        Self::default()
     }
 
     /// Register a tag reader. The tag should not include `#`.
@@ -64,24 +58,13 @@ impl TagReaders {
         }
     }
 
-    /// Look up a reader for the given tag.
+    /// Look up an explicitly registered reader. Built-in validation runs
+    /// independently of this registry.
     pub fn get(&self, tag: &str) -> Option<&TagFn> {
         self.readers
             .iter()
             .find(|(k, _)| &**k == tag)
             .map(|(_, f)| f)
-    }
-}
-
-impl Default for TagReaders {
-    #[allow(unused_mut)]
-    fn default() -> Self {
-        let mut r = Self::empty();
-        #[cfg(feature = "jiff")]
-        r.insert("inst", Arc::new(read_inst));
-        #[cfg(feature = "uuid")]
-        r.insert("uuid", Arc::new(read_uuid));
-        r
     }
 }
 
@@ -93,10 +76,8 @@ impl Default for TagReaders {
 pub struct ParseConfig {
     pub duplicate_keys: DuplicateKeyPolicy,
     pub tag_readers: TagReaders,
-    /// When `true`, bare tags that are neither registered in `tag_readers` nor
-    /// built-in pass through as `Edn::Tagged(tag, inner)` instead of erroring.
-    /// The serde compatibility path enables this so foreign types using `#Tag`
-    /// for enum variants round-trip without forcing every variant into the tag
-    /// reader registry. Native EDN consumers stay strict by default.
+    /// Allow unqualified user tags such as `#Variant`. By default, only
+    /// `#inst` and `#uuid` may omit a namespace, even with a registered
+    /// reader. This option leaves built-in validation unchanged.
     pub allow_unknown_tags: bool,
 }

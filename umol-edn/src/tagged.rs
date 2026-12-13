@@ -126,8 +126,7 @@ mod tests {
     #[cfg(feature = "serde")]
     use crate::ParseConfig;
 
-    /// Unknown-tag config needed for `EdnTagged<T>` with caller-chosen tag
-    /// names that have no registered reader.
+    /// Permit unqualified user tags in `EdnTagged<T>`.
     #[cfg(feature = "serde")]
     fn from_str_permissive<'a, T: ::serde::Deserialize<'a>>(s: &'a str) -> T {
         let config = ParseConfig {

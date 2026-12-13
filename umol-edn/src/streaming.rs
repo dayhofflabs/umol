@@ -32,7 +32,7 @@ impl<'de> EdnStreamDeserializer<'de> {
         Self {
             input,
             pos: 0,
-            // The shared default registry contains only stateless built-in readers.
+            // The shared default registry contains no user callbacks.
             context: AssertUnwindSafe(ParseContext::new(default_config())),
         }
     }

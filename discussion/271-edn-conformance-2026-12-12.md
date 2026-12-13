@@ -182,7 +182,7 @@ five escapes in strings. Clojure 1.12.6's `clojure.edn` also accepts `\uNNNN`,
 `#uuid false`. Keep the dependencies optional. Without the corresponding feature,
 preserve the tagged string without validating its contents. With the feature,
 validate the [specified format](https://github.com/edn-format/edn#built-in-tagged-elements)
-for the tag. This retains the optional readers from
+for the tag. This retains the optional validation from
 [066](066-edn-spec-conformance-2026-04-01.md#s18-built-in-tagged-elements) and the
 generic representation from [068](068-umol-edn-code-review-2026-04-02.md).
 
@@ -313,10 +313,10 @@ offending token or character and use the input length for unexpected EOF.
 For an embedded grammar, locate the opening quote of the string in the outer
 EDN text. Conversion from an already constructed tree has no source positions.
 
-Add `offset: usize` to parse errors where needed. In particular, `InvalidInst` and
-`InvalidUuid` currently carry only a reason. Preserve the reason and locate the
-offending payload in the input. For a malformed timestamp or UUID string, this is
-its opening quote. A missing payload at end of input remains `UnexpectedEof`.
+Include `offset: usize` on parse errors where needed. `InvalidInst` and
+`InvalidUuid` carry both the reason and the offset of the offending payload.
+For a malformed timestamp or UUID string, this is its opening quote.
+A missing payload at end of input remains `UnexpectedEof`.
 
 **Decision 23. Derived struct fields.** In native `FromEdn` derives, match fields
 only by keyword. Ignore unrecognized entries by default. With
@@ -791,7 +791,7 @@ is already approved. The plan does not introduce a second reader API.
 
   The native stream grew from 48 to 64 bytes on Apple Silicon. Its context
   uses `AssertUnwindSafe` to preserve the stream's unwind traits. This relies
-  on the shared default registry containing only stateless built-ins. Custom
+  on the absence of user callbacks in the shared default registry. Custom
   registries have no such guarantee.
 
   All 47 warmed allocation cases matched S1a in request count, requested
@@ -916,17 +916,35 @@ is already approved. The plan does not introduce a second reader API.
   requested and retained bytes. Peak live bytes varied by up to six.
   A stripped `reader::read_all` executable grew by 170 KiB with the
   migration and stayed the same size with both features off.
-- **S3b · Breaking** [dep: S1b, S3a] In `tags.rs`, `config.rs` and
-  `parser.rs`, enforce Decisions 12, 16 and 17 independently of registry
-  contents. Validate once before dispatch. Check the public `TagReaders::get`
-  behavior as well as parsing when moving checks out of registered handlers.
-  Suppress callbacks throughout discarded forms, including nested tags.
-  Test a live tag after a discarded one with a counting handler. Migrate
-  `InvalidInst` and `InvalidUuid` in `error.rs` together with their producers
-  and matches. Check default, empty and overridden registries, qualified and
-  unqualified user tags, permissive mode, malformed and non-string payloads,
-  canonical UUID syntax, callback counts, errors and nested discards. Verify
-  original payload offsets after earlier forms and in skipped values.
+- **S3b · Breaking** [dep: S1b, S3a] **Completed.** The [parser](../umol-edn/src/parser.rs)
+  requires a string for both built-ins. It checks the decoded text once
+  when the corresponding feature is enabled, before the single reader
+  lookup (Decisions 12, 16 and 17). `InvalidInst` and `InvalidUuid` locate
+  the payload in the original input (Decision 21). [TagReaders](../umol-edn/src/config.rs)
+  starts empty in every build. `TagReaders::get` exposes only explicitly
+  registered readers. Registration leaves the namespace rule in force.
+  A discard uses an empty registry and retains the other parse settings.
+
+  The [tag tests](../umol-edn/tests/tags.rs) check default, empty and
+  overridden registries, qualified and permissive tags, exact errors,
+  borrowed payloads and callback counts across nested discards. A temporary
+  probe checked 29,019 UUID inputs against the five hexadecimal groups in
+  [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562#section-4). Live,
+  discarded, skipped and sliced forms agreed on all 2,127 accepted and
+  26,892 rejected inputs. In 72 comparisons with tree conversion, the
+  molecule, reaction and reaction span readers agreed on values, errors
+  and byte offsets for discards containing tags.
+
+  Compared with S3a (`4cd001e52`), each all-feature S0c iterator case
+  made five fewer allocations and requested 168 fewer bytes. Iterating
+  over 1,024 ASCII keywords now allocates nothing. The other 44 cases
+  matched in requests and requested bytes. Retained bytes matched in all
+  47 cases. Two runs alternating 32 pairs per input measured a 4.7–5.2%
+  median decrease for the 1,024-key UUID map and less than 1% change for
+  instants. Reading the twelve Datalog forms took 2.4–2.8% longer, about
+  0.1–0.2 µs per batch. Vectors of 1,024 short strings and keywords
+  took 3% and 4–5% longer respectively in these runs. The integer vector
+  result changed direction in a separate build.
 - **S3c · Breaking** [dep: S3b] Implement Decision 15 together in `edn.rs`
   and `collections.rs`. Cover `Edn`, `EdnKeyRef` hashing and equivalence,
   `EdnSortKey`, nested maps and sets, `DynEdn` and sorted output. Test equal

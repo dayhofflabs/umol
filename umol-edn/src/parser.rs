@@ -4,16 +4,20 @@ use std::borrow::Cow;
 
 use memchr::memchr2;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+#[cfg(feature = "uuid")]
+use uuid::{fmt::Hyphenated, Uuid};
 use winnow::error::ErrMode;
 use winnow::stream::{Location, Stream};
 use winnow::{LocatingSlice, Parser};
 
 use crate::collections::{EdnMap, EdnSeq, EdnSet};
-use crate::config::{DuplicateKeyPolicy, ParseConfig};
+use crate::config::{DuplicateKeyPolicy, ParseConfig, TagReaders};
 #[cfg(feature = "bignum")]
 use crate::edn::EdnBigDecimal;
 use crate::edn::{Edn, EdnKeyword, EdnSymbol};
 use crate::error::{unwrap_err, ParseError};
+#[cfg(feature = "jiff")]
+use crate::tags::parse_inst;
 
 type Input<'a> = LocatingSlice<&'a str>;
 type E = ErrMode<ParseError>;
@@ -145,7 +149,14 @@ fn skip_ws_and_discards(input: &mut Input<'_>, context: ParseContext<'_>) -> PRe
         if !after.starts_with("#_") {
             return Ok(());
         }
-        let mut discard = context;
+        let config = ParseConfig {
+            tag_readers: TagReaders::empty(),
+            ..*context.config
+        };
+        let mut discard = ParseContext {
+            config: &config,
+            ..context
+        };
         discard
             .enter_scope(input.current_token_start())
             .map_err(ErrMode::Cut)?;
@@ -177,7 +188,7 @@ fn edn_value_dispatch<'a>(input: &mut Input<'a>, context: ParseContext<'_>) -> P
         b'{' => edn_map(nested()?).parse_next(input),
         b'#' => edn_dispatch(nested()?).parse_next(input),
         b':' => edn_keyword(input),
-        b'"' => edn_string(input),
+        b'"' => edn_string(input).map(Edn::Str),
         b'\\' => edn_char().parse_next(input),
         b'+' | b'-' => edn_number_or_symbol().parse_next(input),
         b'0'..=b'9' => edn_number(input),
@@ -445,11 +456,11 @@ pub(crate) fn scan_string(input: &str, offset: usize) -> Result<(Cow<'_, str>, u
     }
 }
 
-fn edn_string<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
+fn edn_string<'a>(input: &mut Input<'a>) -> PResult<Cow<'a, str>> {
     let (value, len) =
         scan_string(rest(input), input.current_token_start()).map_err(ErrMode::Cut)?;
     input.next_slice(len);
-    Ok(Edn::Str(value))
+    Ok(value)
 }
 
 fn edn_char<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
@@ -601,41 +612,69 @@ fn edn_set<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> 
     }
 }
 
+fn edn_builtin_payload<'a>(input: &mut Input<'a>, tag: &str) -> PResult<Edn<'a>> {
+    let offset = input.current_token_start();
+    match peek_byte(input) {
+        Some(b'"') => {}
+        None => return Err(ErrMode::Cut(ParseError::UnexpectedEof { offset })),
+        _ => {
+            let reason = format!("expected string after #{tag}");
+            return Err(ErrMode::Cut(match tag {
+                "inst" => ParseError::InvalidInst { offset, reason },
+                _ => ParseError::InvalidUuid { offset, reason },
+            }));
+        }
+    }
+    let text = edn_string(input)?;
+    #[cfg(feature = "jiff")]
+    if tag == "inst" {
+        parse_inst(&text, offset).map_err(ErrMode::Cut)?;
+    }
+    #[cfg(feature = "uuid")]
+    if tag == "uuid" {
+        if text.len() != Hyphenated::LENGTH {
+            return Err(ErrMode::Cut(ParseError::InvalidUuid {
+                offset,
+                reason: format!("\"{text}\": expected a hyphenated UUID"),
+            }));
+        }
+        Uuid::parse_str(&text).map_err(|e| {
+            ErrMode::Cut(ParseError::InvalidUuid {
+                offset,
+                reason: format!("\"{text}\": {e}"),
+            })
+        })?;
+    }
+    Ok(Edn::Str(text))
+}
+
 fn edn_dispatch<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + '_ {
     move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
         let _ = '#'.parse_next(input)?;
-        let b = peek_byte(input).ok_or(ErrMode::Cut(ParseError::UnexpectedEof {
-            offset: input.current_token_start(),
-        }))?;
-        match b {
-            b'{' => edn_set(context).parse_next(input),
-            _ => {
-                let offset = input.current_token_start();
-                let tag = edn_identifier(input, IdentifierKind::Tag)?;
-
-                // Built-in tags pass through as Tagged(...) even without features.
-                const BUILTIN_TAGS: &[&str] = &["inst", "uuid"];
-
-                // Reject bare (unqualified) tags unless registered or built-in.
-                // The serde path opts out via `allow_unknown_tags`.
-                if !context.config.allow_unknown_tags
-                    && !tag.contains('/')
-                    && context.config.tag_readers.get(tag).is_none()
-                    && !BUILTIN_TAGS.contains(&tag)
-                {
-                    return Err(ErrMode::Cut(ParseError::InvalidTag {
-                        offset,
-                        tag: tag.to_string(),
-                    }));
-                }
-
-                let val = edn_value(context).parse_next(input)?;
-
-                match context.config.tag_readers.get(tag) {
-                    Some(reader) => reader(val).map_err(ErrMode::Cut),
-                    None => Ok(Edn::Tagged(Cow::Borrowed(tag), Box::new(val))),
-                }
+        if peek_byte(input) == Some(b'{') {
+            return edn_set(context).parse_next(input);
+        }
+        let offset = input.current_token_start();
+        let tag = edn_identifier(input, IdentifierKind::Tag)?;
+        let payload = match tag {
+            "inst" | "uuid" => {
+                skip_ws_and_discards(input, context)?;
+                edn_builtin_payload(input, tag)?
             }
+            _ if context.config.allow_unknown_tags || tag.contains('/') => {
+                edn_value(context).parse_next(input)?
+            }
+            _ => {
+                return Err(ErrMode::Cut(ParseError::InvalidTag {
+                    offset,
+                    tag: tag.to_string(),
+                }))
+            }
+        };
+
+        match context.config.tag_readers.get(tag) {
+            Some(reader) => reader(payload).map_err(ErrMode::Cut),
+            None => Ok(Edn::Tagged(Cow::Borrowed(tag), Box::new(payload))),
         }
     }
 }

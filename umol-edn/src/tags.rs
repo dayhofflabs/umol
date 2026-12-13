@@ -1,4 +1,4 @@
-//! Built-in tag readers and conversion functions for `#inst` and `#uuid`.
+//! Built-in tag validation and conversion for `#inst` and `#uuid`.
 
 #[cfg(any(feature = "jiff", feature = "uuid"))]
 use std::borrow::Cow;
@@ -10,12 +10,13 @@ use uuid::Uuid;
 
 #[cfg(any(feature = "jiff", feature = "uuid"))]
 use crate::edn::Edn;
-#[cfg(any(feature = "jiff", feature = "uuid"))]
+#[cfg(feature = "jiff")]
 use crate::error::ParseError;
 
 #[cfg(feature = "jiff")]
-fn parse_inst(text: &str) -> Result<Timestamp, ParseError> {
+pub(crate) fn parse_inst(text: &str, offset: usize) -> Result<Timestamp, ParseError> {
     let invalid_format = || ParseError::InvalidInst {
+        offset,
         reason: format!("\"{text}\": expected an RFC 3339 timestamp"),
     };
     // Jiff also accepts compact fields, optional seconds, wider offsets and annotations.
@@ -36,20 +37,9 @@ fn parse_inst(text: &str) -> Result<Timestamp, ParseError> {
         return Err(invalid_format());
     }
     text.parse().map_err(|e| ParseError::InvalidInst {
+        offset,
         reason: format!("\"{text}\": {e}"),
     })
-}
-
-/// Check the instant and preserve its original spelling.
-#[cfg(feature = "jiff")]
-pub(crate) fn read_inst(val: Edn) -> Result<Edn, ParseError> {
-    let Edn::Str(text) = &val else {
-        return Err(ParseError::InvalidInst {
-            reason: "expected string after #inst".into(),
-        });
-    };
-    parse_inst(text)?;
-    Ok(Edn::Tagged(Cow::Borrowed("inst"), Box::new(val)))
 }
 
 /// Build an owned `#inst` value in UTC from a Jiff timestamp.
@@ -84,25 +74,9 @@ pub fn inst_to_edn(timestamp: &Timestamp) -> Option<Edn<'static>> {
     ))
 }
 
-/// Parse-time reader: validates the string after `#uuid` is a valid UUID.
-#[cfg(feature = "uuid")]
-pub(crate) fn read_uuid(val: Edn) -> Result<Edn, ParseError> {
-    match &val {
-        Edn::Str(s) => {
-            Uuid::parse_str(s).map_err(|e| ParseError::InvalidUuid {
-                reason: format!("\"{s}\": {e}"),
-            })?;
-            Ok(Edn::Tagged(Cow::Borrowed("uuid"), Box::new(val)))
-        }
-        _ => Err(ParseError::InvalidUuid {
-            reason: "expected string after #uuid".into(),
-        }),
-    }
-}
-
 /// Build an `Edn::Tagged("uuid", ...)` from a uuid::Uuid.
 #[cfg(feature = "uuid")]
-pub fn uuid_to_edn(id: &uuid::Uuid) -> Edn<'static> {
+pub fn uuid_to_edn(id: &Uuid) -> Edn<'static> {
     Edn::Tagged(
         Cow::Borrowed("uuid"),
         Box::new(Edn::Str(Cow::Owned(id.to_string()))),

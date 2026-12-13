@@ -31,10 +31,8 @@ pub fn from_str<'a, T: Deserialize<'a>>(s: &'a str) -> Result<T, EdnError> {
 
 /// Deserialize a Rust value from an EDN string using a custom config.
 ///
-/// The config is honored verbatim. If the caller relies on `#Variant` for
-/// enum dispatch or on preserving arbitrary tagged literals in `DynEdn`, they
-/// must set `allow_unknown_tags = true` on the config themselves or register
-/// the relevant tag readers.
+/// Unqualified user tags such as `#Variant` require
+/// [`ParseConfig::allow_unknown_tags`] even with a registered reader.
 pub fn from_str_with<'a, T: Deserialize<'a>>(
     s: &'a str,
     config: &ParseConfig,
@@ -766,9 +764,7 @@ mod tests {
     use crate::read_string;
     use crate::ser::to_string;
 
-    /// Deserialize under a config that preserves unknown tags — required
-    /// for `#Variant` enum dispatch where the variant names are not
-    /// registered as tag readers.
+    /// Permit unqualified variant tags such as `#Variant`.
     fn from_str_permissive<'a, T: Deserialize<'a>>(s: &'a str) -> T {
         let config = ParseConfig {
             allow_unknown_tags: true,

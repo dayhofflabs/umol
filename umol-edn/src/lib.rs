@@ -102,7 +102,7 @@
 //! | `serde` | [`serde::from_str`], [`serde::to_string`], [`serde::EdnDeserializer`], [`serde::EdnSerializer`] |
 //! | `bignum` | `Edn::BigInt`, `Edn::BigDecimal`, [`serde::EdnBigInt`], [`serde::EdnBigDecimal`] |
 //! | `jiff` | Validate `#inst` strings and convert `jiff::Timestamp` with `inst_to_edn` |
-//! | `uuid` | [`uuid_to_edn`] — tag reader for `#uuid` → `uuid::Uuid` |
+//! | `uuid` | Validate `#uuid` strings and convert `uuid::Uuid` with `uuid_to_edn` |
 //! | `macros` | `#[derive(FromEdn, ToEdn)]`, `edn!` literal macro, field/container attributes |
 //!
 //! # Derive attributes
@@ -134,10 +134,11 @@
 //!
 //! # ParseConfig / FormatConfig
 //!
-//! [`ParseConfig`] controls the reader: duplicate-key policy, tag reader
-//! registry, unknown-tag behavior. [`FormatConfig`] controls output:
-//! indentation, line width, map key sorting. Both have sensible defaults
-//! via `Default::default()`.
+//! [`ParseConfig`] controls duplicate keys, custom tag readers and whether
+//! user tags may omit a namespace. `#inst` and `#uuid` always require strings.
+//! The corresponding features validate their contents before any custom
+//! reader runs. [`FormatConfig`] controls indentation, line width and map
+//! key sorting.
 //!
 //! ```rust
 //! # use umol_edn::{read_string_with, ParseConfig, DuplicateKeyPolicy};
