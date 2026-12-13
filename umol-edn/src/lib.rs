@@ -101,7 +101,7 @@
 //! |---|---|
 //! | `serde` | [`serde::from_str`], [`serde::to_string`], [`serde::EdnDeserializer`], [`serde::EdnSerializer`] |
 //! | `bignum` | `Edn::BigInt`, `Edn::BigDecimal`, [`serde::EdnBigInt`], [`serde::EdnBigDecimal`] |
-//! | `chrono` | [`inst_to_edn`] — tag reader for `#inst` → `chrono::DateTime` |
+//! | `jiff` | Validate `#inst` strings and convert `jiff::Timestamp` with `inst_to_edn` |
 //! | `uuid` | [`uuid_to_edn`] — tag reader for `#uuid` → `uuid::Uuid` |
 //! | `macros` | `#[derive(FromEdn, ToEdn)]`, `edn!` literal macro, field/container attributes |
 //!
@@ -178,7 +178,7 @@ pub use error::{DeError, EdnError, ParseError, SerError};
 pub use formatter::FormatConfig;
 pub use reader::{read_all, read_all_with, read_string, read_string_with, Reader};
 pub use streaming::EdnStreamDeserializer;
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 pub use tags::inst_to_edn;
 #[cfg(feature = "uuid")]
 pub use tags::uuid_to_edn;

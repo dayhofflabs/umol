@@ -6,7 +6,7 @@
 
 // -- Root: native API (no feature flags required) -------------------------
 
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 #[allow(unused_imports)]
 use umol_edn::inst_to_edn;
 // -- serde module: functions and adapters (require `serde` feature) --------

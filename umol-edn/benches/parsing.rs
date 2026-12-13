@@ -3,11 +3,11 @@ use std::fmt::Debug;
 use std::hint::black_box;
 
 use ::serde::{Deserialize, Serialize};
-#[cfg(feature = "chrono")]
-use chrono::DateTime;
 #[cfg(feature = "macros")]
 use criterion::measurement::WallTime;
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
+#[cfg(feature = "jiff")]
+use jiff::{tz, Timestamp};
 use umol_edn::serde::{
     self, from_str, from_str_with, from_value, to_string, to_value, DynEdn, EdnList, EdnSet,
     EdnTagged,
@@ -288,16 +288,19 @@ fn bench_tagged_keys(c: &mut Criterion) {
     let uuid: Vec<_> = seconds
         .map(|s| format!("00000000-0000-4000-8000-{s:012x}"))
         .collect();
-    #[cfg(feature = "chrono")]
+    #[cfg(feature = "jiff")]
     for timestamp in &inst {
-        let parsed = DateTime::parse_from_rfc3339(timestamp).unwrap();
-        assert_eq!(parsed.to_rfc3339(), *timestamp);
+        let parsed = timestamp.parse::<Timestamp>().unwrap();
+        assert_eq!(
+            parsed.display_with_offset(tz::offset(1)).to_string(),
+            *timestamp
+        );
     }
-    #[cfg(feature = "chrono")]
+    #[cfg(feature = "jiff")]
     group.bench_function("instant_conversion", |b| {
         b.iter(|| {
             for timestamp in black_box(&inst) {
-                black_box(DateTime::parse_from_rfc3339(timestamp).unwrap());
+                black_box(timestamp.parse::<Timestamp>().unwrap());
             }
         })
     });

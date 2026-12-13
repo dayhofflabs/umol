@@ -76,7 +76,7 @@ let edn = to_string_pretty(&vec![1, 2, 3]).unwrap(); // formatted with newlines
 | Feature  | Description                                               |
 | -------- | --------------------------------------------------------- |
 | `serde`  | Serde `Serialize`/`Deserialize` support, streaming parser |
-| `chrono` | `#inst` tag reader producing `chrono::DateTime<Utc>`      |
+| `jiff`   | Validate `#inst` strings and convert a `jiff::Timestamp` to EDN |
 | `uuid`   | `#uuid` tag reader producing `uuid::Uuid`                 |
 | `macros` | Proc-macro `edn!` with bare EDN syntax                    |
 | `bignum` | `N`/`M` suffix for BigInt/BigDecimal                      |

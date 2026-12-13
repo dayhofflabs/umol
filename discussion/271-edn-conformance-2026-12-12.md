@@ -190,6 +190,8 @@ generic representation from [068](068-umol-edn-code-review-2026-04-02.md).
 feature with `jiff` 1.x, with Jiff's default features disabled. Use `jiff::Timestamp`
 for native conversion. Retain the original string in `Edn::Tagged` when reading
 `#inst`. Apply the RFC 3339 grammar even where Jiff accepts additional forms.
+The reverse conversion, `umol_edn::inst_to_edn(&Timestamp)`, writes UTC only.
+It returns `None` when the UTC year cannot be written with four digits.
 
 [Chrono is unmaintained](https://rustsec.org/advisories/RUSTSEC-2026-0543.html).
 A temporary probe compared Chrono 0.4.44's RFC 3339 parser with Jiff 1.1.1's
@@ -206,10 +208,11 @@ minimum Rust version of 1.85. The workspace requires Rust 1.87.
 
 **Decision 14. Timestamp precision and leap seconds.** With the `jiff` feature,
 delegate timestamp semantics to [Jiff](https://docs.rs/jiff/1.1.1/jiff/struct.Timestamp.html#leap-seconds).
-Document two limitations relative to [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-5.6).
+Within the [RFC 3339 grammar](https://www.rfc-editor.org/rfc/rfc3339#section-5.6),
 Jiff rejects more than nine fractional digits, even trailing zeros, and interprets
-second `60` as `59`. Keep the original string as in Decision 13. Without the feature,
-preserve the tagged string without interpreting it.
+second `60` as `59`. Its upper bound excludes part of year `9999`. Keep the
+original string as in Decision 13. Without the feature, preserve the tagged
+string without interpreting it.
 
 **Decision 15. Built-in tag equality.** Compare `#inst` values by timestamp with
 `jiff` enabled and `#uuid` values by UUID with `uuid` enabled, following the
@@ -891,13 +894,28 @@ is already approved. The plan does not introduce a second reader API.
 
 ### S3 — Built-ins, equality and duplicate input
 
-- **S3a · Breaking** [dep: S2b, S2c] Replace the optional `chrono` feature and
-  dependency with `jiff` 1.x, defaults off, in `Cargo.toml` and the workspace
-  lockfile. Migrate `tags.rs`, `config.rs`, the `inst_to_edn` export and callers,
-  feature checks, examples and import tests together (Decisions 13–14).
-  Verify native `Timestamp` conversion, RFC 3339 syntax, leap seconds,
-  fractional precision and original input spelling. Recheck `perf-inline`
-  against S0c. Build with the feature both absent and present.
+- **S3a · Breaking** [dep: S2b, S2c] **Completed.** The optional `jiff`
+  feature replaces `chrono`. The [default reader](../umol-edn/src/tags.rs)
+  checks RFC 3339 spelling, delegates timestamp semantics to Jiff and retains
+  the original string. The [tag tests](../umol-edn/tests/tags.rs) run with
+  and without Jiff and also exercise serde when enabled. A [property test](../umol-edn/tests/property.rs)
+  samples the full range of `Timestamp`, checking the UTC year limit and
+  round-tripping representable instants through EDN at nanosecond precision.
+
+  A temporary probe compared 166,168 spellings with a separate check of
+  RFC 3339 syntax and Jiff's timestamp parser. All agreed. A second check
+  covered 518,403 instants around the start of year `0000`.
+
+  On the [S0c input](#tags-and-enum-representations), Jiff 1.1.1 with defaults
+  off took 63.9–64.4 µs to parse 1,024 timestamps in isolation. Enabling only
+  `perf-inline` reduced that to 37.6 µs. The [Criterion benchmark](../umol-edn/benches/parsing.rs)
+  took 36.7–36.9 µs with this feature and 21.9 µs with Chrono at S2c
+  (`67a39761e`). Parsing the full `#inst` map took 186–189 µs, up from
+  170 µs at S2c. Parsing the timestamps alone allocated nothing with
+  either library. All 47 S0c cases matched S2c in allocation count,
+  requested and retained bytes. Peak live bytes varied by up to six.
+  A stripped `reader::read_all` executable grew by 170 KiB with the
+  migration and stayed the same size with both features off.
 - **S3b · Breaking** [dep: S1b, S3a] In `tags.rs`, `config.rs` and
   `parser.rs`, enforce Decisions 12, 16 and 17 independently of registry
   contents. Validate once before dispatch. Check the public `TagReaders::get`
@@ -1002,8 +1020,8 @@ is already approved. The plan does not introduce a second reader API.
 
 At each stage run focused tests followed by the affected crate suites.
 For S6 run the default build separately from the feature builds. Include
-`serde,jiff` and `serde,uuid` separately so the gated conformance target
-exercises each validator while the other is absent.
+`serde,jiff` and `serde,uuid` separately so the tag and conformance tests
+exercise each validator while the other is absent.
 
 ```sh
 cargo +nightly fmt --all

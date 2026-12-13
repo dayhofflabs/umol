@@ -6,8 +6,8 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ::serde::{Deserialize, Serialize};
-#[cfg(feature = "chrono")]
-use chrono::DateTime;
+#[cfg(feature = "jiff")]
+use jiff::Timestamp;
 use umol_edn::serde::{self, from_str, from_value, to_string, to_value};
 #[cfg(feature = "macros")]
 use umol_edn::FromEdn;
@@ -228,10 +228,10 @@ fn run_tags() {
     let uuid: Vec<_> = seconds
         .map(|s| format!("00000000-0000-4000-8000-{s:012x}"))
         .collect();
-    #[cfg(feature = "chrono")]
+    #[cfg(feature = "jiff")]
     measure("instant_conversion", || {
         for timestamp in &inst {
-            black_box(DateTime::parse_from_rfc3339(timestamp).unwrap());
+            black_box(timestamp.parse::<Timestamp>().unwrap());
         }
     });
     for (tag, payloads) in [("inst", inst), ("uuid", uuid)] {

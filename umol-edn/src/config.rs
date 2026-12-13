@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::edn::Edn;
 use crate::error::ParseError;
-#[cfg(feature = "chrono")]
+#[cfg(feature = "jiff")]
 use crate::tags::read_inst;
 #[cfg(feature = "uuid")]
 use crate::tags::read_uuid;
@@ -77,7 +77,7 @@ impl Default for TagReaders {
     #[allow(unused_mut)]
     fn default() -> Self {
         let mut r = Self::empty();
-        #[cfg(feature = "chrono")]
+        #[cfg(feature = "jiff")]
         r.insert("inst", Arc::new(read_inst));
         #[cfg(feature = "uuid")]
         r.insert("uuid", Arc::new(read_uuid));

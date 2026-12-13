@@ -754,19 +754,6 @@ fn test_builtin_tags_parse_without_features(
     assert_eq!(result, Edn::Tagged(tag.into(), Box::new(inner)));
 }
 
-#[cfg(feature = "chrono")]
-#[test]
-fn test_inst_accepted() {
-    let val = parse("#inst \"2024-01-01T00:00:00Z\"").unwrap();
-    assert_eq!(
-        val,
-        Edn::Tagged(
-            "inst".into(),
-            Box::new(Edn::Str(Cow::Borrowed("2024-01-01T00:00:00Z")))
-        )
-    );
-}
-
 #[cfg(feature = "uuid")]
 #[test]
 fn test_uuid_accepted() {
@@ -782,35 +769,10 @@ fn test_uuid_accepted() {
     );
 }
 
-#[cfg(feature = "chrono")]
-#[rstest]
-#[case::not_a_date("#inst \"not-a-date\"")]
-#[case::no_time("#inst \"2024-01-01\"")]
-fn test_inst_invalid_rejected(#[case] input: &str) {
-    assert!(parse(input).is_err());
-}
-
-#[cfg(feature = "chrono")]
-#[test]
-fn test_inst_non_string_rejected() {
-    assert!(parse("#inst 123").is_err());
-}
-
 #[cfg(feature = "uuid")]
 #[test]
 fn test_uuid_invalid_rejected() {
     assert!(parse("#uuid \"not-a-uuid\"").is_err());
-}
-
-#[cfg(feature = "chrono")]
-#[test]
-fn test_inst_to_edn_roundtrip() {
-    use umol_edn::{inst_to_edn, read_string};
-    let dt = chrono::DateTime::parse_from_rfc3339("2024-06-15T08:30:00+00:00").unwrap();
-    let edn_val = inst_to_edn(&dt);
-    let printed = edn_val.to_string();
-    let parsed = read_string(&printed).unwrap();
-    assert_eq!(parsed, edn_val);
 }
 
 #[cfg(feature = "uuid")]

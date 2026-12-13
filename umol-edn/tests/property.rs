@@ -5,13 +5,21 @@
 //! and checks that the same characters inside a string remain data.
 //! The round-trip and ordering properties include Unicode identifiers and
 //! qualified names. The keyword readers also receive arbitrary strings.
+//! With Jiff, timestamps across its range exercise the UTC year limit and
+//! round-trip through EDN text to the same instant.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 
+#[cfg(feature = "jiff")]
+use jiff::Timestamp;
 use proptest::prelude::*;
+#[cfg(feature = "jiff")]
+use umol_edn::serde::EdnTagged;
+#[cfg(feature = "jiff")]
+use umol_edn::{inst_to_edn, FromEdn};
 use umol_edn::{
     read_string, Edn, EdnKeyword, EdnMap, EdnSeq, EdnSet, EdnStreamDeserializer, EdnSymbol,
 };
@@ -213,6 +221,23 @@ fn reference_sequence_cmp<'a>(
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
+
+    #[cfg(feature = "jiff")]
+    #[test]
+    fn test_inst_to_edn_roundtrip(
+        nanos in Timestamp::MIN.as_nanosecond()..=Timestamp::MAX.as_nanosecond(),
+    ) {
+        let timestamp = Timestamp::from_nanosecond(nanos).unwrap();
+        let first = "0000-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
+        let value = inst_to_edn(&timestamp);
+        prop_assert_eq!(value.is_some(), timestamp >= first);
+        if let Some(value) = value {
+            let tagged = EdnTagged::<String>::from_edn_str(&value.to_string()).unwrap();
+            prop_assert_eq!(tagged.tag, "inst");
+            prop_assert!(tagged.value.ends_with('Z'));
+            prop_assert_eq!(tagged.value.parse::<Timestamp>().unwrap(), timestamp);
+        }
+    }
 
     /// Inserting EDN whitespace between tokens preserves values in both reader paths.
     #[test]

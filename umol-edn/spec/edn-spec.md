@@ -273,20 +273,42 @@ as in `#myapp/Person {...}`. The reader also accepts unqualified tags
 registered in `TagReaders`. With `allow_unknown_tags` it accepts unregistered
 names as well. Both modes enforce the same tag syntax.
 
-Built-in tags:
+The default registry provides two optional built-in readers.
 
-| Tag     | Feature  | Rust type               |
-| ------- | -------- | ----------------------- |
-| `#inst` | `chrono` | `chrono::DateTime<Utc>` |
-| `#uuid` | `uuid`   | `uuid::Uuid`            |
+| Tag     | Feature | Native type       |
+| ------- | ------- | ----------------- |
+| `#inst` | `jiff`  | `jiff::Timestamp` |
+| `#uuid` | `uuid`  | `uuid::Uuid`      |
 
-With the corresponding feature, the tag reader validates the payload at parse
-time (e.g. rejects `#inst "not-a-date"`) and returns
-`Tagged(tag_string, Box<Edn>)`. Conversion to the native Rust type happens
-during serde deserialization. Without the feature, built-in tags still parse as
-`Tagged(tag_string, Box<Edn>)` but without validation.
+Each reader validates its payload and returns `Edn::Tagged` with the original
+string. Without the corresponding feature, the default registry leaves the
+payload uninterpreted. The `jiff` feature does not enable Jiff's serde
+integration.
 
-**Serde enum mapping:** Rust enums serialize/deserialize using tagged literals
+### Instants
+
+With `jiff`, the default `#inst` reader requires the
+[RFC 3339 grammar](https://www.rfc-editor.org/rfc/rfc3339#section-5.6).
+The date and time are separated by `T` or `t`. Seconds are required. A
+fraction starts with a period. The offset is `Z`, `z` or a signed `HH:MM`
+with hours through 23. Time zone annotations are invalid.
+
+The instant must fit in a [Jiff timestamp](https://docs.rs/jiff/1.1.1/jiff/struct.Timestamp.html#associatedconstant.MAX).
+This excludes some late dates in year `9999`. Jiff accepts at most nine
+fractional digits, including trailing zeros, and interprets second `60` as
+`59`. The EDN value preserves the original spelling, including the offset,
+fractional digits and any leap second. For example, reading and printing
+`#inst "2016-12-31T23:59:60.250Z"` retains that text.
+
+To obtain a native value, parse the string payload as `jiff::Timestamp`.
+Conversely, `umol_edn::inst_to_edn` writes a timestamp in UTC with a `Z`
+suffix. It returns `None` if the UTC year falls outside `0000` through `9999`.
+For example, the timestamp of the leap second above converts to
+`#inst "2016-12-31T23:59:59.25Z"`.
+
+### Serde enum mapping
+
+Rust enums serialize/deserialize using tagged literals
 for data-carrying variants (`#Circle 3.14`, `#Rect [1.0 2.0]`,
 `#Named {:width 5.0 :height 10.0}`). Unit variants use keyword syntax
 (`:red`). A tagged literal `#Tag value` deserialized as a unit variant requires
@@ -313,13 +335,10 @@ Per the EDN spec, equality is defined per type:
 - Maps: equal when they have the same key-value entries.
 - Tagged elements: equal when the tag and inner value are equal.
 
-**`#inst` equality:** The EDN spec requires `#inst` elements to be equal when
-they designate the same timestamp per RFC-3339 (e.g., `Z` and `+00:00` are
-equivalent). umol-edn compares the string representation of the inner value, not
-the parsed timestamp. This means `#inst "2024-01-01T00:00:00Z"` is not equal to
-`#inst "2024-01-01T00:00:00+00:00"`. This is a known minor deviation; semantic
-comparison would require the `chrono` feature to influence equality, which would
-make `PartialEq` behavior depend on a feature flag.
+**`#inst` equality.** The [EDN equality rules](https://github.com/edn-format/edn#equality)
+compare instants by timestamp. The crate currently compares the payload strings
+even with `jiff` enabled. For example, `#inst "2024-01-01T00:00:00Z"` and
+`#inst "2024-01-01T00:00:00+00:00"` compare unequal.
 
 ## 17. Ambiguity resolutions
 
