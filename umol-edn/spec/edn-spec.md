@@ -16,9 +16,16 @@ preceding forms and separators. An unexpected end of input is at the byte
 length of the input.
 
 When an embedded grammar rejects a decoded string, the native stream records
-the opening quote's byte offset in the `DeError::Subgrammar` path. For example,
-with three spaces before `"oops"`, the path is `["@3"]`. Conversion from an
-already constructed `Edn` value has no source position.
+the opening quote's byte offset in the `DeError::Subgrammar` path. With three
+spaces before `"oops"`, the path is `["@3"]`. A derived struct reader preserves
+the original position across field boundaries, so a quantity reader rejecting
+the string in `{:qty "oops"}` reports `["@6"]`. Conversion from an already
+constructed `Edn` value has no source position.
+
+Derived struct readers check EDN syntax and trailing input before converting
+fields in declaration order. For example, when `n` is an integer field,
+`{:n [] :text "é\u0041"}` reports `InvalidEscape` at byte 16 before the
+type mismatch on `:n`.
 
 The umol-edn readers allow up to 128 simultaneously open forms. Each list,
 vector, map, set, tag or discard counts once. Scalars add no depth. A tag or
@@ -26,9 +33,10 @@ discard stays open until its value is complete. For example, `#_ a #_ b c`
 reaches depth one and `#_ #_ a b c` reaches depth two. Both yield `c`.
 
 Opening a 129th form produces `RecursionLimit` at its first byte. For a set,
-tag or discard this is the `#`. The limit applies when reading input,
-including skipped values. It places no restriction on constructing `Edn`
-values directly.
+tag or discard this is the `#`. Skipped values count toward the same limit.
+The enclosing map counts as one level while a derived struct reader reads
+or skips each field. The limit places no restriction on constructing
+`Edn` values directly.
 
 ## 1. Whitespace and commas
 
@@ -185,6 +193,11 @@ name as defined in section 10. Examples include `:name`, `:café`, `:mol/Δ`
 and `:nil`. The standalone slash exception is specific to symbols.
 `:`, `::foo`, `:/`, `:/foo`, `:0` and `:-2` are invalid keywords.
 
+**Native Rust enums.** For a unit variant named `DarkBlue`, the derived
+`FromEdn` accepts both `:dark-blue` and `"dark-blue"`. The derived `ToEdn`
+writes `:dark-blue`. This convention applies to enums with or without
+data-carrying variants.
+
 ## 10. Symbols
 
 A symbol is a single name, a namespace and name separated by one `/`,
@@ -240,12 +253,15 @@ the last value. For example, `{(1) :a [1] :b}` becomes `{(1) :b}`.
 
 Map iteration order is unspecified. Display sorts entries by key.
 
-**Non-string keys in struct deserialization:** EDN maps allow arbitrary keys, but
-Rust structs have string field names. When deserializing a map into a struct,
-non-string keys (integers, booleans, vectors, etc.) are stringified via their
-Display representation and passed to serde as field names. Serde then applies its
-standard unknown-field handling: ignored by default, rejected with
-`#[serde(deny_unknown_fields)]`.
+**Native Rust structs.** The derived `FromEdn` matches fields by keyword.
+By default it ignores other entries. For a required field `n`,
+`{:n 3 "n" 8}` supplies `3` and `{"n" 8}` leaves the field missing.
+Named enum variants use the same field rules.
+
+**Serde structs.** The deserializer passes keyword and symbol names and
+string contents to serde as field names. It uses the `Display` representation
+for other keys. Serde ignores unknown fields by default and rejects them
+with `#[serde(deny_unknown_fields)]`.
 
 ## 14. Sets
 
@@ -395,7 +411,7 @@ Summary of decisions on underspecified areas of the EDN spec:
 | `-0` / `-0.0`                         | Valid                                         | 5, 6    |
 | Unicode identifiers                   | Letters, numbers and selected combining marks  | 10      |
 | Identifier normalization              | Preserve the exact spelling                   | 16      |
-| Non-string map keys in structs        | Stringified; serde handles as unknown fields  | 13      |
+| Struct field names                    | Keywords for native derives. See serde rules  | 13      |
 | Built-in tags without their feature   | Compare the exact decoded strings             | 16      |
 
 ## Round-tripping

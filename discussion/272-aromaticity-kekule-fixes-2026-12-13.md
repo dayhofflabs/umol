@@ -531,6 +531,7 @@ All SMILES below are concrete, valence-valid inputs under `AromaticityModel::day
 | Heptafulvalene | `C1=CC=CC=CC1=C2C=CC=CC=C2` | `[]` |
 | Perylene | `C1=CC2=C3C(=C1)C1=CC=CC4=C1C(=CC=C4)C3=CC=C2` | `[10, 10]` |
 | Pentalene | `C1=CC2=CC=CC2=C1` | `[]` |
+| Chlorophyll *a* (`[Mg-2]`-chelated chlorin, `RHEA:38011`) | `C=CC1=C(C)C2=CC3=[N+]4C(=C5C6=C(C(=O)[C@@H]5C(=O)OC)C(C)=C5C=C7C(CC)=C(C)C8=[N+]7[Mg-2]4(N65)N2C1=C8)[C@@H](CCC(=O)OC/C=C(C)/CCC[C@H](C)CCC[C@H](C)CCCC(C)C)[C@@H]3C` | `[]` (no valence error under `daylight()` `AllowList`) |
 
 ### 5.5 Property invariants to enforce
 

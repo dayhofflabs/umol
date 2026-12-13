@@ -221,8 +221,8 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     /// Like [`read_subgrammar`], but requires the string to be the only
-    /// value in the input: reads the string token, parses its contents via
-    /// `FromStr`, and then requires EOF. Use this to implement
+    /// value in the input. EDN syntax errors take precedence over a
+    /// `FromStr` error in the decoded string. Use this to implement
     /// `FromEdn::from_edn_str` on a wrapper type whose EDN form is a single
     /// string literal handed to another grammar.
     ///
@@ -231,9 +231,11 @@ impl<'de> EdnStreamDeserializer<'de> {
     where
         T::Err: fmt::Display,
     {
-        let out = self.read_subgrammar::<T>(grammar)?;
-        self.expect_eof()?;
-        Ok(out)
+        let result = self.read_subgrammar::<T>(grammar);
+        if !matches!(result, Err(EdnError::Parse(_))) {
+            self.expect_eof()?;
+        }
+        result
     }
 }
 
@@ -606,6 +608,9 @@ mod tests {
 
     #[rstest]
     #[case::trailing(r#""5" extra"#, ParseError::TrailingContent { offset: 4 })]
+    #[case::conversion(r#""oops" extra"#, ParseError::TrailingContent { offset: 7 })]
+    #[case::conversion_discard(r#""oops" #_ ["#, ParseError::UnexpectedEof { offset: 11 })]
+    #[case::escape(r#""\q" extra"#, ParseError::InvalidEscape { offset: 1 })]
     #[case::discarded_string(r#""5" #_ "é" extra"#, ParseError::TrailingContent { offset: 12 })]
     #[case::dangling_discard(r#""5" #_"#, ParseError::UnexpectedEof { offset: 6 })]
     fn test_edn_stream_deserializer_read_subgrammar_all_error(

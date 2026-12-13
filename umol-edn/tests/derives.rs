@@ -1,9 +1,13 @@
 //! Tests for #[derive(FromEdn)] and #[derive(ToEdn)].
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use rstest::rstest;
-use umol_edn::{read_string, DeError, Edn, EdnError, FromEdn, ParseError, ToEdn};
+use umol_edn::serde::DynEdn;
+use umol_edn::{
+    read_string, DeError, Edn, EdnError, EdnStreamDeserializer, FromEdn, ParseError, ToEdn,
+};
 
 // ---------------------------------------------------------------------------
 // Unit enum
@@ -26,6 +30,16 @@ fn test_unit_enum_from_edn(#[case] input: &str, #[case] expected: Color) {
 }
 
 #[rstest]
+#[case::keyword(":dark-blue", Color::DarkBlue)]
+#[case::string(r#""dark-blue""#, Color::DarkBlue)]
+#[case::discard(r#"#_ "red" "light-green""#, Color::LightGreen)]
+fn test_color_from_edn_str(#[case] input: &str, #[case] expected: Color) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Color::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Color::from_edn_str(input).unwrap(), expected);
+}
+
+#[rstest]
 #[case::red(Color::Red, ":red")]
 #[case::dark_blue(Color::DarkBlue, ":dark-blue")]
 #[case::light_green(Color::LightGreen, ":light-green")]
@@ -41,12 +55,6 @@ fn test_unit_enum_roundtrip() {
         let back = Color::from_edn(&edn).unwrap();
         assert_eq!(color, back);
     }
-}
-
-#[test]
-fn test_unit_enum_from_edn_str() {
-    let color = Color::from_edn_str(":dark-blue").unwrap();
-    assert_eq!(color, Color::DarkBlue);
 }
 
 #[test]
@@ -97,12 +105,23 @@ enum Value {
 
 #[rstest]
 #[case::unit(":nil", Value::Nil)]
+#[case::string(r#""nil""#, Value::Nil)]
 #[case::newtype("{:int 7}", Value::Int(7))]
 #[case::tuple("{:pair [3 5]}", Value::Pair(3, 5))]
 #[case::struct_variant("{:named {:name \"x\" :value 10}}", Value::Named { name: "x".into(), value: 10 })]
-fn test_mixed_enum_from_edn(#[case] input: &str, #[case] expected: Value) {
+fn test_value_from_edn(#[case] input: &str, #[case] expected: Value) {
     let tree = read_string(input).unwrap();
     assert_eq!(Value::from_edn(&tree).unwrap(), expected);
+}
+
+#[rstest]
+#[case::unit(":nil", Value::Nil)]
+#[case::string(r#""nil""#, Value::Nil)]
+#[case::newtype("{:int 7}", Value::Int(7))]
+#[case::tuple("{:pair [3 5]}", Value::Pair(3, 5))]
+#[case::struct_variant("{:named {:name \"x\" :value 10}}", Value::Named { name: "x".into(), value: 10 })]
+fn test_value_from_edn_str(#[case] input: &str, #[case] expected: Value) {
+    assert_eq!(Value::from_edn_str(input).unwrap(), expected);
 }
 
 #[test]
@@ -270,15 +289,6 @@ fn test_edn_default_attr_from_edn_str() {
 // ---------------------------------------------------------------------------
 // Mixed enum fused streaming path
 // ---------------------------------------------------------------------------
-
-#[rstest]
-#[case::unit(":nil", Value::Nil)]
-#[case::newtype("{:int 7}", Value::Int(7))]
-#[case::tuple("{:pair [3 5]}", Value::Pair(3, 5))]
-#[case::struct_variant("{:named {:name \"x\" :value 10}}", Value::Named { name: "x".into(), value: 10 })]
-fn test_mixed_enum_from_edn_str(#[case] input: &str, #[case] expected: Value) {
-    assert_eq!(Value::from_edn_str(input).unwrap(), expected);
-}
 
 #[test]
 fn test_mixed_enum_from_edn_str_roundtrip() {
@@ -451,6 +461,14 @@ fn test_deny_unknown_fields_ok_from_edn_str() {
 fn test_deny_unknown_fields_rejects_extra_from_edn_str() {
     let err = Strict::from_edn_str(r#"{:name "b" :count 2 :extra true}"#).unwrap_err();
     assert!(err.to_string().contains("extra"));
+}
+
+#[rstest]
+#[case::unknown(r#"{:name "x" :count 1 :extra [}"#, ParseError::UnexpectedToken { offset: 28, found: '}' })]
+fn test_strict_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
+    let expected = EdnError::Parse(error);
+    assert_eq!(read_string(input), Err(expected.clone()));
+    assert_eq!(Strict::from_edn_str(input), Err(expected));
 }
 
 // ---------------------------------------------------------------------------
@@ -691,4 +709,268 @@ fn test_enum_in_struct() {
 
     let back = Settings::from_edn(&s.to_edn()).unwrap();
     assert_eq!(s, back);
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+struct Nested {
+    known: Option<DynEdn>,
+}
+
+#[rstest]
+#[case::known("known")]
+#[case::ignored("ignored")]
+fn test_nested_from_edn_str(#[case] key: &str) {
+    let value = format!("{}1{}", "[".repeat(127), "]".repeat(127));
+    let input = format!("{{:{key} {value}}}");
+    let tree = read_string(&input).unwrap();
+    let result = Nested::from_edn_str(&input).unwrap();
+    assert_eq!(result, Nested::from_edn(&tree).unwrap());
+    assert_eq!(
+        result.known.map(|v| v.to_string()),
+        (key == "known").then_some(value)
+    );
+}
+
+#[rstest]
+#[case::known("known", 135)]
+#[case::ignored("ignored", 137)]
+fn test_nested_from_edn_str_error(#[case] key: &str, #[case] offset: usize) {
+    let input = format!("{{:{key} {}1{}}}", "[".repeat(128), "]".repeat(128));
+    let error = EdnError::Parse(ParseError::RecursionLimit { offset });
+    assert_eq!(read_string(&input), Err(error.clone()));
+    assert_eq!(Nested::from_edn_str(&input), Err(error));
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+struct Data {
+    n: i64,
+    text: String,
+}
+
+#[rstest]
+#[case::escape(r#"{:n [] :text "é\u0041"}"#, ParseError::InvalidEscape { offset: 16 })]
+#[case::duplicate(r#"{:n [] :n 2 :text "ok"}"#, ParseError::DuplicateKey { offset: 7 })]
+#[case::duplicate_value(r#"{:n 1 :n "\q"}"#, ParseError::InvalidEscape { offset: 10 })]
+#[case::discard("{:n []} #_ [", ParseError::UnexpectedEof { offset: 12 })]
+#[case::trailing("{:n []} more", ParseError::TrailingContent { offset: 8 })]
+fn test_data_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
+    let expected = EdnError::Parse(error);
+    assert_eq!(read_string(input), Err(expected.clone()));
+    assert_eq!(Data::from_edn_str(input), Err(expected));
+}
+
+#[rstest]
+#[case::missing("{:text []}", DeError::MissingField { key: "n".into(), path: vec![] })]
+#[case::reversed("{:text 1 :n []}", DeError::TypeMismatch { expected: "int", got: "vector", path: vec![] })]
+fn test_data_from_edn_str_conversion(#[case] input: &str, #[case] error: DeError) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Data::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Data::from_edn_str(input), Err(EdnError::De(error)));
+}
+
+#[derive(Debug, PartialEq)]
+struct BorrowedAddress(Option<usize>);
+
+impl<'de> FromEdn<'de> for BorrowedAddress {
+    fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
+        Ok(Self(match Cow::<str>::from_edn(edn)? {
+            Cow::Borrowed(text) => Some(text.as_ptr().addr()),
+            Cow::Owned(_) => None,
+        }))
+    }
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+struct TextField {
+    text: BorrowedAddress,
+}
+
+#[rstest]
+#[case::plain(r#"{:text #_ "λ" "é"}"#, Some(16))]
+#[case::escaped(r#"{:text "a\tb"}"#, None)]
+fn test_text_field_from_edn_str(#[case] input: &str, #[case] offset: Option<usize>) {
+    let expected = TextField {
+        text: BorrowedAddress(offset.map(|i| input[i..].as_ptr().addr())),
+    };
+    let tree = read_string(input).unwrap();
+    assert_eq!(TextField::from_edn(&tree).unwrap(), expected);
+    assert_eq!(TextField::from_edn_str(input).unwrap(), expected);
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+#[edn(deny_unknown_fields)]
+struct FieldNames {
+    #[edn(rename = "first")]
+    __map: i64,
+    #[edn(rename = "second")]
+    __fields: i64,
+    #[edn(rename = "third")]
+    __unknown: i64,
+}
+
+#[rstest]
+fn test_field_names_from_edn_str() {
+    let input = "{:second 7 :third 5 :first 3}";
+    let expected = FieldNames {
+        __map: 3,
+        __fields: 7,
+        __unknown: 5,
+    };
+    let tree = read_string(input).unwrap();
+    assert_eq!(FieldNames::from_edn(&tree).unwrap(), expected);
+    assert_eq!(FieldNames::from_edn_str(input).unwrap(), expected);
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+struct Item {
+    n: i64,
+}
+
+#[rstest]
+#[case::string(r#"{:n 3 "n" 8}"#)]
+#[case::symbol("{n 8 :n 3}")]
+#[case::structured("{[:n] 8 :n 3}")]
+#[case::discard(r#"{#_ :n "n" 8 :n 3}"#)]
+fn test_item_from_edn_str(#[case] input: &str) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Item::from_edn(&tree), Ok(Item { n: 3 }));
+    assert_eq!(Item::from_edn_str(input), Ok(Item { n: 3 }));
+}
+
+#[rstest]
+#[case::missing(r#"{"n" 3}"#, EdnError::De(DeError::MissingField { key: "n".into(), path: vec![] }))]
+#[case::syntax(r#"{:n 3 [1] "\q"}"#, EdnError::Parse(ParseError::InvalidEscape { offset: 11 }))]
+#[case::repeat("{:n 3 (1) 2 [1] 4}", EdnError::Parse(ParseError::DuplicateKey { offset: 12 }))]
+fn test_item_from_edn_str_error(#[case] input: &str, #[case] expected: EdnError) {
+    let tree = read_string(input).and_then(|edn| Item::from_edn(&edn).map_err(EdnError::De));
+    assert_eq!(tree, Err(expected.clone()));
+    assert_eq!(Item::from_edn_str(input), Err(expected));
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+enum Pair {
+    Color(i64, Color),
+    Item(i64, Item),
+}
+
+#[rstest]
+#[case::color(r#"{:color [1 "red"]}"#, Pair::Color(1, Color::Red))]
+#[case::item("{:item [1 {:n 3 5 8}]}", Pair::Item(1, Item { n: 3 }))]
+fn test_pair_from_edn_str(#[case] input: &str, #[case] expected: Pair) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Pair::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Pair::from_edn_str(input).unwrap(), expected);
+}
+
+#[rstest]
+#[case::record("{:item [1 []]}", DeError::TypeMismatch { expected: "Item map", got: "vector", path: vec![] })]
+#[case::unit("{:color [1 0]}", DeError::TypeMismatch { expected: "keyword or string", got: "int", path: vec![] })]
+#[case::list("{:item (1 {:n 3})}", DeError::TypeMismatch { expected: "vector", got: "list", path: vec![] })]
+#[case::short("{:item [1]}", DeError::Custom("expected 2 elements for Pair variant item, got 1".into()))]
+#[case::long("{:item [1 {:n 3} 4]}", DeError::Custom("expected 2 elements for Pair variant item, got 3".into()))]
+fn test_pair_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Pair::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Pair::from_edn_str(input), Err(EdnError::De(error)));
+}
+
+#[derive(Debug, PartialEq, Default)]
+struct Quantity(i64);
+
+impl<'de> FromEdn<'de> for Quantity {
+    fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
+        Cow::<str>::from_edn(edn)?
+            .parse()
+            .map(Self)
+            .map_err(|error| DeError::subgrammar("quantity", error))
+    }
+
+    fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
+        EdnStreamDeserializer::new(input)
+            .read_subgrammar_all("quantity")
+            .map(Self)
+    }
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+struct Row {
+    qty: Quantity,
+}
+
+#[rstest]
+#[case::direct(r#"{:qty "oops"}"#, "@6")]
+#[case::discard(r#"{:qty #_ "é" , "oops"}"#, "@16")]
+#[case::comment("{:qty  ;λ\r\n\u{2003}\"oops\"}", "@15")]
+fn test_row_from_edn_str_error(#[case] input: &str, #[case] location: &str) {
+    let tree = read_string(input).unwrap();
+    let message = "invalid digit found in string";
+    assert_eq!(
+        Row::from_edn(&tree),
+        Err(DeError::subgrammar("quantity", message))
+    );
+    assert_eq!(
+        Row::from_edn_str(input),
+        Err(EdnError::De(DeError::Subgrammar {
+            grammar: "quantity",
+            message: message.into(),
+            path: vec![location.into()],
+        }))
+    );
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+enum Measurement {
+    New(Quantity),
+    Row(Row),
+    Pair(i64, Quantity),
+    Named {
+        #[edn(default)]
+        qty: Quantity,
+        other: Option<Quantity>,
+    },
+}
+
+#[rstest]
+#[case::newtype(r#"{:new "3"}"#, Measurement::New(Quantity(3)))]
+#[case::tuple(r#"{:pair [4 #_ "é" "7"]}"#, Measurement::Pair(4, Quantity(7)))]
+#[case::named(r#"{:named {:other "5"}}"#, Measurement::Named { qty: Quantity(0), other: Some(Quantity(5)) })]
+fn test_measurement_from_edn_str(#[case] input: &str, #[case] expected: Measurement) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Measurement::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Measurement::from_edn_str(input).unwrap(), expected);
+}
+
+#[rstest]
+#[case::newtype(r#"{:new "oops"}"#, "@6")]
+#[case::nested(r#"{:row #_ 1 {:qty #_ "é" , "oops"}}"#, "@27")]
+#[case::tuple(r#"{:pair [7 "oops"]}"#, "@10")]
+#[case::defaulted(r#"{:named {:qty "oops"}}"#, "@14")]
+#[case::optional(r#"{:named {:other "oops"}}"#, "@16")]
+fn test_measurement_from_edn_str_subgrammar(#[case] input: &str, #[case] location: &str) {
+    let tree = read_string(input).unwrap();
+    let message = "invalid digit found in string";
+    assert_eq!(
+        Measurement::from_edn(&tree),
+        Err(DeError::subgrammar("quantity", message))
+    );
+    assert_eq!(
+        Measurement::from_edn_str(input),
+        Err(EdnError::De(DeError::Subgrammar {
+            grammar: "quantity",
+            message: message.into(),
+            path: vec![location.into()],
+        }))
+    );
+}
+
+#[rstest]
+#[case::newtype(r#"{:new "oops" "#, ParseError::UnexpectedEof { offset: 13 })]
+#[case::tuple(r#"{:pair [3 "oops"]} 4"#, ParseError::TrailingContent { offset: 19 })]
+#[case::shape("{:named 1} tail", ParseError::TrailingContent { offset: 11 })]
+#[case::named(r#"{:named {:qty "oops" :trailing "\q"}}"#, ParseError::InvalidEscape { offset: 32 })]
+#[case::unknown(r#"{:unknown "\q"}"#, ParseError::InvalidEscape { offset: 11 })]
+fn test_measurement_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
+    let expected = EdnError::Parse(error);
+    assert_eq!(read_string(input), Err(expected.clone()));
+    assert_eq!(Measurement::from_edn_str(input), Err(expected));
 }

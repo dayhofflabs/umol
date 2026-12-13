@@ -1006,16 +1006,44 @@ is already approved. The plan does not introduce a second reader API.
 
 ### S4 — Native derives and consumers
 
-- **S4a · Breaking** [dep: S1c, S3d] In `streaming.rs` and
-  `umol-edn-macros/src/derive_from_edn.rs`, preserve the enclosing depth and
-  original source position at field boundaries (Decisions 20–21). Check
-  nesting in a top-level map plus 127 or 128 inner containers, including
-  ignored fields. Verify a malformed embedded string at byte 6 in
-  `{:qty "oops"}`, deeper nesting and trailing syntax errors. Preserve borrowing.
-  For `{:n [] :text "é\u0041"}` with `n: i64` and `text: String`, the tree
-  reader reports `InvalidEscape` at byte 16. S2c confirmed that the derived
-  reader stops at `TypeMismatch` on `:n`. Require the same parse error on both
-  paths. Any support called by generated code must be usable in a downstream crate.
+- **S4a · Breaking** [dep: S1c, S3d] **Completed.** The [native derive](../umol-edn-macros/src/derive_from_edn.rs)
+  checks field slices on the enclosing stream, including skipped values,
+  while the outer containers count toward the depth limit (Decisions 20–21).
+  It checks the closing delimiters and trailing input before converting the
+  borrowed slices in declaration order. [EdnError::shift_offset](../umol-edn/src/error.rs)
+  adds the slice's starting byte to parse offsets and embedded grammar
+  locations. The [derive tests](../umol-edn/tests/derives.rs) check borrowing,
+  `@6` in `{:qty "oops"}`, nested variants and `InvalidEscape` at byte 16
+  in `{:n [] :text "é\u0041"}` even though `:n` expects an integer.
+
+  A repeated known key now fails at the second key after its value parses.
+  Tuple elements use their own text readers to retain source positions.
+  To keep `{:color [1 "red"]}` and `{:item [1 {:n 3 5 8}]}` readable, S4a
+  also covers string names for unit variants and non-keyword keys in
+  lenient records. The first non-keyword key initializes a set for duplicate
+  detection under EDN equality. Each such key currently parses twice.
+  Strict fields and duplicate ignored keywords remain in S4b. Unit map
+  forms remain in S4c.
+
+  Temporary downstream checks covered all 26 separators and all six forms
+  that count toward the limit. Both paths accepted 936 forms at depth 128
+  and rejected 936 at the first byte of level 129. With nested records,
+  separators and trailing input the readers agreed on 1,092 values and
+  5,772 errors. Across six graph IR string readers, 468 failures located
+  the opening quote and 468 malformed trailing discards took precedence
+  over conversion errors. A separate compile check verified that fields
+  can share names with the derive's local bindings in structs and named
+  variants.
+
+  Two [benchmark](../umol-edn/benches/parsing.rs) runs per build compared
+  S3d (`69dc5a912`) with S4a. The one-field record went from 65 ns to
+  69–70 ns. With 1,024 ignored keywords it went from 38.7–39.0 µs to
+  38.3–38.4 µs. The 1,024-row field took 209–211 µs and 209–210 µs.
+  Reading [AtomDefaults and MoleculeDefaults](../umol-graph-ir/benches/parsing.rs)
+  went from 952–954 ns to 1,015–1,032 ns and from 4.31–4.34 µs to
+  4.52–4.57 µs respectively. Request counts, requested bytes and retained
+  bytes matched in all 47 allocation cases. The one-field record and
+  the record with ignored keywords still allocated nothing.
 - **S4b · Breaking** [dep: S4a] Reconcile `EdnMapHelper`, generated struct
   readers and named variant fields (Decisions 19, 23). Keep keyword matching
   and `deny_unknown_fields`. Check duplicate known and ignored keys, including
@@ -1035,6 +1063,19 @@ is already approved. The plan does not introduce a second reader API.
   hand-written DSL's allowed keys and the independent parsing paths intact.
   Migrate affected calls with the producing change. Do not relax DSL rules
   to match the generic derive's treatment of unknown fields.
+
+  Fix the two [FromEdn](../umol-edn/src/traits.rs) discrepancies found in S4a.
+
+  - Make [BondDsl::from_edn_str](../umol-graph-ir/src/dsl/bond.rs) accept
+    all five shorthands emitted by `to_edn`. Check that `:single`, `:double`,
+    `:triple`, `:quadruple` and `:aromatic` each decode to the expected bond
+    through both readers and round-trip to the same keyword.
+  - For [AtomDsl](../umol-graph-ir/src/dsl/atom.rs) and `BondDsl`, make
+    `from_edn_str` report the same `DeError::TypeMismatch` as `from_edn`
+    for valid EDN of the wrong type. Check the integer `7` through both
+    readers, including the `EdnError::De` wrapper on the text path. Check
+    that trailing input in `7 8` takes precedence and produces
+    `ParseError::TrailingContent` at byte 2.
 
 ### S5 — Serde and the literal macro
 
@@ -1070,6 +1111,8 @@ is already approved. The plan does not introduce a second reader API.
   examples. Explain feature-dependent equality and duplicate detection,
   source positions, depth, custom readers, serde tree construction and the
   actual `macros` feature. Compile the examples in their advertised builds.
+  Check default-feature rustdoc separately. At `69dc5a912` it reports 17
+  unresolved links to optional serde and bignum exports with warnings denied.
 - **S6b · Additive** [dep: S6a] Run the verification below. Repeat S0c on
   identical inputs and feature sets, substituting `jiff` for `chrono` in
   timestamp builds. Record value and error parity, allocations, timing ranges

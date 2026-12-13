@@ -40,6 +40,49 @@ pub enum EdnError {
     Ser(#[from] SerError),
 }
 
+impl EdnError {
+    /// Translate an error from a subslice to its enclosing input.
+    ///
+    /// Pass the starting byte of the subslice as `by`. The method adds it
+    /// to a parse error's offset or to `@<byte>` locations in a
+    /// [`DeError::Subgrammar`] path. Other components and errors are unchanged.
+    #[must_use]
+    pub fn shift_offset(mut self, by: usize) -> Self {
+        match &mut self {
+            Self::Parse(
+                ParseError::UnexpectedEof { offset }
+                | ParseError::UnexpectedToken { offset, .. }
+                | ParseError::InvalidNumber { offset }
+                | ParseError::InvalidEscape { offset }
+                | ParseError::InvalidCharLiteral { offset }
+                | ParseError::InvalidSymbol { offset }
+                | ParseError::DuplicateKey { offset }
+                | ParseError::DuplicateSetMember { offset }
+                | ParseError::InvalidTag { offset, .. }
+                | ParseError::InvalidInst { offset, .. }
+                | ParseError::InvalidUuid { offset, .. }
+                | ParseError::TrailingContent { offset }
+                | ParseError::UnsupportedFeature { offset, .. }
+                | ParseError::RecursionLimit { offset }
+                | ParseError::InvalidUtf8 { offset }
+                | ParseError::TagReaderFailed { offset, .. },
+            ) => *offset += by,
+            Self::De(DeError::Subgrammar { path, .. }) => {
+                for segment in path {
+                    if let Some(offset) = segment
+                        .strip_prefix('@')
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        *segment = format!("@{}", offset + by);
+                    }
+                }
+            }
+            Self::De(_) | Self::Ser(_) => {}
+        }
+        self
+    }
+}
+
 /// Syntactic errors raised while reading EDN text.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ParseError {
@@ -207,7 +250,35 @@ mod tests {
     use rstest::rstest;
     use winnow::error::{ErrMode, Needed};
 
-    use super::{unwrap_err, ParseError};
+    use super::{unwrap_err, DeError, EdnError, ParseError, SerError};
+
+    #[rstest]
+    #[case::token(
+        EdnError::Parse(ParseError::UnexpectedToken { offset: 2, found: 'λ' }),
+        EdnError::Parse(ParseError::UnexpectedToken { offset: 8, found: 'λ' }),
+    )]
+    #[case::subgrammar(
+        EdnError::De(DeError::Subgrammar {
+            grammar: "quantity", message: "invalid".into(),
+            path: vec![":qty".into(), "@3".into(), "@name".into()],
+        }),
+        EdnError::De(DeError::Subgrammar {
+            grammar: "quantity", message: "invalid".into(),
+            path: vec![":qty".into(), "@9".into(), "@name".into()],
+        }),
+    )]
+    fn test_edn_error_shift_offset(#[case] error: EdnError, #[case] expected: EdnError) {
+        assert_eq!(error.clone().shift_offset(6), expected);
+        assert_eq!(error.shift_offset(2).shift_offset(4), expected);
+    }
+
+    #[rstest]
+    #[case::no_position(EdnError::De(DeError::subgrammar("quantity", "invalid")))]
+    #[case::field(EdnError::De(DeError::MissingField { key: "n".into(), path: vec!["@3".into()] }))]
+    #[case::serialization(EdnError::Ser(SerError::Unsupported("value")))]
+    fn test_edn_error_shift_offset_identity(#[case] error: EdnError) {
+        assert_eq!(error.clone().shift_offset(6), error);
+    }
 
     #[rstest]
     #[case::incomplete(ErrMode::Incomplete(Needed::Unknown), ParseError::UnexpectedEof { offset: 9 })]

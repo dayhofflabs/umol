@@ -3,7 +3,8 @@
 //! ## Structs
 //!
 //! Generates an `impl FromEdn<'de>` providing both `from_edn` (tree walk) and
-//! `from_edn_str` (parser-deserializer fusion via `EdnStreamDeserializer`).
+//! `from_edn_str` (via `EdnStreamDeserializer`). The text reader checks the
+//! enclosing form before converting borrowed field slices in declaration order.
 //!
 //! Field key naming: Rust `snake_case` → EDN `kebab-case` by default.
 //!
@@ -32,7 +33,7 @@
 //! ## Enums
 //!
 //! Generates an `impl FromEdn<'de>` with both `from_edn` and `from_edn_str`:
-//! - Unit variants from EDN keywords: `:variant-name`
+//! - Unit variants from EDN keywords or strings, such as `:variant-name` or `"variant-name"`
 //! - Newtype variants from single-key maps: `{:variant-name value}`
 //! - Tuple variants from single-key maps with vector values: `{:variant-name [v1 v2]}`
 //! - Struct variants from single-key maps with map values: `{:variant-name {:field v}}`
@@ -41,7 +42,7 @@
 //! Override with `#[edn(rename = "...")]`.
 
 use heck::ToKebabCase;
-use proc_macro2::TokenStream as TokenStream2;
+use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{
     Data, DataEnum, DataStruct, DeriveInput, Field, Fields, GenericArgument, Index, PathArguments,
@@ -85,133 +86,40 @@ fn expand_struct(
     fields: &syn::punctuated::Punctuated<Field, syn::Token![,]>,
     container: &ContainerAttrs,
 ) -> Result<TokenStream2, syn::Error> {
-    let deny_unknown_fields = container.deny_unknown_fields;
-    let mut bindings = Vec::new();
-    let mut stream_decls = Vec::new();
-    let mut stream_arms = Vec::new();
-    let mut stream_finals = Vec::new();
-    let mut field_idents = Vec::new();
-    let mut known_keys = Vec::new();
+    let fields = fields
+        .iter()
+        .map(|field| parse_field_with(field, container.default))
+        .collect::<Result<Vec<_>, _>>()?;
+    let field_idents: Vec<_> = fields.iter().map(|field| &field.ident).collect();
+    let (read_fields, convert_fields) =
+        expand_stream_fields(&fields, container.deny_unknown_fields);
 
-    for field in fields {
-        let field_info = parse_field_with(field, container.default)?;
-        let ident = field_info.ident;
-        let key = field_info.key;
-        let kind = field_info.kind;
-
-        if matches!(kind, FieldKind::Skip(_)) {
-            field_idents.push(ident.clone());
-            let ty = match &kind {
-                FieldKind::Skip(ty) => ty,
-                _ => unreachable!(),
-            };
-            bindings.push(quote! {
+    let helper = syn::Ident::new("__map", Span::mixed_site());
+    let bindings = fields
+        .iter()
+        .map(|FieldInfo { ident, key, kind }| match kind {
+            FieldKind::Skip(ty) => quote! {
                 let #ident: #ty = <#ty as ::std::default::Default>::default();
-            });
-            stream_decls.push(quote! {
-                let #ident: #ty = <#ty as ::std::default::Default>::default();
-            });
-            continue;
-        }
-
-        known_keys.push(key.clone());
-
-        let binding = match &kind {
+            },
             FieldKind::Option(inner) => quote! {
-                let #ident: ::std::option::Option<#inner> = h.optional(#key)?;
+                let #ident: ::std::option::Option<#inner> = #helper.optional(#key)?;
             },
             FieldKind::Defaulted(ty) => quote! {
-                let #ident: #ty = h
-                    .optional::<#ty>(#key)?
-                    .unwrap_or_default();
+                let #ident: #ty = #helper.optional::<#ty>(#key)?.unwrap_or_default();
             },
             FieldKind::Required(ty) => quote! {
-                let #ident: #ty = h.required(#key)?;
+                let #ident: #ty = #helper.required(#key)?;
             },
-            FieldKind::Skip(_) => unreachable!(),
-        };
+        });
 
-        let missing_key = key.clone();
-        let (decl, arm, final_bind) = match &kind {
-            FieldKind::Option(inner) => (
-                quote! {
-                    let mut #ident: ::std::option::Option<#inner> = ::std::option::Option::None;
-                },
-                quote! {
-                    #key => {
-                        let __slice = __de.read_value_slice()?;
-                        #ident = ::std::option::Option::Some(
-                            <#inner as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)?,
-                        );
-                    }
-                },
-                quote! {},
-            ),
-            FieldKind::Defaulted(ty) => (
-                quote! {
-                    let mut #ident: #ty = <#ty as ::std::default::Default>::default();
-                },
-                quote! {
-                    #key => {
-                        let __slice = __de.read_value_slice()?;
-                        #ident = <#ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)?;
-                    }
-                },
-                quote! {},
-            ),
-            FieldKind::Required(ty) => (
-                quote! {
-                    let mut #ident: ::std::option::Option<#ty> = ::std::option::Option::None;
-                },
-                quote! {
-                    #key => {
-                        let __slice = __de.read_value_slice()?;
-                        #ident = ::std::option::Option::Some(
-                            <#ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)?,
-                        );
-                    }
-                },
-                quote! {
-                    let #ident = #ident.ok_or_else(|| ::umol_edn::DeError::MissingField {
-                        key: #missing_key.to_string(),
-                        path: ::std::vec::Vec::new(),
-                    })?;
-                },
-            ),
-            FieldKind::Skip(_) => unreachable!(),
-        };
-
-        field_idents.push(ident);
-        bindings.push(binding);
-        stream_decls.push(decl);
-        stream_arms.push(arm);
-        stream_finals.push(final_bind);
-    }
-
-    let finalize = if deny_unknown_fields {
-        quote! { h.finalize()?; }
+    let finalize = if container.deny_unknown_fields {
+        quote! { #helper.finalize()?; }
     } else {
         quote! {}
     };
 
-    let stream_unknown_key = if deny_unknown_fields {
-        quote! {
-            _ => {
-                return ::std::result::Result::Err(::umol_edn::EdnError::De(
-                    ::umol_edn::DeError::UnknownField {
-                        key: __key.into_owned(),
-                        path: ::std::vec::Vec::new(),
-                    },
-                ));
-            }
-        }
-    } else {
-        quote! {
-            _ => __de.read_skip_value()?,
-        }
-    };
-
     let expected_label = format!("{} map", struct_name);
+    let from_tree = expand_from_tree();
 
     Ok(quote! {
         impl<'de> ::umol_edn::FromEdn<'de> for #struct_name {
@@ -230,7 +138,7 @@ fn expand_struct(
                         );
                     }
                 };
-                let mut h = ::umol_edn::EdnMapHelper::new(m);
+                let mut #helper = ::umol_edn::EdnMapHelper::new(m);
                 #(#bindings)*
                 #finalize
                 ::std::result::Result::Ok(Self {
@@ -242,20 +150,12 @@ fn expand_struct(
                 input: &'de str,
             ) -> ::std::result::Result<Self, ::umol_edn::EdnError> {
                 let mut __de = ::umol_edn::EdnStreamDeserializer::new(input);
-                #(#stream_decls)*
-                __de.consume_byte(b'{')?;
-                loop {
-                    if __de.try_consume_byte(b'}')? {
-                        break;
-                    }
-                    let __key = __de.read_keyword_name()?;
-                    match __key.as_ref() {
-                        #(#stream_arms)*
-                        #stream_unknown_key
-                    }
+                if !__de.try_consume_byte(b'{')? {
+                    return #from_tree;
                 }
+                #read_fields
                 __de.expect_eof()?;
-                #(#stream_finals)*
+                #convert_fields
                 ::std::result::Result::Ok(Self {
                     #(#field_idents),*
                 })
@@ -264,9 +164,120 @@ fn expand_struct(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Enums
-// ---------------------------------------------------------------------------
+// For a different EDN shape, let the tree reader diagnose the entire input.
+fn expand_from_tree() -> TokenStream2 {
+    quote! {
+        <Self as ::umol_edn::FromEdn<'de>>::from_edn(&::umol_edn::read_string(input)?)
+            .map_err(::umol_edn::EdnError::De)
+    }
+}
+
+// Validate the whole form before converting fields in declaration order.
+fn expand_stream_fields(
+    fields: &[FieldInfo],
+    deny_unknown_fields: bool,
+) -> (TokenStream2, TokenStream2) {
+    let slots = syn::Ident::new("__fields", Span::mixed_site());
+    let mut keys = Vec::new();
+    let mut bindings = Vec::new();
+    for FieldInfo { ident, key, kind } in fields {
+        let ty = match kind {
+            FieldKind::Skip(ty) => {
+                bindings.push(quote! {
+                    let #ident: #ty = <#ty as ::std::default::Default>::default();
+                });
+                continue;
+            }
+            FieldKind::Option(ty) | FieldKind::Defaulted(ty) | FieldKind::Required(ty) => ty,
+        };
+        let index = keys.len();
+        keys.push(quote! { #key => ::std::option::Option::Some(#index), });
+        let value = quote! {
+            #slots[#index].map(|(__slice, __offset)| {
+                <#ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)
+                    .map_err(|__error| __error.shift_offset(__offset))
+            }).transpose()?
+        };
+        let binding = match kind {
+            FieldKind::Option(_) => value,
+            FieldKind::Defaulted(_) => quote! { #value.unwrap_or_default() },
+            FieldKind::Required(_) => quote! {
+                #value.ok_or_else(|| ::umol_edn::DeError::MissingField {
+                    key: #key.to_string(),
+                    path: ::std::vec::Vec::new(),
+                })?
+            },
+            FieldKind::Skip(_) => unreachable!(),
+        };
+        bindings.push(quote! { let #ident = #binding; });
+    }
+
+    let count = keys.len();
+    let duplicate = quote! {
+        return ::std::result::Result::Err(::umol_edn::EdnError::Parse(
+            ::umol_edn::ParseError::DuplicateKey { offset: __key_offset },
+        ));
+    };
+    let (declare_unknown, read_other, remember_unknown) = if deny_unknown_fields {
+        let unknown = syn::Ident::new("__unknown", Span::mixed_site());
+        bindings.push(quote! {
+            if let ::std::option::Option::Some(__key) = #unknown {
+                return ::std::result::Result::Err(::umol_edn::EdnError::De(
+                    ::umol_edn::DeError::UnknownField {
+                        key: __key.into_owned(),
+                        path: ::std::vec::Vec::new(),
+                    },
+                ));
+            }
+        });
+        (
+            quote! { let mut #unknown = ::std::option::Option::None; },
+            quote! {},
+            quote! { #unknown.get_or_insert(__key); },
+        )
+    } else {
+        (
+            quote! { let mut __other_keys = ::std::option::Option::None; },
+            quote! {
+                if input.as_bytes().get(__key_offset) != ::std::option::Option::Some(&b':') {
+                    let __key = ::umol_edn::read_string(__de.read_value_slice()?)?;
+                    __de.read_skip_value()?;
+                    let __seen = __other_keys.get_or_insert_with(::umol_edn::EdnSet::new);
+                    if !__seen.insert(__key) {
+                        #duplicate
+                    }
+                    continue;
+                }
+            },
+            quote! {},
+        )
+    };
+
+    let read = quote! {
+        let mut #slots = [::std::option::Option::None; #count];
+        #declare_unknown
+        while !__de.try_consume_byte(b'}')? {
+            let __key_offset = __de.position();
+            #read_other
+            let __key = __de.read_keyword_name()?;
+            let __index: ::std::option::Option<usize> = match __key.as_ref() {
+                #(#keys)*
+                _ => ::std::option::Option::None,
+            };
+            if let ::std::option::Option::Some(__index) = __index {
+                let __slice = __de.read_value_slice()?;
+                let __offset = __de.position() - __slice.len();
+                if #slots[__index].replace((__slice, __offset)).is_some() {
+                    #duplicate
+                }
+            } else {
+                #remember_unknown
+                __de.read_skip_value()?;
+            }
+        }
+    };
+    (read, quote! { #(#bindings)* })
+}
 
 fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::Error> {
     let is_all_unit = data
@@ -313,6 +324,7 @@ fn expand_unit_enum(
 
     let stream_arms = from_arms.clone();
     let type_name = name.to_string();
+    let from_tree = expand_from_tree();
 
     Ok(quote! {
         impl<'de> ::umol_edn::FromEdn<'de> for #name {
@@ -324,7 +336,7 @@ fn expand_unit_enum(
                     ::umol_edn::Edn::Str(s) => s.as_ref(),
                     other => return ::std::result::Result::Err(
                         ::umol_edn::DeError::TypeMismatch {
-                            expected: "keyword",
+                            expected: "keyword or string",
                             got: other.kind(),
                             path: ::std::vec::Vec::new(),
                         },
@@ -342,7 +354,9 @@ fn expand_unit_enum(
                 input: &'de str,
             ) -> ::std::result::Result<Self, ::umol_edn::EdnError> {
                 let mut __de = ::umol_edn::EdnStreamDeserializer::new(input);
-                let __kw = __de.read_keyword_name()?;
+                let ::std::result::Result::Ok(__kw) = __de.read_string_or_keyword() else {
+                    return #from_tree;
+                };
                 __de.expect_eof()?;
                 match __kw.as_ref() {
                     #(#stream_arms)*
@@ -367,6 +381,11 @@ fn expand_mixed_enum(
     let mut map_arms = Vec::new();
     let mut stream_unit_arms = Vec::new();
     let mut stream_map_arms = Vec::new();
+    let from_tree = expand_from_tree();
+    let finish_map = quote! {
+        __de.consume_byte(b'}')?;
+        __de.expect_eof()?;
+    };
 
     for v in variants {
         let ident = v.ident;
@@ -386,6 +405,7 @@ fn expand_mixed_enum(
                 stream_map_arms.push(quote! {
                     #key => {
                         __de.read_skip_value()?;
+                        #finish_map
                         ::std::result::Result::Ok(#name::#ident)
                     }
                 });
@@ -401,7 +421,10 @@ fn expand_mixed_enum(
                 stream_map_arms.push(quote! {
                     #key => {
                         let __slice = __de.read_value_slice()?;
-                        let __inner = <#inner_ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)?;
+                        let __offset = __de.position() - __slice.len();
+                        #finish_map
+                        let __inner = <#inner_ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)
+                            .map_err(|__error| __error.shift_offset(__offset))?;
                         ::std::result::Result::Ok(#name::#ident(__inner))
                     }
                 });
@@ -445,55 +468,38 @@ fn expand_mixed_enum(
                     }
                 });
 
-                let stream_field_parsers: Vec<_> = fields
-                    .unnamed
-                    .iter()
-                    .map(|f| {
-                        let ty = &f.ty;
-                        quote! {{
-                            let __slice = __de.read_value_slice()?;
-                            <#ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)?
-                        }}
-                    })
-                    .collect();
-
-                stream_map_arms.push(quote! {
-                    #key => {
-                        __de.consume_byte(b'[')?;
-                        #(let __v = #stream_field_parsers;)*
-                        // ^ each binding shadows, so collect into tuple below
-                        ::std::result::Result::Err(::umol_edn::EdnError::De(
-                            ::umol_edn::DeError::Custom("internal".into()),
-                        ))
-                    }
+                let stream_fields = fields.unnamed.iter().enumerate().map(|(i, field)| {
+                    let ty = &field.ty;
+                    quote! {{
+                        let (__slice, __offset) = __values[#i];
+                        <#ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)
+                            .map_err(|__error| __error.shift_offset(__offset))?
+                    }}
                 });
-                // The above doesn't work well for binding N fields. Use
-                // read_value_slice on the whole vector and delegate to from_edn_str.
-                // Rewrite:
-                stream_map_arms.pop();
                 stream_map_arms.push(quote! {
                     #key => {
-                        let __slice = __de.read_value_slice()?;
-                        let __tree = ::umol_edn::read_string(__slice)?;
-                        let __seq = match &__tree {
-                            ::umol_edn::Edn::Vector(s) => s,
-                            other => return ::std::result::Result::Err(
-                                ::umol_edn::EdnError::De(::umol_edn::DeError::TypeMismatch {
-                                    expected: "vector",
-                                    got: other.kind(),
-                                    path: ::std::vec::Vec::new(),
-                                }),
-                            ),
-                        };
-                        if __seq.len() != #count {
+                        if !__de.try_consume_byte(b'[')? {
+                            return #from_tree;
+                        }
+                        let mut __values = [("", 0usize); #count];
+                        let mut __len = 0usize;
+                        while !__de.try_consume_byte(b']')? {
+                            let __slice = __de.read_value_slice()?;
+                            if let ::std::option::Option::Some(__slot) = __values.get_mut(__len) {
+                                *__slot = (__slice, __de.position() - __slice.len());
+                            }
+                            __len += 1;
+                        }
+                        #finish_map
+                        if __len != #count {
                             return ::std::result::Result::Err(::umol_edn::EdnError::De(
                                 ::umol_edn::DeError::Custom(format!(
                                     "expected {} elements for {} variant {}, got {}",
-                                    #count, #type_name, #key, __seq.len(),
+                                    #count, #type_name, #key, __len,
                                 )),
                             ));
                         }
-                        ::std::result::Result::Ok(#name::#ident(#(#field_parsers),*))
+                        ::std::result::Result::Ok(#name::#ident(#(#stream_fields),*))
                     }
                 });
             }
@@ -504,85 +510,24 @@ fn expand_mixed_enum(
                     .map(parse_field)
                     .collect::<Result<_, _>>()?;
 
-                let mut field_bindings = Vec::new();
-                let mut stream_decls = Vec::new();
-                let mut stream_inner_arms = Vec::new();
-                let mut stream_finals = Vec::new();
-
-                for fi in &parsed_fields {
-                    let f_ident = &fi.ident;
-                    let f_key = &fi.key;
-                    match &fi.kind {
-                        FieldKind::Skip(ty) => {
-                            let b = quote! {
-                                let #f_ident: #ty =
-                                    <#ty as ::std::default::Default>::default();
-                            };
-                            field_bindings.push(b.clone());
-                            stream_decls.push(b);
-                        }
-                        FieldKind::Option(inner) => {
-                            field_bindings.push(quote! {
-                                let #f_ident: ::std::option::Option<#inner> =
-                                    __h.optional(#f_key)?;
-                            });
-                            stream_decls.push(quote! {
-                                let mut #f_ident: ::std::option::Option<#inner> =
-                                    ::std::option::Option::None;
-                            });
-                            stream_inner_arms.push(quote! {
-                                #f_key => {
-                                    let __slice = __de.read_value_slice()?;
-                                    #f_ident = ::std::option::Option::Some(
-                                        <#inner as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)?,
-                                    );
-                                }
-                            });
-                        }
-                        FieldKind::Defaulted(ty) => {
-                            field_bindings.push(quote! {
-                                let #f_ident: #ty =
-                                    __h.optional::<#ty>(#f_key)?.unwrap_or_default();
-                            });
-                            stream_decls.push(quote! {
-                                let mut #f_ident: #ty =
-                                    <#ty as ::std::default::Default>::default();
-                            });
-                            stream_inner_arms.push(quote! {
-                                #f_key => {
-                                    let __slice = __de.read_value_slice()?;
-                                    #f_ident =
-                                        <#ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)?;
-                                }
-                            });
-                        }
-                        FieldKind::Required(ty) => {
-                            field_bindings.push(quote! {
-                                let #f_ident: #ty = __h.required(#f_key)?;
-                            });
-                            stream_decls.push(quote! {
-                                let mut #f_ident: ::std::option::Option<#ty> =
-                                    ::std::option::Option::None;
-                            });
-                            stream_inner_arms.push(quote! {
-                                #f_key => {
-                                    let __slice = __de.read_value_slice()?;
-                                    #f_ident = ::std::option::Option::Some(
-                                        <#ty as ::umol_edn::FromEdn<'de>>::from_edn_str(__slice)?,
-                                    );
-                                }
-                            });
-                            stream_finals.push(quote! {
-                                let #f_ident = #f_ident.ok_or_else(||
-                                    ::umol_edn::EdnError::De(::umol_edn::DeError::MissingField {
-                                        key: #f_key.to_string(),
-                                        path: ::std::vec::Vec::new(),
-                                    })
-                                )?;
-                            });
-                        }
+                let (read_fields, convert_fields) = expand_stream_fields(&parsed_fields, false);
+                let helper = syn::Ident::new("__map", Span::mixed_site());
+                let field_bindings = parsed_fields.iter().map(|FieldInfo { ident, key, kind }| {
+                    match kind {
+                        FieldKind::Skip(ty) => quote! {
+                            let #ident: #ty = <#ty as ::std::default::Default>::default();
+                        },
+                        FieldKind::Option(inner) => quote! {
+                            let #ident: ::std::option::Option<#inner> = #helper.optional(#key)?;
+                        },
+                        FieldKind::Defaulted(ty) => quote! {
+                            let #ident: #ty = #helper.optional::<#ty>(#key)?.unwrap_or_default();
+                        },
+                        FieldKind::Required(ty) => quote! {
+                            let #ident: #ty = #helper.required(#key)?;
+                        },
                     }
-                }
+                });
 
                 let f_idents: Vec<_> = parsed_fields.iter().map(|fi| &fi.ident).collect();
 
@@ -598,7 +543,7 @@ fn expand_mixed_enum(
                                 },
                             ),
                         };
-                        let mut __h = ::umol_edn::EdnMapHelper::new(__inner_map);
+                        let mut #helper = ::umol_edn::EdnMapHelper::new(__inner_map);
                         #(#field_bindings)*
                         ::std::result::Result::Ok(#name::#ident { #(#f_idents),* })
                     }
@@ -606,19 +551,12 @@ fn expand_mixed_enum(
 
                 stream_map_arms.push(quote! {
                     #key => {
-                        #(#stream_decls)*
-                        __de.consume_byte(b'{')?;
-                        loop {
-                            if __de.try_consume_byte(b'}')? {
-                                break;
-                            }
-                            let __inner_key = __de.read_keyword_name()?;
-                            match __inner_key.as_ref() {
-                                #(#stream_inner_arms)*
-                                _ => __de.read_skip_value()?,
-                            }
+                        if !__de.try_consume_byte(b'{')? {
+                            return #from_tree;
                         }
-                        #(#stream_finals)*
+                        #read_fields
+                        #finish_map
+                        #convert_fields
                         ::std::result::Result::Ok(#name::#ident { #(#f_idents),* })
                     }
                 });
@@ -629,16 +567,17 @@ fn expand_mixed_enum(
     let has_unit_variants = !unit_arms.is_empty();
     let has_data_variants = !map_arms.is_empty();
 
-    // Build the main match expression
-    let keyword_branch = if has_unit_variants {
+    let unit_branch = if has_unit_variants {
         quote! {
-            ::umol_edn::Edn::Keyword(k) => {
-                match k.as_str() {
+            if let ::std::option::Option::Some(__name) = edn.as_keyword()
+                .map(|k| k.as_str()).or_else(|| edn.as_str())
+            {
+                return match __name {
                     #(#unit_arms)*
                     _ => ::std::result::Result::Err(::umol_edn::DeError::Custom(
-                        format!("unknown {} variant: {:?}", #type_name, k.as_str()),
+                        format!("unknown {} variant: {:?}", #type_name, __name),
                     )),
-                }
+                };
             }
         }
     } else {
@@ -678,17 +617,18 @@ fn expand_mixed_enum(
     };
 
     let expected = if has_unit_variants && has_data_variants {
-        "keyword or single-key map"
+        "keyword, string or single-key map"
     } else if has_unit_variants {
-        "keyword"
+        "keyword or string"
     } else {
         "single-key map"
     };
 
-    let stream_keyword_branch = if has_unit_variants {
+    let stream_unit_branch = if has_unit_variants {
         quote! {
-            Some(b':') => {
-                let __kw = __de.read_keyword_name()?;
+            Some(b':' | b'"') => {
+                let __kw = __de.read_string_or_keyword()?;
+                __de.expect_eof()?;
                 match __kw.as_ref() {
                     #(#stream_unit_arms)*
                     _ => ::std::result::Result::Err(::umol_edn::EdnError::De(
@@ -708,16 +648,18 @@ fn expand_mixed_enum(
             Some(b'{') => {
                 __de.consume_byte(b'{')?;
                 let __tag = __de.read_keyword_name()?;
-                let __result = match __tag.as_ref() {
+                match __tag.as_ref() {
                     #(#stream_map_arms)*
-                    _ => ::std::result::Result::Err(::umol_edn::EdnError::De(
-                        ::umol_edn::DeError::Custom(
-                            format!("unknown {} variant: {:?}", #type_name, __tag),
-                        ),
-                    )),
-                };
-                __de.consume_byte(b'}')?;
-                __result
+                    _ => {
+                        __de.read_skip_value()?;
+                        #finish_map
+                        ::std::result::Result::Err(::umol_edn::EdnError::De(
+                            ::umol_edn::DeError::Custom(
+                                format!("unknown {} variant: {:?}", #type_name, __tag),
+                            ),
+                        ))
+                    }
+                }
             }
         }
     } else {
@@ -729,8 +671,8 @@ fn expand_mixed_enum(
             fn from_edn(
                 edn: &::umol_edn::Edn<'de>,
             ) -> ::std::result::Result<Self, ::umol_edn::DeError> {
+                #unit_branch
                 match edn {
-                    #keyword_branch
                     #map_branch
                     other => ::std::result::Result::Err(
                         ::umol_edn::DeError::TypeMismatch {
@@ -746,22 +688,11 @@ fn expand_mixed_enum(
                 input: &'de str,
             ) -> ::std::result::Result<Self, ::umol_edn::EdnError> {
                 let mut __de = ::umol_edn::EdnStreamDeserializer::new(input);
-                let __result = match __de.peek_byte()? {
-                    #stream_keyword_branch
+                match __de.peek_byte()? {
+                    #stream_unit_branch
                     #stream_map_branch
-                    __other => ::std::result::Result::Err(::umol_edn::EdnError::De(
-                        ::umol_edn::DeError::TypeMismatch {
-                            expected: #expected,
-                            got: match __other {
-                                Some(_) => "other",
-                                None => "eof",
-                            },
-                            path: ::std::vec::Vec::new(),
-                        },
-                    )),
-                };
-                __de.expect_eof()?;
-                __result
+                    _ => #from_tree,
+                }
             }
         }
     })
