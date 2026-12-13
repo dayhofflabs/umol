@@ -6,7 +6,6 @@ use memchr::memchr2;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 use winnow::error::ErrMode;
 use winnow::stream::{Location, Stream};
-use winnow::token::{any, take_while};
 use winnow::{LocatingSlice, Parser};
 
 use crate::collections::{EdnMap, EdnSeq, EdnSet};
@@ -178,7 +177,7 @@ fn edn_value_dispatch<'a>(input: &mut Input<'a>, context: ParseContext<'_>) -> P
         b'{' => edn_map(nested()?).parse_next(input),
         b'#' => edn_dispatch(nested()?).parse_next(input),
         b':' => edn_keyword(input),
-        b'"' => edn_string().parse_next(input),
+        b'"' => edn_string(input),
         b'\\' => edn_char().parse_next(input),
         b'+' | b'-' => edn_number_or_symbol().parse_next(input),
         b'0'..=b'9' => edn_number(input),
@@ -394,94 +393,63 @@ fn edn_number_or_symbol<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
     }
 }
 
-fn edn_string<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
-    move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
-        let _ = '"'.parse_next(input)?;
-
-        // Fast path: scan for closing quote with no escapes.
-        // memchr returns byte offsets; use next_slice (byte-based) instead of
-        // take (character-based) to advance correctly on multi-byte UTF-8.
-        let s = rest(input);
-        let bytes = s.as_bytes();
-        if let Some(end) = memchr2(b'"', b'\\', bytes) {
-            if bytes[end] == b'"' {
-                let borrowed: &'a str = input.next_slice(end);
-                let _ = '"'.parse_next(input)?;
-                return Ok(Edn::Str(Cow::Borrowed(borrowed)));
-            }
-        }
-
-        // Slow path: has escapes (or unterminated).
-        let pre_escape = memchr::memchr(b'\\', bytes).unwrap_or(0);
-        let mut result = String::new();
-        if pre_escape > 0 {
-            let span: &str = input.next_slice(pre_escape);
-            result.push_str(span);
-        }
-        loop {
-            let offset = input.current_token_start();
-            let s = rest(input);
-            let c = s
-                .chars()
-                .next()
-                .ok_or(ErrMode::Cut(ParseError::UnexpectedEof { offset }))?;
-            match c {
-                '"' => {
-                    let _ = any.parse_next(input)?;
-                    return Ok(Edn::Str(Cow::Owned(result)));
-                }
-                '\\' => {
-                    let esc_offset = input.current_token_start();
-                    let _ = any.parse_next(input)?;
-                    let s2 = rest(input);
-                    let esc = s2
-                        .chars()
-                        .next()
-                        .ok_or(ErrMode::Cut(ParseError::UnexpectedEof {
-                            offset: input.current_token_start(),
-                        }))?;
-                    let _ = any.parse_next(input)?;
-                    match esc {
-                        't' => result.push('\t'),
-                        'r' => result.push('\r'),
-                        'n' => result.push('\n'),
-                        '\\' => result.push('\\'),
-                        '"' => result.push('"'),
-                        'u' => {
-                            let hex: &str = take_while(4..=4, |c: char| c.is_ascii_hexdigit())
-                                .parse_next(input)
-                                .map_err(|_: E| {
-                                    ErrMode::Cut(ParseError::InvalidEscape { offset: esc_offset })
-                                })?;
-                            let cp = u32::from_str_radix(hex, 16).map_err(|_| {
-                                ErrMode::Cut(ParseError::InvalidEscape { offset: esc_offset })
-                            })?;
-                            let ch = char::from_u32(cp).ok_or(ErrMode::Cut(
-                                ParseError::InvalidEscape { offset: esc_offset },
-                            ))?;
-                            result.push(ch);
-                        }
-                        _ => {
-                            return Err(ErrMode::Cut(ParseError::InvalidEscape {
-                                offset: esc_offset,
-                            }))
-                        }
-                    }
-                    let s = rest(input);
-                    let sb = s.as_bytes();
-                    let span_end = memchr2(b'"', b'\\', sb).unwrap_or(sb.len());
-                    if span_end > 0 {
-                        let span: &str = input.next_slice(span_end);
-                        result.push_str(span);
-                    }
-                }
-                _ => {
-                    result.push(c);
-                    let _ = any.parse_next(input)?;
-                }
-            }
-        }
+/// Return the decoded string and the byte length of its spelling, including both quotes.
+#[inline]
+pub(crate) fn scan_string(input: &str, offset: usize) -> Result<(Cow<'_, str>, usize), ParseError> {
+    debug_assert!(input.starts_with('"'));
+    let bytes = input.as_bytes();
+    let eof = || ParseError::UnexpectedEof {
+        offset: offset + input.len(),
+    };
+    let next_delimiter = |start: usize| {
+        memchr2(b'"', b'\\', &bytes[start..])
+            .map(|n| start + n)
+            .ok_or_else(eof)
+    };
+    let first = next_delimiter(1)?;
+    if bytes[first] == b'"' {
+        return Ok((Cow::Borrowed(&input[1..first]), first + 1));
     }
+
+    let mut decoded = String::new();
+    let mut backslash = first;
+    loop {
+        let escaped = match bytes.get(backslash + 1).ok_or_else(eof)? {
+            b't' => '\t',
+            b'r' => '\r',
+            b'n' => '\n',
+            b'\\' => '\\',
+            b'"' => '"',
+            _ => {
+                return Err(ParseError::InvalidEscape {
+                    offset: offset + backslash,
+                })
+            }
+        };
+        let start = backslash + 2;
+        let end = next_delimiter(start)?;
+        let span = &input[start..end];
+        if backslash == first {
+            let prefix = &input[1..first];
+            // Estimate capacity up to the next quote, which may itself be escaped.
+            let tail = memchr::memchr(b'"', &bytes[end..]).unwrap_or(0);
+            decoded.reserve(prefix.len() + 1 + span.len() + tail);
+            decoded.push_str(prefix);
+        }
+        decoded.push(escaped);
+        decoded.push_str(span);
+        if bytes[end] == b'"' {
+            return Ok((Cow::Owned(decoded), end + 1));
+        }
+        backslash = end;
+    }
+}
+
+fn edn_string<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
+    let (value, len) =
+        scan_string(rest(input), input.current_token_start()).map_err(ErrMode::Cut)?;
+    input.next_slice(len);
+    Ok(Edn::Str(value))
 }
 
 fn edn_char<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
@@ -745,25 +713,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_read_string_unicode_escape() {
-        assert_eq!(
-            read_string(r#""\u0041""#).unwrap(),
-            Edn::Str(Cow::Borrowed("A"))
-        );
-        assert_eq!(
-            read_string(r#""\u00e9""#).unwrap(),
-            Edn::Str(Cow::Owned("é".to_string()))
-        );
-    }
-
-    #[rstest]
-    #[case::backspace(r#""\b""#)]
-    #[case::formfeed(r#""\f""#)]
-    fn test_read_string_error_invalid_string_escape(#[case] input: &str) {
-        assert!(read_string(input).is_err());
-    }
-
     #[rstest]
     #[case::lowercase("\\a", 'a')]
     #[case::uppercase("\\Z", 'Z')]
@@ -941,10 +890,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::bad_letter(r#""\q""#, EdnError::Parse(ParseError::InvalidEscape { offset: 1 }))]
-    #[case::bad_unicode(r#""\u000G""#, EdnError::Parse(ParseError::InvalidEscape { offset: 1 }))]
-    fn test_read_string_error_invalid_escape(#[case] input: &str, #[case] expected: EdnError) {
-        assert_eq!(read_string(input).unwrap_err(), expected);
+    #[case::backspace(r#""\b""#)]
+    #[case::formfeed(r#""\f""#)]
+    #[case::ascii(r#""\u0041""#)]
+    #[case::accent(r#""\u00e9""#)]
+    #[case::bad_letter(r#""\q""#)]
+    #[case::bad_unicode(r#""\u000G""#)]
+    fn test_read_string_escape_error(#[case] input: &str) {
+        assert_eq!(
+            read_string(input),
+            Err(EdnError::Parse(ParseError::InvalidEscape { offset: 1 }))
+        );
     }
 
     #[rstest]

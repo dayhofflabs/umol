@@ -69,16 +69,20 @@ fn format_float(f: &mut fmt::Formatter<'_>, v: f64) -> fmt::Result {
     f.write_str(buf.format_finite(v))
 }
 
-fn format_char(f: &mut fmt::Formatter<'_>, c: char) -> fmt::Result {
+#[inline]
+pub(crate) fn format_char(out: &mut impl fmt::Write, c: char) -> fmt::Result {
     match c {
-        '\n' => write!(f, "\\newline"),
-        '\r' => write!(f, "\\return"),
-        ' ' => write!(f, "\\space"),
-        '\t' => write!(f, "\\tab"),
+        '\n' => out.write_str("\\newline"),
+        '\r' => out.write_str("\\return"),
+        ' ' => out.write_str("\\space"),
+        '\t' => out.write_str("\\tab"),
         c if (c as u32) < 0x20 || c == '\u{7F}' || is_ws(c) => {
-            write!(f, "\\u{:04X}", c as u32)
+            write!(out, "\\u{:04X}", c as u32)
         }
-        _ => write!(f, "\\{c}"),
+        _ => {
+            out.write_char('\\')?;
+            out.write_char(c)
+        }
     }
 }
 

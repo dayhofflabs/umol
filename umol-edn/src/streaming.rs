@@ -8,11 +8,12 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
-use std::str::{from_utf8, FromStr};
+use std::str::FromStr;
 
 use crate::error::{DeError, EdnError, ParseError};
 use crate::parser::{
-    parse_next, scan_identifier, scan_number, skip_ws_and_comments, IdentifierKind, ParseContext,
+    parse_next, scan_identifier, scan_number, scan_string, skip_ws_and_comments, IdentifierKind,
+    ParseContext,
 };
 use crate::reader::default_config;
 
@@ -24,7 +25,6 @@ pub struct EdnStreamDeserializer<'de> {
     input: &'de str,
     pos: usize,
     context: AssertUnwindSafe<ParseContext<'static>>,
-    scratch: Vec<u8>,
 }
 
 impl<'de> EdnStreamDeserializer<'de> {
@@ -34,7 +34,6 @@ impl<'de> EdnStreamDeserializer<'de> {
             pos: 0,
             // The shared default registry contains only stateless built-in readers.
             context: AssertUnwindSafe(ParseContext::new(default_config())),
-            scratch: Vec::new(),
         }
     }
 
@@ -50,16 +49,6 @@ impl<'de> EdnStreamDeserializer<'de> {
     #[inline]
     fn peek(&self) -> Option<u8> {
         self.input.as_bytes().get(self.pos).copied()
-    }
-
-    fn next_byte(&mut self) -> Result<u8, ParseError> {
-        match self.input.as_bytes().get(self.pos) {
-            Some(&b) => {
-                self.pos += 1;
-                Ok(b)
-            }
-            None => Err(ParseError::UnexpectedEof { offset: self.pos }),
-        }
     }
 
     #[inline]
@@ -88,84 +77,12 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     fn parse_string(&mut self) -> Result<Cow<'de, str>, ParseError> {
-        match self.peek() {
-            Some(b'"') => self.pos += 1,
-            _ => return Err(unexpected_or_eof(self.input, self.pos)),
+        if self.peek() != Some(b'"') {
+            return Err(unexpected_or_eof(self.input, self.pos));
         }
-        let start = self.pos;
-        let bytes = self.input.as_bytes();
-
-        // Fast path: scan for closing quote with no escapes.
-        if let Some(end) = memchr::memchr2(b'"', b'\\', &bytes[self.pos..]) {
-            if bytes[self.pos + end] == b'"' {
-                let s = &self.input[self.pos..self.pos + end];
-                self.pos += end + 1;
-                return Ok(Cow::Borrowed(s));
-            }
-        }
-
-        // Slow path: has escapes.
-        self.scratch.clear();
-        // Copy bytes before the first backslash.
-        if let Some(bs) = memchr::memchr(b'\\', &bytes[self.pos..]) {
-            self.scratch
-                .extend_from_slice(&bytes[self.pos..self.pos + bs]);
-            self.pos += bs;
-        }
-        loop {
-            if self.pos >= bytes.len() {
-                return Err(ParseError::UnexpectedEof { offset: self.pos });
-            }
-            match bytes[self.pos] {
-                b'"' => {
-                    self.pos += 1;
-                    let s = from_utf8(&self.scratch)
-                        .map_err(|_| ParseError::InvalidUtf8 { offset: start })?;
-                    return Ok(Cow::Owned(s.to_string()));
-                }
-                b'\\' => {
-                    let esc_offset = self.pos;
-                    self.pos += 1;
-                    let esc = self.next_byte()?;
-                    match esc {
-                        b't' => self.scratch.push(b'\t'),
-                        b'r' => self.scratch.push(b'\r'),
-                        b'n' => self.scratch.push(b'\n'),
-                        b'\\' => self.scratch.push(b'\\'),
-                        b'"' => self.scratch.push(b'"'),
-                        b'u' => {
-                            if self.pos + 4 > bytes.len() {
-                                return Err(ParseError::InvalidEscape { offset: esc_offset });
-                            }
-                            let hex = from_utf8(&bytes[self.pos..self.pos + 4])
-                                .map_err(|_| ParseError::InvalidEscape { offset: esc_offset })?;
-                            let cp = u32::from_str_radix(hex, 16)
-                                .map_err(|_| ParseError::InvalidEscape { offset: esc_offset })?;
-                            let ch = char::from_u32(cp)
-                                .ok_or(ParseError::InvalidEscape { offset: esc_offset })?;
-                            self.pos += 4;
-                            let mut buf = [0u8; 4];
-                            let encoded = ch.encode_utf8(&mut buf);
-                            self.scratch.extend_from_slice(encoded.as_bytes());
-                        }
-                        _ => return Err(ParseError::InvalidEscape { offset: esc_offset }),
-                    }
-                    // Batch copy until next " or \.
-                    if let Some(span) = memchr::memchr2(b'"', b'\\', &bytes[self.pos..]) {
-                        self.scratch
-                            .extend_from_slice(&bytes[self.pos..self.pos + span]);
-                        self.pos += span;
-                    } else {
-                        self.scratch.extend_from_slice(&bytes[self.pos..]);
-                        self.pos = bytes.len();
-                    }
-                }
-                other => {
-                    self.scratch.push(other);
-                    self.pos += 1;
-                }
-            }
-        }
+        let (value, len) = scan_string(&self.input[self.pos..], self.pos)?;
+        self.pos += len;
+        Ok(value)
     }
 
     fn skip_value(&mut self, context: ParseContext<'_>) -> Result<(), ParseError> {
@@ -235,6 +152,7 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     /// Read a string literal at the current position.
+    #[inline]
     pub fn read_string(&mut self) -> Result<Cow<'de, str>, ParseError> {
         self.skip_ws()?;
         self.parse_string()
@@ -461,13 +379,13 @@ mod tests {
     #[case::carriage_return(r#""a\rb""#, "a\rb")]
     #[case::backslash(r#""a\\b""#, "a\\b")]
     #[case::quote(r#""a\"b""#, "a\"b")]
-    #[case::unicode(r#""a\u0041b""#, "aAb")]
+    #[case::literal_backslash(r#""a\\u0041b""#, r"a\u0041b")]
     fn test_edn_stream_deserializer_read_string_escapes(
         #[case] input: &str,
         #[case] expected: &str,
     ) {
         let mut d = EdnStreamDeserializer::new(input);
-        assert_eq!(d.read_string().unwrap().as_ref(), expected);
+        assert!(matches!(d.read_string(), Ok(Cow::Owned(s)) if s == expected));
     }
 
     #[rstest]
@@ -475,6 +393,8 @@ mod tests {
     #[case::unterminated(r#""abc"#, ParseError::UnexpectedEof { offset: 4 })]
     #[case::multibyte("  \"é", ParseError::UnexpectedEof { offset: 5 })]
     #[case::bad_escape(r#""a\qb""#, ParseError::InvalidEscape { offset: 2 })]
+    #[case::unicode(r#""a\u0041b""#, ParseError::InvalidEscape { offset: 2 })]
+    #[case::signed(r#""\u+041""#, ParseError::InvalidEscape { offset: 1 })]
     #[case::truncated_unicode(r#""a\u00""#, ParseError::InvalidEscape { offset: 2 })]
     #[case::escape_at_eof(r#""abc\"#, ParseError::UnexpectedEof { offset: 5 })]
     fn test_edn_stream_deserializer_read_string_error(
@@ -717,9 +637,10 @@ mod tests {
         assert_eq!(d.read_i64().unwrap(), 9);
     }
 
-    #[test]
-    fn test_edn_stream_deserializer_skip_string_with_escapes() {
-        let mut d = EdnStreamDeserializer::new(r#""a\"b\u0041c" 5"#);
+    #[rstest]
+    #[case::escapes(r#""a\"b\\u0041c" 5"#)]
+    fn test_edn_stream_deserializer_read_skip_value_string(#[case] input: &str) {
+        let mut d = EdnStreamDeserializer::new(input);
         d.read_skip_value().unwrap();
         assert_eq!(d.read_i64().unwrap(), 5);
     }

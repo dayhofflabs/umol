@@ -1,4 +1,4 @@
-//! Numeric, character and identifier tokens across EDN readers.
+//! Numeric, string, character and identifier tokens across EDN readers.
 
 use std::borrow::Cow;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -155,12 +155,74 @@ fn test_read_string_bignum(#[case] token: &str, #[case] expected: Edn<'_>) {
 #[case::split_scalar_in_hex(r"\u000λ")]
 #[case::long_hex(r"\u0061b")]
 #[case::signed_hex(r"\u+041")]
-#[case::surrogate(r"\uD800")]
+#[case::high_surrogate(r"\uD800")]
+#[case::low_surrogate(r"\uDFFF")]
 #[case::unicode_after_hex(r"\u03BBλ")]
 fn test_read_string_character_error(#[case] token: &str) {
     assert_token_error(token, ParseError::InvalidCharLiteral { offset: 1 });
     let input = format!(r#"["é" {token}]"#);
     assert_token_error(&input, ParseError::InvalidCharLiteral { offset: 7 });
+}
+
+#[rstest]
+#[case::empty(r#""""#, "")]
+#[case::escapes(r#""é\t\r\n\\\"例""#, "é\t\r\n\\\"例")]
+#[case::quotes(r#""a\"b\"c\"d""#, "a\"b\"c\"d")]
+#[case::backslash(r#""\\u00E9""#, r"\u00E9")]
+#[case::controls("\"a\0\x08\x0cb\"", "a\0\x08\x0cb")]
+#[case::supplementary(r#""𐐀\n🙂""#, "𐐀\n🙂")]
+fn test_read_string_escape(#[case] input: &str, #[case] decoded: &str) {
+    let value = read_string(input).unwrap();
+    assert_eq!(value, Edn::string(decoded));
+    assert_eq!(value.to_string(), input);
+    assert_eq!(value.to_string_with(&FormatConfig::default()), input);
+    #[cfg(feature = "serde")]
+    {
+        assert_eq!(serde::to_string(&decoded).unwrap(), input);
+        assert_eq!(serde::to_string_pretty(&decoded).unwrap(), input);
+        assert_eq!(serde::from_str::<String>(input).unwrap(), decoded);
+    }
+    let adjacent = format!(r#"{input}"é""#);
+    let expected = [Edn::string(decoded), Edn::string("é")];
+    assert_eq!(read_all(&adjacent).unwrap(), expected);
+    assert_eq!(
+        Reader::new(&adjacent)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        expected
+    );
+    let mut stream = EdnStreamDeserializer::new(&adjacent);
+    assert_eq!(stream.read_string_or_keyword().unwrap(), decoded);
+    assert_eq!(stream.position(), input.len());
+    assert!(matches!(stream.read_string(), Ok(Cow::Borrowed("é"))));
+    stream.expect_eof().unwrap();
+    assert_eq!(
+        EdnStreamDeserializer::new(&adjacent).read_value_slice(),
+        Ok(input)
+    );
+}
+
+#[rstest]
+#[case::unicode(r#""\u00E9""#, ParseError::InvalidEscape { offset: 1 })]
+#[case::signed(r#""\u+041""#, ParseError::InvalidEscape { offset: 1 })]
+#[case::backspace(r#""\b""#, ParseError::InvalidEscape { offset: 1 })]
+#[case::formfeed(r#""\f""#, ParseError::InvalidEscape { offset: 1 })]
+#[case::multibyte(r#""é\λ""#, ParseError::InvalidEscape { offset: 3 })]
+#[case::after_escape(r#""é\n\u0041""#, ParseError::InvalidEscape { offset: 5 })]
+#[case::after_discard(r#"#_ "é" "λ\t\u00E9""#, ParseError::InvalidEscape { offset: 13 })]
+#[case::unknown_at_eof(r#""é\n\u"#, ParseError::InvalidEscape { offset: 5 })]
+#[case::missing_end(r#""é\n例"#, ParseError::UnexpectedEof { offset: 8 })]
+#[case::missing_code(r#""é\t\"#, ParseError::UnexpectedEof { offset: 6 })]
+fn test_read_string_escape_error(#[case] input: &str, #[case] error: ParseError) {
+    assert_token_error(input, error.clone());
+    assert_eq!(
+        EdnStreamDeserializer::new(input).read_string(),
+        Err(error.clone())
+    );
+    assert_eq!(
+        EdnStreamDeserializer::new(input).read_string_or_keyword(),
+        Err(error)
+    );
 }
 
 #[rstest]
@@ -179,6 +241,8 @@ fn test_read_string_character_error(#[case] token: &str) {
 #[case::separated(r"\a b", Edn::Char('a'), Edn::symbol("b"))]
 #[case::named(r"\space\λ", Edn::Char(' '), Edn::Char('λ'))]
 #[case::unicode(r#"\u0061"x""#, Edn::Char('a'), Edn::string("x"))]
+#[case::accent(r#"\u00E9"é""#, Edn::Char('é'), Edn::string("é"))]
+#[case::surrogate_boundaries(r"\uD7FF \uE000", Edn::Char('\u{D7FF}'), Edn::Char('\u{E000}'))]
 #[case::single_u(r"\u\😀", Edn::Char('u'), Edn::Char('😀'))]
 #[case::semicolon(r"\;\a", Edn::Char(';'), Edn::Char('a'))]
 #[case::delimiter_chars(r"\]\\", Edn::Char(']'), Edn::Char('\\'))]

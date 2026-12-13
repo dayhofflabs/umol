@@ -2,7 +2,6 @@
 //! the tree path builds an `Edn<'static>` so the size-aware formatter can lay
 //! it out.
 use std::borrow::Cow;
-use std::fmt::Write;
 #[cfg(feature = "bignum")]
 use std::str::FromStr;
 
@@ -15,6 +14,7 @@ use ::serde::{Serialize, Serializer};
 use bigdecimal::BigDecimal;
 
 use crate::collections::{EdnMap, EdnSeq};
+use crate::display::format_char;
 #[cfg(feature = "bignum")]
 use crate::edn::EdnBigDecimal;
 use crate::edn::{Edn, EdnKeyword};
@@ -195,19 +195,7 @@ impl Serializer for &mut EdnSerializer {
     }
 
     fn serialize_char(self, v: char) -> Result<(), Self::Error> {
-        match v {
-            '\n' => self.output.push_str("\\newline"),
-            '\r' => self.output.push_str("\\return"),
-            ' ' => self.output.push_str("\\space"),
-            '\t' => self.output.push_str("\\tab"),
-            c if (c as u32) < 0x20 || c == '\u{7F}' => {
-                write!(self.output, "\\u{:04X}", c as u32).unwrap();
-            }
-            c => {
-                self.output.push('\\');
-                self.output.push(c);
-            }
-        }
+        format_char(&mut self.output, v).unwrap();
         Ok(())
     }
 

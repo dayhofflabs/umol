@@ -718,7 +718,8 @@ above. Every subitem includes the indicated tests and any affected callers.
 **Additive** stays green. **Breaking** can go red during the edit and must be
 green with its migrations in the same stage. Each stage ends with passing tests.
 Confirm bare signatures for changed public items and cross-module helpers before
-editing them. The plan does not introduce a second reader API.
+editing them. For this worklist, making an existing local helper `pub(crate)`
+is already approved. The plan does not introduce a second reader API.
 
 ### Contracts across stages
 
@@ -756,7 +757,7 @@ editing them. The plan does not introduce a second reader API.
   The [property tests](../umol-edn/tests/property.rs) retain the integer-vector
   law and independently vary runs in a map containing a string and a tagged
   character, with 1,000 cases per property. S1a covers trailing iterator input.
-  Compact serde character output remains with its fix in S2c.
+  S2c covers compact serde character output for all 26 separators.
 - **S0c · Additive** [dep: S0a] **Completed.** The [release baseline](#s0c-release-baseline)
   records timings, requested bytes, peak and retained heap for the reader,
   native conversions, tagged keys, enum shapes and serde. The benchmarks check
@@ -859,11 +860,34 @@ editing them. The plan does not introduce a second reader API.
   varied with the executable, from a 2.4% to a 16.5% decrease. The executable
   that also measured `FromEdn` derives took about 6% less time to read the
   map with 1,024 ignored fields through `from_edn_str`.
-- **S2c · Breaking** [dep: S2a] Apply Decision 11 in both string readers.
-  Keep Unicode escapes for characters. Correct compact character output in
-  `ser.rs` and compare with `display.rs` and `formatter.rs`. Check all separators
-  as characters and inside strings, the five allowed escapes, rejected escapes,
-  invalid scalar values and the unescaped borrowing path.
+- **S2c · Breaking** [dep: S2a] **Completed.** The [tree reader](../umol-edn/src/parser.rs)
+  and [native stream](../umol-edn/src/streaming.rs) share one string scanner.
+  It borrows plain strings and decodes the five escapes from Decision 11.
+  An invalid escape points to the backslash. A final backslash without a
+  following character reports the end of input. The [token tests](../umol-edn/tests/tokens.rs)
+  distinguish `"é"`, `"\\u00E9"`, `"\u00E9"` and the character `\u00E9`.
+  Compact serde and `Display` share character formatting. The [separator tests](../umol-edn/tests/whitespace.rs)
+  check the spelling of all 26 separators as characters and in strings.
+  The pretty printer counts literal backspace and form feed as one byte each.
+
+  Temporary probes checked every Unicode scalar as a character, in a string
+  and after a backslash in a string. All 65,536 four-digit hex sequences
+  failed as string escapes. As character literals, only the 2,048 surrogates
+  failed. The tree and native readers agreed with an independent decoder on
+  1,111,111 short inputs. The molecule, reaction and reaction span readers
+  agreed with tree parsing on malformed escapes in atom strings and discards.
+
+  Two all-feature runs compared S2b (`01c6fd50c`) and S2c in 32 alternating
+  pairs per input. On the [escaped string](../umol-edn/benches/parsing.rs)
+  `"line\nwith\ttabs\\path"`, median time fell by 42% for `reader::read_string` and
+  54% for a fresh native reader. Compact serde output for `λ` took about
+  0.8 ns longer. All 47 S0c cases matched S2b in allocation count, requested
+  and retained bytes. Peak live bytes varied by up to six.
+
+  Reading 1,024 copies of that string on one native stream took 5–11% less
+  time. Removing the scratch buffer cut peak live bytes from 51 to 21 and
+  requests from 1,027 to 1,024. Estimating capacity up to the next quote
+  raised cumulative requested bytes from 19,512 to 21,504.
 
 ### S3 — Built-ins, equality and duplicate input
 
@@ -912,7 +936,10 @@ editing them. The plan does not introduce a second reader API.
   nesting in a top-level map plus 127 or 128 inner containers, including
   ignored fields. Verify a malformed embedded string at byte 6 in
   `{:qty "oops"}`, deeper nesting and trailing syntax errors. Preserve borrowing.
-  Any support called by generated code must be usable in a downstream crate.
+  For `{:n [] :text "é\u0041"}` with `n: i64` and `text: String`, the tree
+  reader reports `InvalidEscape` at byte 16. S2c confirmed that the derived
+  reader stops at `TypeMismatch` on `:n`. Require the same parse error on both
+  paths. Any support called by generated code must be usable in a downstream crate.
 - **S4b · Breaking** [dep: S4a] Reconcile `EdnMapHelper`, generated struct
   readers and named variant fields (Decisions 19, 23). Keep keyword matching
   and `deny_unknown_fields`. Check duplicate known and ignored keys, including

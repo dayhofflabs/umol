@@ -90,8 +90,13 @@ fn bench_parse_atoms(c: &mut Criterion) {
     group.bench_function("string_short", |b| {
         b.iter(|| read_string(black_box(r#""hello""#)))
     });
+    let escaped = r#""line\nwith\ttabs\\path""#;
+    assert_eq!(
+        read_string(escaped).unwrap(),
+        Edn::string("line\nwith\ttabs\\path")
+    );
     group.bench_function("string_escaped", |b| {
-        b.iter(|| read_string(black_box(r#""line\nwith\ttabs\u0041""#)))
+        b.iter(|| read_string(black_box(escaped)))
     });
     group.bench_function("keyword", |b| {
         b.iter(|| read_string(black_box(":ns/some-name")))

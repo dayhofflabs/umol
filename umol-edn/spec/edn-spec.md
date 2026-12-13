@@ -123,24 +123,28 @@ Double quotes delimit a string on both sides. Whitespace is optional next
 to either quote. For example, `{:name"Ada"}` and `{:name "Ada"}` represent the
 same map. Both `["a""b"]` and `[1"x"]` contain two values.
 
-The reader supports the following escape sequences.
+The reader accepts only the five escapes listed in the
+[EDN string rules](https://github.com/edn-format/edn#strings).
 
-| Escape   | Character                         |
-| -------- | --------------------------------- |
-| `\\`     | backslash                         |
-| `\"`     | double quote                      |
-| `\n`     | newline (0x0A)                    |
-| `\r`     | carriage return (0x0D)            |
-| `\t`     | tab (0x09)                        |
-| `\uNNNN` | unicode code point (4 hex digits) |
+| Escape | Character              |
+| ------ | ---------------------- |
+| `\\`   | backslash              |
+| `\"`   | double quote           |
+| `\n`   | newline (0x0A)         |
+| `\r`   | carriage return (0x0D) |
+| `\t`   | tab (0x09)             |
 
-Unterminated strings are an error. Unknown escape sequences are an error.
-Literal whitespace and commas inside strings are preserved as content.
+Write Unicode characters directly in strings. For example, `"é"` is valid
+and `"\u00E9"` is invalid. The string `"\\u00E9"` contains a literal backslash
+followed by `u00E9`. Outside a string, `\u00E9` denotes the character `é`
+under section 8.
 
-**Ambiguity resolution:** The EDN spec lists "standard C/Java escape characters
-`\t, \r, \n, \\ and \"`" — exactly five. `\uNNNN` is not explicitly listed but
-is universally expected. umol-edn accepts `\uNNNN` because rejecting it would
-break real-world EDN files.
+Literal whitespace and commas inside strings are preserved. Writers escape
+only the five characters above. For example, a literal form feed is valid
+string content, whereas `\f` is an invalid escape. An invalid escape reports
+the byte offset of its backslash. If the reader reaches the end of input
+while waiting for a closing quote or an escape code, it reports that byte
+position.
 
 ## 8. Characters
 
@@ -324,7 +328,6 @@ Summary of decisions on underspecified areas of the EDN spec:
 | Topic                                 | Decision                                      | Section |
 | ------------------------------------- | --------------------------------------------- | ------- |
 | Integer overflow                      | Error without `bignum`; promote with `bignum` | 5       |
-| String escapes beyond the listed five | `\uNNNN` accepted                             | 7       |
 | Duplicate map keys                    | Configurable; error by default                | 13      |
 | `#_` nesting (`#_ #_ a b`)            | Each `#_` discards next form                  | 3       |
 | Whitespace definition                 | Unicode `White_Space` plus comma              | 1, 8    |

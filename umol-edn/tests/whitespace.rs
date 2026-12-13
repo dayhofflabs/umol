@@ -6,7 +6,8 @@ use rstest::{fixture, rstest};
 #[cfg(feature = "serde")]
 use umol_edn::serde;
 use umol_edn::{
-    read_all, read_string, Edn, EdnError, EdnMap, EdnSet, EdnStreamDeserializer, ParseError, Reader,
+    read_all, read_string, Edn, EdnError, EdnMap, EdnSet, EdnStreamDeserializer, FormatConfig,
+    ParseError, Reader,
 };
 
 #[fixture]
@@ -67,6 +68,24 @@ fn test_read_string_contents(separators: [char; 26]) {
         };
         assert_eq!(text, contents);
         stream.expect_eof().unwrap();
+
+        let printed = match sep {
+            '\t' => r"\t".to_owned(),
+            '\n' => r"\n".to_owned(),
+            '\r' => r"\r".to_owned(),
+            _ => sep.to_string(),
+        };
+        let expected = format!(r#""{printed}a{printed}b{printed}""#);
+        let value = Edn::string(&contents);
+        assert_eq!(value.to_string(), expected);
+        assert_eq!(value.to_string_with(&FormatConfig::default()), expected);
+        assert_eq!(read_string(&expected).unwrap(), value);
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(serde::to_string(&contents).unwrap(), expected);
+            assert_eq!(serde::to_string_pretty(&contents).unwrap(), expected);
+            assert_eq!(serde::from_str::<String>(&expected).unwrap(), contents);
+        }
     }
 }
 
@@ -74,7 +93,24 @@ fn test_read_string_contents(separators: [char; 26]) {
 fn test_read_string_character_whitespace(separators: [char; 26]) {
     for sep in separators {
         let escaped = format!(r"\u{:04X}", sep as u32);
-        assert_eq!(read_string(&escaped).unwrap(), Edn::Char(sep));
+        let expected = match sep {
+            '\t' => r"\tab",
+            '\n' => r"\newline",
+            '\r' => r"\return",
+            ' ' => r"\space",
+            _ => escaped.as_str(),
+        };
+        let value = Edn::Char(sep);
+        assert_eq!(read_string(&escaped).unwrap(), value);
+        assert_eq!(read_string(expected).unwrap(), value);
+        assert_eq!(value.to_string(), expected);
+        assert_eq!(value.to_string_with(&FormatConfig::default()), expected);
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(serde::to_string(&sep).unwrap(), expected);
+            assert_eq!(serde::to_string_pretty(&sep).unwrap(), expected);
+            assert_eq!(serde::from_str::<char>(expected).unwrap(), sep);
+        }
     }
 }
 
@@ -129,6 +165,7 @@ fn test_read_string_eof(#[case] input: &str) {
 #[case::missing_value("\"é\" #_", ParseError::UnexpectedEof { offset: 7 })]
 #[case::unclosed_vector("\"é\" #_ [", ParseError::UnexpectedEof { offset: 9 })]
 #[case::escape("\"é\" #_ \"\\q\"", ParseError::InvalidEscape { offset: 9 })]
+#[case::unicode_escape(r#""é" #_ "\u0041""#, ParseError::InvalidEscape { offset: 9 })]
 fn test_read_string_discard_error(#[case] input: &str, #[case] error: ParseError) {
     let expected = EdnError::Parse(error.clone());
     assert_eq!(read_string(input), Err(expected.clone()));
@@ -275,6 +312,7 @@ fn test_reader_next_comments(#[case] input: &str) {
 #[rstest]
 #[case::unexpected_token("\"é\" ;c\r ] 3", ParseError::UnexpectedToken { offset: 9, found: ']' })]
 #[case::unterminated("\"é\"\u{3000}[", ParseError::UnexpectedEof { offset: 8 })]
+#[case::escape(r#""é" "λ\t\u00E9""#, ParseError::InvalidEscape { offset: 10 })]
 #[case::missing_payload("\"é\" #ex/id ;tail", ParseError::UnexpectedEof { offset: 17 })]
 #[case::duplicate("\"é\" {:a 1 :a 2}", ParseError::DuplicateKey { offset: 11 })]
 fn test_reader_next_error(#[case] input: &str, #[case] error: ParseError) {

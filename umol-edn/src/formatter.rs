@@ -161,7 +161,7 @@ fn display_string_len(s: &str) -> usize {
     let mut len = 2; // opening and closing quotes
     for c in s.chars() {
         len += match c {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{0008}' | '\u{000C}' => 2,
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
             _ => c.len_utf8(),
         };
     }
@@ -696,9 +696,14 @@ mod tests {
     #[case::with_quote("say\"hi", 9)]
     #[case::with_backslash("a\\b", 6)]
     #[case::with_tab("a\tb", 6)]
+    #[case::with_return("a\rb", 6)]
+    #[case::backspace("a\x08b", 5)]
+    #[case::formfeed("a\x0cb", 5)]
+    #[case::unicode("é\t例", 9)]
     #[case::empty("", 2)]
-    fn test_formatter_display_string_len(#[case] s: &str, #[case] expected: usize) {
+    fn test_display_string_len(#[case] s: &str, #[case] expected: usize) {
         assert_eq!(display_string_len(s), expected);
+        assert_eq!(Edn::string(s).to_string().len(), expected);
     }
 
     #[rstest]

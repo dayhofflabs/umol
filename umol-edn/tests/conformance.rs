@@ -159,37 +159,10 @@ fn test_case_sensitive(#[case] input: &str) {
 #[case::carriage_return(r#""cr\rhere""#, "cr\rhere")]
 #[case::backslash(r#""slash\\here""#, "slash\\here")]
 #[case::quote(r#""quote\"here""#, "quote\"here")]
-fn test_string_escapes(#[case] input: &str, #[case] expected: &str) {
-    assert_eq!(
-        parse(input).unwrap(),
-        Edn::Str(Cow::Owned(expected.to_string()))
-    );
-}
-
-#[rstest]
-#[case::simple(r#""hello""#, "hello")]
-#[case::newline(r#""line\nbreak""#, "line\nbreak")]
-#[case::tab(r#""tab\there""#, "tab\there")]
-fn test_string_escapes_streaming(#[case] input: &str, #[case] expected: &str) {
-    assert_eq!(stream::<String>(input).unwrap(), expected);
-}
-
-#[rstest]
-#[case::backspace(r#""\b""#)]
-#[case::formfeed(r#""\f""#)]
-#[case::octal(r#""\101""#)]
-fn test_string_clojure_escapes_rejected(#[case] input: &str) {
-    assert!(parse(input).is_err(), "Edn should reject {input}");
-}
-
-#[rstest]
-#[case::ascii(r#""\u0041""#, "A")]
-#[case::accent(r#""\u00e9""#, "é")]
-fn test_string_unicode_escape(#[case] input: &str, #[case] expected: &str) {
-    assert_eq!(
-        parse(input).unwrap(),
-        Edn::Str(Cow::Owned(expected.to_string()))
-    );
+#[case::literal_backslash(r#""\\u00e9""#, r"\u00e9")]
+#[case::accent(r#""é""#, "é")]
+fn test_read_string_with_escapes(#[case] input: &str, #[case] expected: &str) {
+    assert_eq!(parse(input).unwrap(), Edn::string(expected));
     assert_eq!(stream::<String>(input).unwrap(), expected);
 }
 
@@ -209,33 +182,33 @@ fn test_read_string_with_string_whitespace(#[case] contents: &str) {
 #[rstest]
 #[case::backspace(r#""\b""#)]
 #[case::formfeed(r#""\f""#)]
-fn test_string_clojure_escapes_rejected_streaming(#[case] input: &str) {
-    assert!(
-        stream::<String>(input).is_err(),
-        "Edn streaming should reject {input}"
-    );
-}
-
-#[rstest]
+#[case::octal(r#""\101""#)]
 #[case::backslash_x(r#""\x""#)]
 #[case::backslash_a(r#""\a""#)]
 #[case::backslash_v(r#""\v""#)]
-fn test_string_invalid_escape(#[case] input: &str) {
-    assert!(parse(input).is_err());
-}
-
-#[rstest]
+#[case::ascii(r#""\u0041""#)]
+#[case::accent(r#""\u00e9""#)]
+#[case::signed(r#""\u+041""#)]
 #[case::high_surrogate(r#""\uD800""#)]
 #[case::low_surrogate(r#""\uDFFF""#)]
 #[case::invalid_hex(r#""\u00GG""#)]
 #[case::too_short(r#""\u41""#)]
-fn test_string_unicode_escape_error(#[case] input: &str) {
-    assert!(parse(input).is_err(), "Edn should reject {input}");
+#[case::multibyte("\"\\u2\0`\u{07a0}")]
+fn test_read_string_with_escape_error(#[case] input: &str) {
+    let error = EdnError::Parse(ParseError::InvalidEscape { offset: 1 });
+    assert_eq!(parse(input), Err(error.clone()));
+    assert_eq!(stream::<String>(input), Err(error));
 }
 
-#[test]
-fn test_string_unterminated() {
-    assert!(parse(r#""hello"#).is_err());
+#[rstest]
+#[case::unterminated(r#""hello"#)]
+#[case::escape_at_eof(r#""é\"#)]
+fn test_read_string_with_string_eof(#[case] input: &str) {
+    let error = EdnError::Parse(ParseError::UnexpectedEof {
+        offset: input.len(),
+    });
+    assert_eq!(parse(input), Err(error.clone()));
+    assert_eq!(stream::<String>(input), Err(error));
 }
 
 #[rstest]
@@ -1145,10 +1118,4 @@ fn test_error_deep_nesting() {
 #[case::unterminated_string("#_\"\\")]
 fn test_error_deser_regression_vec(#[case] input: &str) {
     let _ = from_str::<Vec<i64>>(input);
-}
-
-#[test]
-fn test_error_deser_unicode_escape_multibyte_boundary() {
-    let input = "\"\u{005c}u2\0`\u{07a0}";
-    let _ = from_str::<String>(input);
 }
