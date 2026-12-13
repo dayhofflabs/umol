@@ -55,8 +55,12 @@ pub enum ParseError {
     InvalidCharLiteral { offset: usize },
     #[error("invalid symbol at byte {offset}")]
     InvalidSymbol { offset: usize },
+    /// The offset points to the start of the repeated key.
     #[error("duplicate map key at byte {offset}")]
     DuplicateKey { offset: usize },
+    /// The offset points to the start of the repeated member.
+    #[error("duplicate set member at byte {offset}")]
+    DuplicateSetMember { offset: usize },
     #[error("invalid tag '{tag}' at byte {offset}")]
     InvalidTag { offset: usize, tag: String },
     #[error("invalid #inst at byte {offset}: {reason}")]

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rstest::rstest;
-use umol_edn::{read_string, DeError, Edn, FromEdn, ToEdn};
+use umol_edn::{read_string, DeError, Edn, EdnError, FromEdn, ParseError, ToEdn};
 
 // ---------------------------------------------------------------------------
 // Unit enum
@@ -241,6 +241,16 @@ fn test_struct_from_edn_str_defaults() {
 fn test_struct_from_edn_str_error() {
     let err = Config::from_edn_str("{}").unwrap_err();
     assert!(err.to_string().contains("name"));
+}
+
+#[rstest]
+#[case::field(r#"{:name "é" :tags #{"a" "a"}}"#, ParseError::DuplicateSetMember { offset: 24 })]
+#[case::ignored_set(r#"{:name "é" :ignored #{(1) [1]}}"#, ParseError::DuplicateSetMember { offset: 27 })]
+#[case::ignored_map(r#"{:name "é" :ignored {:a 1 :a 2}}"#, ParseError::DuplicateKey { offset: 27 })]
+fn test_config_from_edn_str_duplicates(#[case] input: &str, #[case] error: ParseError) {
+    let expected = EdnError::Parse(error);
+    assert_eq!(read_string(input), Err(expected.clone()));
+    assert_eq!(Config::from_edn_str(input), Err(expected));
 }
 
 // ---------------------------------------------------------------------------

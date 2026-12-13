@@ -320,5 +320,5 @@ the statuses recorded here remain authoritative.
 | [268-stereo-model-perception-2026-12-10.md](268-stereo-model-perception-2026-12-10.md)                           | Completed     | 2026-12-11   | |
 | [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | Completed     | 2026-12-11   | |
 | [270-stereo-wedge-joins-2026-12-12.md](270-stereo-wedge-joins-2026-12-12.md)                                     | Completed     | 2026-12-12   | |
-| [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | In Progress   | 2026-12-13   | Reject duplicate set members and check duplicate diagnostics across readers in S3d. |
+| [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | In Progress   | 2026-12-13   | Preserve nesting depth and source offsets in derived readers in S4a. |
 | [272-aromaticity-kekule-fixes-2026-12-13.md](272-aromaticity-kekule-fixes-2026-12-13.md)                         | Proposed      | 2026-12-13   | |

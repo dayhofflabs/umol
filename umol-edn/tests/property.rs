@@ -5,6 +5,8 @@
 //! and checks that the same characters inside a string remain data.
 //! The round-trip and ordering properties include Unicode identifiers and
 //! qualified names. The keyword readers also receive arbitrary strings.
+//! Repeating a displayed value as a map key or set member must locate the
+//! second occurrence after any EDN separator.
 //! With Jiff, timestamps across its range exercise the UTC year limit and
 //! round-trip through EDN text to the same instant. Equivalent offsets
 //! preserve the hash and the order relative to a third instant.
@@ -22,7 +24,8 @@ use umol_edn::serde::EdnTagged;
 #[cfg(feature = "jiff")]
 use umol_edn::{inst_to_edn, FromEdn};
 use umol_edn::{
-    read_string, Edn, EdnKeyword, EdnMap, EdnSeq, EdnSet, EdnStreamDeserializer, EdnSymbol,
+    read_string, Edn, EdnError, EdnKeyword, EdnMap, EdnSeq, EdnSet, EdnStreamDeserializer,
+    EdnSymbol, ParseError,
 };
 
 const WHITESPACE: &str =
@@ -312,6 +315,21 @@ proptest! {
             .map(|v| v.into_owned())
             .map_err(|e| TestCaseError::fail(format!("{}: {}", e, displayed)))?;
         prop_assert_eq!(edn, reparsed);
+    }
+
+    #[test]
+    fn test_read_string_duplicates(value in edn_strategy(), sep in WHITESPACE) {
+        let text = value.to_string();
+        let set = format!("#{{{text}{sep}{text}}}");
+        let map = format!("{{{text} 1{sep}{text} 2}}");
+        prop_assert_eq!(
+            read_string(&set),
+            Err(EdnError::Parse(ParseError::DuplicateSetMember { offset: 2 + text.len() + sep.len() }))
+        );
+        prop_assert_eq!(
+            read_string(&map),
+            Err(EdnError::Parse(ParseError::DuplicateKey { offset: 3 + text.len() + sep.len() }))
+        );
     }
 
     #[test]

@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use rstest::rstest;
+use rstest::{fixture, rstest};
 use serde::Deserialize;
-use umol_edn::serde::{from_str, from_str_with};
+use umol_edn::serde::{from_str, from_str_with, DynEdn};
 use umol_edn::{
     read_all_with, read_string_with, DuplicateKeyPolicy, Edn, EdnError, EdnMap, EdnSet,
     EdnStreamDeserializer, EdnSymbol, ParseConfig, ParseError,
@@ -622,21 +622,30 @@ fn test_map_odd_elements_error() {
     assert!(parse("{:a 1 :b}").is_err());
 }
 
-#[test]
-fn test_map_duplicate_key_error() {
-    assert!(parse("{:a 1 :a 2}").is_err());
-}
-
-#[test]
-fn test_map_duplicate_key_last_wins() {
-    let config = ParseConfig {
+#[fixture]
+fn last_wins() -> ParseConfig {
+    ParseConfig {
         duplicate_keys: DuplicateKeyPolicy::LastWins,
         ..Default::default()
-    };
-    let result = read_string_with("{:a 1 :a 2}", &config).unwrap();
-    let mut expected = EdnMap::new();
-    expected.insert(Edn::keyword("a"), Edn::Int(2));
-    assert_eq!(result, Edn::Map(expected));
+    }
+}
+
+#[rstest]
+#[case::keyword("{:a 1 :a 2}", 6, "{:a 2}")]
+#[case::sequence("{(1) 1 [1] 2}", 7, "{(1) 2}")]
+fn test_read_string_with_duplicate_key(
+    #[case] input: &str,
+    #[case] offset: usize,
+    #[case] expected: &str,
+    last_wins: ParseConfig,
+) {
+    let error = EdnError::Parse(ParseError::DuplicateKey { offset });
+    assert_eq!(parse(input), Err(error.clone()));
+    assert_eq!(stream::<DynEdn>(input), Err(error));
+    let map = read_string_with(input, &last_wins).unwrap();
+    assert_eq!(map.to_string(), expected);
+    let value = from_str_with::<DynEdn>(input, &last_wins).unwrap();
+    assert_eq!(value.to_string(), expected);
 }
 
 #[test]
@@ -664,14 +673,25 @@ fn test_set() {
     }
 }
 
-#[test]
-fn test_set_duplicate_elements() {
-    let result = parse("#{1 1 2}").unwrap();
-    if let Edn::Set(s) = result {
-        assert_eq!(s.len(), 2);
-    } else {
-        panic!("expected Set");
-    }
+#[rstest]
+#[case::repeat("#{1 1 2}", 4)]
+#[case::nested("#{#{1 2} #{2 1}}", 9)]
+#[case::discarded("#_ #{1 1} 2", 7)]
+fn test_read_string_duplicate_set_member(
+    #[case] input: &str,
+    #[case] offset: usize,
+    last_wins: ParseConfig,
+) {
+    let expected = EdnError::Parse(ParseError::DuplicateSetMember { offset });
+    let error = parse(input).unwrap_err();
+    assert_eq!(error, expected);
+    assert_eq!(
+        error.to_string(),
+        format!("duplicate set member at byte {offset}")
+    );
+    assert_eq!(stream::<DynEdn>(input), Err(expected.clone()));
+    assert_eq!(read_string_with(input, &last_wins), Err(expected.clone()));
+    assert_eq!(from_str_with::<DynEdn>(input, &last_wins), Err(expected));
 }
 
 #[test]

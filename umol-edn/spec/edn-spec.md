@@ -232,17 +232,13 @@ EDN values. `{}` is an empty map.
 
 An odd number of elements (key without value) is an error.
 
-**Duplicate key handling:** Configurable via `DuplicateKeyPolicy`:
+[EDN maps](https://github.com/edn-format/edn#maps) have unique keys under
+the [equality rules](#16-equality). With `DuplicateKeyPolicy::Error` (the
+default), the reader reports `DuplicateKey` at the first byte of the repeated
+key. With `DuplicateKeyPolicy::LastWins`, the reader keeps the first key and
+the last value. For example, `{(1) :a [1] :b}` becomes `{(1) :b}`.
 
-- `Error` (default) — duplicate keys are rejected
-- `LastWins` — last value for a given key is kept
-
-**Ambiguity resolution:** The EDN spec is silent on duplicate keys. Clojure's
-reader allows them (last wins). umol-edn defaults to error because silent
-overwrites mask data bugs.
-
-**Ordering:** Maps use hash-based storage (`FxHashMap`). Iteration order is not
-guaranteed. Display output sorts keys for deterministic formatting.
+Map iteration order is unspecified. Display sorts entries by key.
 
 **Non-string keys in struct deserialization:** EDN maps allow arbitrary keys, but
 Rust structs have string field names. When deserializing a map into a struct,
@@ -256,9 +252,17 @@ standard unknown-field handling: ignored by default, rejected with
 Introduced by `#{`, closed by `}`. Unordered collection of unique values. `#{}`
 is an empty set.
 
-Duplicate elements in a set are not currently detected at parse time. Sets use
-hash-based storage (`FxHashSet`). Iteration order is not guaranteed. Display
-output sorts elements for deterministic formatting.
+The reader reports `DuplicateSetMember` at the first byte of the repeated
+member, even with `DuplicateKeyPolicy::LastWins`. Under the
+[EDN equality rules](https://github.com/edn-format/edn#equality), `#{(1) [1]}`
+has a duplicate at byte 6. The values in `#{1 1.0}` have distinct numeric types.
+
+Discarded values never enter a collection, so `#{1 #_1 2}` yields `#{1 2}`.
+The reader still checks for duplicates inside a discarded collection.
+For example, `#_ #{1 1} 2` fails at byte 7.
+
+Set iteration order is unspecified. Display sorts members. Inserting an
+equal value directly into an `EdnSet` returns `false` and leaves the set unchanged.
 
 ## 15. Tagged literals
 
@@ -368,8 +372,8 @@ values described in section 15.
 
 Without the corresponding feature, the decoded strings must match exactly.
 Hashing, ordering, map keys and set membership follow the same rules.
-Enabling a feature can therefore make two map keys duplicates. Printing
-preserves the stored string in either case.
+Enabling a feature can therefore make two map keys or set members equal.
+Printing preserves the stored string in either case.
 
 **Rust construction.** A built-in tag constructed directly with a malformed
 payload compares structurally with other malformed values of that tag.
@@ -382,7 +386,7 @@ Summary of decisions on underspecified areas of the EDN spec:
 | Topic                                 | Decision                                      | Section |
 | ------------------------------------- | --------------------------------------------- | ------- |
 | Integer overflow                      | Error without `bignum`; promote with `bignum` | 5       |
-| Duplicate map keys                    | Configurable; error by default                | 13      |
+| Duplicate map keys or set members     | Reject by default. Only maps allow `LastWins` | 13, 14  |
 | `#_` nesting (`#_ #_ a b`)            | Each `#_` discards next form                  | 3       |
 | Whitespace definition                 | Unicode `White_Space` plus comma              | 1, 8    |
 | Comment termination                   | CR, LF, CRLF or end of input                 | 2       |

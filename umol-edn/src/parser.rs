@@ -604,7 +604,10 @@ fn edn_set<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> 
                     return Ok(Edn::Set(set));
                 }
                 _ => {
-                    set.insert(edn_value_dispatch(input, context)?);
+                    let offset = input.current_token_start();
+                    if !set.insert(edn_value_dispatch(input, context)?) {
+                        return Err(ErrMode::Cut(ParseError::DuplicateSetMember { offset }));
+                    }
                 }
             }
         }
@@ -882,6 +885,8 @@ mod tests {
     #[rstest]
     #[case::top_level("#_ foo 12", Edn::Int(12))]
     #[case::in_vector("[1 #_ 2 3]", Edn::Vector(vec![Edn::Int(1), Edn::Int(3)].into()))]
+    #[case::in_set("#{1 #_ 1 2}", Edn::Set(EdnSet::from_iter([Edn::Int(1), Edn::Int(2)])))]
+    #[case::in_map("{:a 1 #_ :a}", Edn::Map(EdnMap::from_iter([(Edn::keyword("a"), Edn::Int(1))])))]
     fn test_read_string_discard(#[case] input: &str, #[case] expected: Edn<'_>) {
         assert_eq!(read_string(input).unwrap(), expected);
     }
@@ -919,12 +924,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_read_string_error_duplicate_key() {
-        assert_eq!(
-            read_string("{:a 1 :a 2}").unwrap_err(),
-            EdnError::Parse(ParseError::DuplicateKey { offset: 6 }),
-        );
+    #[rstest]
+    #[case::key("{:a 1 :a 2}", ParseError::DuplicateKey { offset: 6 })]
+    #[case::sequence_key("{(1) 2 [1] 3}", ParseError::DuplicateKey { offset: 7 })]
+    #[case::discarded_map("#_ {:a 1 :a 2} 3", ParseError::DuplicateKey { offset: 9 })]
+    #[case::member("#{1 1}", ParseError::DuplicateSetMember { offset: 4 })]
+    #[case::sequence_member("#{(1) [1]}", ParseError::DuplicateSetMember { offset: 6 })]
+    #[case::maps("#{{:a 2 :b 3} {:b 3 :a 2}}", ParseError::DuplicateSetMember { offset: 14 })]
+    #[case::discarded_set("#_ #{1 1} 2", ParseError::DuplicateSetMember { offset: 7 })]
+    fn test_read_string_duplicate_error(#[case] input: &str, #[case] error: ParseError) {
+        assert_eq!(read_string(input), Err(EdnError::Parse(error)));
+    }
+
+    #[rstest]
+    #[case::set("#{1 1.0}", Edn::Set(EdnSet::from_iter([Edn::Int(1), Edn::Float(1.0)])))]
+    #[case::map("{1 :a 1.0 :b}", Edn::Map(EdnMap::from_iter([
+        (Edn::Int(1), Edn::keyword("a")), (Edn::Float(1.0), Edn::keyword("b")),
+    ])))]
+    fn test_read_string_numeric_types(#[case] input: &str, #[case] expected: Edn<'_>) {
+        assert_eq!(read_string(input), Ok(expected));
     }
 
     #[rstest]

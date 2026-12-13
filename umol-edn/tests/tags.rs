@@ -422,8 +422,9 @@ fn test_read_string_with_discard_config(#[case] input: &str, double: TagFn) {
     r#"#uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6""#,
     cfg!(feature = "uuid"),
 )]
-fn test_read_string_with_duplicate_key(#[case] a: &str, #[case] b: &str, #[case] duplicate: bool) {
+fn test_read_string_with_duplicates(#[case] a: &str, #[case] b: &str, #[case] duplicate: bool) {
     let input = format!("{{{a} 1 {b} 2}}");
+    let set = format!("#{{{a} {b}}}");
     let config = ParseConfig {
         duplicate_keys: DuplicateKeyPolicy::LastWins,
         ..Default::default()
@@ -437,10 +438,32 @@ fn test_read_string_with_duplicate_key(#[case] a: &str, #[case] b: &str, #[case]
             }))
         );
         assert_eq!(map.to_string(), format!("{{{a} 2}}"));
+        let error = EdnError::Parse(ParseError::DuplicateSetMember {
+            offset: a.len() + 3,
+        });
+        assert_eq!(read_string(&set), Err(error.clone()));
+        assert_eq!(read_string_with(&set, &config), Err(error));
     } else {
         assert_eq!(map.to_string(), input);
         assert_eq!(read_string(&input), Ok(map));
+        assert_eq!(read_string(&set).unwrap().to_string(), set);
     }
+}
+
+#[rstest]
+#[case::tag("#{4 #app/double 2}", 4)]
+#[case::integer("#{#app/double 2 4}", 16)]
+fn test_read_string_with_duplicate_set_member(
+    #[case] input: &str,
+    #[case] offset: usize,
+    double: TagFn,
+) {
+    let mut config = ParseConfig::default();
+    config.tag_readers.insert("app/double", double);
+    assert_eq!(
+        read_string_with(input, &config),
+        Err(EdnError::Parse(ParseError::DuplicateSetMember { offset }))
+    );
 }
 
 #[rstest]

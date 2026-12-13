@@ -983,14 +983,26 @@ is already approved. The plan does not introduce a second reader API.
   Sorting either tagged map requested 32 KiB more temporary storage.
   Peak live bytes stayed at 80 KiB for both display cases. Allocation
   counts and retained bytes matched across all 47 S0c cases.
-- **S3d · Breaking** [dep: S3c] Use the set insertion result in `parser.rs`
-  for Decision 19. Report the second occurrence at its start.
-  The current `DuplicateKey` message names a map key. Include the set diagnostic
-  in the `ParseError` review and check its offset through every reader.
-  Cover `LastWins` for maps, repeated set members, equivalent list and vector
-  keys, distinct numeric types, feature-dependent tags, discarded entries
-  and duplicates inside skipped forms. Update the set conformance expectation.
-  Keep ordinary collection insertion semantics.
+- **S3d · Breaking** [dep: S3c] **Completed.** The [set parser](../umol-edn/src/parser.rs)
+  reports `DuplicateSetMember` at the first byte of the repeated form when
+  insertion returns `false` (Decision 19). This requires no second lookup.
+  `DuplicateKey` and `LastWins` remain specific to maps. Ordinary collection
+  insertion is unchanged.
+
+  The [conformance tests](../umol-edn/tests/conformance.rs) check both
+  policies. A [property test](../umol-edn/tests/property.rs) repeats a
+  generated value as a map key and a set member and checks both byte offsets
+  across runs of whitespace and commas. The [derive tests](../umol-edn/tests/derives.rs)
+  cover duplicates inside known and ignored fields. Duplicate keys in the
+  enclosing struct map remain in S4b.
+
+  In a temporary probe the tree, iterator, native and serde readers agreed
+  on all 84 sets. They rejected 42 duplicate pairs at the expected offsets
+  and retained both values in the other 42. The tree and streaming paths
+  for molecules, reactions and reaction spans agreed on all 63 cases with
+  discarded sets, including 45 duplicate errors. Two all-feature runs of
+  the [50-keyword set benchmark](../umol-edn/benches/parsing.rs) took
+  2.35–2.37 µs after the change and 2.47 µs before it.
 
 ### S4 — Native derives and consumers
 

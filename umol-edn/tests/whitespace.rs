@@ -166,6 +166,7 @@ fn test_read_string_eof(#[case] input: &str) {
 #[case::unclosed_vector("\"é\" #_ [", ParseError::UnexpectedEof { offset: 9 })]
 #[case::escape("\"é\" #_ \"\\q\"", ParseError::InvalidEscape { offset: 9 })]
 #[case::unicode_escape(r#""é" #_ "\u0041""#, ParseError::InvalidEscape { offset: 9 })]
+#[case::duplicate_member("\"é\" #_ #{1 1}", ParseError::DuplicateSetMember { offset: 12 })]
 fn test_read_string_discard_error(#[case] input: &str, #[case] error: ParseError) {
     let expected = EdnError::Parse(error.clone());
     assert_eq!(read_string(input), Err(expected.clone()));
@@ -315,6 +316,7 @@ fn test_reader_next_comments(#[case] input: &str) {
 #[case::escape(r#""é" "λ\t\u00E9""#, ParseError::InvalidEscape { offset: 10 })]
 #[case::missing_payload("\"é\" #ex/id ;tail", ParseError::UnexpectedEof { offset: 17 })]
 #[case::duplicate("\"é\" {:a 1 :a 2}", ParseError::DuplicateKey { offset: 11 })]
+#[case::duplicate_member("\"é\" #{:λ,#_ :λ ;c\r\n\u{2003}:λ}", ParseError::DuplicateSetMember { offset: 25 })]
 fn test_reader_next_error(#[case] input: &str, #[case] error: ParseError) {
     let expected = EdnError::Parse(error.clone());
     assert_eq!(read_all(input), Err(expected.clone()));
@@ -331,5 +333,8 @@ fn test_reader_next_error(#[case] input: &str, #[case] error: ParseError) {
     }
     let mut stream = EdnStreamDeserializer::new(input);
     assert_eq!(stream.read_value_slice(), Ok("\"é\""));
-    assert_eq!(stream.read_skip_value(), Err(error));
+    assert_eq!(stream.read_skip_value(), Err(error.clone()));
+    let mut stream = EdnStreamDeserializer::new(input);
+    stream.read_skip_value().unwrap();
+    assert_eq!(stream.read_value_slice(), Err(error));
 }

@@ -134,8 +134,11 @@
 //!
 //! # ParseConfig / FormatConfig
 //!
-//! [`ParseConfig`] controls duplicate keys, custom tag readers and whether
-//! user tags may omit a namespace. `#inst` and `#uuid` always require strings.
+//! [`read_string`], [`read_all`] and [`Reader`] reject duplicate map keys
+//! and set members by default.
+//! [`DuplicateKeyPolicy::LastWins`] applies only to maps.
+//! [`ParseConfig`] also controls custom tag readers and whether user tags
+//! may omit a namespace. `#inst` and `#uuid` always require strings.
 //! The corresponding features validate their contents before any custom
 //! reader runs. [`FormatConfig`] controls indentation, line width and map
 //! key sorting.
