@@ -1,7 +1,6 @@
 //! EDN collection newtypes: EdnMap, EdnSet, EdnSeq, and the EdnMapHelper reader.
 
 use std::cmp::Ordering;
-use std::collections::HashSet as StdHashSet;
 use std::convert::identity;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Deref;
@@ -382,14 +381,11 @@ impl Hash for EdnMap<'_> {
     }
 }
 
-/// Reader helper for keyword-keyed maps.
+/// Read keyword fields from an EDN map.
 ///
-/// Wraps an [`EdnMap`] and tracks which keys have been read so that
-/// [`finalize`](Self::finalize) can flag unconsumed keyword keys, and carries
-/// a path prefix used in error messages for nested structures. The helper
-/// assumes maps use keyword keys — the convention for the molecule DSL and
-/// other umol-edn consumers. Non-keyword keys in the map are ignored by
-/// `finalize`'s unknown-key check.
+/// [`Self::required`] and [`Self::optional`] match only keywords and track
+/// the keys they read. Call [`Self::finalize`] to reject any unread keys,
+/// including non-keyword keys. Drop the helper to allow extra entries.
 ///
 /// # Path tracking
 ///
@@ -402,17 +398,13 @@ impl Hash for EdnMap<'_> {
 pub struct EdnMapHelper<'m, 'de: 'm> {
     map: &'m EdnMap<'de>,
     path: Vec<String>,
-    consumed: StdHashSet<String>,
+    consumed: HashSet<&'m Edn<'de>>,
 }
 
 impl<'m, 'de: 'm> EdnMapHelper<'m, 'de> {
     /// Create a helper rooted at `<root>` (empty path).
     pub fn new(map: &'m EdnMap<'de>) -> Self {
-        Self {
-            map,
-            path: Vec::new(),
-            consumed: StdHashSet::with_capacity(map.len()),
-        }
+        Self::with_path(map, Vec::new())
     }
 
     /// Create a helper with an explicit path prefix for nested error messages.
@@ -420,47 +412,51 @@ impl<'m, 'de: 'm> EdnMapHelper<'m, 'de> {
         Self {
             map,
             path,
-            consumed: StdHashSet::with_capacity(map.len()),
+            consumed: HashSet::new(),
         }
     }
 
     /// Read a required keyword-keyed field. Errors with `MissingField` if
     /// absent, or with whatever variant `T::from_edn` returns on the value.
     pub fn required<T: FromEdn<'de>>(&mut self, key: &str) -> Result<T, DeError> {
-        let value =
-            self.map
-                .get_ref(EdnKeyRef::keyword(key))
-                .ok_or_else(|| DeError::MissingField {
-                    key: key.to_string(),
-                    path: self.path.clone(),
-                })?;
-        self.consumed.insert(key.to_string());
-        T::from_edn(value)
+        self.optional(key)?.ok_or_else(|| DeError::MissingField {
+            key: key.to_string(),
+            path: self.path.clone(),
+        })
     }
 
     /// Read an optional keyword-keyed field. Returns `Ok(None)` if absent.
     pub fn optional<T: FromEdn<'de>>(&mut self, key: &str) -> Result<Option<T>, DeError> {
-        match self.map.get_ref(EdnKeyRef::keyword(key)) {
-            Some(value) => {
-                self.consumed.insert(key.to_string());
-                T::from_edn(value).map(Some)
-            }
-            None => Ok(None),
-        }
+        let Some((key, value)) = self.map.0.get_key_value(&EdnKeyRef::keyword(key)) else {
+            return Ok(None);
+        };
+        self.consumed.insert(key);
+        T::from_edn(value).map(Some)
     }
 
-    /// Strict-mode close: error with `UnknownField` if any keyword key in the
-    /// map was not read via `required` or `optional`.
+    /// Check that every map key was read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeError::UnknownField`] for the least unread key in [`Edn`]
+    /// order. Keywords use their names and other keys use their EDN display.
     pub fn finalize(self) -> Result<(), DeError> {
-        for (k, _) in self.map.iter() {
-            if let Edn::Keyword(kw) = k {
-                if !self.consumed.contains(kw.as_str()) {
-                    return Err(DeError::UnknownField {
-                        key: kw.as_str().to_string(),
-                        path: self.path,
-                    });
-                }
-            }
+        if self.consumed.len() == self.map.len() {
+            return Ok(());
+        }
+        if let Some(key) = self
+            .map
+            .keys()
+            .filter(|key| !self.consumed.contains(key))
+            .min()
+        {
+            return Err(DeError::UnknownField {
+                key: match key {
+                    Edn::Keyword(name) => name.as_str().to_owned(),
+                    other => other.to_string(),
+                },
+                path: self.path,
+            });
         }
         Ok(())
     }
@@ -1135,17 +1131,28 @@ mod tests {
         assert!(matches!(err, DeError::MissingField { .. }));
     }
 
-    #[test]
-    fn test_edn_map_helper_finalize_unknown_key() {
+    #[rstest]
+    #[case::keyword(Edn::keyword("extra"), "extra")]
+    #[case::string(Edn::string("name"), r#""name""#)]
+    #[case::symbol(Edn::symbol("name"), "name")]
+    #[case::integer(Edn::Int(5), "5")]
+    #[case::vector(Edn::Vector(EdnSeq::from(vec![Edn::Int(2)])), "[2]")]
+    fn test_edn_map_helper_finalize_error(#[case] key: Edn<'_>, #[case] expected: &str) {
         let mut m = EdnMap::new();
-        m.insert(Edn::keyword("name"), Edn::Str(Cow::Borrowed("water")));
-        m.insert(Edn::keyword("extra"), Edn::Int(0));
-        let mut h = EdnMapHelper::new(&m);
-        let _name: String = h.required("name").unwrap();
-        let err = h.finalize().unwrap_err();
-        match err {
-            DeError::UnknownField { key, .. } => assert_eq!(key, "extra"),
-            other => panic!("expected UnknownField, got {other:?}"),
-        }
+        m.insert(Edn::keyword("name"), Edn::string("water"));
+        m.insert(key, Edn::Int(0));
+        let mut h = EdnMapHelper::with_path(&m, vec![":row".into()]);
+        assert_eq!(h.required::<String>("name").unwrap(), "water");
+        assert_eq!(
+            h.optional::<String>("name").unwrap().as_deref(),
+            Some("water")
+        );
+        assert_eq!(
+            h.finalize(),
+            Err(DeError::UnknownField {
+                key: expected.into(),
+                path: vec![":row".into()],
+            })
+        );
     }
 }

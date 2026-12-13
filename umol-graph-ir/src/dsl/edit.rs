@@ -84,11 +84,6 @@ impl<'de> FromEdn<'de> for EditHandleDsl {
                 let mut helper = EdnMapHelper::new(map);
                 let index = helper.required("new")?;
                 helper.finalize()?;
-                if map.len() != 1 {
-                    return Err(DeError::Custom(
-                        "edit handle map keys must be keywords".to_string(),
-                    ));
-                }
                 Ok(Self::New(index))
             }
             other => Err(DeError::TypeMismatch {
@@ -7163,11 +7158,12 @@ mod tests {
     )]
     #[case::extra_non_keyword(
         "{:new 0 \"atoms\" [0 1]}",
-        EdnError::De(DeError::Custom(
-            "edit handle map keys must be keywords".to_string(),
-        )),
+        EdnError::De(DeError::UnknownField {
+            key: r#""atoms""#.into(),
+            path: Vec::new(),
+        }),
     )]
-    fn test_edit_handle_dsl_from_edn_error(#[case] input: &str, #[case] expected: EdnError) {
+    fn test_edit_handle_dsl_from_edn_str_error(#[case] input: &str, #[case] expected: EdnError) {
         assert_eq!(EditHandleDsl::from_edn_str(input), Err(expected));
     }
 

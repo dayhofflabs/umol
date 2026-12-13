@@ -330,6 +330,11 @@ For a struct with one field `n`, `{:n 3 "n" 8}` yields `n = 3` by default.
 With `deny_unknown_fields`, the string key is an error. In `{"n" 3}` the required
 keyword `:n` is missing.
 
+For both `FromEdn` and `ToEdn`, reject two fields that map to the same
+keyword within a struct or named variant at compile time. Compare the final
+names after renaming or kebab-case conversion. Exclude `#[edn(skip)]`
+fields. A field with `skip_if` can still be written and must have its own key.
+
 **Decision 24. Native unit variants.** Both native readers accept `:empty`,
 `"empty"` and `{:empty nil}` for a unit variant named `Empty`. Reject every
 non-nil payload in the map form. Always write `:empty`. The rule applies
@@ -1044,13 +1049,41 @@ is already approved. The plan does not introduce a second reader API.
   4.52–4.57 µs respectively. Request counts, requested bytes and retained
   bytes matched in all 47 allocation cases. The one-field record and
   the record with ignored keywords still allocated nothing.
-- **S4b · Breaking** [dep: S4a] Reconcile `EdnMapHelper`, generated struct
-  readers and named variant fields (Decisions 19, 23). Keep keyword matching
-  and `deny_unknown_fields`. Check duplicate known and ignored keys, including
-  non-keywords, structured keys and aliases under EDN equality. Exercise
-  optional, renamed, skipped and defaulted fields. A default value cannot
-  serve as evidence that a key was seen. Verify strict and lenient errors
-  against the tree path and remeasure records with and without unknown keys.
+- **S4b · Breaking** [dep: S4a] **Completed.** The [native derive](../umol-edn-macros/src/derive_from_edn.rs)
+  matches struct and named variant fields by keyword (Decisions 19, 23).
+  Field slots track presence independently of the decoded value. The first
+  unrecognized key creates an `EdnSet` for all such keys, including skipped
+  fields. A repeated key fails at its second occurrence after its value
+  parses. Non-keyword keys still parse twice.
+
+  With `deny_unknown_fields`, both readers report the least unrecognized
+  key in `Edn` order after field conversion. This keeps the error independent
+  of map iteration order. [EdnMapHelper](../umol-edn/src/collections.rs)
+  borrows the keys it consumes. Its `finalize` now rejects non-keywords too.
+  [EditHandleDsl](../umol-graph-ir/src/dsl/edit.rs) uses that check and
+  reports `UnknownField` for an extra string key.
+
+  The [derive tests](../umol-edn/tests/derives.rs) cover optional, renamed,
+  skipped and defaulted fields, equal sequences, maps, sets and built-in
+  tags. A downstream check across all 26 separators matched 2,340 duplicate
+  offsets, 2,340 invalid escape offsets, 312 lenient values and 312 strict
+  errors against explicit expectations through both readers.
+
+  A struct declaring `a` and `#[edn(rename = "a")] second` exposed a
+  separate ambiguity. The tree reader filled both fields, the text reader
+  reported `MissingField` and [ToEdn](../umol-edn-macros/src/derive_to_edn.rs)
+  overwrote the first value. Both derives now [check field keys](../umol-edn-macros/src/lib.rs)
+  at compile time. A downstream build verified all six diagnostics at the
+  second field, including a Unicode rename.
+
+  Two [benchmark](../umol-edn/benches/parsing.rs) runs per build compared
+  S4a (`ab8cc922e`) with S4b. Reading `{:n 3}` directly took 68 ns and
+  69 ns with no allocations. Tree parsing and conversion went from 195 ns
+  to 162–165 ns and from three allocations to two. With 1,024 ignored
+  keywords the direct reader went from 38–39 µs to 72–74 µs and from
+  zero to [147 KiB peak heap](../umol-edn/benches/memory.rs). Tracking
+  borrowed keyword names separately took 89 µs and 51 KiB. A single
+  `EdnSet` was faster and covers arbitrary keys.
 - **S4c · Breaking** [dep: S4b] Reconcile unit-only and mixed enum expansion
   in both derive modules (Decision 24). Test the three accepted unit forms,
   non-nil payload rejection, wrong map cardinality, renames and canonical

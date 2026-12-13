@@ -4,6 +4,8 @@
 mod derive_from_edn;
 mod derive_to_edn;
 
+use std::collections::HashMap;
+
 use proc_macro2::{Delimiter, TokenStream as TokenStream2, TokenTree};
 use quote::quote;
 use syn::{parse_macro_input, DeriveInput};
@@ -35,6 +37,21 @@ pub fn derive_to_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
     derive_to_edn::expand(input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
+}
+
+fn check_field_keys<'a>(
+    fields: impl Iterator<Item = (&'a syn::Ident, &'a str)>,
+) -> syn::Result<()> {
+    let mut keys = HashMap::new();
+    for (field, key) in fields {
+        if let Some(first) = keys.insert(key, field) {
+            return Err(syn::Error::new(
+                field.span(),
+                format!("fields `{first}` and `{field}` both map to `:{key}`"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_value(tokens: &mut &[TokenTree]) -> Result<TokenStream2, String> {
@@ -325,5 +342,44 @@ fn parse_char_literal(tokens: &mut &[TokenTree]) -> Result<TokenStream2, String>
             }
         }
         _ => Err("expected character name after '\\'".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use syn::DeriveInput;
+
+    use super::{derive_from_edn, derive_to_edn};
+
+    #[rstest]
+    #[case::rename(
+        r#"struct Row { n: i64, #[edn(rename = "n")] count: i64 }"#,
+        "fields `n` and `count` both map to `:n`"
+    )]
+    #[case::kebab_case(
+        "struct Row { batch_id: i64, batch__id: i64 }",
+        "fields `batch_id` and `batch__id` both map to `:batch-id`"
+    )]
+    #[case::conditional(
+        r#"struct Row { n: Option<i64>, #[edn(rename = "n", skip_if = "is_zero")] count: i64 }"#,
+        "fields `n` and `count` both map to `:n`"
+    )]
+    #[case::variant(
+        r#"enum Data { Row { #[edn(rename = "item-id")] id: i64, item_id: i64 } }"#,
+        "fields `id` and `item_id` both map to `:item-id`"
+    )]
+    fn test_expand_error(#[case] input: &str, #[case] expected: &str) {
+        let item = syn::parse_str::<DeriveInput>(input).unwrap();
+        assert_eq!(
+            derive_from_edn::expand(item.clone())
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            derive_to_edn::expand(item).unwrap_err().to_string(),
+            expected
+        );
     }
 }

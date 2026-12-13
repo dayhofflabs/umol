@@ -119,11 +119,14 @@
 //!
 //! ## Field attributes (`#[edn(...)]` on a field)
 //!
+//! Within each struct or named variant, both derives require distinct keywords
+//! after renaming or kebab-case conversion. Only `skip` exempts a field.
+//!
 //! | Attribute | Derives | Effect |
 //! |---|---|---|
 //! | `rename = "key"` | Both | Override the EDN keyword for this field |
 //! | `default` | `FromEdn` | Use `Default::default()` when key is missing |
-//! | `skip` | Both | Omit from ser; use `Default::default()` on deser |
+//! | `skip` | Both | Omit on output and use `Default::default()` without reading a key |
 //! | `skip_if = "path"` | `ToEdn` | Omit from ser when `path(&field)` is true |
 //!
 //! ## Variant attributes (`#[edn(...)]` on an enum variant)

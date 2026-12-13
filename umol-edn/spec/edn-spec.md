@@ -253,10 +253,24 @@ the last value. For example, `{(1) :a [1] :b}` becomes `{(1) :b}`.
 
 Map iteration order is unspecified. Display sorts entries by key.
 
-**Native Rust structs.** The derived `FromEdn` matches fields by keyword.
-By default it ignores other entries. For a required field `n`,
-`{:n 3 "n" 8}` supplies `3` and `{"n" 8}` leaves the field missing.
-Named enum variants use the same field rules.
+**Native Rust structs.** The derived `FromEdn` matches fields by keyword,
+including names given by `#[edn(rename = "...")]`. It ignores other entries
+by default. For a required field `n`, `{:n 3 "n" 8}` supplies `3` and
+`{"n" 8}` leaves the field missing. Named enum variants use the same rules.
+The text reader checks for duplicate keys before converting fields, even
+for ignored entries and fields with default values.
+
+Within a struct or named variant, `FromEdn` and `ToEdn` reject duplicate
+field keywords at compile time, after applying renames or the default
+kebab-case conversion. A field with `#[edn(skip)]` claims no key. Optional
+fields and fields with `skip_if` still require distinct keys.
+
+On structs, `#[edn(deny_unknown_fields)]` rejects every unrecognized key,
+including non-keywords and keys matching only skipped fields. Both readers
+check required fields and convert values in declaration order before
+reporting an unknown field. If several keys are unrecognized, `UnknownField`
+identifies the least one in `Edn` order. It gives the keyword name without
+`:` or the EDN display of any other key.
 
 **Serde structs.** The deserializer passes keyword and symbol names and
 string contents to serde as field names. It uses the `Display` representation

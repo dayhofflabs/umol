@@ -5,6 +5,7 @@
 //! Generates an `impl ToEdn` that builds an `EdnMap` from each field.
 //!
 //! Field key naming: Rust `snake_case` → EDN `kebab-case` by default.
+//! Non-skipped fields must have distinct keys within each struct or named variant.
 //!
 //! ## Container attributes
 //!
@@ -40,8 +41,11 @@ use heck::ToKebabCase;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{
-    Data, DataEnum, DataStruct, DeriveInput, Field, Fields, GenericArgument, PathArguments, Type,
+    Data, DataEnum, DataStruct, DeriveInput, Fields, FieldsNamed, GenericArgument, PathArguments,
+    Type,
 };
+
+use crate::check_field_keys;
 
 pub fn expand(input: DeriveInput) -> Result<TokenStream2, syn::Error> {
     if has_container_attr(&input.attrs, "transparent") {
@@ -52,7 +56,7 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream2, syn::Error> {
         Data::Struct(DataStruct {
             fields: Fields::Named(named),
             ..
-        }) => expand_struct(&input.ident, &named.named),
+        }) => expand_struct(&input.ident, named),
         Data::Enum(data_enum) => expand_enum(&input.ident, data_enum),
         _ => Err(syn::Error::new_spanned(
             input.ident,
@@ -64,13 +68,13 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream2, syn::Error> {
 // Structs
 fn expand_struct(
     struct_name: &syn::Ident,
-    fields: &syn::punctuated::Punctuated<Field, syn::Token![,]>,
+    fields: &FieldsNamed,
 ) -> Result<TokenStream2, syn::Error> {
     let mut inserts = Vec::new();
+    let fields = parse_fields(fields)?;
     let len = fields.len();
 
-    for field in fields {
-        let info = parse_field(field)?;
+    for info in fields {
         let ident = info.ident;
         let key = info.key;
 
@@ -169,11 +173,7 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::
                 }
             }
             Fields::Named(fields) => {
-                let parsed_fields: Vec<_> = fields.named.iter().map(parse_field).collect::<Result<
-                    Vec<_>,
-                    _,
-                >>(
-                )?;
+                let parsed_fields = parse_fields(fields)?;
 
                 let mut field_refs = Vec::new();
                 let mut field_inserts = Vec::new();
@@ -330,28 +330,38 @@ struct FieldInfo {
     ser: FieldSer,
 }
 
-fn parse_field(field: &Field) -> Result<FieldInfo, syn::Error> {
-    let ident = field
-        .ident
-        .clone()
-        .ok_or_else(|| syn::Error::new_spanned(field, "field must be named"))?;
+fn parse_fields(fields: &FieldsNamed) -> syn::Result<Vec<FieldInfo>> {
+    let mut parsed = Vec::with_capacity(fields.named.len());
+    for field in &fields.named {
+        let ident = field
+            .ident
+            .clone()
+            .ok_or_else(|| syn::Error::new_spanned(field, "field must be named"))?;
 
-    let attrs = FieldAttrs::parse(&field.attrs)?;
-    let key = attrs
-        .rename
-        .unwrap_or_else(|| ident.to_string().to_kebab_case());
+        let attrs = FieldAttrs::parse(&field.attrs)?;
+        let key = attrs
+            .rename
+            .unwrap_or_else(|| ident.to_string().to_kebab_case());
 
-    let ser = if attrs.skip {
-        FieldSer::Skip
-    } else if let Some(path) = attrs.skip_if {
-        FieldSer::SkipIf(path)
-    } else if is_option_type(&field.ty) {
-        FieldSer::Option
-    } else {
-        FieldSer::Normal
-    };
+        let ser = if attrs.skip {
+            FieldSer::Skip
+        } else if let Some(path) = attrs.skip_if {
+            FieldSer::SkipIf(path)
+        } else if is_option_type(&field.ty) {
+            FieldSer::Option
+        } else {
+            FieldSer::Normal
+        };
 
-    Ok(FieldInfo { ident, key, ser })
+        parsed.push(FieldInfo { ident, key, ser });
+    }
+    check_field_keys(
+        parsed
+            .iter()
+            .filter(|field| !matches!(field.ser, FieldSer::Skip))
+            .map(|field| (&field.ident, field.key.as_str())),
+    )?;
+    Ok(parsed)
 }
 
 struct FieldAttrs {

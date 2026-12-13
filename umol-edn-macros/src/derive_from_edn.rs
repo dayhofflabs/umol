@@ -5,8 +5,10 @@
 //! Generates an `impl FromEdn<'de>` providing both `from_edn` (tree walk) and
 //! `from_edn_str` (via `EdnStreamDeserializer`). The text reader checks the
 //! enclosing form before converting borrowed field slices in declaration order.
+//! Duplicate keys are errors even among unrecognized entries.
 //!
 //! Field key naming: Rust `snake_case` → EDN `kebab-case` by default.
+//! Non-skipped fields must have distinct keys within each struct or named variant.
 //!
 //! ## Container attributes
 //!
@@ -25,7 +27,7 @@
 //!
 //! Field rules (first match wins):
 //!
-//! - `#[edn(skip)]`     → always `Default::default()`, key ignored if present.
+//! - `#[edn(skip)]`     → always `Default::default()`, no key matched.
 //! - `Option<T>`         → optional, missing key yields `None`.
 //! - `#[edn(default)]` (field or container) → missing key yields `Default::default()`.
 //! - everything else     → required, missing key is an error.
@@ -45,9 +47,11 @@ use heck::ToKebabCase;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{
-    Data, DataEnum, DataStruct, DeriveInput, Field, Fields, GenericArgument, Index, PathArguments,
-    Type,
+    Data, DataEnum, DataStruct, DeriveInput, Fields, FieldsNamed, GenericArgument, Index,
+    PathArguments, Type,
 };
+
+use crate::check_field_keys;
 
 pub fn expand(input: DeriveInput) -> Result<TokenStream2, syn::Error> {
     let container = ContainerAttrs::parse(&input.attrs)?;
@@ -60,7 +64,7 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream2, syn::Error> {
         Data::Struct(DataStruct {
             fields: Fields::Named(named),
             ..
-        }) => expand_struct(&input.ident, &named.named, &container),
+        }) => expand_struct(&input.ident, named, &container),
         Data::Enum(data_enum) => {
             if container.deny_unknown_fields {
                 return Err(syn::Error::new_spanned(
@@ -83,13 +87,10 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream2, syn::Error> {
 
 fn expand_struct(
     struct_name: &syn::Ident,
-    fields: &syn::punctuated::Punctuated<Field, syn::Token![,]>,
+    fields: &FieldsNamed,
     container: &ContainerAttrs,
 ) -> Result<TokenStream2, syn::Error> {
-    let fields = fields
-        .iter()
-        .map(|field| parse_field_with(field, container.default))
-        .collect::<Result<Vec<_>, _>>()?;
+    let fields = parse_fields(fields, container.default)?;
     let field_idents: Vec<_> = fields.iter().map(|field| &field.ident).collect();
     let (read_fields, convert_fields) =
         expand_stream_fields(&fields, container.deny_unknown_fields);
@@ -218,61 +219,55 @@ fn expand_stream_fields(
             ::umol_edn::ParseError::DuplicateKey { offset: __key_offset },
         ));
     };
-    let (declare_unknown, read_other, remember_unknown) = if deny_unknown_fields {
-        let unknown = syn::Ident::new("__unknown", Span::mixed_site());
+    let ignored = syn::Ident::new("__unknown", Span::mixed_site());
+    if deny_unknown_fields {
         bindings.push(quote! {
-            if let ::std::option::Option::Some(__key) = #unknown {
+            if let ::std::option::Option::Some(__key) =
+                #ignored.as_ref().and_then(|__keys| __keys.iter().min())
+            {
                 return ::std::result::Result::Err(::umol_edn::EdnError::De(
                     ::umol_edn::DeError::UnknownField {
-                        key: __key.into_owned(),
+                        key: match __key {
+                            ::umol_edn::Edn::Keyword(__name) => __name.as_str().to_owned(),
+                            __other => __other.to_string(),
+                        },
                         path: ::std::vec::Vec::new(),
                     },
                 ));
             }
         });
-        (
-            quote! { let mut #unknown = ::std::option::Option::None; },
-            quote! {},
-            quote! { #unknown.get_or_insert(__key); },
-        )
-    } else {
-        (
-            quote! { let mut __other_keys = ::std::option::Option::None; },
-            quote! {
-                if input.as_bytes().get(__key_offset) != ::std::option::Option::Some(&b':') {
-                    let __key = ::umol_edn::read_string(__de.read_value_slice()?)?;
-                    __de.read_skip_value()?;
-                    let __seen = __other_keys.get_or_insert_with(::umol_edn::EdnSet::new);
-                    if !__seen.insert(__key) {
+    }
+
+    let read = quote! {
+        let mut #slots = [::std::option::Option::None; #count];
+        let mut #ignored = ::std::option::Option::None;
+        while !__de.try_consume_byte(b'}')? {
+            let __key_offset = __de.position();
+            let __key = if input.as_bytes().get(__key_offset) == ::std::option::Option::Some(&b':') {
+                let __name = __de.read_keyword_name()?;
+                let __index: ::std::option::Option<usize> = match __name.as_ref() {
+                    #(#keys)*
+                    _ => ::std::option::Option::None,
+                };
+                if let ::std::option::Option::Some(__index) = __index {
+                    let __slice = __de.read_value_slice()?;
+                    let __offset = __de.position() - __slice.len();
+                    if #slots[__index].replace((__slice, __offset)).is_some() {
                         #duplicate
                     }
                     continue;
                 }
-            },
-            quote! {},
-        )
-    };
-
-    let read = quote! {
-        let mut #slots = [::std::option::Option::None; #count];
-        #declare_unknown
-        while !__de.try_consume_byte(b'}')? {
-            let __key_offset = __de.position();
-            #read_other
-            let __key = __de.read_keyword_name()?;
-            let __index: ::std::option::Option<usize> = match __key.as_ref() {
-                #(#keys)*
-                _ => ::std::option::Option::None,
-            };
-            if let ::std::option::Option::Some(__index) = __index {
-                let __slice = __de.read_value_slice()?;
-                let __offset = __de.position() - __slice.len();
-                if #slots[__index].replace((__slice, __offset)).is_some() {
-                    #duplicate
-                }
+                ::umol_edn::Edn::Keyword(match __name {
+                    ::std::borrow::Cow::Borrowed(__s) => __s.into(),
+                    ::std::borrow::Cow::Owned(__s) => __s.into(),
+                })
             } else {
-                #remember_unknown
-                __de.read_skip_value()?;
+                ::umol_edn::read_string(__de.read_value_slice()?)?
+            };
+            __de.read_skip_value()?;
+            let __seen = #ignored.get_or_insert_with(::umol_edn::EdnSet::new);
+            if !__seen.insert(__key) {
+                #duplicate
             }
         }
     };
@@ -504,11 +499,7 @@ fn expand_mixed_enum(
                 });
             }
             Fields::Named(fields) => {
-                let parsed_fields: Vec<_> = fields
-                    .named
-                    .iter()
-                    .map(parse_field)
-                    .collect::<Result<_, _>>()?;
+                let parsed_fields = parse_fields(fields, false)?;
 
                 let (read_fields, convert_fields) = expand_stream_fields(&parsed_fields, false);
                 let helper = syn::Ident::new("__map", Span::mixed_site());
@@ -826,32 +817,38 @@ enum FieldKind {
     Required(Type),
 }
 
-fn parse_field(field: &Field) -> Result<FieldInfo, syn::Error> {
-    parse_field_with(field, false)
-}
+fn parse_fields(fields: &FieldsNamed, container_default: bool) -> syn::Result<Vec<FieldInfo>> {
+    let mut parsed = Vec::with_capacity(fields.named.len());
+    for field in &fields.named {
+        let ident = field
+            .ident
+            .clone()
+            .ok_or_else(|| syn::Error::new_spanned(field, "field must be named"))?;
 
-fn parse_field_with(field: &Field, container_default: bool) -> Result<FieldInfo, syn::Error> {
-    let ident = field
-        .ident
-        .clone()
-        .ok_or_else(|| syn::Error::new_spanned(field, "field must be named"))?;
+        let attrs = FieldAttrs::parse(&field.attrs)?;
+        let key = attrs
+            .rename
+            .unwrap_or_else(|| ident.to_string().to_kebab_case());
 
-    let attrs = FieldAttrs::parse(&field.attrs)?;
-    let key = attrs
-        .rename
-        .unwrap_or_else(|| ident.to_string().to_kebab_case());
+        let kind = if attrs.skip {
+            FieldKind::Skip(field.ty.clone())
+        } else if let Some(inner) = inner_of(&field.ty, "Option") {
+            FieldKind::Option(inner.clone())
+        } else if attrs.default || container_default {
+            FieldKind::Defaulted(field.ty.clone())
+        } else {
+            FieldKind::Required(field.ty.clone())
+        };
 
-    let kind = if attrs.skip {
-        FieldKind::Skip(field.ty.clone())
-    } else if let Some(inner) = inner_of(&field.ty, "Option") {
-        FieldKind::Option(inner.clone())
-    } else if attrs.default || container_default {
-        FieldKind::Defaulted(field.ty.clone())
-    } else {
-        FieldKind::Required(field.ty.clone())
-    };
-
-    Ok(FieldInfo { ident, key, kind })
+        parsed.push(FieldInfo { ident, key, kind });
+    }
+    check_field_keys(
+        parsed
+            .iter()
+            .filter(|field| !matches!(field.kind, FieldKind::Skip(_)))
+            .map(|field| (&field.ident, field.key.as_str())),
+    )?;
+    Ok(parsed)
 }
 
 struct FieldAttrs {

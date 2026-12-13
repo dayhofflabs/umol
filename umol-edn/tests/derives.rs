@@ -266,6 +266,9 @@ fn test_struct_from_edn_str_error() {
 #[case::field(r#"{:name "é" :tags #{"a" "a"}}"#, ParseError::DuplicateSetMember { offset: 24 })]
 #[case::ignored_set(r#"{:name "é" :ignored #{(1) [1]}}"#, ParseError::DuplicateSetMember { offset: 27 })]
 #[case::ignored_map(r#"{:name "é" :ignored {:a 1 :a 2}}"#, ParseError::DuplicateKey { offset: 27 })]
+#[case::optional(r#"{:name "é" :label "a" :label "b"}"#, ParseError::DuplicateKey { offset: 23 })]
+#[case::defaulted(r#"{:name "é" :items [] :items [3]}"#, ParseError::DuplicateKey { offset: 22 })]
+#[case::discard(r#"{:name "é" :λ 1 #_ 0 , :λ 2}"#, ParseError::DuplicateKey { offset: 25 })]
 fn test_config_from_edn_str_duplicates(#[case] input: &str, #[case] error: ParseError) {
     let expected = EdnError::Parse(error);
     assert_eq!(read_string(input), Err(expected.clone()));
@@ -360,6 +363,36 @@ fn test_struct_field_rename_from_edn_str() {
     assert_eq!(r.count, 7);
 }
 
+#[rstest]
+#[case::duplicate(r#"{:full-name "x" :qty 3 :qty 4}"#, 23)]
+fn test_renamed_from_edn_str_error(#[case] input: &str, #[case] offset: usize) {
+    let error = EdnError::Parse(ParseError::DuplicateKey { offset });
+    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(Renamed::from_edn_str(input), Err(error));
+}
+
+#[derive(Debug, PartialEq, FromEdn, ToEdn)]
+enum Counts {
+    Rows {
+        count: i64,
+        #[edn(rename = "count", skip)]
+        cached: i64,
+    },
+    Columns {
+        count: i64,
+    },
+}
+
+#[rstest]
+#[case::rows("{:rows {:count 5}}", Counts::Rows { count: 5, cached: 0 })]
+#[case::columns("{:columns {:count 3}}", Counts::Columns { count: 3 })]
+fn test_counts_from_edn_str_roundtrip(#[case] input: &str, #[case] expected: Counts) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Counts::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Counts::from_edn_str(input).unwrap(), expected);
+    assert_eq!(expected.to_edn(), tree);
+}
+
 // ---------------------------------------------------------------------------
 // Transparent newtype (tuple struct)
 // ---------------------------------------------------------------------------
@@ -431,40 +464,60 @@ fn test_transparent_named_from_edn_str() {
 struct Strict {
     name: String,
     count: i64,
+    #[edn(skip)]
+    cached: i64,
 }
 
-#[test]
-fn test_deny_unknown_fields_ok() {
-    let input = r#"{:name "a" :count 1}"#;
+#[rstest]
+#[case::ordered(r#"{:name "a" :count 1}"#, "a", 1)]
+#[case::discard(r#"{:count 2 #_ "name" :name "b"}"#, "b", 2)]
+fn test_strict_from_edn_str(#[case] input: &str, #[case] name: &str, #[case] count: i64) {
+    let expected = Strict {
+        name: name.into(),
+        count,
+        cached: 0,
+    };
     let tree = read_string(input).unwrap();
-    let s = Strict::from_edn(&tree).unwrap();
-    assert_eq!(s.name, "a");
-    assert_eq!(s.count, 1);
+    assert_eq!(Strict::from_edn(&tree).unwrap(), expected);
+    assert_eq!(Strict::from_edn_str(input).unwrap(), expected);
 }
 
-#[test]
-fn test_deny_unknown_fields_rejects_extra_from_edn() {
-    let input = r#"{:name "a" :count 1 :extra true}"#;
+#[rstest]
+#[case::keyword(r#"{:name "a" :count 1 :extra true}"#, "extra")]
+#[case::string(r#"{:name "b" :count 2 "name" true}"#, r#""name""#)]
+#[case::symbol(r#"{:name "x" count 0 :count 1}"#, "count")]
+#[case::integer(r#"{5 8 :name "x" :count 1}"#, "5")]
+#[case::vector(r#"{:name "x" :count 1 [:a 1] nil}"#, "[:a 1]")]
+#[case::skipped(r#"{:name "x" :cached 0 :count 1}"#, "cached")]
+#[case::keywords(r#"{:z 3 :count 1 :a 2 :name "x"}"#, "a")]
+#[case::mixed(r#"{:z 3 :count 1 "n" 2 :name "x" 5 8}"#, "5")]
+fn test_strict_from_edn_str_error(#[case] input: &str, #[case] key: &str) {
+    let error = DeError::UnknownField {
+        key: key.into(),
+        path: vec![],
+    };
     let tree = read_string(input).unwrap();
-    let err = Strict::from_edn(&tree).unwrap_err();
-    assert!(err.to_string().contains("extra"));
+    assert_eq!(Strict::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Strict::from_edn_str(input), Err(EdnError::De(error)));
 }
 
-#[test]
-fn test_deny_unknown_fields_ok_from_edn_str() {
-    let s = Strict::from_edn_str(r#"{:name "b" :count 2}"#).unwrap();
-    assert_eq!(s.name, "b");
-    assert_eq!(s.count, 2);
-}
-
-#[test]
-fn test_deny_unknown_fields_rejects_extra_from_edn_str() {
-    let err = Strict::from_edn_str(r#"{:name "b" :count 2 :extra true}"#).unwrap_err();
-    assert!(err.to_string().contains("extra"));
+#[rstest]
+#[case::missing(r#"{"name" "x" :count 1}"#, DeError::MissingField { key: "name".into(), path: vec![] })]
+#[case::field(r#"{:z 1 :name "x" :count []}"#, DeError::TypeMismatch { expected: "int", got: "vector", path: vec![] })]
+fn test_strict_from_edn_str_conversion(#[case] input: &str, #[case] error: DeError) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Strict::from_edn(&tree), Err(error.clone()));
+    assert_eq!(Strict::from_edn_str(input), Err(EdnError::De(error)));
 }
 
 #[rstest]
 #[case::unknown(r#"{:name "x" :count 1 :extra [}"#, ParseError::UnexpectedToken { offset: 28, found: '}' })]
+#[case::keyword(r#"{:name "x" :count 1 :extra 1 :extra 2}"#, ParseError::DuplicateKey { offset: 29 })]
+#[case::integer(r#"{:name "x" :count 1 5 :a 5 :b}"#, ParseError::DuplicateKey { offset: 25 })]
+#[case::sequence(r#"{:name "x" :count 1 (1) 3 [1] 4}"#, ParseError::DuplicateKey { offset: 26 })]
+#[case::missing("{:extra 1 :extra 2}", ParseError::DuplicateKey { offset: 10 })]
+#[case::value(r#"{:name "x" :count 1 :extra 1 :extra "\q"}"#, ParseError::InvalidEscape { offset: 37 })]
+#[case::trailing(r#"{:name "x" :count 1 5 0} more"#, ParseError::TrailingContent { offset: 25 })]
 fn test_strict_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
     let expected = EdnError::Parse(error);
     assert_eq!(read_string(input), Err(expected.clone()));
@@ -505,6 +558,14 @@ fn test_container_default_from_edn_str() {
     let o = Opts::from_edn_str(r#"{:verbose true}"#).unwrap();
     assert!(o.verbose);
     assert_eq!(o.count, 0);
+}
+
+#[rstest]
+#[case::duplicate("{:count 0 :count 1}", 10)]
+fn test_opts_from_edn_str_error(#[case] input: &str, #[case] offset: usize) {
+    let error = EdnError::Parse(ParseError::DuplicateKey { offset });
+    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(Opts::from_edn_str(input), Err(error));
 }
 
 // ---------------------------------------------------------------------------
@@ -570,6 +631,14 @@ fn test_skip_field_from_edn_str() {
     let r = Record::from_edn_str(r#"{:name "c" :score 7}"#).unwrap();
     assert_eq!(r.cached, 0);
     assert_eq!(r.score, 7);
+}
+
+#[rstest]
+#[case::skipped(r#"{:name "a" :cached 0 :cached 1 :score 2}"#, 21)]
+fn test_record_from_edn_str_error(#[case] input: &str, #[case] offset: usize) {
+    let error = EdnError::Parse(ParseError::DuplicateKey { offset });
+    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(Record::from_edn_str(input), Err(error));
 }
 
 // ---------------------------------------------------------------------------
@@ -831,6 +900,9 @@ struct Item {
 #[case::symbol("{n 8 :n 3}")]
 #[case::structured("{[:n] 8 :n 3}")]
 #[case::discard(r#"{#_ :n "n" 8 :n 3}"#)]
+#[case::distinct(r#"{:n 3 n true "n" nil 1 :a 1.0 :b}"#)]
+#[case::unicode("{:n 3 :café 1 :cafe\u{301} 2}")]
+#[case::ignored("{:n 3 :x [] #_ :x :y 4}")]
 fn test_item_from_edn_str(#[case] input: &str) {
     let tree = read_string(input).unwrap();
     assert_eq!(Item::from_edn(&tree), Ok(Item { n: 3 }));
@@ -841,10 +913,36 @@ fn test_item_from_edn_str(#[case] input: &str) {
 #[case::missing(r#"{"n" 3}"#, EdnError::De(DeError::MissingField { key: "n".into(), path: vec![] }))]
 #[case::syntax(r#"{:n 3 [1] "\q"}"#, EdnError::Parse(ParseError::InvalidEscape { offset: 11 }))]
 #[case::repeat("{:n 3 (1) 2 [1] 4}", EdnError::Parse(ParseError::DuplicateKey { offset: 12 }))]
+#[case::keyword("{:n 3 :x 1 :x 2}", EdnError::Parse(ParseError::DuplicateKey { offset: 11 }))]
+#[case::symbol("{:n 3 n 1 n 2}", EdnError::Parse(ParseError::DuplicateKey { offset: 10 }))]
+#[case::string(r#"{:n 3 "n" 1 "n" 2}"#, EdnError::Parse(ParseError::DuplicateKey { offset: 12 }))]
+#[case::map("{:n 3 {:x 1 :y 2} 4 {:y 2 :x 1} 5}", EdnError::Parse(ParseError::DuplicateKey { offset: 20 }))]
+#[case::set("{:n 3 #{1 2} 4 #{2 1} 5}", EdnError::Parse(ParseError::DuplicateKey { offset: 15 }))]
+#[case::value(r#"{:n 3 :x 1 :x "\q"}"#, EdnError::Parse(ParseError::InvalidEscape { offset: 15 }))]
 fn test_item_from_edn_str_error(#[case] input: &str, #[case] expected: EdnError) {
     let tree = read_string(input).and_then(|edn| Item::from_edn(&edn).map_err(EdnError::De));
     assert_eq!(tree, Err(expected.clone()));
     assert_eq!(Item::from_edn_str(input), Err(expected));
+}
+
+#[rstest]
+#[case::instant(
+    r#"{:n 3 #inst "2026-01-01T00:00:00Z" 1 #inst "2026-01-01T01:00:00+01:00" 2}"#,
+    cfg!(feature = "jiff"), 37,
+)]
+#[case::uuid(
+    r#"{:n 3 #uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6" 1 #uuid "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6" 2}"#,
+    cfg!(feature = "uuid"), 53,
+)]
+fn test_item_from_edn_str_tags(#[case] input: &str, #[case] equal: bool, #[case] offset: usize) {
+    let expected = if equal {
+        Err(EdnError::Parse(ParseError::DuplicateKey { offset }))
+    } else {
+        Ok(Item { n: 3 })
+    };
+    let tree = read_string(input).and_then(|edn| Item::from_edn(&edn).map_err(EdnError::De));
+    assert_eq!(tree, expected);
+    assert_eq!(Item::from_edn_str(input), expected);
 }
 
 #[derive(Debug, PartialEq, FromEdn)]
@@ -934,6 +1032,7 @@ enum Measurement {
 #[case::newtype(r#"{:new "3"}"#, Measurement::New(Quantity(3)))]
 #[case::tuple(r#"{:pair [4 #_ "é" "7"]}"#, Measurement::Pair(4, Quantity(7)))]
 #[case::named(r#"{:named {:other "5"}}"#, Measurement::Named { qty: Quantity(0), other: Some(Quantity(5)) })]
+#[case::ignored(r#"{:named {"qty" 1 :extra 0 [:qty] 3}}"#, Measurement::Named { qty: Quantity(0), other: None })]
 fn test_measurement_from_edn_str(#[case] input: &str, #[case] expected: Measurement) {
     let tree = read_string(input).unwrap();
     assert_eq!(Measurement::from_edn(&tree).unwrap(), expected);
@@ -969,6 +1068,10 @@ fn test_measurement_from_edn_str_subgrammar(#[case] input: &str, #[case] locatio
 #[case::shape("{:named 1} tail", ParseError::TrailingContent { offset: 11 })]
 #[case::named(r#"{:named {:qty "oops" :trailing "\q"}}"#, ParseError::InvalidEscape { offset: 32 })]
 #[case::unknown(r#"{:unknown "\q"}"#, ParseError::InvalidEscape { offset: 11 })]
+#[case::defaulted(r#"{:named {:qty "0" :qty "1"}}"#, ParseError::DuplicateKey { offset: 18 })]
+#[case::optional(r#"{:named {:other "1" :other "2"}}"#, ParseError::DuplicateKey { offset: 20 })]
+#[case::ignored("{:named {:extra 1 :extra 2}}", ParseError::DuplicateKey { offset: 18 })]
+#[case::sequence("{:named {(1) true [1] false}}", ParseError::DuplicateKey { offset: 18 })]
 fn test_measurement_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
     let expected = EdnError::Parse(error);
     assert_eq!(read_string(input), Err(expected.clone()));
