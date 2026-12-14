@@ -21,35 +21,54 @@ use crate::traits::FromEdn;
 
 /// Borrowed key representation for looking up values in [`EdnMap`] and [`EdnSet`]
 /// without constructing an owned [`Edn`] or matching its lifetime parameter.
+/// Lookup follows [`Edn`] equality, including equality between lists and vectors.
 pub enum EdnKeyRef<'k> {
+    /// The literal `nil`.
     Nil,
+    /// A boolean.
     Bool(bool),
+    /// A signed 64-bit integer.
     Int(i64),
+    /// A float matched by its bit pattern.
     Float(f64),
+    /// A Unicode scalar value.
     Char(char),
+    /// String contents.
     Str(&'k str),
+    /// A full keyword name without `:`.
     Keyword(&'k str),
+    /// A full symbol name.
     Symbol(&'k str),
+    /// List elements in order.
     List(&'k [Edn<'k>]),
+    /// Vector elements in order.
     Vector(&'k [Edn<'k>]),
+    /// A map matched by its entries.
     Map(&'k EdnMap<'k>),
+    /// A set matched by its members.
     Set(&'k EdnSet<'k>),
+    /// A tag name without `#` and the payload.
     Tagged(&'k str, &'k Edn<'k>),
     #[cfg(feature = "bignum")]
+    /// An arbitrary-precision integer.
     BigInt(&'k num_bigint::BigInt),
     #[cfg(feature = "bignum")]
+    /// A decimal matched by numeric value.
     BigDecimal(&'k EdnBigDecimal),
 }
 
 impl<'k> EdnKeyRef<'k> {
+    /// Use the full keyword name without `:` as a key.
     pub fn keyword(s: &'k str) -> Self {
         Self::Keyword(s)
     }
 
+    /// Use the full symbol name as a key.
     pub fn symbol(s: &'k str) -> Self {
         Self::Symbol(s)
     }
 
+    /// Use the string contents as a key, distinct from a keyword or symbol.
     pub fn str_(s: &'k str) -> Self {
         Self::Str(s)
     }
@@ -232,68 +251,87 @@ pub(crate) fn sort_by_edn<'a, T>(items: &mut [T], key: impl Fn(&T) -> &'a Edn<'a
 pub struct EdnMap<'a>(HashMap<Edn<'a>, Edn<'a>>);
 
 impl<'a> EdnMap<'a> {
+    /// Create an empty map.
     pub fn new() -> Self {
         Self(HashMap::new())
     }
 
+    /// Create an empty map with room for at least `cap` entries.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the requested capacity overflows the allocation size.
     pub fn with_capacity(cap: usize) -> Self {
         Self(HashMap::with_capacity(cap))
     }
 
+    /// Insert a pair and return `None` for a new key. For an equal key,
+    /// retain the stored key and return its previous value.
     pub fn insert(&mut self, key: Edn<'a>, value: Edn<'a>) -> Option<Edn<'a>> {
         self.0.insert(key, value)
     }
 
+    /// Remove the entry and return its value, or `None` if the key is absent.
     pub fn remove(&mut self, key: &Edn<'a>) -> Option<Edn<'a>> {
         self.0.remove(key)
     }
 
+    /// Borrow the value for `key`, or return `None` if absent.
     pub fn get(&self, key: &Edn<'a>) -> Option<&Edn<'a>> {
         self.0.get(key)
     }
 
+    /// Whether the map contains a key equal to `key`.
     pub fn contains_key(&self, key: &Edn<'a>) -> bool {
         self.0.contains_key(key)
     }
 
+    /// Look up a borrowed key, returning `None` if absent.
     pub fn get_ref(&self, key: EdnKeyRef<'_>) -> Option<&Edn<'a>> {
         self.0.get(&key)
     }
 
-    /// Look up by keyword name (without the leading `:`).
+    /// Look up a keyword name without `:`, returning `None` if absent.
     pub fn get_keyword(&self, name: &str) -> Option<&Edn<'a>> {
         self.get_ref(EdnKeyRef::Keyword(name))
     }
 
-    /// Look up by string key.
+    /// Look up a string key, returning `None` if absent.
     pub fn get_str(&self, key: &str) -> Option<&Edn<'a>> {
         self.get_ref(EdnKeyRef::Str(key))
     }
 
+    /// Whether the borrowed key matches an entry.
     pub fn contains_ref(&self, key: EdnKeyRef<'_>) -> bool {
         self.0.contains_key(&key)
     }
 
+    /// Return the number of entries.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether the map has no entries.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Borrow key-value pairs in unspecified order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Edn<'a>, &Edn<'a>)> {
         self.0.iter()
     }
 
+    /// Borrow keys in unspecified order.
     pub fn keys(&self) -> impl ExactSizeIterator<Item = &Edn<'a>> {
         self.0.keys()
     }
 
+    /// Borrow values in unspecified order.
     pub fn values(&self) -> impl ExactSizeIterator<Item = &Edn<'a>> {
         self.0.values()
     }
 
+    /// Own all borrowed data in the keys and values.
     pub fn into_owned(self) -> EdnMap<'static> {
         EdnMap(
             self.0
@@ -387,18 +425,12 @@ impl Hash for EdnMap<'_> {
 
 /// Read keyword fields from an EDN map.
 ///
-/// [`Self::required`] and [`Self::optional`] match only keywords and track
-/// the keys they read. Call [`Self::finalize`] to reject any unread keys,
-/// including non-keyword keys. Drop the helper to allow extra entries.
+/// A lookup marks a present keyword as read before converting its value.
+/// Propagate field errors separately. [`Self::finalize`] checks only for
+/// unread keys, including non-keywords. Drop the helper to allow extra entries.
 ///
-/// # Path tracking
-///
-/// `path` segments are pushed by callers wrapping nested helpers — e.g. an
-/// outer impl can call `EdnMapHelper::with_path(inner_map, vec![":atoms".into()])`
-/// when descending into a nested map field. Errors raised by the helper itself
-/// (`MissingField`, `UnknownField`) carry that path. Errors raised by inner
-/// `T::from_edn` calls do not currently propagate the path; that requires a
-/// trait-level context parameter and is left for a follow-up.
+/// [`Self::with_path`] sets the path for [`DeError::MissingField`] and
+/// [`DeError::UnknownField`]. Field conversions supply their own paths.
 pub struct EdnMapHelper<'m, 'de: 'm> {
     map: &'m EdnMap<'de>,
     path: Vec<String>,
@@ -420,8 +452,12 @@ impl<'m, 'de: 'm> EdnMapHelper<'m, 'de> {
         }
     }
 
-    /// Read a required keyword-keyed field. Errors with `MissingField` if
-    /// absent, or with whatever variant `T::from_edn` returns on the value.
+    /// Read a required field by keyword name without `:`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeError::MissingField`] for an absent key. A present
+    /// field propagates any error from [`FromEdn::from_edn`] unchanged.
     pub fn required<T: FromEdn<'de>>(&mut self, key: &str) -> Result<T, DeError> {
         self.optional(key)?.ok_or_else(|| DeError::MissingField {
             key: key.to_string(),
@@ -429,7 +465,12 @@ impl<'m, 'de: 'm> EdnMapHelper<'m, 'de> {
         })
     }
 
-    /// Read an optional keyword-keyed field. Returns `Ok(None)` if absent.
+    /// Read a field by keyword name without `:`. Only an absent key gives
+    /// `Ok(None)`. A present `nil` goes through the field conversion.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from [`FromEdn::from_edn`] unchanged.
     pub fn optional<T: FromEdn<'de>>(&mut self, key: &str) -> Result<Option<T>, DeError> {
         let Some((key, value)) = self.map.0.get_key_value(&EdnKeyRef::keyword(key)) else {
             return Ok(None);
@@ -475,34 +516,42 @@ impl<'m, 'de: 'm> EdnMapHelper<'m, 'de> {
 pub struct EdnSet<'a>(HashSet<Edn<'a>>);
 
 impl<'a> EdnSet<'a> {
+    /// Create an empty set.
     pub fn new() -> Self {
         Self(HashSet::new())
     }
 
+    /// Insert a new member. Return `false` and retain the original member on equality.
     pub fn insert(&mut self, value: Edn<'a>) -> bool {
         self.0.insert(value)
     }
 
+    /// Whether the set contains a member equal to `value`.
     pub fn contains(&self, value: &Edn<'a>) -> bool {
         self.0.contains(value)
     }
 
+    /// Whether the borrowed key matches a member.
     pub fn contains_ref(&self, value: EdnKeyRef<'_>) -> bool {
         self.0.contains(&value)
     }
 
+    /// Return the number of members.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether the set has no members.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Borrow members in unspecified order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Edn<'a>> {
         self.0.iter()
     }
 
+    /// Own all borrowed data in the members.
     pub fn into_owned(self) -> EdnSet<'static> {
         EdnSet(self.0.into_iter().map(Edn::into_owned).collect())
     }
@@ -592,22 +641,27 @@ impl Hash for EdnSet<'_> {
 pub struct EdnSeq<'a>(Vec<Edn<'a>>);
 
 impl<'a> EdnSeq<'a> {
+    /// Create an empty sequence.
     pub fn new() -> Self {
         Self(Default::default())
     }
 
+    /// Append a value to the sequence.
     pub fn push(&mut self, value: Edn<'a>) {
         self.0.push(value);
     }
 
+    /// Return the number of elements.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether the sequence has no elements.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Own all borrowed data in the elements, preserving their order.
     pub fn into_owned(self) -> EdnSeq<'static> {
         EdnSeq(self.0.into_iter().map(Edn::into_owned).collect())
     }

@@ -33,10 +33,12 @@ use crate::traits::{FromEdn, ToEdn};
 pub struct EdnList<T>(pub Vec<T>);
 
 impl<T> EdnList<T> {
+    /// Create an empty list.
     pub fn new() -> Self {
         Self(Vec::new())
     }
 
+    /// Extract the elements in list order.
     pub fn into_inner(self) -> Vec<T> {
         self.0
     }

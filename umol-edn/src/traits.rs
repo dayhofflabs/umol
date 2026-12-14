@@ -1,31 +1,7 @@
 //! Conversion traits between Rust types and [`Edn`] values.
 //!
-//! [`FromEdn`] builds a Rust value from a parsed [`Edn`] tree, and [`ToEdn`]
-//! turns a Rust value into an [`Edn`] tree. Together they are the primary
-//! deserialization and serialization API for umol-edn and support the full
-//! EDN data model — keywords, symbols, sets, tagged literals, and
-//! arbitrary-precision numbers.
-//!
-//! ## The two traits
-//!
-//! - [`FromEdn`] takes a borrowed `&Edn<'de>` and produces a value. It
-//!   carries a `'de` lifetime parameter so implementations can borrow
-//!   string and key references from the source buffer when zero-copy is
-//!   wanted.
-//! - [`ToEdn`] takes `&self` and produces an owned `Edn<'static>`.
-//!
-//! ## Parsing from a string
-//!
-//! [`FromEdn::from_edn_str`] reads one complete input. [`FromEdn::from_edn_stream`]
-//! reads one value from a shared cursor. Its default converts a parsed tree.
-//! Specializations can read fields directly, borrowing from the original input.
-//!
-//! ## Lifetimes
-//!
-//! `'de` is the lifetime of the source the implementation is allowed to
-//! borrow from. A type that borrows string slices declares
-//! `MyType<'a>: FromEdn<'a>`. A type that always owns its strings is
-//! `MyType: for<'de> FromEdn<'de>`.
+//! [`FromEdn`] reads an EDN tree or a value from a cursor. [`ToEdn`]
+//! builds a tree that can outlive the source.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -43,8 +19,6 @@ use crate::edn::{Edn, EdnKeyword, EdnSymbol};
 use crate::error::{DeError, EdnError, ParseError};
 use crate::EdnStreamDeserializer;
 
-// Variant discriminator strings come from `Edn::kind()`.
-
 /// Build `Self` from an EDN value.
 ///
 /// # Implementing
@@ -54,6 +28,13 @@ use crate::EdnStreamDeserializer;
 /// including when nested in a derived record. A `from_edn_str` override
 /// applies only to whole inputs. Successful conversions must agree on
 /// well-formed input. Diagnostics and the order of failures can differ.
+///
+/// Supported primitive integer types require an `Int` in the target range.
+/// With `bignum`, `num_bigint::BigInt` accepts either `Int` or `BigInt`.
+/// The `serde::EdnBigInt` wrapper accepts only `BigInt`.
+///
+/// Native `f64` and `f32` conversions require a `Float`. Casting to `f32`
+/// can round or overflow to infinity. [`Edn::as_f64`] also accepts integers.
 ///
 /// Native sequences accept vectors and lists. Arrays and tuples require
 /// the exact length. Tuple implementations cover arities one through eight.
@@ -76,24 +57,32 @@ pub trait FromEdn<'de>: Sized {
     ///
     /// # Errors
     ///
-    /// Returns a conversion error for incompatible input.
+    /// Returns [`DeError`] if the value is incompatible with the target type.
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError>;
 
-    /// Read one value, leaving the following form or delimiter to the caller.
+    /// Read one value from a shared cursor.
     ///
     /// The default reads a tree for that value and calls [`Self::from_edn`].
-    /// An override shares the caller's input lifetime, position and nesting depth.
+    /// Common scalars, `Option`, vectors, arrays, tuples and native derives
+    /// specialize this method. Each nested value uses its own implementation.
+    /// Standard Rust maps and sets use the tree default.
+    ///
+    /// # Establishes
+    ///
+    /// On success every implementation must consume exactly one value,
+    /// leaving the next form or enclosing delimiter unread.
     ///
     /// # Errors
     ///
-    /// Returns a parse or conversion error. A failure may leave the cursor
-    /// inside the value.
+    /// Returns [`EdnError`] on a reading or conversion failure. The cursor
+    /// may remain inside the value.
     fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
         let value = stream.read_value()?;
         Ok(Self::from_edn(&value)?)
     }
 
-    /// Read one complete EDN input using [`Self::from_edn_stream`].
+    /// Read one complete input. The default calls [`Self::from_edn_stream`]
+    /// on a fresh cursor and then checks for the end of input.
     ///
     /// Overrides must consume the whole input on success. Report offsets
     /// relative to `input`. For a subslice, [`EdnError::shift_offset`] can
@@ -112,26 +101,26 @@ pub trait FromEdn<'de>: Sized {
     }
 }
 
-/// Convert `&self` into an owned EDN value.
+/// Build an [`Edn`] tree that can outlive the receiver.
 ///
-/// # Ownership
+/// The result can borrow static data, such as derived variant names.
+/// Converting a `String` copies its contents. Tuples of one through eight
+/// elements produce vectors.
 ///
-/// `to_edn` returns `Edn<'static>` — a fully owned tree with no
-/// borrows. This allows callers to delegate through temporaries
-/// (e.g. converting through a temporary and then calling `to_edn()`) without lifetime issues.
+/// # Assumes
 ///
-/// Tuples of one through eight elements produce vectors. To preserve every
-/// map entry or set member, choose conversions that keep distinct keys and
+/// To preserve every map entry and set member, keep distinct keys and
 /// members distinct under EDN equality. For example, `None::<Option<u8>>`
 /// and `Some(None)` both encode as `nil`. Insertion can silently merge
 /// members or replace a map entry without specifying which value survives.
 ///
-/// # Panics
-///
-/// Native `usize` output must fit in `i64`. Larger values panic even with
-/// the `bignum` feature enabled.
+/// A `usize` must fit in `i64`.
 pub trait ToEdn {
-    /// Produce a fully owned `Edn` value representing `self`.
+    /// Produce a tree independent of the lifetime of `self`.
+    ///
+    /// # Panics
+    ///
+    /// Converting a `usize` above `i64::MAX` panics even with `bignum`.
     fn to_edn(&self) -> Edn<'static>;
 }
 

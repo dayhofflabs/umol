@@ -1,6 +1,4 @@
-//! Serde `Serializer` for EDN. The compact path writes directly to a `String`;
-//! the tree path builds an `Edn<'static>` so the size-aware formatter can lay
-//! it out.
+//! Serde output writes compact text directly or builds a tree for layout.
 use std::borrow::Cow;
 use std::fmt;
 #[cfg(feature = "bignum")]
@@ -38,7 +36,14 @@ fn integer_from_u64(value: u64) -> Result<i64, EdnError> {
 /// Serialize a value to a compact EDN string.
 ///
 /// A space separates adjacent collection members, including after a
-/// character literal such as `\[`.
+/// character literal such as `\[`. This writes directly to a string in
+/// serialization order, without collecting a tree.
+///
+/// # Errors
+///
+/// Returns [`EdnError::Ser`] for nonfinite floats, `u64` values above
+/// `i64::MAX`, unsupported representations such as bytes, or an error
+/// reported by the value's `Serialize` implementation.
 pub fn to_string<T: Serialize>(value: &T) -> Result<String, EdnError> {
     let mut ser = EdnSerializer::new();
     value.serialize(&mut ser)?;
@@ -48,6 +53,17 @@ pub fn to_string<T: Serialize>(value: &T) -> Result<String, EdnError> {
 /// Serialize a value into an `Edn<'static>` tree.
 ///
 /// Structs and struct variants use borrowed keywords for static field names.
+/// Equal keys or set members can merge during [collection conversion](crate::serde).
+///
+/// # Errors
+///
+/// Returns [`EdnError::Ser`] for values that cannot be serialized to EDN,
+/// including the [compact writer's errors](to_string).
+///
+/// # Panics
+///
+/// Panics if a custom `Serialize` implementation writes a map value
+/// without first supplying its key.
 pub fn to_value<T: Serialize>(value: &T) -> Result<Edn<'static>, EdnError> {
     let mut ser = EdnTreeSerializer {
         keyword_mode: false,
@@ -62,7 +78,15 @@ pub fn to_value<T: Serialize>(value: &T) -> Result<Edn<'static>, EdnError> {
     value.serialize(&mut ser)
 }
 
-/// Serialize a value to a pretty-printed EDN string with default formatting.
+/// Build a tree with [`to_value`] and render it using the default [`FormatConfig`].
+///
+/// # Errors
+///
+/// Propagates [`to_value`] errors, including [`SerError::UnsupportedFloat`].
+///
+/// # Panics
+///
+/// A custom map serializer must pair each value with a key as in [`to_value`].
 pub fn to_string_pretty<T: Serialize>(value: &T) -> Result<String, EdnError> {
     to_string_with(value, &FormatConfig::default())
 }
@@ -70,12 +94,34 @@ pub fn to_string_pretty<T: Serialize>(value: &T) -> Result<String, EdnError> {
 /// Serialize a value to an EDN string formatted with `fmt`. Builds an
 /// `Edn<'static>` and lays it out with [`Edn::to_string_with`], so the
 /// formatter's width and compaction settings apply uniformly.
+///
+/// # Assumes
+///
+/// Supply [`FormatConfig`] separators that keep adjacent tokens distinct.
+///
+/// # Errors
+///
+/// Propagates [`to_value`] errors, including [`SerError::UnsupportedFloat`].
+///
+/// # Panics
+///
+/// A custom map serializer must pair each value with a key as in [`to_value`].
 pub fn to_string_with<T: Serialize>(value: &T, fmt: &FormatConfig) -> Result<String, EdnError> {
     let edn = to_value(value)?;
     Ok(edn.to_string_with(fmt))
 }
 
 /// Serializer that writes compact EDN into a `String`.
+///
+/// # Assumes
+///
+/// For one EDN value, perform one successful top-level serialization per
+/// buffer. Repeated calls append without separators. Writing `1` then `2`
+/// gives `12`. [`Self::into_string`] also returns partial output after errors.
+///
+/// # Panics
+///
+/// Ending a sequence, tuple or tuple struct without opening one panics.
 pub struct EdnSerializer {
     output: String,
     /// Byte after the latest opening delimiter. Closing even an empty

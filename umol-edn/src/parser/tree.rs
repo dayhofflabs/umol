@@ -25,12 +25,25 @@ type Input<'a> = LocatingSlice<&'a str>;
 type E = ErrMode<ParseError>;
 type PResult<T> = Result<T, E>;
 
-/// Parse a single EDN value from a string, rejecting trailing content.
+/// Parse one complete EDN value with the default [`ParseConfig`].
+///
+/// Names and unescaped strings borrow from `input`. Escaped strings and
+/// collection storage belong to the returned [`Edn`] tree.
+///
+/// # Errors
+///
+/// Returns [`EdnError::Parse`] for missing or trailing values and for
+/// [reading errors](ParseError), including duplicate keys and set members.
 pub fn read_string<'a>(input: &'a str) -> Result<Edn<'a>, EdnError> {
     read_string_with(input, default_config())
 }
 
-/// Parse a single EDN value with custom config, rejecting trailing content.
+/// Parse one complete value with the supplied map and tag policies.
+///
+/// # Errors
+///
+/// Returns [`EdnError::Parse`] for missing or trailing values, a failed
+/// read under `config` or an error returned by a tag reader.
 pub fn read_string_with<'a>(input: &'a str, config: &ParseConfig) -> Result<Edn<'a>, EdnError> {
     let context = ParseContext::new(config);
     let mut located = LocatingSlice::new(input);
@@ -47,12 +60,21 @@ pub fn read_string_with<'a>(input: &'a str, config: &ParseConfig) -> Result<Edn<
     Ok(val)
 }
 
-/// Parse all EDN values from a string.
+/// Collect all top-level values in order. Empty input yields an empty vector.
+/// Use [`Reader`] to process one tree at a time.
+///
+/// # Errors
+///
+/// Returns [`EdnError::Parse`] on the first [reading error](ParseError).
 pub fn read_all<'a>(input: &'a str) -> Result<Vec<Edn<'a>>, EdnError> {
     read_all_with(input, default_config())
 }
 
-/// Parse all EDN values with custom config.
+/// Collect all top-level values using the supplied map and tag policies.
+///
+/// # Errors
+///
+/// Returns [`EdnError::Parse`] on the first reading or tag reader error.
 pub fn read_all_with<'a>(input: &'a str, config: &ParseConfig) -> Result<Vec<Edn<'a>>, EdnError> {
     let context = ParseContext::new(config);
     let mut pos = 0;
@@ -63,10 +85,11 @@ pub fn read_all_with<'a>(input: &'a str, config: &ParseConfig) -> Result<Vec<Edn
     Ok(values)
 }
 
-/// Streaming iterator over EDN values in a string.
+/// An iterator that builds one [`Edn`] tree per top-level form.
 ///
-/// A parse error is reported once and ends iteration. Byte offsets refer
-/// to the original input, including all preceding forms.
+/// A parse error is reported once and ends iteration. Parser offsets count
+/// bytes from the start of the original input. Tag readers supply their own
+/// offsets.
 pub struct Reader<'a> {
     input: &'a str,
     pos: usize,
@@ -74,10 +97,12 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// Iterate from the start of `input` with the default [`ParseConfig`].
     pub fn new(input: &'a str) -> Self {
         Self::with_config(input, ParseConfig::default())
     }
 
+    /// Iterate from the start of `input` with the supplied map and tag policies.
     pub fn with_config(input: &'a str, config: ParseConfig) -> Self {
         Reader {
             input,
@@ -105,9 +130,13 @@ impl<'a> Iterator for Reader<'a> {
 }
 
 impl<'de> EdnStreamDeserializer<'de> {
-    /// Read one EDN value, skipping leading separators, comments and discards.
+    /// Build one [`Edn`] tree after leading separators, comments and discards.
     /// The result can borrow from the input. Enclosing collections count toward
-    /// the depth limit. The next form or closing delimiter remains unread.
+    /// the [cursor's depth limit](EdnStreamDeserializer).
+    ///
+    /// # Establishes
+    ///
+    /// The next form or closing delimiter remains unread.
     ///
     /// # Errors
     ///

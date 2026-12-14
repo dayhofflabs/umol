@@ -13,10 +13,18 @@ use crate::error::ParseError;
 mod cursor;
 pub mod tree;
 
-/// A byte-level reader for EDN input. Consumed collection delimiters count
-/// toward the same nesting limit as discarded, skipped and sliced forms.
-/// Read tagged forms as whole values with [`Self::read_value`],
-/// [`Self::read_value_slice`] or [`Self::read_skip_value`].
+/// A cursor over UTF-8 input for native [conversions](crate::FromEdn).
+///
+/// Reads skip leading whitespace, commas, comments and discards. A malformed
+/// discard can therefore fail even a peek. Collections, tags and discards
+/// share a limit of 128 open forms, including skipped and sliced forms.
+///
+/// # Assumes
+///
+/// When consuming individual bytes, pair delimiters yourself. The cursor
+/// counts nesting levels but accepts `[` followed by `)`. Stay on UTF-8
+/// boundaries for text reads. Read tagged forms as a whole with
+/// [`Self::read_value`], [`Self::read_value_slice`] or [`Self::read_skip_value`].
 pub struct EdnStreamDeserializer<'de> {
     input: &'de str,
     pos: usize,

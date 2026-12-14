@@ -319,6 +319,24 @@ fn test_stream_deserializer_collect_error() {
 }
 
 #[rstest]
+fn test_stream_deserializer_next_conversion_and_parse_errors() {
+    let input = "true 2 [";
+    let mut iter = StreamDeserializer::<i64>::new(input);
+    assert!(matches!(
+        iter.next(),
+        Some(Err(EdnError::De(DeError::Custom(_))))
+    ));
+    assert_eq!(iter.next(), Some(Ok(2)));
+    assert_eq!(
+        iter.next(),
+        Some(Err(EdnError::Parse(ParseError::UnexpectedEof {
+            offset: input.len(),
+        })))
+    );
+    assert_eq!(iter.next(), None);
+}
+
+#[rstest]
 #[case::unclosed("1 [invalid 3", ParseError::UnexpectedEof { offset: 12 })]
 #[case::invalid_then_valid("1 ;é\r] 3", ParseError::UnexpectedToken { offset: 6, found: ']' })]
 #[case::discard("1 #_ ;tail", ParseError::UnexpectedEof { offset: 10 })]

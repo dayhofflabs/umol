@@ -144,15 +144,21 @@ fn sorted_members<'a>(set: &'a EdnSet<'a>) -> impl Iterator<Item = &'a Edn<'a>> 
 
 /// Layout settings for [`Edn::to_string_with`] and Serde's pretty printer.
 ///
-/// For *input* configuration (tag readers, duplicate key policy), see
-/// [`crate::ParseConfig`].
+/// The default uses two spaces per level, LF, an 80-byte target and sorted
+/// maps and sets. Short collections fit on one line.
+///
+/// # Assumes
+///
+/// Writers copy `newline` and `indent` verbatim. Use EDN whitespace that
+/// separates adjacent forms. With both strings empty and `line_width` set
+/// to `None`, `[1 2]` prints as `[12]`.
 #[derive(Clone, Debug)]
 pub struct FormatConfig {
     /// Indent string per nesting level.
     pub indent: String,
-    /// Newline string (`"\n"` or `"\r\n"`).
+    /// Line separator, typically `"\n"` or `"\r\n"`.
     pub newline: String,
-    /// Target line width in UTF-8 bytes, including indentation. `None` always expands collections.
+    /// Target line width in UTF-8 bytes, including indentation. `None` expands nonempty collections.
     pub line_width: Option<usize>,
     /// Insert commas between map entries.
     pub commas: bool,
@@ -185,7 +191,12 @@ impl Default for FormatConfig {
 }
 
 impl<'a> Edn<'a> {
-    /// Render this value to a string using `fmt` for layout.
+    /// Render this tree with the supplied [`FormatConfig`]. Tag names are
+    /// written verbatim, including in compact collections.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the tree contains a nonfinite float.
     pub fn to_string_with(&self, fmt: &FormatConfig) -> String {
         let mut formatter = Formatter {
             config: fmt,

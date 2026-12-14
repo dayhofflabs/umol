@@ -23,15 +23,18 @@ use crate::edn::Edn;
 use crate::error::DeError;
 use crate::traits::{FromEdn, ToEdn};
 
-/// An owned EDN arbitrary-precision integer.
+/// An arbitrary-precision integer that reads only [`Edn::BigInt`] values.
+/// Native conversion to `num_bigint::BigInt` also accepts [`Edn::Int`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdnBigInt(pub BigInt);
 
 impl EdnBigInt {
+    /// Wrap an integer for EDN output with the `N` suffix.
     pub fn new(value: BigInt) -> Self {
         Self(value)
     }
 
+    /// Extract the arbitrary-precision integer.
     pub fn into_inner(self) -> BigInt {
         self.0
     }

@@ -1,39 +1,7 @@
-//! Owned, serde-friendly EDN value.
+//! Owned EDN values for dynamic fields.
 //!
-//! [`DynEdn`] is an owned wrapper around [`Edn<'static>`] that carries the
-//! full variant information of the internal EDN data model across the serde
-//! boundary. Unlike `Edn<'a>`, which is borrow-parameterized to support
-//! zero-copy parsing, `DynEdn` has no lifetime and can be stored in struct
-//! fields, sent across threads, and used as a dynamic-typed escape hatch
-//! inside otherwise-typed deserialize paths.
-//!
-//! The EDN data model has variants (keyword, symbol, list, set, tagged,
-//! bigint, bigdecimal) that do not correspond to serde's primitive set.
-//! Under the `serde` feature, `DynEdn` round-trips them losslessly through
-//! the EDN serializer/deserializer while still producing sensible fallbacks
-//! when the payload travels over a foreign format such as JSON or YAML.
-//!
-//! # Serialize
-//!
-//! The `Serialize` impl walks the inner `Edn` tree and, for each variant,
-//! dispatches through the existing wrapper token (`KEYWORD_TOKEN`,
-//! `SYMBOL_TOKEN`, `LIST_TOKEN`, `SET_TOKEN`, `TAGGED_TOKEN`,
-//! `BIGINT_TOKEN`, `BIGDECIMAL_TOKEN`). Non-EDN serializers ignore the
-//! tokens and see an ordinary string / sequence / tuple / map.
-//!
-//! # Deserialize
-//!
-//! The `Deserialize` impl calls `deserialize_newtype_struct(VALUE_TOKEN,
-//! ValueVisitor)`. `EdnDeserializer` recognizes `VALUE_TOKEN` and, for
-//! EDN-specific variants, hands a `ValueCarrier` deserializer to
-//! `visit_newtype_struct`. The carrier presents itself through
-//! `visit_enum` with variant name = token and payload = inner value,
-//! which is the only visit method not used by any standard format when
-//! responding to `deserialize_any`. Non-EDN deserializers default to
-//! `visit_newtype_struct(self)`, and `ValueVisitor::visit_newtype_struct`
-//! falls back to `deserialize_any(self)` so foreign formats degrade to
-//! the lossy mapping (keyword/symbol → `Str`, list/set → `Vector`,
-//! tagged → tuple).
+//! The EDN Serde adapters use wrapper tokens to distinguish EDN-specific
+//! variants. Other formats can lose those distinctions or reject the value.
 
 #[cfg(feature = "serde")]
 use std::borrow::Cow;
@@ -63,8 +31,16 @@ use crate::error::{DeError, EdnError};
 use crate::traits::{FromEdn, ToEdn};
 use crate::{read_string_with, EdnStreamDeserializer};
 
-/// Owned EDN value. A lossless mirror of [`Edn<'static>`] for use where a
-/// fully owned, lifetime-free value is required.
+/// A lifetime-free wrapper around [`Edn`] for dynamic fields in typed data.
+///
+/// The EDN Serde adapters preserve the tree's variant information. Other
+/// formats can lose distinctions, such as a list versus a vector, or fail
+/// on an unsupported map key.
+///
+/// # Panics
+///
+/// `Display` delegates to [`Edn`]. Calling `to_string()` panics on a nonfinite
+/// float or a malformed tag name anywhere in the tree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DynEdn(Edn<'static>);
 
@@ -79,11 +55,20 @@ impl DynEdn {
     /// User tags require a namespace by default. To accept unqualified
     /// user tags, enable [`ParseConfig::allow_unqualified_user_tags`] and use
     /// [`DynEdn::parse_with`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a reading error if the input does not contain exactly
+    /// one value accepted by the default reader.
     pub fn parse(input: &str) -> Result<Self, EdnError> {
         Self::parse_with(input, &ParseConfig::default())
     }
 
-    /// Parse an EDN string into a `DynEdn` using the supplied config.
+    /// Parse one complete value with the supplied settings and own its data.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reading or tag reader error from [`read_string_with`].
     pub fn parse_with(input: &str, config: &ParseConfig) -> Result<Self, EdnError> {
         Ok(Self(read_string_with(input, config)?.into_owned()))
     }

@@ -451,6 +451,21 @@ fn test_edn_map_helper_missing_required() {
 }
 
 #[rstest]
+fn test_edn_map_helper_finalize_field_conversion() {
+    let map = EdnMap::from_iter([(Edn::keyword("n"), Edn::Bool(false))]);
+    let mut fields = EdnMapHelper::with_path(&map, vec![":row".into()]);
+    assert_eq!(
+        fields.optional::<i64>("n"),
+        Err(DeError::TypeMismatch {
+            expected: "int",
+            got: "bool",
+            path: vec![],
+        })
+    );
+    assert_eq!(fields.finalize(), Ok(()));
+}
+
+#[rstest]
 #[case::keyword(Edn::keyword("extra"), "extra")]
 #[case::string(Edn::string("name"), r#""name""#)]
 #[case::symbol(Edn::symbol("name"), "name")]

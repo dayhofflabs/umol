@@ -26,6 +26,18 @@ pub fn edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         .into()
 }
 
+/// Derive native tree and cursor readers for a non-generic named struct,
+/// enum or single-field `#[edn(transparent)]` wrapper.
+///
+/// Fields and variants use kebab-case keyword names. Override a name with
+/// `#[edn(rename = "key")]`. Named `Option<T>` fields may be absent. Use
+/// `#[edn(default)]` to default missing fields and `#[edn(skip)]` to ignore
+/// a field entirely and supply its default.
+///
+/// The cursor calls each field's `from_edn_stream` in input order. It rejects
+/// repeated recognized keys and skips other entries after checking readability.
+/// Use `#[edn(deny_unknown_fields)]` on a named struct to reject extra keys.
+/// Conversion errors propagate through `from_edn` and `from_edn_stream`.
 #[proc_macro_derive(FromEdn, attributes(edn))]
 pub fn derive_from_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -34,6 +46,22 @@ pub fn derive_from_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStrea
         .into()
 }
 
+/// Derive native EDN output for a non-generic named struct, enum or
+/// single-field `#[edn(transparent)]` wrapper.
+///
+/// Named structs produce keyword maps. Unit variants produce a keyword.
+/// Data variants produce a single-entry map containing the newtype value,
+/// tuple vector or named field map. A transparent wrapper delegates to its field.
+///
+/// Names default to kebab case. Use `#[edn(rename = "key")]` to override a
+/// name and `#[edn(skip)]` to omit a field. Named `Option<T>` fields omit
+/// `None` by default. A `#[edn(skip_if = "path")]` predicate on a named field
+/// controls omission instead.
+///
+/// # Panics
+///
+/// The generated method inherits the panics of the field conversions,
+/// including a `usize` above `i64::MAX`.
 #[proc_macro_derive(ToEdn, attributes(edn))]
 pub fn derive_to_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

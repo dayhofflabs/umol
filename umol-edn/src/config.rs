@@ -6,11 +6,13 @@ use std::sync::Arc;
 use crate::edn::Edn;
 use crate::error::ParseError;
 
-/// Behavior on duplicate map keys.
+/// How the tree reader handles equal map keys. Sets always reject duplicates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DuplicateKeyPolicy {
+    /// Reject the repeated key at its starting byte.
     #[default]
     Error,
+    /// Keep the first key and replace its value on each repetition.
     LastWins,
 }
 
@@ -19,9 +21,8 @@ pub enum DuplicateKeyPolicy {
 /// The reader returns callback errors unchanged, including any byte offset
 /// supplied by the callback. Skipping a form never invokes a callback.
 ///
-/// Stored as `Arc<dyn Fn>` so closures capturing external state (e.g. a
-/// registry of allowed tags) can be registered, and so that `ParseConfig`
-/// can keep its `Clone` impl.
+/// The callback receives the payload alone and its result replaces the
+/// entire tagged form. Cloned configurations share callbacks.
 pub type TagFn = Arc<dyn for<'a> Fn(Edn<'a>) -> Result<Edn<'a>, ParseError> + Send + Sync>;
 
 /// Custom tag readers, initially empty.
@@ -53,7 +54,7 @@ impl TagReaders {
         Self::default()
     }
 
-    /// Register a tag reader. The tag should not include `#`.
+    /// Register or replace the reader for a tag name without `#`.
     pub fn insert(&mut self, tag: impl Into<String>, f: TagFn) {
         let tag: String = tag.into();
         if let Some(entry) = self.readers.iter_mut().find(|(k, _)| **k == *tag) {
@@ -63,8 +64,8 @@ impl TagReaders {
         }
     }
 
-    /// Look up an explicitly registered reader. Built-in validation runs
-    /// independently of this registry.
+    /// Return `None` if the name has no registered reader. Built-in validation
+    /// runs independently of this registry.
     pub fn get(&self, tag: &str) -> Option<&TagFn> {
         self.readers
             .iter()
@@ -79,7 +80,9 @@ impl TagReaders {
 /// see [`crate::FormatConfig`].
 #[derive(Clone, Debug, Default)]
 pub struct ParseConfig {
+    /// Policy for repeated keys in a map. Defaults to rejection.
     pub duplicate_keys: DuplicateKeyPolicy,
+    /// Callbacks for interpreted tagged forms. Empty by default.
     pub tag_readers: TagReaders,
     /// Allow unqualified user tags such as `#Variant`. By default, only
     /// `#inst` and `#uuid` may omit a namespace, even with a registered

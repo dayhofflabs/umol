@@ -12,6 +12,7 @@ use super::{
 use crate::error::{DeError, EdnError, ParseError};
 
 impl<'de> EdnStreamDeserializer<'de> {
+    /// Start at byte zero with the default reader settings.
     pub fn new(input: &'de str) -> Self {
         Self {
             input,
@@ -21,6 +22,13 @@ impl<'de> EdnStreamDeserializer<'de> {
         }
     }
 
+    /// Skip whitespace, comments and discards and check for the end of input.
+    /// This checks only what remains after the current position.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::TrailingContent`] for any remaining byte, or
+    /// a parse error for an unreadable or excessively nested discard.
     pub fn expect_eof(&mut self) -> Result<(), ParseError> {
         self.skip_ws_and_discards()?;
         if self.pos < self.input.len() {
@@ -179,7 +187,11 @@ impl<'de> EdnStreamDeserializer<'de> {
         self.parse_keyword_name()
     }
 
-    /// Read a string literal at the current position.
+    /// Read a string, borrowing its contents unless escapes need decoding.
+    ///
+    /// # Errors
+    ///
+    /// Returns a parse error for a missing or malformed string or invalid discard.
     #[inline]
     pub fn read_string(&mut self) -> Result<Cow<'de, str>, ParseError> {
         if self.peek_byte()? != Some(b'"') {
@@ -188,7 +200,12 @@ impl<'de> EdnStreamDeserializer<'de> {
         self.parse_string()
     }
 
-    /// Read either a string literal or a keyword name (DSL convention for atom names).
+    /// Read a string or a keyword name without `:`. Only escapes require a copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns a parse error for a missing or malformed string or keyword,
+    /// an unexpected token or an invalid discard.
     pub fn read_string_or_keyword(&mut self) -> Result<Cow<'de, str>, ParseError> {
         match self.peek_byte()? {
             Some(b':') => self.parse_keyword_name().map(Cow::Borrowed),
@@ -198,6 +215,11 @@ impl<'de> EdnStreamDeserializer<'de> {
     }
 
     /// Read an unsuffixed integer in the signed 64-bit range.
+    ///
+    /// # Errors
+    ///
+    /// Returns a parse error if the next token cannot be read as `i64`,
+    /// even with `bignum` enabled, or if a leading discard fails.
     #[inline]
     pub fn read_i64(&mut self) -> Result<i64, ParseError> {
         self.skip_ws_and_discards()?;
@@ -214,14 +236,26 @@ impl<'de> EdnStreamDeserializer<'de> {
         Ok(value)
     }
 
-    /// Skip one readable form without constructing a value. Checks syntax
-    /// and nesting, but skips conversions, tag resolution and duplicate checks.
+    /// Skip one [readable form](Self::read_value_slice) without building a tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::read_value_slice`].
     pub fn read_skip_value(&mut self) -> Result<(), ParseError> {
         self.read_value_slice().map(|_| ())
     }
 
-    /// Borrow the source of one readable form after leading separators,
-    /// comments and discards. Applies the same checks as [`Self::read_skip_value`].
+    /// Borrow the source of one form after leading separators, comments and discards.
+    ///
+    /// # Establishes
+    ///
+    /// The slice is readable. Tokens, delimiters, map pairs and operands are
+    /// syntactically complete within the nesting limit. Numeric conversion,
+    /// duplicate detection and tag interpretation can still fail on a full read.
+    ///
+    /// # Errors
+    ///
+    /// Returns a parse error for missing or unreadable input or excessive nesting.
     pub fn read_value_slice(&mut self) -> Result<&'de str, ParseError> {
         self.skip_ws_and_discards()?;
         let start = self.pos;
@@ -235,9 +269,25 @@ impl<'de> EdnStreamDeserializer<'de> {
 
     /// Read one EDN string and parse its contents via `FromStr`.
     ///
+    /// # Errors
+    ///
+    /// Reading errors propagate as [`EdnError::Parse`].
     /// A valid non-string is consumed and gives [`DeError::TypeMismatch`].
     /// A `FromStr` failure produces `DeError::Subgrammar` with the byte offset
     /// of the opening quote in the EDN input as the path element `@<offset>`.
+    /// The offset is relative to the original input, including inside a
+    /// derived field. Converting a tree alone has no source position.
+    ///
+    /// ```rust
+    /// use umol_edn::{DeError, EdnError, EdnStreamDeserializer};
+    ///
+    /// let mut input = EdnStreamDeserializer::new(r#"   "oops""#);
+    /// let error = input.read_subgrammar::<u32>("count").unwrap_err();
+    /// assert!(matches!(
+    ///     error,
+    ///     EdnError::De(DeError::Subgrammar { path, .. }) if path == ["@3"]
+    /// ));
+    /// ```
     pub fn read_subgrammar<T: FromStr>(&mut self, grammar: &'static str) -> Result<T, EdnError>
     where
         T::Err: fmt::Display,
@@ -268,6 +318,8 @@ impl<'de> EdnStreamDeserializer<'de> {
     ///
     /// Returns the first reading or conversion error. After successful
     /// conversion, trailing forms and malformed discards are errors.
+    /// For an integer grammar, `7 8` fails on the non-string `7`, while
+    /// `"7" 8` gives [`ParseError::TrailingContent`] at byte 4.
     pub fn read_subgrammar_all<T: FromStr>(&mut self, grammar: &'static str) -> Result<T, EdnError>
     where
         T::Err: fmt::Display,

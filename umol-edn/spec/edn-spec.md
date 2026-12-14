@@ -1,9 +1,8 @@
 # umol-edn Specification
 
-This document clarifies the
-[EDN specification](https://github.com/edn-format/edn) for the purposes of the
-umol-edn implementation, resolving points where the original specification is
-ambiguous.
+This document describes the EDN forms that umol-edn reads and writes.
+It distinguishes the [informal EDN specification](https://github.com/edn-format/edn)
+from the crate's interpretations, extensions and implementation limits.
 
 ## 0. Encoding and reader limits
 
@@ -16,36 +15,14 @@ preceding forms and separators. An unexpected end of input is at the byte
 length of the input. Errors returned by a custom tag reader pass through
 unchanged. The callback supplies its own offset.
 
-The native `EdnStreamDeserializer::read_value` consumes one EDN value after
-leading whitespace, comments and discards. The returned `Edn` can borrow
-from the input. The enclosing collections still count toward the depth
-limit. A stream with no remaining value gives `UnexpectedEof`.
+Single-value readers require one complete form followed only by separators,
+comments and [discards](#3-discard). On well-formed input supported by
+both readers, native conversion from text and conversion from the parsed
+tree produce the same value. A native reader can skip [ignored fields](#13-maps)
+that a tree reader must interpret.
 
-`read_subgrammar` consumes one value and expects a string. For any other
-valid EDN value it returns `DeError::TypeMismatch` with the actual EDN kind.
-`read_subgrammar_all` checks for trailing input after conversion succeeds.
-Both `7` and `7 8` give a type mismatch. For an integer grammar, `"7" 8`
-gives `TrailingContent` at byte 4.
-
-When an embedded grammar rejects a decoded string, the native stream records
-the opening quote's byte offset in the `DeError::Subgrammar` path. With three
-spaces before `"oops"`, the path is `["@3"]`. A derived struct reader preserves
-the original position across field boundaries, so a quantity reader rejecting
-the string in `{:qty "oops"}` reports `["@6"]`. Conversion from an already
-constructed `Edn` value has no source position. The default
-`FromEdn::from_edn_stream` reads a tree for one value and delegates to
-`from_edn`. A type can override the cursor method to read directly from
-the enclosing input and retain locations for embedded grammars. An override
-of `from_edn_str` alone applies only to whole inputs.
-
-For valid input supported by the reader, native `FromEdn::from_edn_str`
-implementations agree with `read_string` followed by `FromEdn::from_edn`
-on the resulting value. A native reader can skip [ignored fields](#13-maps)
-that a tree reader would have to interpret.
-
-Success requires one complete form with no trailing input other than
-separators, comments and discards. On invalid input a streaming reader may
-stop at the first error it detects. For example, if `n` expects an integer,
+Readers can stop at the first error they detect. They can report different
+errors or locations on invalid input. For example, if `n` expects an integer,
 either the type mismatch on `:n` or the invalid escape in `:text` can
 explain rejection of `{:n [] :text "é\u0041"}`.
 
@@ -128,8 +105,9 @@ and discards. Interpreting that slice applies the usual value rules.
 Whitespace, comments and complete discards yield no values. When they exhaust
 the input, `read_all` and the iterators finish normally. The single-value
 reader requires one value and rejects any additional value. A dangling `#_`
-is an error even after a complete value. Both `Reader` and the serde iterator
-report a parse error once and then stop.
+is an error even after a complete value. Both `Reader` and the Serde iterator
+report a parse error once and then stop. A Serde conversion error consumes
+a complete form and leaves the next one available.
 
 ## 4. Nil, booleans
 
@@ -174,6 +152,8 @@ one ASCII digit. Leading zeros are permitted in the fraction and exponent.
 When interpreted as a value, an unsuffixed number with a fraction or
 exponent must parse to a finite `f64`.
 `-0.0` and `-0E+2` both preserve the sign bit of negative zero.
+The finite range applies to the EDN value. Conversion to Rust `f32`
+uses the ordinary cast and can round or overflow to infinity.
 
 With `bignum`, an `M` suffix selects an arbitrary-precision decimal for any
 of these forms, including integers. For example, `3M`, `3.0M` and `3e0M` all
@@ -320,8 +300,9 @@ An odd number of elements (key without value) is an error.
 
 [EDN maps](https://github.com/edn-format/edn#maps) have unique keys under
 the [equality rules](#16-equality). The reader checks uniqueness when
-constructing a map. With `DuplicateKeyPolicy::Error` (the default), the
-reader reports `DuplicateKey` at the first byte of the repeated key. With
+constructing a map, after reading each key and its value. With
+`DuplicateKeyPolicy::Error` (the default), it reports `DuplicateKey` at
+the first byte of the repeated key. With
 `DuplicateKeyPolicy::LastWins`, the reader keeps the first key and the
 last value. For example, `{(1) :a [1] :b}` becomes `{(1) :b}`.
 
@@ -342,7 +323,8 @@ reader rejects. Serde tree and pretty output can silently replace an entry.
 including names given by `#[edn(rename = "...")]`. It ignores other entries
 by default. For a required field `n`, `{:n 3 "n" 8}` supplies `3` and
 `{"n" 8}` leaves the field missing. Named enum variants use the same rules.
-The native text reader rejects repeated recognized keys, including optional
+The derived text reader converts fields in input order. It rejects a
+repeated recognized key before reading its value, including for optional
 and defaulted fields. It checks ignored entries only for
 [readability](#3-discard). For example, a record with only `n` reads
 `{:n 3 :x #{1 1}}` as `n = 3`. Reading the entire map as an `Edn`
@@ -354,8 +336,9 @@ renames or the default kebab-case conversion. A field with `#[edn(skip)]`
 claims no key. Optional fields and fields with `skip_if` still require
 valid, distinct keys.
 
-On structs, `#[edn(deny_unknown_fields)]` rejects every unrecognized key,
-including non-keywords and keys matching only skipped fields. Both readers
+On named structs, `#[edn(deny_unknown_fields)]` rejects every unrecognized
+key, including non-keywords and keys matching only skipped fields. The
+cursor can reject an unknown key before reading its value. Either reader
 can report any unrecognized key through `UnknownField`. It gives the
 keyword name without `:`. For other keys the cursor uses the source
 spelling and the tree uses EDN display. If display fails, for example
@@ -522,7 +505,7 @@ combines an explicit tag with a [serde enum](#serde-enum-mapping).
 
 ## 16. Equality
 
-Per the EDN spec, equality is defined per type:
+The reader and collections use the following equality rules.
 
 - `nil`, booleans, strings and characters are equal for the same type and
   representation.
@@ -531,8 +514,9 @@ Per the EDN spec, equality is defined per type:
   The text reader applies no Unicode normalization. For example, `:café`
   ending in U+00E9 and `:café` ending in U+0065 U+0301 remain distinct
   as map keys and set members.
-- Integers and floats: equal only when same magnitude, type, and precision.
-  `Int(1)` is never equal to `Float(1.0)`.
+- Numeric variants are distinct. `Int(1)` is never equal to `Float(1.0)`
+  or `BigInt(1)`. Floats compare by bit pattern for equality, so `-0.0`
+  and `0.0` are distinct keys or set members.
 - With `bignum`, decimals compare by numeric value regardless of scale.
   `1M`, `1.00M` and `100e-2M` denote the same map key or set member.
 - **Sequences:** Lists and vectors are equal to other sequences with the same
@@ -565,25 +549,15 @@ set members equal. With the feature enabled, valid values sort before
 malformed values of the same tag. Malformed payloads compare structurally
 with each other.
 
-## 17. Ambiguity resolutions
+## 17. Scope of the rules
 
-Summary of decisions on underspecified areas of the EDN spec:
-
-| Topic                                 | Decision                                      | Section |
-| ------------------------------------- | --------------------------------------------- | ------- |
-| Integer overflow                      | Error without `bignum`; promote with `bignum` | 5       |
-| Duplicate keys or members in a value  | Reject by default. Only maps allow `LastWins` | 13, 14  |
-| Readability of skipped forms          | Check syntax only, subject to the depth limit | 3       |
-| `#_` nesting (`#_ #_ a b`)            | Each `#_` discards next form                  | 3       |
-| Whitespace definition                 | Unicode `White_Space` plus comma              | 1, 8    |
-| Comment termination                   | CR, LF, CRLF or end of input                 | 2       |
-| `#_` + tagged literal                 | Discards entire tagged form                   | 3       |
-| Leading zeros (`007`)                 | Rejected                                      | 5       |
-| `-0` / `-0.0`                         | Valid                                         | 5, 6    |
-| Unicode identifiers                   | Letters, numbers and selected combining marks  | 10      |
-| Identifier normalization              | Preserve the exact spelling                   | 16      |
-| Struct field names                    | Keywords for native derives. See serde rules  | 13      |
-| Built-in tags without their feature   | Reject on read. Compare constructed payloads structurally. | 15, 16 |
+| Source | Examples | Sections |
+| --- | --- | --- |
+| EDN requirements | No leading zeros in the integer part, unique map keys and set members, sequence equality across lists and vectors | 5, 13, 14, 16 |
+| Interpretation of EDN | Unicode whitespace, CR/LF/CRLF comment endings, syntactic readability of discarded forms, exact identifier spelling | 1–3, 10, 16 |
+| Extensions | Combining marks after the first character, optional last-value handling for repeated keys, optional unqualified user tags | 10, 13, 15 |
+| Implementation limits | Nesting depth, numeric ranges and features, supported timestamp range and precision, built-in tag features | 0, 5, 6, 15 |
+| Rust conventions | Keyword field names, enum representations and typed collection conversion | 9, 12–15 |
 
 ## Rust literal macro
 
@@ -619,6 +593,16 @@ punctuation matters.
 
 ## Round-tripping
 
-Semantic round-trip is guaranteed: parse → display → parse produces an equal
-`Edn` value. Lossless round-trip (preserving whitespace, comments, formatting)
-is not a goal; that requires a CST representation.
+Given a tree read from EDN text, displaying the tree and reading the
+result yields an equal `Edn` value under the same features and reader
+settings, with no transforming tag callbacks. This includes the default
+reader and the optional last-value and unqualified-tag policies.
+
+A callback that increments the payload of `#app/t` and retains the tag
+would turn `#app/t 0` into `#app/t 1` on the first read and `#app/t 2`
+on the second. Values constructed directly in Rust can also fall outside
+the reader's domain. For example, `Edn::symbol("true")` prints as `true`,
+which reads back as a boolean.
+
+Display need not preserve whitespace, comments, map order or the original
+numeric spelling.

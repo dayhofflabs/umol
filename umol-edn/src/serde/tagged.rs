@@ -26,11 +26,14 @@ use crate::traits::{FromEdn, ToEdn};
 /// An owned EDN tagged literal `#tag value`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdnTagged<T> {
+    /// Tag name without the leading `#`.
     pub tag: String,
+    /// Value following the tag.
     pub value: T,
 }
 
 impl<T> EdnTagged<T> {
+    /// Pair a tag name without `#` with its payload. Neither is validated.
     pub fn new(tag: impl Into<String>, value: T) -> Self {
         Self {
             tag: tag.into(),

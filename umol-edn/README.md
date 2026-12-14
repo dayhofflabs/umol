@@ -1,18 +1,111 @@
 # umol-edn
 
-Rust parser, formatter, and serde integration for
-[EDN (Extensible Data Notation)](https://github.com/edn-format/edn).
+Read, write and convert [Extensible Data Notation](https://github.com/edn-format/edn)
+in Rust. See the [crate specification](spec/edn-spec.md) for the supported
+grammar, extensions and reader limits.
 
-Inspired by [edamame](https://github.com/borkdude/edamame) (Clojure),
-[go-edn](https://github.com/go-edn/edn) (Go),
-[toml-spanner](https://github.com/exrok/toml-spanner), and
-[serde_json](https://github.com/serde-rs/json) (both Rust).
+## Installation
 
-Implements the [EDN spec](https://github.com/edn-format/edn) strictly. See
-[`spec/edn-spec.md`](spec/edn-spec.md) for the full specification including
-ambiguity resolutions.
+```sh
+cargo add umol-edn
+```
 
-## Usage
+The default build includes the tree reader, native conversion traits,
+cursor and formatter. Enable just the features you use, for example
+`cargo add umol-edn --features macros,uuid`.
+
+| Feature | Adds |
+| --- | --- |
+| `macros` | `#[derive(FromEdn, ToEdn)]` and the `edn!` literal constructor |
+| `serde` | Serde traits and conversion functions in `umol_edn::serde` |
+| `indexmap` | Native conversions for `IndexMap`. EDN maps still have unspecified iteration order. |
+| `bignum` | Arbitrary-precision `N` integers and `M` decimals, and promotion of integers beyond `i64` |
+| `jiff` | Read `#inst`, compare by timestamp and convert `jiff::Timestamp` to EDN |
+| `uuid` | Read `#uuid`, compare by UUID and convert `uuid::Uuid` to EDN |
+
+Without the corresponding feature, reading `#inst` or `#uuid` returns
+`ParseError::UnsupportedFeature` before parsing the payload or calling a custom reader.
+Skipping, slicing, direct construction and writing still work. Directly
+constructed payloads compare structurally when the feature is disabled.
+See the [timestamp range and precision limits](spec/edn-spec.md#instants).
+
+## Choosing a reader
+
+| If you want to… | Use | Cost |
+| --- | --- | --- |
+| Inspect arbitrary EDN | `read_string` for one form, `Reader` for several | One tree per form. Names and unescaped strings borrow the input. |
+| Read a known Rust type | `T::from_edn_str` via `FromEdn` | Derives, common scalars and sequences read directly. The default reads a tree. |
+| Read part of a form or skip data | `EdnStreamDeserializer` | One cursor over the input. Slices borrow the original text. |
+| Reuse `Deserialize` | `umol_edn::serde::from_str` or `umol_edn::serde::EdnStreamDeserializer` | Builds a tree for each form before conversion. |
+
+## Examples
+
+### Inspect a Datalog query
+
+The default reader preserves symbols such as `?id` and `...`. It reads
+the query as data.
+
+```rust
+use umol_edn::{read_string, Edn};
+
+let text = r#"[:find [?id ...] :where [?id :artist/first-name "Ada"]]"#;
+let query = read_string(text).unwrap();
+assert_eq!(query[1][0], Edn::symbol("?id"));
+assert_eq!(query[3][1], Edn::keyword("artist/first-name"));
+assert_eq!(query.to_string(), text);
+```
+
+### Read several forms
+
+`Reader` needs no optional features. Use `read_all` to collect all the
+trees at once.
+
+```rust
+use umol_edn::{Edn, Reader};
+
+let mut forms = Reader::new(":start #_ :draft 5 ; end");
+assert_eq!(forms.next(), Some(Ok(Edn::keyword("start"))));
+assert_eq!(forms.next(), Some(Ok(Edn::Int(5))));
+assert_eq!(forms.next(), None);
+```
+
+### Interpret a custom tag
+
+A registered callback receives the payload and replaces the whole tagged
+form. This example uses the default features.
+
+```rust
+use std::sync::Arc;
+use umol_edn::{read_string_with, Edn, EdnMap, ParseConfig};
+
+let mut config = ParseConfig::default();
+config.tag_readers.insert("app/point", Arc::new(|payload| {
+    Ok(Edn::Map(EdnMap::from_iter([(Edn::keyword("point"), payload)])))
+}));
+
+let value = read_string_with("#app/point [3 5]", &config).unwrap();
+assert_eq!(value.to_string(), "{:point [3 5]}");
+```
+
+### Derive native conversions
+
+Enable `macros`. Named fields use kebab-case keyword keys. The cursor
+reads recognized fields directly and skips extra entries by default.
+
+```rust
+use umol_edn::{FromEdn, ToEdn};
+
+#[derive(FromEdn, ToEdn)]
+struct Artist {
+    first_name: String,
+    year: Option<u16>,
+}
+
+let artist = Artist::from_edn_str(r#"{:first-name "Ada"}"#).unwrap();
+assert_eq!(artist.first_name, "Ada");
+assert_eq!(artist.year, None);
+assert_eq!(artist.to_edn().to_string(), r#"{:first-name "Ada"}"#);
+```
 
 ### `edn!` macro
 
@@ -38,17 +131,6 @@ The macro reads `ns / name` as `ns/name`, `+ 1` as `+1` and `first -name` as
 Construction panics on duplicate keys or set members and reports the
 one-based entry number. Discards check syntax only.
 See the [Rust token conventions](spec/edn-spec.md#rust-literal-macro).
-
-### Value-based parsing
-
-Parse EDN into an `Edn` value tree, then inspect or traverse it:
-
-```rust
-use umol_edn::read_string;
-
-let val = read_string("{:name \"Alice\" :age 30}").unwrap();
-assert_eq!(val.get_keyword("name").unwrap().as_str(), Some("Alice"));
-```
 
 ### Serde deserialization
 
@@ -83,22 +165,12 @@ assert_eq!(to_string(&[1, 2, 3]).unwrap(), "[1 2 3]");
 assert_eq!(to_string_pretty(&[1, 2, 3]).unwrap(), "[1 2 3]");
 ```
 
-## Features
+## Acknowledgments
 
-| Feature  | Description                                               |
-| -------- | --------------------------------------------------------- |
-| `serde`  | Serde traits, adapters and conversion functions |
-| `jiff`   | Read `#inst`, compare by timestamp and convert `jiff::Timestamp` to EDN |
-| `uuid`   | Read `#uuid`, compare by UUID and convert `uuid::Uuid` to EDN |
-| `macros` | Proc-macro `edn!` with bare EDN syntax                    |
-| `bignum` | `N`/`M` suffix for BigInt/BigDecimal                      |
-
-Reading `#inst` requires `jiff` and reading `#uuid` requires `uuid`.
-Without the corresponding feature, the reader returns
-`ParseError::UnsupportedFeature` before reading the payload or calling a
-custom reader. You can still skip or slice the form, construct it with
-`Edn::Tagged` or `edn!`, and write it. Directly constructed payloads
-compare structurally when the feature is disabled.
+Inspired by [edamame](https://github.com/borkdude/edamame) (Clojure),
+[go-edn](https://github.com/go-edn/edn) (Go),
+[toml-spanner](https://github.com/exrok/toml-spanner), and
+[serde_json](https://github.com/serde-rs/json) (both Rust).
 
 ## License
 

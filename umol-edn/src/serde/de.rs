@@ -25,12 +25,15 @@ use crate::edn::{Edn, EdnKeyword, EdnSymbol};
 use crate::error::{DeError, EdnError};
 use crate::{read_string, read_string_with, Reader};
 
-/// Deserialize a Rust value from an EDN string.
+/// Read one complete form into an [`Edn`] tree and deserialize it into `T`.
 ///
-/// Parses the input into an `Edn` tree, then walks the tree through
-/// `EdnDeserializer`. Hot types should implement `FromEdn` directly and use
-/// `from_edn_str` for single-pass parser-deserializer fusion; this serde
-/// path is for foreign types whose `Deserialize` impl we do not control.
+/// A visitor can borrow unescaped strings from the input. Decoding escapes
+/// produces an owned string. For direct cursor reads see [`crate::FromEdn`].
+///
+/// # Errors
+///
+/// Returns [`EdnError::Parse`] if [`read_string`] fails or [`EdnError::De`]
+/// if `T` rejects the value.
 pub fn from_str<'a, T: Deserialize<'a>>(s: &'a str) -> Result<T, EdnError> {
     from_value(read_string(s)?)
 }
@@ -39,6 +42,11 @@ pub fn from_str<'a, T: Deserialize<'a>>(s: &'a str) -> Result<T, EdnError> {
 ///
 /// Unqualified user tags such as `#Variant` require
 /// [`ParseConfig::allow_unqualified_user_tags`] even with a registered reader.
+///
+/// # Errors
+///
+/// Returns a reading error from [`read_string_with`] or a conversion error
+/// from [`from_value`].
 pub fn from_str_with<'a, T: Deserialize<'a>>(
     s: &'a str,
     config: &ParseConfig,
@@ -55,31 +63,36 @@ fn visit_cow_str<'de, V: Visitor<'de>>(visitor: V, s: Cow<'de, str>) -> Result<V
     }
 }
 
-/// Deserialize a Rust value from a pre-parsed `Edn` value.
+/// Consume a tree and deserialize it into `T`. Borrowed data can still
+/// refer to the original input.
+///
+/// # Errors
+///
+/// Returns [`EdnError::De`] if the target cannot deserialize the value.
 pub fn from_value<'a, T: Deserialize<'a>>(val: Edn<'a>) -> Result<T, EdnError> {
     T::deserialize(EdnDeserializer(val))
 }
 
-/// Deserialize a Rust value from a pre-parsed `Edn` value without consuming it.
+/// Clone the supplied tree or subtree, then call [`from_value`].
 ///
-/// Useful when the same `Edn` tree feeds multiple target types — e.g. an
-/// outer envelope is decoded, then individual fields are deserialized into
-/// several strongly-typed structs.
+/// # Errors
 ///
-/// Currently implemented as a clone of the borrowed subtree followed by
-/// [`from_value`]. A zero-clone parallel deserializer is a possible future
-/// optimization, but the ergonomic API is the load-bearing piece.
+/// Returns the conversion error from [`from_value`].
 pub fn from_value_ref<'a, T: Deserialize<'a>>(val: &Edn<'a>) -> Result<T, EdnError> {
     from_value(val.clone())
 }
 
-/// Streaming deserializer over multiple EDN values in a string.
+/// Deserialize successive top-level forms from a string, one tree at a time.
+///
+/// A conversion error consumes a complete form, so iteration can continue
+/// with the next one. A parse error is yielded once and ends iteration.
 pub struct StreamDeserializer<'a, T> {
     reader: Reader<'a>,
     _marker: PhantomData<T>,
 }
 
 impl<'a, T> StreamDeserializer<'a, T> {
+    /// Start at the first form with the default [`ParseConfig`].
     pub fn new(input: &'a str) -> Self {
         Self {
             reader: Reader::new(input),
@@ -87,6 +100,7 @@ impl<'a, T> StreamDeserializer<'a, T> {
         }
     }
 
+    /// Read successive forms with the supplied map and tag policies.
     pub fn with_config(input: &'a str, config: ParseConfig) -> Self {
         Self {
             reader: Reader::with_config(input, config),
@@ -105,7 +119,10 @@ impl<'a, T: Deserialize<'a>> Iterator for StreamDeserializer<'a, T> {
     }
 }
 
-/// Deserializer wrapping an `Edn` value.
+/// A Serde deserializer that consumes an [`Edn`] tree.
+///
+/// Floating-point targets accept `Int` and `Float`. Conversion can round,
+/// and a finite `f64` can overflow to infinity when cast to `f32`.
 ///
 /// For struct fields, keywords and symbols supply their names and strings
 /// supply their contents. Other keys use their EDN display. If formatting

@@ -42,10 +42,12 @@ impl<T: Eq + Hash> PartialEq for EdnHashSet<T> {
 impl<T: Eq + Hash> Eq for EdnHashSet<T> {}
 
 impl<T> EdnHashSet<T> {
+    /// Create an empty set.
     pub fn new() -> Self {
         Self(HashSet::new())
     }
 
+    /// Extract the underlying hash set.
     pub fn into_inner(self) -> HashSet<T> {
         self.0
     }

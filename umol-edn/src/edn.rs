@@ -21,23 +21,28 @@ use crate::error::EdnError;
 use crate::read_string;
 use crate::tags::TagKey;
 
-/// A keyword value (`:name` or `:ns/name`).
+/// A keyword (`:name` or `:ns/name`). Constructors take the spelling
+/// without `:` and preserve it without validation or normalization.
 #[derive(Clone, Debug, Eq)]
 pub struct EdnKeyword<'a>(Cow<'a, str>);
 
 impl<'a> EdnKeyword<'a> {
+    /// Borrow the full keyword name, including any namespace.
     pub fn new(name: &'a str) -> Self {
         EdnKeyword(Cow::Borrowed(name))
     }
 
+    /// Take ownership of the full keyword name.
     pub fn owned(name: String) -> Self {
         EdnKeyword(Cow::Owned(name))
     }
 
+    /// Join the namespace and local name as `ns/name`.
     pub fn namespaced(ns: &str, name: &str) -> Self {
         EdnKeyword(Cow::Owned(format!("{ns}/{name}")))
     }
 
+    /// Return the local name, or the full name if unqualified.
     pub fn name(&self) -> &str {
         match self.0.rfind('/') {
             Some(pos) if pos > 0 => &self.0[pos + 1..],
@@ -45,6 +50,7 @@ impl<'a> EdnKeyword<'a> {
         }
     }
 
+    /// Return the namespace, or `None` for an unqualified keyword.
     pub fn namespace(&self) -> Option<&str> {
         match self.0.rfind('/') {
             Some(pos) if pos > 0 => Some(&self.0[..pos]),
@@ -52,14 +58,17 @@ impl<'a> EdnKeyword<'a> {
         }
     }
 
+    /// Borrow the full name without `:`.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
+    /// Extract the full name, retaining its borrowed or owned storage.
     pub fn into_cow(self) -> Cow<'a, str> {
         self.0
     }
 
+    /// Return a keyword independent of the source, copying only a borrowed name.
     pub fn into_owned(self) -> EdnKeyword<'static> {
         EdnKeyword(Cow::Owned(self.0.into_owned()))
     }
@@ -120,23 +129,28 @@ impl<'a> From<&'a str> for EdnKeyword<'a> {
     }
 }
 
-/// A symbol value (`name` or `ns/name`).
+/// A symbol (`name`, `ns/name` or `/`). Constructors preserve the supplied
+/// spelling without validation or normalization.
 #[derive(Clone, Debug, Eq)]
 pub struct EdnSymbol<'a>(Cow<'a, str>);
 
 impl<'a> EdnSymbol<'a> {
+    /// Borrow the full symbol name, including any namespace.
     pub fn new(name: &'a str) -> Self {
         EdnSymbol(Cow::Borrowed(name))
     }
 
+    /// Take ownership of the full symbol name.
     pub fn owned(name: String) -> Self {
         EdnSymbol(Cow::Owned(name))
     }
 
+    /// Join the namespace and local name as `ns/name`.
     pub fn namespaced(ns: &str, name: &str) -> Self {
         EdnSymbol(Cow::Owned(format!("{ns}/{name}")))
     }
 
+    /// Return the local name, or the full name if unqualified. The symbol `/` names itself.
     pub fn name(&self) -> &str {
         match self.0.rfind('/') {
             Some(pos) if pos > 0 => &self.0[pos + 1..],
@@ -144,6 +158,7 @@ impl<'a> EdnSymbol<'a> {
         }
     }
 
+    /// Return the namespace, or `None` for an unqualified symbol.
     pub fn namespace(&self) -> Option<&str> {
         match self.0.rfind('/') {
             Some(pos) if pos > 0 => Some(&self.0[..pos]),
@@ -151,14 +166,17 @@ impl<'a> EdnSymbol<'a> {
         }
     }
 
+    /// Borrow the full name.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
+    /// Extract the full name, retaining its borrowed or owned storage.
     pub fn into_cow(self) -> Cow<'a, str> {
         self.0
     }
 
+    /// Return a symbol independent of the source, copying only a borrowed name.
     pub fn into_owned(self) -> EdnSymbol<'static> {
         EdnSymbol(Cow::Owned(self.0.into_owned()))
     }
@@ -242,10 +260,31 @@ fn variant_ord(v: &Edn<'_>) -> u8 {
     }
 }
 
-/// An EDN value.
+/// A tree of EDN values. Names and strings can borrow from the input.
+/// Collection storage and decoded escapes are owned by the tree.
+///
+/// String indexing tries a keyword key first, then a string. Integer
+/// indexing selects a list or vector element. Both yield `nil` on a miss.
+/// Use [`Self::get_keyword`] to distinguish a missing keyword from `nil`.
+///
+/// # Assumes
+///
+/// For a text round trip, construct names and payloads that the intended
+/// reader accepts with the same meaning. For example, `Edn::symbol("true")`
+/// prints as the boolean `true`. Direct construction skips reader checks.
+///
+/// # Panics
+///
+/// `Display` returns [`fmt::Error`] for a nonfinite float or a malformed
+/// tag name anywhere in the tree. Calling `to_string()` then panics.
 ///
 /// # Semantic properties
 ///
+/// Lists and vectors with the same elements in order compare equal. Numeric
+/// variants are distinct. Floats compare by bit pattern for equality, so
+/// `-0.0` and `0.0` are distinct keys. Names compare by exact spelling.
+///
+/// Reading `#inst` requires `jiff` and reading `#uuid` requires `uuid`.
 /// Tagged values retain their payloads. For equal tags, valid `#inst` strings
 /// compare by timestamp with `jiff`, and valid `#uuid` strings compare by
 /// UUID with `uuid`. All other payloads compare as EDN values. For a given
@@ -254,25 +293,45 @@ fn variant_ord(v: &Edn<'_>) -> u8 {
 #[derive(Clone, Debug, Default)]
 pub enum Edn<'a> {
     #[default]
+    /// The literal `nil`, also the default value.
     Nil,
+    /// The literal `true` or `false`.
     Bool(bool),
+    /// A signed 64-bit integer.
     Int(i64),
     #[cfg(feature = "bignum")]
+    /// An arbitrary-precision integer, printed with the `N` suffix.
     BigInt(BigInt),
+    /// A double-precision float. Text input requires a finite value.
     Float(f64),
     #[cfg(feature = "bignum")]
+    /// An arbitrary-precision decimal, printed with the `M` suffix.
     BigDecimal(EdnBigDecimal),
+    /// A single Unicode scalar value.
     Char(char),
+    /// A string with escapes decoded.
     Str(Cow<'a, str>),
+    /// A keyword, printed with a leading `:`.
     Keyword(EdnKeyword<'a>),
+    /// A symbol, printed without quotes.
     Symbol(EdnSymbol<'a>),
+    /// An ordered sequence printed in parentheses.
     List(EdnSeq<'a>),
+    /// An ordered sequence printed in square brackets.
     Vector(EdnSeq<'a>),
+    /// Key-value pairs with distinct keys.
     Map(EdnMap<'a>),
+    /// Distinct members in unspecified order.
     Set(EdnSet<'a>),
+    /// A tag name without `#` and its payload.
     Tagged(Cow<'a, str>, Box<Edn<'a>>),
 }
 
+/// Parse one complete form with [`read_string`] and own its data.
+///
+/// # Errors
+///
+/// Returns the reading error from [`read_string`].
 impl FromStr for Edn<'static> {
     type Err = EdnError;
 
@@ -282,76 +341,94 @@ impl FromStr for Edn<'static> {
 }
 
 impl<'a> Edn<'a> {
+    /// Borrow a keyword name without the leading `:`.
     pub fn keyword(name: &'a str) -> Self {
         Edn::Keyword(EdnKeyword::new(name))
     }
 
+    /// Borrow a symbol name verbatim.
     pub fn symbol(name: &'a str) -> Self {
         Edn::Symbol(EdnSymbol::new(name))
     }
 
+    /// Borrow the contents of a string without interpreting escapes.
     pub fn string(s: &'a str) -> Self {
         Edn::Str(Cow::Borrowed(s))
     }
 
+    /// Whether this value is [`Self::Nil`].
     pub fn is_nil(&self) -> bool {
         matches!(self, Edn::Nil)
     }
 
+    /// Whether this value is [`Self::Bool`].
     pub fn is_bool(&self) -> bool {
         matches!(self, Edn::Bool(_))
     }
 
+    /// Whether this value is [`Self::Int`].
     pub fn is_int(&self) -> bool {
         matches!(self, Edn::Int(_))
     }
 
+    /// Whether this value is [`Self::Float`].
     pub fn is_float(&self) -> bool {
         matches!(self, Edn::Float(_))
     }
 
     #[cfg(feature = "bignum")]
+    /// Whether this value is [`Self::BigInt`].
     pub fn is_bigint(&self) -> bool {
         matches!(self, Edn::BigInt(_))
     }
 
     #[cfg(feature = "bignum")]
+    /// Whether this value is [`Self::BigDecimal`].
     pub fn is_bigdecimal(&self) -> bool {
         matches!(self, Edn::BigDecimal(_))
     }
 
+    /// Whether this value is [`Self::Char`].
     pub fn is_char(&self) -> bool {
         matches!(self, Edn::Char(_))
     }
 
+    /// Whether this value is [`Self::Str`].
     pub fn is_str(&self) -> bool {
         matches!(self, Edn::Str(_))
     }
 
+    /// Whether this value is [`Self::Keyword`].
     pub fn is_keyword(&self) -> bool {
         matches!(self, Edn::Keyword(_))
     }
 
+    /// Whether this value is [`Self::Symbol`].
     pub fn is_symbol(&self) -> bool {
         matches!(self, Edn::Symbol(_))
     }
 
+    /// Whether this value is [`Self::List`].
     pub fn is_list(&self) -> bool {
         matches!(self, Edn::List(_))
     }
 
+    /// Whether this value is [`Self::Vector`].
     pub fn is_vector(&self) -> bool {
         matches!(self, Edn::Vector(_))
     }
 
+    /// Whether this value is [`Self::Map`].
     pub fn is_map(&self) -> bool {
         matches!(self, Edn::Map(_))
     }
 
+    /// Whether this value is [`Self::Set`].
     pub fn is_set(&self) -> bool {
         matches!(self, Edn::Set(_))
     }
 
+    /// Whether this value is [`Self::Tagged`].
     pub fn is_tagged(&self) -> bool {
         matches!(self, Edn::Tagged(_, _))
     }
@@ -380,6 +457,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the boolean, or `None` for other variants.
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Edn::Bool(b) => Some(*b),
@@ -387,6 +465,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the `Int` value, or `None` for other variants.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Edn::Int(n) => Some(*n),
@@ -394,6 +473,9 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return a float or cast an [`Int`](Self::Int) to `f64`, which can round
+    /// large integers. Return `None` for other variants. Native [`crate::FromEdn`]
+    /// conversion to `f64` accepts only [`Self::Float`].
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Edn::Float(f) => Some(*f),
@@ -403,6 +485,7 @@ impl<'a> Edn<'a> {
     }
 
     #[cfg(feature = "bignum")]
+    /// Return the arbitrary-precision integer, or `None` for other variants.
     pub fn as_bigint(&self) -> Option<&BigInt> {
         match self {
             Edn::BigInt(n) => Some(n),
@@ -411,6 +494,7 @@ impl<'a> Edn<'a> {
     }
 
     #[cfg(feature = "bignum")]
+    /// Return the decimal with its stored scale, or `None` for other variants.
     pub fn as_bigdecimal(&self) -> Option<&BigDecimal> {
         match self {
             Edn::BigDecimal(d) => Some(d.as_inner()),
@@ -418,6 +502,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the character, or `None` for other variants.
     pub fn as_char(&self) -> Option<char> {
         match self {
             Edn::Char(c) => Some(*c),
@@ -425,6 +510,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the string contents, or `None` for other variants.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Edn::Str(s) => Some(s),
@@ -432,6 +518,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the keyword, or `None` for other variants.
     pub fn as_keyword(&self) -> Option<&EdnKeyword<'a>> {
         match self {
             Edn::Keyword(k) => Some(k),
@@ -439,6 +526,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the symbol, or `None` for other variants.
     pub fn as_symbol(&self) -> Option<&EdnSymbol<'a>> {
         match self {
             Edn::Symbol(s) => Some(s),
@@ -446,6 +534,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the elements of a list, or `None` for other variants.
     pub fn as_list(&self) -> Option<&[Edn<'a>]> {
         match self {
             Edn::List(v) => Some(v),
@@ -453,6 +542,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the elements of a vector, or `None` for other variants.
     pub fn as_vector(&self) -> Option<&[Edn<'a>]> {
         match self {
             Edn::Vector(v) => Some(v),
@@ -460,6 +550,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the map, or `None` for other variants.
     pub fn as_map(&self) -> Option<&EdnMap<'a>> {
         match self {
             Edn::Map(m) => Some(m),
@@ -467,6 +558,7 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return the set, or `None` for other variants.
     pub fn as_set(&self) -> Option<&EdnSet<'a>> {
         match self {
             Edn::Set(s) => Some(s),
@@ -474,35 +566,43 @@ impl<'a> Edn<'a> {
         }
     }
 
+    /// Return an `Int` that fits in `u8`, or `None` otherwise.
     pub fn as_u8(&self) -> Option<u8> {
         self.as_i64().and_then(|n| u8::try_from(n).ok())
     }
 
+    /// Return an `Int` that fits in `u16`, or `None` otherwise.
     pub fn as_u16(&self) -> Option<u16> {
         self.as_i64().and_then(|n| u16::try_from(n).ok())
     }
 
+    /// Return an `Int` that fits in `u32`, or `None` otherwise.
     pub fn as_u32(&self) -> Option<u32> {
         self.as_i64().and_then(|n| u32::try_from(n).ok())
     }
 
+    /// Return an `Int` that fits in `u64`, or `None` otherwise.
     pub fn as_u64(&self) -> Option<u64> {
         self.as_i64().and_then(|n| u64::try_from(n).ok())
     }
 
+    /// Return an `Int` that fits in `i8`, or `None` otherwise.
     pub fn as_i8(&self) -> Option<i8> {
         self.as_i64().and_then(|n| i8::try_from(n).ok())
     }
 
+    /// Return an `Int` that fits in `i16`, or `None` otherwise.
     pub fn as_i16(&self) -> Option<i16> {
         self.as_i64().and_then(|n| i16::try_from(n).ok())
     }
 
+    /// Return an `Int` that fits in `i32`, or `None` otherwise.
     pub fn as_i32(&self) -> Option<i32> {
         self.as_i64().and_then(|n| i32::try_from(n).ok())
     }
 
-    /// Look up a keyword in a map by its string name.
+    /// Look up a keyword by name without `:`. Return `None` for an absent
+    /// key or a value other than a map.
     pub fn get_keyword(&self, key: &str) -> Option<&Edn<'a>> {
         match self {
             Edn::Map(m) => m.get_ref(EdnKeyRef::keyword(key)),
@@ -510,7 +610,8 @@ impl<'a> Edn<'a> {
         }
     }
 
-    /// Iterate over elements of a vector, list, or set.
+    /// Iterate over list or vector elements in order, or set members in
+    /// unspecified order. Other variants yield an empty iterator.
     pub fn iter(&self) -> Box<dyn Iterator<Item = &Edn<'a>> + '_> {
         match self {
             Edn::Vector(v) | Edn::List(v) => Box::new(v.iter()),

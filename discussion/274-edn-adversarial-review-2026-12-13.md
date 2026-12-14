@@ -1563,22 +1563,28 @@ The only dependency on work in 271 is the cursor method used in S1b.
   tests with `macros,indexmap,bignum` alone, the macro crate suite,
   the renamed consumer and Clippy.
 
-- **S2c · Additive** [dep: S0b, S2b] **Publish accurate contracts**
-  (D3, D5–D10, D12–D13). Apply the [documentation corrections](#documentation)
-  to the specification, README, both derives and exported Rust items.
-  Correct the scope of `ParseError` and `DeError` and state the
+- **S2c · Additive** [dep: S0b, S2b] **Completed.** The
+  [crate documentation](../umol-edn/src/lib.rs) and
+  [derives](../umol-edn-macros/src/lib.rs) describe reader costs,
+  borrowing, conversion, feature requirements and the
   [caller obligations and guarantees](#caller-obligations-and-guarantees).
-  Check field error propagation separately from unknown keys. Test Serde
-  iteration across a conversion error, a valid form and a parse error.
-  Distinguish reader costs, borrowing, conversion, feature limits,
-  errors and panics. Start the README with installation, feature selection
-  and a short guide to choosing the tree reader, native conversion,
-  the cursor or Serde. Keep Rust usage in rustdoc and the supported EDN
-  grammar, extensions and limits in the specification. Include runnable
-  examples of native derives, a custom tag reader, multiple forms and
-  a Datalog query. Compile the README examples with their stated features
-  and run the doctests. Check rustdoc with warnings denied for defaults,
-  `serde` alone, `bignum` alone and all features.
+  The [error descriptions](../umol-edn/src/error.rs) distinguish a
+  requested read from conversion on a tree or cursor. The
+  [specification](../umol-edn/spec/edn-spec.md#17-scope-of-the-rules)
+  separates EDN requirements from crate choices and limits the round-trip
+  guarantee to matching readers without transforming callbacks
+  (D3, D5–D10, D12–D13).
+
+  [Map helper tests](../umol-edn/src/collections/tests.rs) distinguish a
+  failed field conversion from an unread key. The [Serde iterator](../umol-edn/src/serde/de/tests.rs)
+  continues after a conversion error and stops after a parse error.
+  No runtime behavior changed.
+
+  All seven [README examples](../umol-edn/README.md#examples) ran in an
+  external consumer with their stated features. Doctests and rustdoc
+  passed with defaults, `serde` alone, `bignum` alone and all features.
+  Rustdoc denied warnings and missing documentation in both crates.
+  The default and all-feature EDN suites, macro tests and Clippy passed.
 
 - **S2d · Additive** [dep: S2c] **Prepare both crates for docs.rs**.
   Set `all-features = true` under `[package.metadata.docs.rs]` in

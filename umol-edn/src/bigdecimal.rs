@@ -22,14 +22,17 @@ use num_bigint::Sign;
 pub struct EdnBigDecimal(BigDecimal);
 
 impl EdnBigDecimal {
+    /// Wrap a decimal without changing its scale.
     pub fn new(bd: BigDecimal) -> Self {
         Self(bd)
     }
 
+    /// Extract the decimal with its stored scale.
     pub fn into_inner(self) -> BigDecimal {
         self.0
     }
 
+    /// Borrow the decimal with its stored scale.
     pub fn as_inner(&self) -> &BigDecimal {
         &self.0
     }

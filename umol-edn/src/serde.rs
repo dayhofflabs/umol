@@ -3,7 +3,12 @@
 //! [`DynEdn`], [`EdnList`], [`EdnSet`] and [`EdnTagged`] support native EDN
 //! conversions in every build. The `bignum` feature adds `EdnBigInt` and
 //! `EdnBigDecimal`. Enable `serde` for Serde trait implementations, adapters
-//! and conversion functions.
+//! and conversion functions. The Serde reader builds one tree per form.
+//! Compact output writes directly to a string. Pretty output lays out a tree.
+//!
+//! With other serializers, EDN wrappers can lose type information or fail
+//! if the format cannot represent the value. For example, `serde_json` can
+//! write a keyword as a string but rejects the vector key in `{[1] 2}`.
 //!
 //! # Collection conversion
 //!
