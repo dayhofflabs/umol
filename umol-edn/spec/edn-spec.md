@@ -32,8 +32,11 @@ the original position across field boundaries, so a quantity reader rejecting
 the string in `{:qty "oops"}` reports `["@6"]`. Conversion from an already
 constructed `Edn` value has no source position.
 
-Native `FromEdn::from_edn_str` implementations accept the same inputs as
-`read_string` followed by `FromEdn::from_edn` and return the same values.
+For valid input supported by the reader, native `FromEdn::from_edn_str`
+implementations agree with `read_string` followed by `FromEdn::from_edn`
+on the resulting value. A native reader can skip [ignored fields](#13-maps)
+that a tree reader would have to interpret.
+
 Success requires one complete form with no trailing input other than
 separators, comments and discards. On invalid input a streaming reader may
 stop at the first error it detects. For example, if `n` expects an integer,
@@ -84,11 +87,37 @@ separate tokens outside comments and remain part of the text inside a comment.
 
 ## 3. Discard
 
-`#_` discards the next complete value. For example, `#_ #_ a b c` yields
-`c`, and `#_ #inst "2024-01-01T00:00:00Z" 7` yields `7`. Every discarded
-form must be readable, including any built-in tags inside it. The reader
-applies the same validation as for retained input and runs no custom tag
-readers anywhere in the discarded form.
+`#_` discards the next element. The [EDN discard rule](https://github.com/edn-format/edn#discard)
+requires that element to be readable. In umol-edn, a **readable form** is
+one syntactically complete EDN element. Readability depends only on the text.
+
+- Tokens must follow the spelling and boundary rules, including numeric
+  grammar, identifier syntax and escape sequences.
+- Collection delimiters must match. A map must contain complete key-value
+  pairs after discards.
+- A tag must have a syntactically correct name and one readable payload.
+  Each `#_` must have a readable operand. A discard contributes no element
+  to its enclosing form. For example, `#_ #_ a b c` yields `c`.
+
+Skipping checks readability throughout the form and observes the
+[nesting limit](#0-encoding-and-reader-limits). It performs no semantic
+validation. The reader skips numeric conversion, duplicate checks,
+tag resolution and tag-specific payload checks. It never invokes a
+custom reader inside a skipped form. A readable form can therefore
+fail when interpreted as a value.
+
+| Input | Result | Reason |
+| --- | --- | --- |
+| `#_ #{(1) [1]} 7` | `7` | Equal members matter only when constructing the set. |
+| `#_ #inst 7 :ok` | `:ok` | The tag has a payload. Interpreting `#inst` would require a string. |
+| `#_ 1N 7` | `7` in every build | Skipping the integer requires no `bignum` support. |
+| `#_ 1e+ 7` | Error | The exponent has no digits. |
+| `#_ {:a #_ 1} 7` | Error | The remaining key has no value. |
+
+The same rule applies to `#_`, `read_skip_value`, `read_value_slice` and
+entries skipped by a lenient native reader. `read_value_slice` returns
+the source text of one readable form after leading separators, comments
+and discards. Interpreting that slice applies the usual value rules.
 
 Whitespace, comments and complete discards yield no values. When they exhaust
 the input, `read_all` and the iterators finish normally. The single-value
@@ -115,10 +144,10 @@ An integer matches `[+-]?(0|[1-9][0-9]*)` with an optional `N` suffix.
 The same leading-zero rule applies to the integer part of every number.
 `0`, `-0` and `0e1` are valid. `007`, `007N`, `007M` and `00.5M` are invalid.
 
-The reader validates the spelling before checking feature support. A well-formed
-number with an `N` or `M` suffix requires the `bignum` feature. Without it,
-the reader returns `UnsupportedFeature`. An invalid suffix such as the `N` in
-`3.14N` or `1e2N` produces `InvalidNumber` in either build.
+Interpreting a number with an `N` or `M` suffix requires the `bignum`
+feature. Without it, the reader returns `UnsupportedFeature`. An invalid
+suffix such as the `N` in `3.14N` or `1e2N` produces `InvalidNumber` in
+either build, even when [skipping](#3-discard).
 
 The tree reader represents unsuffixed integers as `i64`. Overflow is an error
 unless `bignum` is enabled, in which case it promotes the value to `Edn::BigInt`.
@@ -131,7 +160,8 @@ After the signed integer part, a number may have a fraction (`\.[0-9]+`),
 an exponent (`[eE][+-]?[0-9]+`), or both in that order. Each requires at least
 one ASCII digit. Leading zeros are permitted in the fraction and exponent.
 
-An unsuffixed number with a fraction or exponent must parse to a finite `f64`.
+When interpreted as a value, an unsuffixed number with a fraction or
+exponent must parse to a finite `f64`.
 `-0.0` and `-0E+2` both preserve the sign bit of negative zero.
 
 With `bignum`, an `M` suffix selects an arbitrary-precision decimal for any
@@ -265,10 +295,11 @@ EDN values. `{}` is an empty map.
 An odd number of elements (key without value) is an error.
 
 [EDN maps](https://github.com/edn-format/edn#maps) have unique keys under
-the [equality rules](#16-equality). With `DuplicateKeyPolicy::Error` (the
-default), the reader reports `DuplicateKey` at the first byte of the repeated
-key. With `DuplicateKeyPolicy::LastWins`, the reader keeps the first key and
-the last value. For example, `{(1) :a [1] :b}` becomes `{(1) :b}`.
+the [equality rules](#16-equality). The reader checks uniqueness when
+constructing a map. With `DuplicateKeyPolicy::Error` (the default), the
+reader reports `DuplicateKey` at the first byte of the repeated key. With
+`DuplicateKeyPolicy::LastWins`, the reader keeps the first key and the
+last value. For example, `{(1) :a [1] :b}` becomes `{(1) :b}`.
 
 Map iteration order is unspecified. Display sorts entries by key.
 
@@ -276,8 +307,11 @@ Map iteration order is unspecified. Display sorts entries by key.
 including names given by `#[edn(rename = "...")]`. It ignores other entries
 by default. For a required field `n`, `{:n 3 "n" 8}` supplies `3` and
 `{"n" 8}` leaves the field missing. Named enum variants use the same rules.
-The text reader checks for duplicate keys before converting fields, even
-for ignored entries and fields with default values.
+The native text reader rejects repeated recognized keys, including optional
+and defaulted fields. It checks ignored entries only for
+[readability](#3-discard). For example, a record with only `n` reads
+`{:n 3 :x #{1 1}}` as `n = 3`. Reading the entire map as an `Edn`
+would fail on the duplicate set member.
 
 Within a struct or named variant, `FromEdn` and `ToEdn` require valid,
 distinct [keyword names](#9-keywords) at compile time, after applying
@@ -321,8 +355,9 @@ use the same representation.
 The writer uses serde's names verbatim. For example, a newtype variant
 with `#[serde(rename = "geom/Disc")]` and value 5 produces `{:geom/Disc 5}`.
 Use valid, distinct [keyword names](#9-keywords) without the leading `:`.
-The serde writer does not check these names. A rename such as `"bad key"`
-can produce unreadable text.
+The serde writer does not check these names. A newtype variant renamed
+`"bad key"` with payload `5` produces `{:bad key 5}`. This map is
+[unreadable](#3-discard) because its last key has no value.
 
 The reader also accepts a symbol, string or single-entry map with a
 `nil` value for a unit variant. It accepts tagged variants subject to
@@ -334,14 +369,15 @@ the [tag rules](#15-tagged-literals). Reading `#Circle 5` requires
 Introduced by `#{`, closed by `}`. Unordered collection of unique values. `#{}`
 is an empty set.
 
-The reader reports `DuplicateSetMember` at the first byte of the repeated
-member, even with `DuplicateKeyPolicy::LastWins`. Under the
-[EDN equality rules](https://github.com/edn-format/edn#equality), `#{(1) [1]}`
-has a duplicate at byte 6. The values in `#{1 1.0}` have distinct numeric types.
+When constructing a set, the reader reports `DuplicateSetMember` at the
+first byte of the repeated member, even with `DuplicateKeyPolicy::LastWins`.
+Under the [EDN equality rules](https://github.com/edn-format/edn#equality),
+`#{(1) [1]}` has a duplicate at byte 6. The values in `#{1 1.0}` have
+distinct numeric types.
 
-Discarded values never enter a collection, so `#{1 #_1 2}` yields `#{1 2}`.
-The reader still checks for duplicates inside a discarded collection.
-For example, `#_ #{1 1} 2` fails at byte 7.
+Discarded forms never enter a collection, so `#{1 #_1 2}` yields `#{1 2}`.
+The [readability rule](#3-discard) allows `#_ #{1 1} 2` to yield `2`.
+In `#{1 #_ 2 1}` both copies of `1` remain, so the reader reports a duplicate.
 
 Set iteration order is unspecified. Display sorts members. Inserting an
 equal value directly into an `EdnSet` returns `false` and leaves the set unchanged.
@@ -354,6 +390,10 @@ The remaining spelling follows the symbol rules, including the component
 rules after `/`. For example, `#例/type 1` and `#ex/+α 2` are valid. `#+ns/t 2`
 and `#/ 1` are invalid. The dispatches `#{` and `#_` introduce sets and
 discards respectively.
+
+The remaining rules in this section apply when interpreting a tagged value.
+[Skipping](#3-discard) checks the tag spelling and the readability of its
+payload.
 
 EDN reserves unqualified tags for built-ins. User tags require a namespace,
 as in `#myapp/Person {...}`, even when a reader is registered for the name.
@@ -465,7 +505,8 @@ Summary of decisions on underspecified areas of the EDN spec:
 | Topic                                 | Decision                                      | Section |
 | ------------------------------------- | --------------------------------------------- | ------- |
 | Integer overflow                      | Error without `bignum`; promote with `bignum` | 5       |
-| Duplicate map keys or set members     | Reject by default. Only maps allow `LastWins` | 13, 14  |
+| Duplicate keys or members in a value  | Reject by default. Only maps allow `LastWins` | 13, 14  |
+| Readability of skipped forms          | Check syntax only, subject to the depth limit | 3       |
 | `#_` nesting (`#_ #_ a b`)            | Each `#_` discards next form                  | 3       |
 | Whitespace definition                 | Unicode `White_Space` plus comma              | 1, 8    |
 | Comment termination                   | CR, LF, CRLF or end of input                 | 2       |
@@ -500,7 +541,8 @@ Rust normalizes identifiers to NFC. The macro checks the resulting names
 and rejects duplicate map keys and set members at compile time, including
 `{:Å 1 :Å 2}` and `#{(1) [1]}`. If equality depends on a feature as in
 section 16, the generated insertion panics on a duplicate and reports the
-one-based entry number. Discarded forms are checked at expansion only.
+one-based entry number. Within a discard the macro checks only the syntax
+of its Rust token input.
 
 Ordinary and raw Rust string literals become EDN strings. String contents
 and tag names borrow static data. Numbers are limited to `i64` and finite

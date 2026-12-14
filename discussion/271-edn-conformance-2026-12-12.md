@@ -6,6 +6,7 @@ Relates: [066](066-edn-spec-conformance-2026-04-01.md),
 [068](068-umol-edn-code-review-2026-04-02.md),
 [164](164-dsl-edn-worklist-2026-07-27.md),
 [273](273-molecular-dsl-parsing-2026-12-13.md),
+[274](274-edn-adversarial-review-2026-12-13.md),
 [umol-edn specification](../umol-edn/spec/edn-spec.md)
 
 ## Scope
@@ -34,7 +35,15 @@ The [efficiency review](#efficiency-review) compares the implementation at
 `ecc3d1fb3` with alternatives and the [original measurements](#initial-cost-estimates).
 The completed stages in the [implementation plan](#implementation-plan)
 describe the code at each stage. [S6a](#s6a-simplifications) covers the
-revised Decisions 19 and 21–23 and the removal of unnecessary ordering work.
+revised Decisions 16, 19 and 21–23, [Decision 25](#native-reading-from-a-shared-cursor),
+[Decision 26](#skipping-readable-forms), [Decision 27](#native-map-key-conversion),
+[Decision 28](#serde-collection-output), [Decision 29](#serde-integer-output),
+[Decision 30](#rust-numeric-conversions), [Decision 31](#serde-positional-values),
+[Decision 32](#compact-serializer-output), the optional
+[generic derive trial](#generic-derives), [Decision 34](#native-tuples),
+[Decision 35](#borrowed-keyword-names), [Decision 36](#tag-namespace-option),
+[Serde keyword input](#serde-keyword-input), [native derive attributes](#native-derive-attributes),
+[tag reader errors](#tag-reader-errors) and the removal of unnecessary ordering work.
 
 ## Whitespace, comments and discard
 
@@ -183,8 +192,8 @@ five escapes in strings. Clojure 1.12.6's `clojure.edn` also accepts `\uNNNN`,
 
 ### Built-in tagged elements
 
-**Decision 12. Built-in payload validation.** Require a string for both `#inst` and
-`#uuid` in every build, even with an empty tag registry. Reject `#inst 7` and
+**Decision 12. Built-in payload validation.** When interpreting `#inst` or `#uuid`,
+require a string in every build, even with an empty tag registry. Reject `#inst 7` and
 `#uuid false`. Keep the dependencies optional. Without the corresponding feature,
 preserve the tagged string without validating its contents. With the feature,
 validate the [specified format](https://github.com/edn-format/edn#built-in-tagged-elements)
@@ -237,16 +246,16 @@ checks from Decision 12 before invoking a custom reader. Registration cannot
 replace those checks. Pass the original payload to the reader and use its return
 value. If no reader is registered, preserve the tag and payload in `Edn::Tagged`.
 
-During [discard](https://github.com/edn-format/edn#discard), require a readable
-form and apply the same built-in checks. Never invoke a user-supplied reader
-anywhere inside the discarded form, including nested tags and collections.
+During [discard](https://github.com/edn-format/edn#discard), apply the
+[readability rule](../umol-edn/spec/edn-spec.md#3-discard) throughout the
+form. No tag dispatch or built-in validation runs inside it (Decision 26).
 
 **Decision 17. User tag namespaces.** Require a namespace for every user-defined
 tag by default, including tags with registered readers. The
 [EDN tag rules](https://github.com/edn-format/edn#rules-for-tags) reserve unqualified
 names for built-ins. Registering `double` does not make `#double 5` valid by default.
-Registering `calc/double` handles `#calc/double 5`. Retain `allow_unknown_tags = true`
-as an explicit extension for unqualified user tags. Decision 12 still applies to
+Registering `calc/double` handles `#calc/double 5`. Retain the explicit
+[opt-in for unqualified user tags](#tag-namespace-option). Decision 12 still applies to
 `#inst` and `#uuid`.
 
 ### Serde enum representation
@@ -259,22 +268,21 @@ derives while preserving serde's variant names and renames. For example, use
 must round-trip with the default parse configuration. Use `EdnTagged<T>` for
 explicit tagged literals.
 
-**Open. Serde names outside the keyword grammar.** With
-`#[serde(rename = "bad key")]` a newtype variant carrying 3 writes
-`{:bad key 3}`. The tree converts back, but reading either text output
-fails at byte 11. Serde supplies names at serialization time, so the
-compile-time checks in S4g do not apply. The [specification](../umol-edn/spec/edn-spec.md#serde-enum-mapping)
-requires callers to supply valid keyword names. Decide whether to reject
-invalid variant and field names in the writer. Compare the cost of scanning
-names on the two S5b inputs and ordinary records. Verify both output paths
-with `bad key`, `id/1` and `geom/é`.
+**Serde field and variant names.** Keep the existing
+[caller contract](../umol-edn/spec/edn-spec.md#serde-enum-mapping).
+Callers supply valid, distinct EDN keyword names. Both Serde writers
+use them verbatim. With `#[serde(rename = "bad key")]` a newtype
+variant carrying 3 writes `{:bad key 3}`. The tree converts back, but
+reading either text output fails at byte 11. Document that consequence
+without rescanning static names on every write. The native derives
+retain their compile-time checks.
 
 ### Duplicate keys and set members
 
-**Decision 19. Duplicate input.** The general EDN readers reject duplicate
-map keys and set members by default. Derived text readers reject repeated
-recognized fields. Decision 23 covers ignored fields. Retain
-`DuplicateKeyPolicy::LastWins` as an explicit option for maps.
+**Decision 19. Duplicate input.** When constructing collections, the general
+EDN readers reject duplicate map keys and set members by default. Derived
+text readers reject repeated recognized fields. Decision 23 covers ignored
+fields. Retain `DuplicateKeyPolicy::LastWins` as an explicit option for maps.
 Determine uniqueness by
 [EDN equality](https://github.com/edn-format/edn#equality), including Decision 15
 for built-in tags. This rule concerns reading EDN literals. Ordinary insertion
@@ -324,9 +332,10 @@ Finishing a form releases its level. For example, `#_ a #_ b c` reaches depth on
 and `#_ #_ a b c` reaches depth two. Both yield `c`. A sequence of sibling forms
 must not accumulate call stack depth.
 
-**Decision 21. Source offsets.** Report zero-based UTF-8 byte offsets from the
-start of the original input. Preserve that origin when iterating over forms,
-reading tags and discards, or parsing a field from a subslice. Point to the
+**Decision 21. Source offsets.** For errors produced by the parser, report
+zero-based UTF-8 byte offsets from the start of the original input. Preserve
+that origin when iterating over forms, reading tags and discards, or
+parsing a field from a subslice. Point to the
 offending token or character and use the input length for unexpected EOF.
 When reading an embedded grammar directly from the stream, locate the
 opening quote. A conversion through an already parsed field has no interior
@@ -335,7 +344,8 @@ positions. Do not parse the field again to recover them.
 Include `offset: usize` on parse errors where needed. `InvalidInst` and
 `InvalidUuid` carry both the reason and the offset of the offending payload.
 For a malformed timestamp or UUID string, this is its opening quote.
-A missing payload at end of input remains `UnexpectedEof`.
+A missing payload at end of input remains `UnexpectedEof`. Custom readers
+supply their own errors under [Decision 40](#tag-reader-errors).
 
 **Decision 23. Derived struct fields.** In native `FromEdn` derives, match fields
 only by keyword. Ignore unrecognized entries by default. With
@@ -347,9 +357,9 @@ report if several are unknown.
 
 A lenient derived text reader skips unrecognized entries without remembering
 their keys. Thus `{:n 3 :x 1 :x 2}` can yield `n = 3` through the derive while
-`read_string` rejects the duplicate. This exception concerns only fields
-the typed reader ignores. A complete EDN value read for a field still uses
-the usual map and set rules.
+`read_string` rejects the duplicate. Decision 26 covers the contents of
+ignored entries. A complete EDN value read for a field still uses the
+usual map and set rules.
 
 For a struct with one field `n`, `{:n 3 "n" 8}` yields `n = 3` by default.
 With `deny_unknown_fields`, the string key is an error. In `{"n" 3}` the required
@@ -369,6 +379,225 @@ Both native derives reject invalid or conflicting keyword names at compile time.
 Check each enum after renaming or kebab-case conversion. A unit variant
 and a data-carrying variant also need separate names because both accept
 single-entry maps.
+
+### Native reading from a shared cursor
+
+**Decision 25. One value from the enclosing stream.** Add one provided
+method to [FromEdn](../umol-edn/src/traits.rs). Its name identifies
+the source, as in `from_edn` and `from_edn_str`.
+
+```rust
+fn from_edn_stream(
+    stream: &mut EdnStreamDeserializer<'de>,
+) -> Result<Self, EdnError> {
+    let value = stream.read_value()?;
+    Ok(Self::from_edn(&value)?)
+}
+```
+
+On success, consume one value and leave the next field, element or closing
+delimiter to the caller. Keep the original input lifetime, byte positions
+and enclosing depth. A failure can return immediately. The default builds
+one tree for the requested value. Implementing `from_edn` alone remains
+sufficient.
+
+The default `from_edn_str` creates a cursor, calls `Self::from_edn_stream`
+and checks EOF on success. An existing `from_edn_str` override still handles
+whole inputs. Nested calls use `from_edn_stream` directly. This lets a
+derived record read `:rows` straight into a `Vec<i64>`, with each integer
+read from the same cursor. The [comparison in 274](274-edn-adversarial-review-2026-12-13.md#one-record-four-ways)
+shows the memory cost of building a tree for the field first.
+
+### Skipping readable forms
+
+**Decision 26. Readability.** Use [§3 of the crate specification](../umol-edn/spec/edn-spec.md#3-discard)
+for `#_`, `read_skip_value`, `read_value_slice` and entries ignored by
+lenient native readers. Upstream requires a readable operand for `#_`
+and leaves the extent of validation implicit. We require syntax only.
+The depth limit in Decision 20 still applies.
+
+This revises the treatment of discarded input in Decisions 16 and 19.
+For example, `#_ #{(1) [1]} 7` yields `7`. Constructing that set would
+require comparing its members. Skipping it requires no membership table.
+The same distinction lets a reader skip a tagged form without interpreting
+its payload or a number without converting it to a supported Rust type.
+
+### Native map key conversion
+
+**Decision 27. Native maps.** Callers who need to preserve every entry
+must choose a conversion that keeps the keys in that map distinct.
+`FromEdn` and `ToEdn` use ordinary map insertion. If keys collide after
+conversion, an entry can be lost silently. Neither direction guarantees
+which value survives.
+
+- On input, `{:a 2 "a" 3}` is valid EDN. A derived unit enum `K { A }`
+  accepts both keys as `K::A`, so a `BTreeMap<K, i64>` holds one entry.
+- On output, `None::<Option<u8>>` and `Some(None)` both encode as `nil`.
+
+The reader's `DuplicateKeyPolicy` still applies to keys that are equal
+under EDN equality before conversion.
+
+### Serde collection output
+
+**Decision 28. Serde maps and sets.** For valid, lossless output, callers
+must ensure that distinct map keys and distinct `serde::EdnSet` members
+remain distinct under [EDN equality](../umol-edn/spec/edn-spec.md#16-equality).
+Keep compact serialization direct. Checking arbitrary keys and members
+would require retaining them for comparison.
+
+With the two option values from Decision 27, compact output can produce
+`{nil 1 nil 2}` or `#{nil nil}`. The default reader rejects both.
+`serde::to_value` and pretty printing build a tree, where insertion can
+replace a map entry or merge set members. Decision 19 still governs input.
+
+### Serde integer output
+
+**Decision 29. Ordinary integers.** Use the `i64` range for ordinary
+integers in compact, pretty and tree output. Choosing a layout should
+not change which values the writer accepts. For a `u64` above `i64::MAX`,
+all three writers report `SerError::OutOfRange`, including with
+`bignum`. With that feature, callers can use `serde::EdnBigInt`
+explicitly for larger integers.
+
+Only the compact writer needs a new range check. Keep its existing
+`itoa` formatting. The [tree reader's promotion rule](../umol-edn/spec/edn-spec.md#5-integers)
+for unsuffixed integers stays unchanged.
+
+### Rust numeric conversions
+
+**Decision 30. Callers own the range of their Rust values.** Keep
+`FromEdn` and `ToEdn` for `usize`. Native output uses `Edn::Int`, so
+callers must supply values that fit in `i64`. The existing conversion
+panics above that range, even with `bignum`.
+
+Keep the ordinary Rust cast from `f64` to `f32` in both native and Serde
+readers. For example, `1e100` is a finite EDN float that becomes positive
+infinity when read as `f32`. Neither conversion needs a new overflow check.
+
+### Serde positional values
+
+**Decision 31. Fixed-length targets consume the whole sequence.** Require
+the declared arity for tuples, fixed-length arrays, tuple structs and
+tuple variants. A pair accepts `[1 2]` and rejects both `[1]` and
+`[1 2 3]`. The same rule applies to `{:app/Pair [1 2]}` and
+`#app/Pair [1 2]` when reading a two-field enum variant.
+
+Keep the existing input shapes. Where Serde already accepts a set as
+a sequence, use its unspecified iteration order. Either `(1, 2)` or
+`(2, 1)` can result from reading `#{1 2}` as a pair. Callers who need
+positions should supply an ordered sequence. A tuple variant in a
+single-entry map still requires a vector under Decision 18.
+
+### Compact serializer output
+
+**Decision 32. Keep `serde::EdnSerializer` public.** Code that accepts a
+Serde serializer can write to `&mut EdnSerializer` but receives `()` on
+success. Let the caller retrieve the compact text directly.
+
+```rust
+impl EdnSerializer {
+    pub fn into_string(self) -> String
+}
+```
+
+The serializer creates its own string. `into_string` consumes the serializer
+and moves out that string without copying or validating it. After a failed
+serialization the string may contain partial output. The name identifies
+the result, while `into_inner` on the collection wrappers returns the
+value they wrap.
+
+### Generic derives
+
+**Decision 33. Try generic derives after the cursor changes.** The main
+use case is a derived record with a borrowed `Cow<'a, str>` field.
+Preserve the caller's lifetime, type and const parameters and `where`
+clause. Generate only the bounds needed by each derive. For example, a
+skipped cache needs `Default` on input and no EDN traits.
+
+A handwritten implementation type-checked with a borrowed name, a
+`[T; N]` field, recursive children and a skipped cache. Requiring
+`Vec<Node<T>>: FromEdn<'de>` to implement `FromEdn<'de>` for `Node<T>`
+caused a cycle in a separate probe. A bound on `T` sufficed. The trial
+must still show that the macros can generate these bounds simply.
+
+Limit the trial to one implementation pass of at most 20 minutes.
+Stop sooner if it needs custom type or lifetime analysis, new attributes,
+dependencies or changes to the runtime traits. If the simple approach
+falls short, drop the experimental changes, record the specific limit
+in [274](274-edn-adversarial-review-2026-12-13.md#signature-limits-to-discuss-separately)
+and continue with the remaining work. Manual implementations remain available.
+
+### Native tuples
+
+**Decision 34. Support tuple lengths 1–8.** Native `FromEdn` accepts a
+list or vector of the declared length. `ToEdn` writes a vector. For
+example, `(3,)` reads from `(3)` or `[3]` and writes as `[3]`. The range
+applies to Rust tuples. Unit `()` and derived enum variants are unchanged.
+
+### Borrowed keyword names
+
+**Decision 35. Return the keyword name as an input slice.** Change the
+native cursor method to
+
+```rust
+impl<'de> EdnStreamDeserializer<'de> {
+    pub fn read_keyword_name(&mut self) -> Result<&'de str, ParseError>
+}
+```
+
+The complete spelling after `:`, including any namespace, is a contiguous
+slice of the input. Keywords have no escapes and the reader preserves
+their spelling. The current implementation always returns `Cow::Borrowed`.
+The new signature makes the borrow explicit. Keep `Cow<'de, str>` for
+`read_string` and `read_string_or_keyword` because decoding string escapes
+can require owned text.
+
+### Tag namespace option
+
+**Decision 36. Rename the option for unqualified user tags.** Rename
+`ParseConfig::allow_unknown_tags` to `allow_unqualified_user_tags`.
+Keep the default `false` and the behavior in Decision 17. The option
+controls whether a user tag may omit its namespace. For example, the
+default reader preserves an unregistered `#app/example 5` and rejects
+`#example 5` even with a registered reader. The built-ins `#inst` and
+`#uuid` remain available in both modes.
+
+### Serde keyword input
+
+**Decision 37. Accept keywords and strings for `EdnKeyword`.** Reject
+other EDN types before Serde converts them to text. For example, the
+symbol `a` and, with `bignum`, the integer `12N` are type errors. Keep
+string input for interoperability with JSON. Callers remain responsible
+for the spelling of names in strings. Keep ordinary `String` conversion
+and the native keyword reader unchanged.
+
+### Native derive attributes
+
+**Decision 38. Honor `#[edn(skip)]` on positional fields.** Omit the
+field on output and use `Default::default()` on input. It occupies no
+position in a tuple variant. For example, a three-field variant with
+the middle field skipped writes a two-element vector. Both native
+readers consume exactly those two elements. A skipped field needs no
+EDN conversion in either direction.
+
+**Proposed spelling when the only field is skipped.** For
+`Value(#[edn(skip)] String)`, reuse the unit variant representation
+in [Decision 24](#reader-contracts-and-costs) and write `:value`.
+A transparent wrapper has no variant name. Write `nil` and default
+the field on input. Neither spelling exposes the skipped value.
+
+**Decision 39. Apply `#[edn(default)]` on enums to named variant fields.**
+Use the same missing-field rules as for structs. With the attribute,
+`{:rectangle {:width 3}}` supplies zero for an absent `height: i64`.
+Keep the existing rules for optional and skipped fields. This does
+not select a variant or change tuple length.
+
+### Tag reader errors
+
+**Decision 40. Pass callback errors through unchanged.** The
+[callback](../umol-edn/src/config.rs) receives an EDN value and supplies
+its own error, including any offset. Keep the existing
+[dispatch](../umol-edn/src/parser.rs) without reconstructing a location.
 
 ### Reader observations
 
@@ -553,12 +782,10 @@ There are different tradeoffs for different workloads.
   positions and depth. Generic `FromEdn` accepts a tree or a complete
   string, so a general solution of this kind would change the interface.
   Moving the existing slice conversion earlier alone still reads twice.
-- For skips, slices and `#_`, scanning a readable form can avoid retaining
-  sequence elements or ordinary map values. Exact duplicate detection
-  still needs information about keys and set members. Simply balancing
-  brackets also accepts malformed numbers, escapes and tags in discarded
-  input. That weakens readability under Decision 16. Suppressing user
-  callbacks in discards costs no second parse and avoids side effects.
+- For skips, slices and `#_`, the reviewed implementation retained keys
+  and set members to detect duplicates. [Decision 26](#skipping-readable-forms)
+  removes that work. Counting brackets alone would miss malformed numbers,
+  escapes and incomplete tags.
 
 ### What duplicate rejection actually costs
 
@@ -664,10 +891,11 @@ Restoring unqualified variant tags would trade away default readability
 under Decision 17. Changing the wire format buys little for compact
 output. A small-map representation could preserve it but would affect
 every map operation and potentially the size of every `Edn`. The
-[invalid serde name](#serde-enum-representation) question is separate.
-Checking names in both writers would scan the names on every record.
-Relying on the current caller contract can produce unreadable output.
-There is no timing for that proposed check.
+[Serde name contract](#serde-enum-representation) avoids rescanning
+static names on every record. For 1,024 scalar variants the
+[isolated name scans](274-edn-adversarial-review-2026-12-13.md#cost-of-validating-serde-names)
+took 8.27 µs and compact output took 12.07 µs. These separate measurements
+do not estimate the incremental cost of an integrated check.
 
 One existing check has a similar tradeoff. [Display](../umol-edn/src/display.rs)
 scans tag names again even for a tree just read from text. For a directly
@@ -1057,10 +1285,12 @@ for internal helpers and track open findings in this worklist.
   explicitly where equality hides the distinction.
 - Compare [FromEdn::from_edn_str](../umol-edn/src/traits.rs) to `read_string`
   followed by `from_edn` on well-formed input. Both must produce identical
-  values. A successful read consumes exactly one complete form, allowing
+  values, except that Decision 27 leaves the surviving value unspecified
+  when converted map keys collide.
+  A successful read consumes exactly one complete form, allowing
   trailing separators, comments and discards. A failure can stop immediately.
   Test the relevant error and position on each path independently. Apply
-  Decisions 19, 21 and 23 to ignored fields and tree conversions.
+  Decisions 19, 21, 23 and 26 to ignored fields and tree conversions.
 - `Edn` remains openly constructible. `Edn::Tagged`, custom reader output,
   `EdnTagged` conversions and `DynEdn::new` can supply payloads a text reader
   would reject. Parsing validates input. Ownership conversion preserves values.
@@ -1552,7 +1782,7 @@ for internal helpers and track open findings in this worklist.
   variant and field names. The [parity tests](../umol-edn/tests/parity.rs)
   keep explicit tags beside and around variants. Compact, pretty and tree
   output round-trip under the default configuration, including nested
-  variants and qualified renames. See the [open question on invalid
+  variants and qualified renames. See the [caller contract for Serde
   names](#serde-enum-representation).
 
   The [timings](../umol-edn/benches/parsing.rs) and
@@ -1595,7 +1825,10 @@ for internal helpers and track open findings in this worklist.
 #### S6a simplifications
 
 The [efficiency review](#efficiency-review) gives the inputs, measurements
-and tradeoffs. Keep the existing public signatures. Update the affected
+and tradeoffs. Add the methods in [Decision 25](#native-reading-from-a-shared-cursor)
+and [Decision 32](#compact-serializer-output). Change the keyword return
+type under [Decision 35](#borrowed-keyword-names) and rename the tag
+option under [Decision 36](#tag-namespace-option). Update the affected
 parts of the [specification](../umol-edn/spec/edn-spec.md), rustdoc and
 tests with each change. Use single-fault cases for precise diagnostics.
 Where several errors compete, exercise the early return without requiring
@@ -1623,12 +1856,39 @@ the tree and stream to choose the same error.
   `{:n 3}` tree no longer allocates a set of consumed names.
 
 - **S6a.3 · Breaking** [dep: S6a.2, S4d, S4e] **Read named fields once.**
-  Change the shared struct and named-variant code in
-  [derive_from_edn.rs](../umol-edn-macros/src/derive_from_edn.rs).
-  Convert recognized fields in input order with `read_value` and
-  `FromEdn::from_edn`. This uses the parsed field directly and bypasses
-  any specialized text reader for that field. Keep presence independent
-  of the field value.
+  Add `FromEdn::from_edn_stream` and update the default `from_edn_str`
+  in [traits.rs](../umol-edn/src/traits.rs) first. Specialize the cursor
+  method for primitives, strings, keywords, `Option`, vectors, arrays and
+  tuples. Preserve accepted list and vector forms. For `Edn`, return
+  the value from `read_value` directly. Keep maps and sets on the default
+  path pending separate consideration of uniqueness.
+
+  Add the missing `impl_tuple!` invocations for lengths 1 and 5 under
+  [Decision 34](#native-tuples). Check both input forms, exact length
+  and cursor advancement for the new arities. Match `Edn::Vector` on
+  output since EDN equality alone also accepts a list. Document the
+  supported range in the native trait rustdoc.
+
+  Apply [Decision 35](#borrowed-keyword-names) in
+  [streaming.rs](../umol-edn/src/streaming.rs) and both keyword call
+  sites in the native derive. Check the original slice and the cursor
+  position after a qualified Unicode keyword. Update the
+  [token tests](../umol-edn/tests/tokens.rs) and
+  [identifier property](../umol-edn/tests/property.rs) while preserving
+  their coverage of the mixed reader.
+
+  Limit [graph-IR](../umol-graph-ir/src/dsl) edits to the mechanical
+  migration of the direct callers in `boolean.rs`, `constraint.rs`,
+  `edn_utils.rs`, `molecule.rs` and `refs.rs`. Borrow for matching and
+  copy only for owned fields. Return `Cow::Borrowed` from the existing
+  `read_single_key_map_header` helper so its callers stay unchanged.
+  Run the affected DSL tests. Parsing policy stays in [273](273-molecular-dsl-parsing-2026-12-13.md).
+
+  In [derive_from_edn.rs](../umol-edn-macros/src/derive_from_edn.rs),
+  generate the cursor method for structs and transparent wrappers.
+  In the shared struct and named-variant code, read recognized fields in
+  input order through their types' `from_edn_stream` methods. Keep presence
+  independent of the field value.
   Reject a repeated recognized key before reading its second value
   and a strict unknown key as soon as identified. Skip ignored pairs
   without an `EdnSet` or a second parse of non-keyword keys. Check for
@@ -1636,8 +1896,11 @@ the tree and stream to choose the same error.
 
   In the [derive tests](../umol-edn/tests/derives.rs), distinguish
   repeated ignored keys from repeated recognized keys and duplicates
-  inside a parsed value. Cover borrowing, enclosing depth, direct syntax
-  offsets and conversion errors without an interior location. Check
+  inside a parsed value. Test consecutive reads, an enclosing delimiter
+  and trailing input at the whole-string boundary. Use `read_subgrammar`
+  in the `Quantity` cursor override to check original quote offsets.
+  Cover borrowing, enclosing depth, direct syntax offsets and fallback
+  conversions without an interior location. Check
   that a bad first field can fail before reading a large tail. Compare
   the small record, 1,024 ignored keys and `:rows` in the
   [timing](../umol-edn/benches/parsing.rs) and
@@ -1647,15 +1910,25 @@ the tree and stream to choose the same error.
 
 - **S6a.4 · Breaking** [dep: S6a.3, S4c] **Stop replaying rejected forms.**
   In the [native derive](../umol-edn-macros/src/derive_from_edn.rs),
-  remove whole-input retries through `expand_from_tree`. Read newtype
-  payloads and tuple elements once on the enclosing stream and convert
-  them as in S6a.3. Fail on an incompatible shape, unknown variant or
+  generate `from_edn_stream` for enums and remove whole-input retries
+  through `expand_from_tree`. Use the shared field reader for named
+  variants. Delegate newtype payloads and tuple elements to their
+  `from_edn_stream` methods. Fail on an incompatible shape, unknown variant or
   extra entry without scanning the remaining input for a preferred error.
   Keep all three unit spellings, `nil` for unit map payloads, exact tuple
-  arity, single-entry maps and complete input on success. Test valid
+  arity and single-entry maps. Leave EOF to `from_edn_str`. Test valid
   nested variants, wrong payloads and an invalid first element followed
   by a large tail. Leave `EdnError::shift_offset` available to readers
   that actually parse subslices.
+
+  Apply [Decisions 38 and 39](#native-derive-attributes) in the reader
+  and [writer](../umol-edn-macros/src/derive_to_edn.rs) as applicable.
+  Count only emitted tuple positions. Check the exact output and both
+  readers in [derives.rs](../umol-edn/tests/derives.rs) with a skipped
+  middle field, a skipped sole field and a named variant with missing,
+  optional and skipped fields. Use a skipped type that implements
+  `Default` alone. Clarify the [attribute table](../umol-edn/src/lib.rs)
+  and the [native enum mapping](../umol-edn/spec/edn-spec.md#13-maps).
 
 - **S6a.5 · Breaking** [dep: S5c] **Check literal duplicates at construction.**
   In the [literal macro](../umol-edn-macros/src/lib.rs), remove `LiteralKey`,
@@ -1664,8 +1937,9 @@ the tree and stream to choose the same error.
   Move duplicate cases from expansion diagnostics and
   [compile-fail examples](../umol-edn/src/lib.rs) to
   [construction tests](../umol-edn/tests/macros.rs). Cover NFC collisions,
-  equal list and vector keys, reordered maps, discarded forms, macro
-  forwarding and both feature-dependent cases. Keep syntax diagnostics
+  equal list and vector keys, reordered maps, macro forwarding and both
+  feature-dependent cases. Check that discarded forms require complete
+  macro syntax and perform no duplicate checks. Keep syntax diagnostics
   and derive name checks at expansion. Update the
   [README](../umol-edn/README.md) and macro documentation.
 
@@ -1680,9 +1954,102 @@ the tree and stream to choose the same error.
   and the `nested_ordering` benchmark. Keep the existing protection
   against repeated comparisons of nested keys in larger collections.
 
+- **S6a.7 · Breaking** [dep: S6a.4, S3d] **Skip readable forms directly.**
+  Use one syntax scan for the [tree reader's](../umol-edn/src/parser.rs)
+  discards, the [cursor's](../umol-edn/src/streaming.rs) skips, slices
+  and discards, and ignored entries in the native derive (Decision 26).
+  Share the lexical rules. Check numeric feature support only when
+  converting a number. Avoid building values, decoding strings into
+  buffers or storing keys and members during the scan.
+
+  Pair the [§3 examples](../umol-edn/spec/edn-spec.md#3-discard) with
+  retained values. Update the parser's discarded map and set cases,
+  [ignored fields](../umol-edn/tests/derives.rs), [tag payloads](../umol-edn/tests/tags.rs),
+  [numeric tokens](../umol-edn/tests/tokens.rs) and discarded duplicates in
+  [whitespace](../umol-edn/tests/whitespace.rs) and
+  [conformance](../umol-edn/tests/conformance.rs) tests. Exercise unreadable
+  nested input, original offsets, depth 128/129, callback suppression and
+  the next cursor position. Compare skip, slice and discard allocations
+  on the [flat vector](274-edn-adversarial-review-2026-12-13.md#one-flat-vector)
+  and growing maps and sets.
+
+- **S6a.8 · Additive** [dep: S3d, S4c, S5b] **Document collection conversions.**
+  Use the [native map](#native-map-key-conversion) and
+  [Serde](#serde-collection-output) examples in
+  [§13](../umol-edn/spec/edn-spec.md#13-maps) and
+  [§14](../umol-edn/spec/edn-spec.md#14-sets). Document possible loss in
+  [FromEdn and ToEdn](../umol-edn/src/traits.rs). Explain the caller's
+  responsibility and the consequences for compact and tree output in
+  the [Serde rustdoc](../umol-edn/src/serde.rs). Include the
+  [field and variant name requirements](#serde-enum-representation).
+  Keep the implementations unchanged.
+
+- **S6a.9 · Breaking** [dep: S5b] **Use one integer range across Serde writers.**
+  In [ser.rs](../umol-edn/src/ser.rs), apply the tree writer's `u64`
+  limit to compact output under [Decision 29](#serde-integer-output).
+  Test `i64::MAX` as a `u64`, its successor and `u64::MAX` through
+  `serde::to_string`, `serde::to_string_pretty` and `serde::to_value`
+  with and without `bignum`. Check the value or the existing
+  `SerError::OutOfRange` with target `i64`. Cover explicit `serde::EdnBigInt`
+  output with `bignum`. Document the range in [§5](../umol-edn/spec/edn-spec.md#5-integers).
+
+  For [Decision 30](#rust-numeric-conversions), document the existing
+  `usize` precondition and panic in [ToEdn](../umol-edn/src/traits.rs).
+  Align the [error documentation](../umol-edn/src/error.rs) and correct
+  the integer macro comment about `u64` and signed input. Leave native
+  integer conversions and both `f32` casts unchanged.
+
+- **S6a.10 · Breaking** [dep: S5a] **Read Serde tuples and keywords by type.**
+  Apply [Decision 31](#serde-positional-values) in
+  [de.rs](../umol-edn/src/de.rs). Use the length already available
+  for each collection and the existing Serde length error. Keep the
+  `EdnTagged` wrapper protocol and variable-length sequences unchanged.
+  No sorting, buffering or second traversal is needed.
+
+  Test short, exact and long inputs for tuples, arrays, tuple structs
+  and both tuple variant representations. Cover lists, vectors and
+  sets where supported. Check set membership without prescribing order.
+  Document positional conversion in the [crate specification](../umol-edn/spec/edn-spec.md)
+  and [Serde rustdoc](../umol-edn/src/serde.rs).
+
+  For [Decision 37](#serde-keyword-input), use the existing keyword
+  token in [EdnKeyword](../umol-edn/src/edn.rs) and the EDN deserializer.
+  In [parity.rs](../umol-edn/tests/parity.rs) check keyword and string
+  input, JSON interoperability and rejection of symbols, characters,
+  tagged keywords and, with `bignum`, `12N` and `3.0M`. Avoid rescanning
+  names or changing other Serde string conversions.
+
+- **S6a.11 · Additive** [dep: S5b] **Expose the compact serializer's output.**
+  Implement [Decision 32](#compact-serializer-output) in
+  [ser.rs](../umol-edn/src/ser.rs). Use `into_string` in `serde::to_string`
+  after successful serialization. Document ownership and partial output
+  on error. From outside the crate, serialize through the public adapter
+  and compare the extracted text with `serde::to_string`. Exercise an
+  error without prescribing the contents of the partial buffer.
+
+- **S6a.12 · Additive, deferrable** [dep: S6a.4] **Try generic derives.**
+  Apply the [Decision 33 limit](#generic-derives) to
+  [FromEdn](../umol-edn-macros/src/derive_from_edn.rs) and
+  [ToEdn](../umol-edn-macros/src/derive_to_edn.rs). Use the existing
+  `syn` support for generics. Check borrowing through the tree and cursor,
+  owned text for escapes, an input lifetime already named `'de`, and
+  bounds for recursive, defaulted and skipped fields. Exercise structs,
+  enums and transparent wrappers in [derive tests](../umol-edn/tests/derives.rs).
+  Keep the changes only if both derives work and the focused tests pass.
+
+- **S6a.13 · Breaking** [dep: S3b] **Rename the tag namespace option.**
+  Apply [Decision 36](#tag-namespace-option) in [ParseConfig](../umol-edn/src/config.rs)
+  and the [parser](../umol-edn/src/parser.rs). Migrate rustdoc, the
+  [specification](../umol-edn/spec/edn-spec.md#15-tagged-literals), tests,
+  benchmarks and [fuzz targets](../umol-edn/fuzz/fuzz_targets). Verify
+  qualified and unqualified tags with and without registered readers in
+  [tags.rs](../umol-edn/tests/tags.rs). Keep built-in validation unchanged.
+  Document [Decision 40](#tag-reader-errors) on `TagFn` and in the
+  specification's offset rule. Keep the existing callback error test.
+
 #### S6b verification
 
-- **S6b · Additive** [dep: S6a.1, S6a.4, S6a.5, S6a.6] Run the verification
+- **S6b · Additive** [dep: S6a.1, S6a.5, S6a.6, S6a.7, S6a.8, S6a.9, S6a.10, S6a.11, S6a.13] Run the verification
   below. Repeat the `umol-edn` benchmarks from S0c on identical inputs and feature sets,
   substituting `jiff` for `chrono` in timestamp builds. Record acceptance
   and value agreement, allocations, timing ranges and any remaining
@@ -1721,6 +2088,7 @@ molecule, reaction and span examples and `edn_defaults` measurements moved to
 tests and lint remain integration checks. Record any molecular DSL findings
 in 273.
 
-**Remaining critical path.** S6a.2 → S6a.3 → S6a.4 → S6b. The standalone
-reader, literal macro and ordering changes are independent of that chain
-and join it at S6b.
+**Remaining critical path.** S6a.2 → S6a.3 → S6a.4 → S6a.7 → S6b. The standalone
+reader, literal macro, ordering, collection documentation, Serde changes
+and tag option rename join that chain at S6b. S6a.12 is optional.
+Include it in S6b verification if retained.

@@ -1,0 +1,964 @@
+# 274 — Adversarial review of umol-edn
+
+Status: Proposed
+Date: 2026-12-13
+Relates: [271](271-edn-conformance-2026-12-12.md),
+[EDN specification](../umol-edn/spec/edn-spec.md),
+[code reviews](../docs/development/code-reviews.md),
+[review cycle](../.agents/skills/review-cycle/SKILL.md)
+
+## Scope
+
+Review `umol-edn` and `umol-edn-macros` at
+`87a3aa99d7387ce5e45717ce2c00622805c4bf52`, before
+[S6a](271-edn-conformance-2026-12-12.md#s6a-simplifications).
+The [implementation plan](#implementation-plan) tracks fixes identified by
+this review. [Work already in 271](#work-already-in-271) stays there.
+Decisions in 271 cover the
+[native reader interface](271-edn-conformance-2026-12-12.md#native-reading-from-a-shared-cursor),
+[skipping](271-edn-conformance-2026-12-12.md#skipping-readable-forms),
+[native map conversion](271-edn-conformance-2026-12-12.md#native-map-key-conversion),
+[Serde collection output](271-edn-conformance-2026-12-12.md#serde-collection-output),
+[Serde integer output](271-edn-conformance-2026-12-12.md#serde-integer-output),
+[Rust numeric conversions](271-edn-conformance-2026-12-12.md#rust-numeric-conversions),
+[Serde positional values](271-edn-conformance-2026-12-12.md#serde-positional-values),
+[compact serializer output](271-edn-conformance-2026-12-12.md#compact-serializer-output),
+the [generic derive trial](271-edn-conformance-2026-12-12.md#generic-derives),
+[native tuples](271-edn-conformance-2026-12-12.md#native-tuples),
+[borrowed keyword names](271-edn-conformance-2026-12-12.md#borrowed-keyword-names),
+the [tag namespace option](271-edn-conformance-2026-12-12.md#tag-namespace-option),
+[Serde keyword input](271-edn-conformance-2026-12-12.md#serde-keyword-input),
+[native derive attributes](271-edn-conformance-2026-12-12.md#native-derive-attributes)
+and [tag reader errors](271-edn-conformance-2026-12-12.md#tag-reader-errors).
+
+For each proposed runtime check, identify the EDN rule, API guarantee or
+concrete downstream requirement it serves. A caller's choice of a lossy
+conversion alone warrants documenting the consequence. It does not
+justify a new check or removing support for the type.
+
+The [whitepaper](../docs/umol-whitepaper.pdf) uses EDN as the outer
+representation. The molecular grammar, its integer widths and its handwritten
+readers remain in [273](273-molecular-dsl-parsing-2026-12-13.md).
+The comparison here requires the same values for well-formed inputs.
+When native map keys collide after conversion, Decision 27 leaves the
+surviving value unspecified.
+A failure can stop as soon as it is known. Neither diagnostic ordering nor
+agreement on which of several faults to report justifies extra parsing.
+
+### What changes the decision
+
+1. **Read nested values on the parent cursor in S6a.3–4.**
+   The [cursor measurements](#one-flat-vector) show that ignoring a
+   1,024-integer vector costs the same 98,112 requested bytes as building
+   it. On a record containing that vector, converting each field through
+   one tree removed most of the time lost to reparsing. Reading directly
+   into the destination reduced peak heap use from 57,344 to 8,192 bytes.
+   The agreed `FromEdn::from_edn_stream` method makes this possible
+   for generic fields.
+2. **Fix failures on ordinary values.** Compact Serde can join two
+   tokens, fixed-length targets silently accept extra elements and a
+   derived writer can emit a field marked `skip`. These need local
+   corrections in [Serde](#readable-output-and-lost-values) and the
+   [derives](#derives). They do not require a stricter EDN grammar.
+3. **Keep representability decisions where the conversion happens.**
+   [Different keys can collapse](#map-keys-and-set-members-after-conversion)
+   after the wire reader has done everything right. Callers choose
+   native key conversions in both directions and bear the risk of
+   losing an entry. For Serde output, callers must keep map keys and
+   set members distinct under EDN equality.
+4. **Treat [decimal hashing](#decimal-keys) as a correctness issue.**
+   A short accepted decimal can panic when hashed with overflow checks.
+   Less extreme exponents already allocate in proportion to the exponent.
+5. **Take the cheap wins before adding dependencies.** Avoid tree clones,
+   per-element temporary strings and redundant buffers. Copy unescaped
+   spans in `Display`. The [timings](#algorithms-and-dependencies)
+   give little reason to change float conversion or adopt an arena yet.
+
+The [disposition of the findings](#disposition-of-the-findings) covers
+the implications for 271. The detailed review also covers
+[interfaces](#interfaces-and-generated-code), [names](#nomenclature),
+[documentation](#documentation) and [tests](#tests-and-generators).
+
+### How to read the evidence
+
+Identifiers such as S1 and L1 refer to individual claims in this review.
+S0a, S1a and similar labels identify local implementation steps.
+S6a and S6b refer to 271. Of 76 claims, 60 were
+confirmed, two reduced, two left open and 12 refuted as current defects.
+Seven of the refutations concern historical migrations. The verdicts use
+the [review guide’s definitions](../docs/development/code-reviews.md#review-and-refutation-stance).
+Priority follows the consequences above, irrespective of the number of
+individual documentation or test corrections.
+
+The citations below use the reviewed revision. Bare Rust paths start in
+[umol-edn/src](../umol-edn/src), `M/` in
+[umol-edn-macros/src](../umol-edn-macros/src), and `tests/` in
+[umol-edn/tests](../umol-edn/tests). Section numbers refer to the crate
+specification. The [conversion contract](../docs/development/data-types.md#conversion)
+requires preservation where the target can represent the input. The
+[review guide](../docs/development/code-reviews.md#priority-order) separates
+costs forced by an interface from local optimizations.
+
+The common deferral check for each defense covered the [index](000-status.md), the
+decisions in [066](066-edn-spec-conformance-2026-04-01.md),
+[068](068-umol-edn-code-review-2026-04-02.md),
+[077](077-umol-edn-usability-review-2026-04-07.md) and
+[078](078-edn-subgrammar-design-2026-04-09.md), and current scope in
+[164](164-dsl-edn-worklist-2026-07-27.md), 271 and 273.
+An existing observation in 271 is identified where it matters.
+An accepted change in S6a is accounted for once. A confirmed observation
+does not by itself settle the remedy.
+
+### Consumers and scope of inspection
+
+The review covered 21 runtime and three macro source files, generated
+bodies, the public feature surface, integration and unit tests, property
+strategies, benchmark inputs, fuzz entry points, examples and documentation.
+The source inventory counted 618 function sites including templates and
+trait implementations. Counts refer to definitions before expansion.
+They give no estimate of downstream usage.
+
+- [Graph IR](../umol-graph-ir/Cargo.toml) enables `macros` and `indexmap`.
+  The [configuration types](../umol-graph-ir/src/dsl/config.rs) use native
+  derives. [IDs](../umol-graph-ir/src/ir/id.rs) use transparent delegation.
+  The [edit reader](../umol-graph-ir/src/dsl/edit.rs) uses the map helper,
+  and [reference readers](../umol-graph-ir/src/dsl/refs.rs) read integers
+  from the cursor. [Python molecule operations](../umol-py/src/molecule.rs)
+  reach the [molecule boundary](../umol-graph-ir/src/dsl/molecule.rs).
+- No direct production caller was identified for the failing positional
+  derive examples, the literal macro or the optional Serde adapters outside
+  the two crates. The published interfaces and 077 justify reviewing them.
+  Tests, examples, fuzz targets and benchmarks establish behavior only.
+  External use is unknown. There is no separate Python EDN API to migrate.
+
+## EDN semantics
+
+The [upstream text](https://github.com/edn-format/edn#spec)
+describes itself as informal. [edn-format.dev](https://edn-format.dev/)
+links to it and gives a narrower list of separators. I used upstream for
+wire requirements and the crate specification for local choices. The site’s
+diagrams and Rust’s tokenization are useful comparisons. Neither resolves
+omissions in the upstream prose.
+
+| Area | Evidence and disposition |
+| --- | --- |
+| Encoding, boundaries and `#_` (§§0–3) | UTF-8 positions, comma, the 25 Unicode whitespace characters, CR/LF/CRLF, quote and backslash boundaries, nesting and dangling discards have coverage in [whitespace](../umol-edn/tests/whitespace.rs) and [depth tests](../umol-edn/tests/depth.rs). Upstream [requires a readable discard and suppresses callbacks](https://github.com/edn-format/edn#discard). Keeping those rules does not require retaining each discarded sequence. |
+| Literals and names (§§4–10) | [Token tests](../umol-edn/tests/tokens.rs) and `parser.rs:200–510` distinguish ASCII numeric grammar from Unicode letters, numbers and two continuing mark categories. Keep the explicit mark extension, no normalization, the single slash symbol and the five string escapes. Raw Rust identifier spelling in `edn!` cannot restore distinctions lost before expansion. |
+| Collections (§§11–14) | [Upstream equality](https://github.com/edn-format/edn#equality) equates equal lists and vectors. A shape test must still distinguish them. Map input keeps the first key and last value only under the chosen replacement policy. Set membership has no such policy. The loss after typed key conversion below happens after EDN uniqueness has been established. |
+| Tags (§15) | [Tag tests](../umol-edn/tests/tags.rs) cover namespace policy, discarded handlers, payload types, feature-dependent comparison and borrowed lookup. Preserve spelling. Validation of string contents and comparison by interpreted value depend on Jiff and UUID support. These are documented limitations relative to the [built-ins](https://github.com/edn-format/edn#built-in-tagged-elements), including Jiff’s range, precision and leap-second interpretation. No second timestamp implementation is warranted. |
+| Equality, output and macros (§§16–17 and following) | `edn.rs:620–714`, `collections.rs:85–159`, `tags.rs:15–74` and `M/lib.rs:103–395` give separate value, borrowed-query and compile-time paths. Preserve total float ordering including signed zero (068 §1.2), numeric type distinctions, exact identifier spelling and feature-aware tag equality. The macro’s duplicate implementation is already due for removal in S6a.5. |
+| Datalog input | [Datomic, DataScript and XTDB fixtures](../umol-edn/tests/datalog.rs) include relations, scalar, tuple and collection queries, pull, rules, transactions and results. They check the EDN envelope. Query interpretation and Clojure extensions remain outside the contract. |
+
+Additional all-feature probes over the pinned crate gave the following results.
+
+- Every Unicode scalar (1,112,064) round-tripped through character
+  `Display` and `read_string`. Repeating the sweep as the first element
+  of a compact Serde pair with integer 1 isolated the three failures in S1.
+- Of 100,000 generated bit patterns, all 99,957 finite floats survived both
+  compact writers and tree parsing bit-for-bit. Starting at 274, each sample
+  used the next wrapping `u64` value under `x * 6364136223846793005 + 1`.
+  This samples binary round trips. It does not prove correctness on every
+  decimal spelling.
+- All 1,404 well-formed native comparisons passed. For each of 26 separators
+  use it by itself, around a CR, LF or CRLF comment, around nested discards,
+  or around a discarded instant. Vary three records with ignored scalar,
+  Unicode or structured entries, all three unit spellings and
+  tuple, named and newtype variants. Compare actual Rust values through
+  `from_edn_str` and a parsed tree. The same 156 separator combinations
+  worked between an integer, a Unicode keyword and an escaped string
+  read directly from a cursor.
+
+## Which readers actually stream?
+
+| Entry point | What happens on successful input | Location |
+| --- | --- | --- |
+| `read_string`, `read_all`, `Reader` | Construct the requested `Edn` trees. `Reader` returns one at a time. | `reader.rs:15–73`, `parser.rs:72–113` |
+| `serde::from_str`, `serde::EdnStreamDeserializer` | Parse a whole tree, then visit it. The iterator handles a single complete form at a time. `from_value` takes ownership. `from_value_ref` clones the selected subtree. | `de.rs:22–103` |
+| Default `FromEdn::from_edn_str` | `read_string` then `Self::from_edn(&tree)`. This includes ordinary integers and `Vec<T>`. | `traits.rs:81–97,146–177,300–323` |
+| Native `EdnStreamDeserializer` | Delimiters, keyword names, plain and escaped strings, `read_i64` and successful string subgrammars read directly. Leading discards take the tree route even here. | `streaming.rs:41–181,214–254` |
+| `read_value` | Calls `parse_next` with the input, position and enclosing context. The tree is the requested result. A non-string subgrammar input also uses this operation to consume the value and report its kind. | `streaming.rs:89–96,186–192,214–226` |
+| `read_skip_value`, `read_value_slice`, `#_` | A skip is `read_value().map(drop)`. A slice skips first. Both paths consume discards by building values. | `streaming.rs:56–68,194–206`, `parser.rs:142–166` |
+| Named native derive | Reads the outer delimiters and keyword names directly. Each recognized field becomes a slice after a complete parse, then goes to its text reader. Unknown non-keywords are parsed twice. | `M/derive_from_edn.rs:150–173,177–274` |
+| Enum and transparent derives | Bare units can be direct. Map payloads and tuple elements use slices. Several failures retry the entire input through a tree. Transparent structs delegate to their field. | `M/derive_from_edn.rs:277–568,619–635` |
+
+**L7 · Confirmed.** The native skip pays for the complete tree even on a
+flat vector whose elements are never used. The strongest defense is a single
+implementation of the entire grammar. At the reviewed revision, duplicate
+detection inside discards required retaining keys and members. Decision 26
+removes this requirement for skipped input. This is the same cost identified in
+[271](271-edn-conformance-2026-12-12.md#why-valid-records-can-cost-more-than-one-tree).
+S6a.3 shortens field processing but leaves this cost for skips.
+
+### One flat vector
+
+Release build, all features, 1,024 copies of `1` followed by a space
+inside brackets. For the record cases the vector is the value of `:rows`.
+Requested bytes count each allocation and reallocation at its requested size.
+Peak excludes input construction. Time is the median of nine batches of 400
+operations after warmup, including result destruction. Allocation and timing
+probes ran separately.
+
+| Operation | Requests | Bytes requested | Peak bytes | µs |
+| --- | ---: | ---: | ---: | ---: |
+| Construct the tree | 9 | 98,112 | 49,152 | 13.95 |
+| Native skip | 9 | 98,112 | 49,152 | 14.16 |
+| Native slice | 9 | 98,112 | 49,152 | — |
+| Native `#_` followed by `7` | 9 | 98,112 | 49,152 | 14.00 |
+| Native `Vec<i64>::from_edn_str` | 18 | 114,464 | 57,344 | 15.00 |
+| Direct cursor into a growing `Vec<i64>` | 9 | 16,352 | 8,192 | 13.57 |
+| Direct cursor summing the integers | 0 | 0 | 0 | — |
+
+The direct loops consume `[`, use `try_consume_byte` for `]`, call
+`read_i64` for each item and check EOF. The sum has no result vector.
+
+### One record, four ways
+
+A second probe returned exactly the same Rust record in all four cases.
+All retained 8,192 bytes. The first two use existing methods. The other
+two are handwritten experiments for a single known field. Both consume
+`{`, check the keyword `:rows`, read the payload, consume `}` and require
+EOF. They have no unknown-field logic or other generic derive machinery.
+
+| Record containing `Vec<i64>` | Requests | Bytes requested | Peak bytes | Median µs | Min–max µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current derived `from_edn_str` | 27 | 212,576 | 57,344 | 29.63 | 28.96–30.34 |
+| `read_string` and derived `from_edn` | 20 | 114,904 | 57,784 | 15.26 | 14.97–15.81 |
+| `read_value` for the field and `Vec::from_edn` | 18 | 114,464 | 57,344 | 15.09 | 14.83–15.41 |
+| Direct cursor loop into `Vec<i64>` | 9 | 16,352 | 8,192 | 13.05 | 12.77–13.43 |
+
+The first two medians in the earlier vector run were 29.27 and 15.30 µs.
+For this input the strongest timing case is removing the repeated parse.
+The two single-tree intervals overlap. The stronger case for a new typed
+cursor interface is avoiding the large intermediate allocation. The
+[nested example in 271](271-edn-conformance-2026-12-12.md#why-valid-records-can-cost-more-than-one-tree)
+compounds the work at each enclosing derive. These probes do not predict
+the speed of a general derive implementation.
+
+### Proposal for the reader boundary
+
+Use a shared parser module for the token scanners, separators, depth,
+source positions and the rules for form boundaries. Have separate tree
+and cursor implementations import them.
+
+**Agreed in [Decision 26](271-edn-conformance-2026-12-12.md#skipping-readable-forms).**
+Use the [crate definition of readability](../umol-edn/spec/edn-spec.md#3-discard)
+for all skips, slices and discards. This removes the need to buffer
+collection members or interpret tag payloads. A bracket counter alone
+would miss invalid tokens and incomplete map entries.
+
+Recheck skips, slices and discards on the flat vector, an escaped string,
+a nested map with equal list/vector keys, a repeated set member, a bad
+built-in and depth 128/129. Compare peak memory with a fixed output and
+growing ignored input. Keep the explicit whole-value operation available
+to callers asking for `Edn`.
+
+The original S6a.3–4 proposal removed replay by building one tree per
+field. At the reviewed revision a generic field accepts a tree or a
+complete string. Passing a slice requires finding its boundary first.
+
+**Agreed in [Decision 25](271-edn-conformance-2026-12-12.md#native-reading-from-a-shared-cursor).**
+`FromEdn::from_edn_stream` reads one value from the parent cursor.
+The default `from_edn_str` checks EOF after success. A record can convert
+a field immediately and retain only the result and presence information.
+A sequence can append straight to its destination. Each type selects
+its own implementation. The default cursor method builds one tree for
+that value and calls `from_edn`. Existing whole-string overrides still
+apply at the top level.
+
+The documented default tree route and the Serde adapter are deliberate
+[077 decisions](077-umol-edn-usability-review-2026-04-07.md).
+A second, full streaming Serde implementation has no demonstrated need.
+
+## Values, failures and panics
+
+The review classified 318 result-bearing signature sites, 48 optional
+results and 25 explicit assertions, panics, unwraps or expects across the
+24 sources. The census counts each template once, including `fmt`, Winnow,
+Serde and Syn results. It excludes test bodies. It also followed nine parser
+closures, iterator items and `TagFn` through their callers. An inherited
+trait return type alone creates no reason for a new check.
+
+| Boundary | Result sites | Where failure belongs |
+| --- | ---: | --- |
+| Macro syntax, names, generated native conversions | 27 | Expansion owns the syntax and statically known name collisions. Conversion owns payload shape. Feature-dependent equality is known at construction. |
+| Parser, reader, cursor and configuration | 37 | The wire reader owns spelling, depth, readability and uniqueness. A complete-form caller owns EOF. A primitive owns its requested type. |
+| Collections, native traits, tags, errors | 32 | The requested representation owns conversion failure. Membership, absence, iteration end and supported instant range account for optional results. |
+| Numbers, dynamic values, scalar and collection wrappers | 84 | Wrapper conversions and visitors own the target shape. |
+| Serde, display, formatting | 138 | Consumer shape, representability, serializer protocols and the output sink determine failure. |
+
+The first two classes in the [review guide](../docs/development/code-reviews.md#review-areas)
+cover representation integrity and a condition first needed by this operation.
+The internal assertions in the macro shape dispatch, singleton variant
+extraction, scanner lookahead and enum discriminants have local proofs.
+The serializer’s close stack and pending key rely on the Serde protocol.
+Writing a character into a `String` cannot fail on the sink.
+`Reader` stops after a parse failure. The Serde iterator can continue
+after conversion of a successfully parsed form fails.
+The duplicate panics at `M/lib.rs:350,384` implement Decision 22.
+The stated formatter limit on open trees and the integer conversion
+exception below matter at `formatter.rs:305` and `traits.rs:169`.
+No independent construction check without a consumer or needless
+fallibility inherited from a callee was found. No general constructor
+validation or overflow policy follows from this audit.
+
+### Readable output and lost values
+
+**S1 · Confirmed. Compact output can join two tokens.**
+`serde::to_string(&('[', 1_i32))` emits `[\[1]`. The reader rejects
+the character at byte 2. Pretty output is `[\[ 1]`. The other failing
+characters are `(` and `{`. A struct with `a = '{'` and `b = 1` gives
+`{:a \{:b 1}`. See `ser.rs:403–421,438–442,474–478,499–503,516–520,543,567`
+and §§1, 8. Testing the last byte is cheap and works before another
+delimiter. A character literal can end with exactly that byte.
+Track whether the current container has emitted a member. Test sequence,
+map, struct and variant output with numeric and identifier successors.
+
+**L1 · Confirmed. Fixed-length readers can drop a suffix.**
+`serde::from_str::<(u8,u8)>("[1 2 3]")` returns `(1,2)`. The same
+happens for `[u8; 2]` and a pair tuple struct. `de.rs:342–370,555–584`
+ignores the requested length. Serde treats the length as a hint
+(`serde_core` 1.0.228 `de/mod.rs:1128–1140`). Decision 31 requires
+the declared arity for fixed-length targets. The complete input length
+is already available, so the check needs no second traversal.
+
+**L2 · Confirmed. The tagged tuple path bypasses the length check.**
+With a two-field variant renamed `app/Pair`, `{:app/Pair [1 2 3]}` fails
+but `#app/Pair [1 2 3]` returns `Pair(1,2)` under default settings
+(`de.rs:762–781`, §13, 271 Decision 18). Apply Decision 31 to both
+representations and retain their existing container choices.
+
+**L4 · Confirmed. Serde can manufacture an unreadable keyword from
+readable input.** Requesting `EdnKeyword` from `12N` gives a keyword
+printed as `:12N`, rejected by §9. `3.0M`, the symbol `a`, character `\a`
+and `#app/x :k` also go through `String::deserialize`
+(`edn.rs:139–143`, `de.rs:111–143`). The string case is intentional
+for interoperability (`tests/parity.rs:86–92`). The wider coercion loses
+the source type before the wrapper sees it, contrary to the typed
+wrapper intent in 077. [Decision 37](271-edn-conformance-2026-12-12.md#serde-keyword-input)
+restricts EDN input for the wrapper to keywords and strings. It leaves
+string contents to the caller.
+
+### Map keys and set members after conversion
+
+These cases start with **distinct** source keys or members. Neither EDN
+duplicate detection nor `LastWins` specifies what to do after a projection.
+Changing parser validation cannot recover an overwritten entry.
+
+| ID and verdict | Counterexample and boundary | Best defense and proposed disposition |
+| --- | --- | --- |
+| S2 · Confirmed | A derived unit enum `K { A }` accepts both `:a` and `"a"`. `{:a 2 "a" 3}` yields one entry in `BTreeMap<K,i64>`. With `bignum`, `{1 2 1N 3}` does the same for `num_bigint::BigInt`. `traits.rs:416–418,452–454,547–549,681–684`, §§13, 16. | Accepted loss. Keep ordinary collection into the target map. Callers who need both entries must choose a key type that preserves the distinction. EDN iteration order gives no preferred winner. |
+| S3 · Confirmed | A `BTreeMap` mapping `None::<Option<u8>>` to 1 and `Some(None)` to 2 becomes `{nil 2}`. `traits.rs:291–297,427–431,463–467,559–563`. | Accepted loss. Callers who need both entries must choose distinct EDN encodings for their keys. Keep ordinary insertion and infallible `ToEdn`. |
+| S4 · Confirmed | The same map through compact Serde produces `{nil 1 nil 2}`, rejected by default. Pretty and `to_value` keep only 2. `ser.rs:516–531,1007–1023`. | Callers must preserve distinct EDN keys. Keep direct output without a key table and ordinary insertion in tree output. |
+| X1 · Confirmed | A `serde::EdnSet` containing the same two option values emits `#{nil nil}` compactly and `#{nil}` through a tree. `set.rs:115–132`, `ser.rs:328–333,417–421,892–897`, §14. | Callers must preserve distinct EDN members. Keep direct output without buffering a second set. |
+| L10 · Refuted | `{:a 1 "a" 2 a 3}` becomes one entry in a Serde `BTreeMap<String,i64>`. `de.rs:111–143,647–676`. | The external visitor chooses both key coercion and insertion (`serde_core` 1.0.228 `de/impls.rs:1542–1544,1557–1563`). The EDN parser sees three distinct keys. Document the limitation and use `DynEdn` when distinctions matter. A second EDN duplicate table would miss this case. |
+
+### Errors at the responsible operation
+
+| ID and verdict | Evidence | Best defense and proposed disposition |
+| --- | --- | --- |
+| S5 · Confirmed | A map with `Edn::Float(f64::NAN)` as an unread key makes `EdnMapHelper::finalize` panic. Deserializing a struct from that tree via Serde also panics. `collections.rs:443–457`, `de.rs:536–544`, `display.rs:51–68`. | Text input excludes such floats. Open trees and callbacks have no such precondition (271:1064–68). 068 accepted `fmt::Error` on bad values, but `to_string` panics on that error. Fall back to a safe key description when reporting an error. Check nested keys too. |
+| S6 · Confirmed | On this 64-bit host `usize::MAX.to_edn()` panics even with `bignum`. `traits.rs:108–117,139–177` and `error.rs:10–12` promise infallibility. | Keep `usize` support. Document the caller's responsibility to supply a value that fits in `i64` and the existing panic outside that range. |
+| S7 · Reduced | Compact `u64::MAX` writes `18446744073709551615`. `to_value` reports `OutOfRange` and so does pretty output. With `bignum` the typed reader rejects the promoted integer. `ser.rs:178–182,653–661`, `de.rs:487–503`, §5. | The spelling is valid for a wider consumer. Use the tree writer's `i64` ceiling in all layouts. This adds one comparison to compact `u64` output. Larger values require explicit `serde::EdnBigInt` with `bignum`. |
+| S8 · Open question at review | `1e100` becomes positive infinity via both typed `f32` readers, `traits.rs:198–209` and `de.rs:506–518`. | Resolved by Decision 30. §6 requires finite `f64` input. Keep the ordinary Rust cast to `f32` in both readers. |
+| S9 · Confirmed | A callback returning `TagReaderFailed` with offset 1 as in `tests/tags.rs:382–399` reports byte 1 inside `88` for `88 #app/fail 7`. The tag name begins at 4. `config.rs:17–22`, `parser.rs:659–679`, §0. | [Decision 40](271-edn-conformance-2026-12-12.md#tag-reader-errors) keeps callback errors unchanged. The callback supplies the offset. Document this limit and keep dispatch as it is. |
+
+**L3 · Open question at review. Sets as positional values.** Two runs
+converting `#{1 2}` to a Serde pair yielded `(2,1)` and `(1,2)`.
+Decision 31 retains this behavior. Section 14 leaves iteration order
+unspecified and `de.rs:136–140` exposes that order to sequence visitors.
+
+**S11 · Confirmed. Token dispatch repeats checks.** `parser.rs:185–193,656`
+has already established the exact byte when `291,468,514,536,558,592,655`
+parse it again. The same is true of closing branches at `525,547,569,603`.
+A Winnow literal combines checking and consumption idiomatically. Where
+the only caller has proved the byte and the input has not moved, consume
+it directly as at line 163. This is a class 3 simplification, with no
+measured speed claim. Recheck delimiters and offsets when separating
+the grammar.
+
+**S12 · Reduced. Array conversion.** `traits.rs:336–346` checks the
+length, maps each element once and converts the vector into an array.
+Safe conversion still checks length and early rejection avoids converting a
+wrong-sized input. Only the second, unreachable user-facing `Custom` error
+is misleading. Keep the safe operation. Treat its success as an internal
+consequence of the first check, under [containing fallibility](../docs/development/data-types.md#containing-fallibility).
+
+### Decimal keys
+
+**L5 · Confirmed.** Under `bignum`, a parsed scalar `1e100000M` requested
+9 bytes. In `#{1e100000M}` the operation requested **200,223 bytes**,
+peaked at 200,009 and retained 212. `#{1e10M}` requested 243 bytes.
+This comes from `bigdecimal.rs:25`, `edn.rs:700` and `collections.rs:115`
+delegating to [BigDecimal 0.4.10 hashing](https://docs.rs/bigdecimal/0.4.10/src/bigdecimal/lib.rs.html#1058-1076).
+The implementation appends exponent-many zeros for a negative scale.
+Delegation usually keeps equality and hashing consistent. It needlessly
+expands the magnitude here.
+
+**L5a · Confirmed.** The same implementation can break the totality
+requirement of 271:1064–1068. No malformed input is needed. With
+overflow checks on,
+`read_string("1e9223372036854775808M")` returned a value with scale
+`i64::MIN`. Hashing that value panicked on negation. This is an accepted
+value failing at use, independently of the choices for open construction.
+
+**L6 · Confirmed.** The same hash also drops scale information for a
+different family. The 128 distinct values `1e-kM` for `k` from 1 to 128
+produced one `DefaultHasher` digest. They remained distinct set members.
+Collisions are permitted, so this is an efficiency finding only.
+
+Prefer an upstream solution if available. Otherwise hash the coefficient
+with decimal trailing zeros removed and its correspondingly adjusted scale.
+Give zero a single representation. Compute the adjustment in a wider
+temporary so that an extreme scale remains representable. Simply calling
+`normalized()` in 0.4.10 risks subtracting from `i64::MIN` for a
+coefficient of 10 (`lib.rs:917–927` in that dependency). Do this only
+when hashing, through the existing wrapper shared by owned and borrowed
+keys. Leave the stored value untouched. Verify `1M`, `1.00M` and
+`100e-2M` as equivalent keys, check the minimum scale and measure the
+two exponent families. Do not prescribe distinct hashes for unequal values.
+
+## Interfaces and generated code
+
+The [review skill](../.agents/skills/review-cycle/SKILL.md#production-use-names-and-method-boundaries)
+asks which operations users can complete, which require repeated work and
+which boundaries combine unrelated duties. A single call site alone does
+not decide this. For example, `read_value_slice` returns a meaningful source
+span even if most callers immediately parse it. Its unnecessary materialization
+belongs to L7. The two phases of generated named-field handling are coupled
+by a table of delayed slices. S6a.3 already addresses that split.
+
+### Derives
+
+All examples below used the exported derive macros from a separate Rust
+source file. The [attribute table](../umol-edn/src/lib.rs#L112-L143)
+is the public contract. No user field names or predicate paths in these
+examples are reserved.
+
+| ID and verdict | Observable result | Defense and proposed check |
+| --- | --- | --- |
+| V1 · Confirmed | For `enum E { Value(#[edn(skip)] String) }` the derived writer emits `{:value "secret"}` for `E::Value("secret".into())`. The positional reader also consumes the field. `M/derive_to_edn.rs:122–177`, `M/derive_from_edn.rs:291–386`. | [Decision 38](271-edn-conformance-2026-12-12.md#native-derive-attributes) omits skipped fields and defaults them on input. Check the emitted positions and both readers, including the case where the only field is skipped. |
+| V2 · Confirmed | With container `#[edn(default)]` on `enum E { Named { n: i64 } }`, `{:named {}}` fails with a missing field. `M/derive_from_edn.rs:56–75,416,641–681` parses the flag and passes `false`. | [Decision 39](271-edn-conformance-2026-12-12.md#native-derive-attributes) gives named variants the struct rules for missing, optional and skipped fields. Verify both readers. |
+| V3 · Confirmed | A named enum field `#[edn(rename="field")] __inner: i64` conflicts with the generated map. Rust reports E0308 at the generated conversion. `M/derive_to_edn.rs:183–229`. | Rare field, valid key. Renaming the EDN key cannot fix Rust shadowing. Give generated locals hygienic identities. Compile and inspect the emitted map. |
+| V4 · Confirmed | With a function `is_zero`, an enum field `#[edn(skip_if="is_zero")] is_zero: i64` hides the predicate, E0618 at `M/derive_to_edn.rs:204–209`. | Qualifying the function works. Avoid imposing that workaround by binding the pattern to a generated name. Verify both predicate outcomes. |
+| N1 · Confirmed | A struct field `#[edn(skip_if="m")] n: i64` and a predicate function `m` hit E0618 because the writer introduces a map called `m`. `M/derive_to_edn.rs:92,113`. | `self::m` works. Use the same mixed-site technique as `M/derive_from_edn.rs:98` for the map and its references. Check both outcomes. |
+
+### API and module boundaries
+
+| ID and verdict | Evidence | Defense and proposal |
+| --- | --- | --- |
+| V5 · Confirmed | The exported `serde::EdnSerializer` has `new` and `Default`, but its serialization result is `()` and its output private. Only `serde::to_string` extracts it (`ser.rs:28–32,62–83,93–139`). | Keep the public serializer for generic Serde callers. Decision 32 adds `into_string` to return the accumulated text without a copy. An error may leave partial output. |
+| V8 · Confirmed | `serde.rs:21–25` exposes pretty and configured output via `formatter.rs:351–361`, which only forward to `ser.rs:49–60`. | Grouping layout APIs is useful. The public group can import from `ser` directly and remove the return dependency on Serde from the formatter. Check import paths in both builds. |
+| V9 · Confirmed | `de.rs:303–332,633–713,790` keeps two copies of the pending key/value protocol for maps and structs. | Struct identifiers differ, but the requesting seed selects `deserialize_identifier`. Reuse map access and preserve outer shape checks. Exercise mixed key types and struct variants. |
+| V10 · Confirmed | `list.rs:136–173` and `set.rs:151–188` each implement a stateless seed to call `T::deserialize`. | Stateful seeds are useful. These carry no data. Use `next_element::<T>()` as in `tagged.rs:102–108` and check nested conversion errors. |
+
+### Proposed visibility map
+
+These are related migrations under the [module guide](../docs/development/code-reviews.md#review-areas).
+The source contains 51 `pub(crate)` declarations, including 18 modules,
+17 functions, eight constants, three structs, three enums, one alias and one
+tuple field. No `pub(in ...)` or `pub(super)` was found. Several early
+layouts predate the guide. A hidden module can still expose more to sibling code than necessary.
+
+| Owner | Private within the group | Exposed across the boundary |
+| --- | --- | --- |
+| Crate root | The 18 internal modules at `lib.rs:163–185` can be plain `mod`. | Root imports for native symbols and macros. One `serde` namespace for adapters and wrappers, including those available without the feature. Keep [import tests](../umol-edn/tests/import_paths.rs) aligned. |
+| Parser | Shared grammar and context in the parent. Tree reading and the native cursor in separate children. Keep depth, default configuration, token scanning, byte positions and Winnow error conversion private to the family. | Re-export the public readers and cursor once. Keep the few lexical operations needed by writers accessible within the crate. Place the operation requesting an explicit tree at the tree boundary. |
+| Values and formatting | Import `EdnBigDecimal` from its defining module instead of through `edn.rs:24`. Move long inline suites to private test children, particularly in `de` and `ser`. | Keep the common sort, character formatting and tag operations shared where the callers require them. Use `pub(super)` for tests only if needed. |
+| Serde | Keep `visit_cow_str`, the `DynEdn` field and `ValueVisitor` local. Put `ValuePayload` and `ValueCarrier` with their producer in `de`. Make `EdnTreeSerializer` and its five associated serializers private together. Refer to the sequence’s associated iterator where that removes an exposed alias. | Keep the token names shared by the wrappers and adapters. Retain only the adapter surface selected under V5. Test the feature combinations including `bignum` without Serde. |
+
+The chosen lifetime on `TagFn` permits borrowing from one payload per call.
+Replacing it with owned strings would change that ability. The native
+keyword reader always borrows its result.
+[Decision 35](271-edn-conformance-2026-12-12.md#borrowed-keyword-names)
+exposes that guarantee as `&'de str`. The mixed reader can decode string
+escapes and keeps `Cow`. No evidence here justifies replacing
+`Edn::iter`’s boxed heterogeneous iterator or introducing more wrapper types.
+
+### Signature limits to discuss separately
+
+- `traits.rs:358–398` describes tuples up to arity eight. Native
+  implementations exist for 2, 3, 4, 6, 7 and 8. The five-tuple probe
+  failed for both traits. The public contract does not specify a range.
+  [Decision 34](271-edn-conformance-2026-12-12.md#native-tuples) adds
+  lengths 1 and 5 for a contiguous range of 1–8. Enum tuple variants
+  are generated separately.
+- `struct R<'a> { name: Cow<'a, str> }` with derived `FromEdn` fails
+  with E0726 and E0261. Manual implementations can borrow. Both derives
+  emit bare names without generics or where clauses
+  (`M/derive_from_edn.rs:56–75,126,523,619`, `M/derive_to_edn.rs:50–60,111,250,298`).
+  [Decision 33](271-edn-conformance-2026-12-12.md#generic-derives) authorizes
+  one bounded attempt at generic derives. If deferred, document the limit
+  and retain the borrowing example for a future compile test. Generated
+  paths assume the dependency name `umol_edn`. Support for renamed
+  dependencies remains a separate question.
+
+## Nomenclature
+
+The [nomenclature guide](../docs/development/nomenclature.md), the
+[review skill](../.agents/skills/review-cycle/SKILL.md#production-use-names-and-method-boundaries)
+and the [test guide](../.agents/skills/test-writing/SKILL.md) apply to
+private bindings, errors and tests as well as exports. N1 appears with
+the other derive failures. Decision 36 covers the public field rename in N2.
+
+| ID and verdict | Claim | Defense and disposition |
+| --- | --- | --- |
+| N2 · Confirmed | `allow_unknown_tags = false` keeps an unknown `#ex/t 1` and rejects a registered `#double 5`. `config.rs:79–82`, `parser.rs:659–678`. | Qualification precedes lookup. Rename the field to `allow_unqualified_user_tags` and preserve Decision 17's behavior. Keep the matrix at `tests/tags.rs:351–380`. |
+| N3 · Confirmed | The cursor’s `skip_ws` consumes seven bytes of `#_ [1] 2` and can fail on `#_ [` at byte 4. `streaming.rs:56–67,106–126`. | Comments and discards both yield nothing. Only a discard here requires structural parsing (§§1–3). Use the existing `skip_ws_and_discards` terminology of `parser.rs:144–165` and state the consequence for peek operations. |
+| N4 · Refuted | Using `name()` as a lookup key can select the wrong entry for `:ns/a`. | §§9–10 define namespace and name separately. `edn.rs:37–65,150–178` supplies `as_str` for the complete spelling required by `collections.rs:262–265`. The component names are accurate. |
+| N5 · Refuted | `:id/1` and `#id/1 2` both report `InvalidSymbol` at byte 1. | §§9–10, 15 use symbol grammar after the prefix. The separate tag-start restriction has its own failure at `parser.rs:231–232,254–261`. No additional error variants follow. |
+| N6 · Refuted | Two `EdnStreamDeserializer` types mean a native cursor and an iterator of Serde results. | 271:1052–1054 distinguishes these interfaces. The public paths in `lib.rs:193`, `serde.rs:16–19` and `tests/import_paths.rs:14–20,29–33` disambiguate. Wider entry-point naming is open in 164:73–78. |
+| N7 · Refuted | `is_inst_format` accepts `xxxx-xx-xxTxx:xx:xxZ`. | `tags.rs:25–39,44–73` uses a punctuation prefilter. Both consumers immediately parse with Jiff. The [classification rule](../docs/development/nomenclature.md) permits that distinction. |
+| N8 · Confirmed | `test_edn_map_ord`, `collections.rs:966–975`, names the trait. | It exercises both orderings. The test guide calls for the method. Prefer `test_edn_map_cmp`. |
+| N9 · Confirmed | `test_edn_set_ord`, `collections.rs:1025–1034`, has the same problem for a separate implementation. | Both directions matter. Retain them under `test_edn_set_cmp`. |
+| N10 · Confirmed | `test_display_nested_collections`, `display.rs:230–244`, omits the type and method. | It reparses too, but exercises `Edn::fmt`. Prefer `test_edn_fmt_nested_collections`, as at line 288. |
+
+The three test names date to `8c57e5cc2` after the September convention.
+The broader migration is older. Of 817 `fn test_*` declarations, 645
+predate September. When working on the relevant tests, use operation and
+case names, preserve the minimized examples and remove labels based on
+prior failures. `tests/property.rs:175,207` predates the November guide
+on naming comparison helpers. Describe recursive and sequence comparison.
+Keep test imports local to the test module.
+
+For the same migration, separate the classification in the payload-bearing
+`FieldKind` from its common type in `FieldInfo` (`M/derive_from_edn.rs:689–700`).
+Revisit `EdnKeyRef::str_` alongside `Edn::string` only if revising public
+names. The spelling was explicitly selected in 068:530–534. The native
+and Serde set types express the same EDN concept at distinct public paths.
+
+## Cost of representation and formatting
+
+The [priority order](../docs/development/code-reviews.md#priority-order)
+puts forced copying and re-parsing ahead of local tuning. These figures
+use the same release build and allocator as the reader measurements. A
+request is the size asked of the allocator, including replacement buffers.
+It is distinct from peak live memory and from the size of the result.
+
+### Ownership and collection adapters
+
+| ID and verdict | Evidence | Defense and proposal |
+| --- | --- | --- |
+| V6 · Confirmed | For `Edn` and `DynEdn`, native `from_edn_str` peaks at 98,304 bytes on the flat vector. Parsing once peaks at 49,152. Both retain 49,152. `traits.rs:94–96,568–571,618–622,637–640,660–663` and `dyn_edn.rs:137–140` do this for values and native containers. | A borrowed tree can require a clone. The text method already owns one. Return it, move out the requested collection, or convert to owned once. Check borrowed strings, escapes and the wrong shape. Keep the explicitly borrowed Serde conversion in 077 separate. |
+| V7 · Confirmed | `clone().into_owned()` traverses twice and rebuilds maps, sets and tag boxes. `traits.rs:574–576,631–634,650–652,673–675`, `dyn_edn.rs:112–115,137–140`, `edn.rs:590–610`, `collections.rs:296–303,503–505`. For `{:a 1 :b 2}`, cloning requested 396 bytes and `to_edn` requested 794, retaining 398. For `#a/b #a/b #a/b 1` the figures were 144, 297 and 153. | Owning the names requires bytes. The intermediate containers add independent work. Consider building the owned copy directly in one traversal. Flat vectors can already reuse storage. `DynEdn::to_edn` itself just clones. |
+| X2 · Confirmed | A Serde set passes through `Vec<Edn>` en route to `Vec<DynEdn>` and a new set. `de.rs:225–228`, `dyn_edn.rs:348–354,470–473`. For a set of integers 0 through 1,023, `serde::from_str::<DynEdn>` requested 548,449 bytes. Giving the parsed set directly to the same vector visitor then rebuilding the set requested 499,288. | A sequence interface is required. The set already provides one at `de.rs:136–140,586–602`. Eliminate the intermediate vector and verify nested sets and tags. The difference includes a nine-byte token. Both retained 100,360 bytes and peaked near 200 KB. |
+| L11 · Confirmed | `de.rs:560–602,633–713` withholds exact iterator lengths. Deserializing the flat vector into `Vec<i64>` took 18 requests and 114,464 bytes. Passing the same parsed elements through Serde’s `SeqDeserializer` with an exact hint took 10 and 106,304. Both peaked at 57,344. | Hints are advisory. `serde_core` 1.0.228 `de/impls.rs:1161,1570` and `dyn_edn.rs:309–320` use them. Forward cheap remaining counts from the tree and check partially consumed containers. Never scan a stream for a hint. |
+| V11 · Confirmed | Struct serialization to trees copies each static field name at `ser.rs:1036–1044`. | Ownership simplifies generic keys. The key here is static. Borrow it as the struct variant path does at `1062–1068`. Verify the resulting key storage. |
+
+### Formatting
+
+**S10 · Confirmed. Nested controls disappear.** Set `commas = true` and
+`compact_maps = false`. The map `{:a 1 :b 2}` expands with a comma
+on its own. Inside a vector it prints as `[{:a 1 :b 2}]`. Compact parents
+use ordinary `Display`, including with a sorted root. A single-line parent
+could explain flattening, but cannot explain losing punctuation.
+`formatter.rs:25–44,97–122,253–263,293–306,331–340` promises per-kind
+controls. Respect the same settings while estimating width and writing.
+Cover nested sequences, maps, sets and tags, including a comma that puts
+the parent over the width. This applies to Serde via `ser.rs:54–59`.
+
+**L8 · Confirmed. Temporary strings.** With width 4,096, the flat vector
+renders identically under `to_string_with` and `Display`. The former
+made 1,034 requests for 16,376 bytes, the latter 10 for 8,184 bytes.
+Both peaked at 4,096. Reusing established display logic is sensible.
+`formatter.rs:89–90,260,337` first produces a string per element.
+Write scalars into the destination as at line 305. For nested items use
+the configured writer. S6a.6 covers unsorted reference vectors. Apply
+the same iteration rule to set width calculation in the
+[formatter work here](#s1--readers-and-formatting).
+
+**L9 · Confirmed. Per-character formatting.** `display.rs:90–103` uses a
+simple Unicode loop. §7 has five escapable ASCII bytes. A second `Display`
+implementation copied each unchanged slice with `write_str` between those
+bytes. The boundaries are always UTF-8 boundaries. The following results
+include `to_string` and destruction, with identical output checked first.
+Each batch ran one million divided by the input byte count iterations.
+
+| Input | Current | Copy spans | Compact Serde |
+| --- | ---: | ---: | ---: |
+| 4,096 ASCII letters | 24.15 µs | 3.60 µs | 5.79 µs |
+| `abc` and LF repeated 1,024 times | 22.22 µs | 11.47 µs | 6.01 µs |
+| 2,048 lambdas | 12.70 µs | 3.51 µs | 5.12 µs |
+| Backslash and double quote | 35.7 ns | 36.6 ns | 24.3 ns |
+
+This supports a small change in `Display`. The short dense case and the
+separate Serde writer argue for measuring them independently. One common
+implementation is optional.
+
+### Algorithms and dependencies
+
+- **Scanning.** `parser.rs:121–141,409–453` already uses
+  [memchr2](https://docs.rs/memchr/latest/memchr/fn.memchr2.html) for
+  CR/LF and for quote/backslash. Keep those searches. `scan_number`
+  already encounters the decimal point and exponent in `307–392`.
+  Returning the category could save the subsequent `memchr3` scan.
+  The tradeoff is a more complicated scanner result for short tokens.
+  Compare full number-heavy inputs before changing its interface.
+- **Float conversion.** [fast-float2 0.2.3](https://docs.rs/fast-float2/0.2.3/fast_float2/)
+  is in the lockfile and used by [CTfile](../umol-io/src/ctfile/parser/utils.rs).
+  That still adds a dependency for a standalone EDN build. On eight short
+  inputs, standard conversion took 62.76 ns per group, fast-float2 51.74 ns
+  and eight whole `read_string` calls 265.55 ns. On eight longer or extreme
+  inputs the figures were 114.79, 116.18 and 338.60 ns. The two converters
+  returned identical bits for these 16 spellings. These are separate
+  timings, with 50,000 groups per conversion batch and 20,000 for the
+  reader. Retain standard conversion for now. Any replacement would still
+  need EDN lexical checks, whole-token consumption and finite results.
+- **Allocation.** An arena can suit a caller retaining many nodes until
+  a single reset. It changes lifetime and ownership constraints for
+  `Edn`, `into_owned`, tags and `DynEdn`. Escaped strings and hash tables
+  still need storage. [Bump allocation](https://docs.rs/bumpalo/latest/bumpalo/)
+  also requires a plan for destructors when resetting the arena. Remove
+  unwanted trees first. For a genuine retained-tree workload, measure
+  node counts, retained bytes, reuse and teardown before changing storage.
+- **Collections.** An `Edn` here is 48 bytes. Inline storage for small
+  containers can make every element larger or require indirection for
+  recursive values. A vector of pairs saves a table on tiny maps but
+  requires linear equality scans for uniqueness and lookup. `IndexMap`
+  maintains insertion order, which neither determines sorted output nor
+  implements EDN equality. Preserve hash lookup and borrowed queries.
+  Measure singleton costs under S6a.6 before introducing hybrid storage.
+- **Build cost.** [The manifest](../umol-edn/Cargo.toml) enables Serde
+  derive on the optional normal dependency and in development. Check
+  whether derive can be confined to development. `serde_derive` appeared
+  in the normal feature graph. `thiserror` already brings in procedural
+  macro infrastructure. Neither compile time nor binary savings are established.
+
+The short float group was `3.14 -1.25 0.1 0.035 +2.0 42.007 1000.8 -0.1e3`.
+The other was `-8.567302343334e-12 6.67430100102930e-11 3.141592653589793 5e-324 1.7976931348623157e308 1.32e69 0.1234567890123456789 1.0000000000000001`.
+
+### Cost of validating Serde names
+
+A standalone check ran the existing keyword scanner and required full
+consumption of every field or variant name. It rejected `bad key` and
+`id/1` and accepted `geom/é`. Each batch repeated a vector of 1,024 values
+500 times for the isolated scans, 100 for current compact output or
+40 for current tree construction. Times are per vector.
+
+| Shape | Scans alone | Compact | Tree |
+| --- | ---: | ---: | ---: |
+| `Scalar(5)` | 8.27 µs | 12.07 µs | 82.20 µs |
+| `Vector` of 64 ones | 8.19 µs | 326.47 µs | 359.01 µs |
+| `atoms` containing C and O, `bonds` containing one triple of strings | 14.03 µs | 57.71 µs | 356.57 µs |
+
+These are independent loops. They cannot predict the incremental cost of
+an integrated check. Repeated static names make the scalar case especially
+sensitive. Keep the [existing caller contract](271-edn-conformance-2026-12-12.md#serde-enum-representation)
+for Serde field and variant names. Invalid names can produce unreadable
+output. Keep the native compile-time checks. L4 concerns typed keyword
+input and remains separate.
+
+## Documentation
+
+The [documentation rule](../docs/development/code-reviews.md#review-areas)
+and [contract skill](../.agents/skills/data-type-contracts/SKILL.md)
+distinguish individual incorrect statements from adoption of later
+conventions. D1–3 and D13 confirm observations in 271:1024–1034.
+
+Across all features the public inventory had 14 free functions, 136
+inherent methods and three trait methods, excluding repeated implementations
+and the macros. **52 of 153** had direct doc comments. Of 32 direct
+`Result` signatures, 31 had prose and only `EdnMapHelper::finalize`
+had an `Errors` section. One `Panics` section covers `edn!`. Neither
+derive has its own item prose. Four sections state semantic properties.
+The absence of `Assumes` and `Establishes` headings alone does not
+justify repeating type-wide conditions at every method.
+
+| ID and verdict | Evidence | Defense and correction |
+| --- | --- | --- |
+| D1 · Confirmed | [README](../umol-edn/README.md) lines 59 and 73 import missing root functions. | 077:886 described the old layout. Use `umol_edn::serde` with the feature enabled, as in `tests/import_paths.rs:14–17`. Compile both examples. |
+| D2 · Confirmed | README lines 52–55,83 promise tree-free Serde. `de.rs:28–42` builds a whole map for `Person`. | Even the iterator at lines 95–102 visits a tree per form. Describe the distinction in the [reader table](#which-readers-actually-stream). |
+| D3 · Confirmed | `lib.rs:30–32,41–44,76–77,102–103` has 15 Serde and two big-number link failures with default features and warnings denied. | All-feature docs pass. Use conditional links or plain names, checking default, Serde, big numbers and all features. |
+| D4 · Confirmed | README line 76 predicts a newline. The example printed `[1 2 3]`. | Larger forms do wrap. Show the actual default at `formatter.rs:46–58,253–263,394–398` or set a narrower width. |
+| D5 · Confirmed | `lib.rs:38` says `ToEdn` borrows from the receiver. `traits.rs:104–105` says there are no borrows. | The receiver is borrowed, while the result can outlive it. `String` is cloned at lines 249–252. A derived unit variant can borrow static data at `M/derive_to_edn.rs:132–135`. State both cases. |
+| D6 · Confirmed | `traits.rs:74–79` asks tree implementers for `EdnError`. `bool::from_edn(&Edn::Int(1))` gives `DeError::TypeMismatch`. | The text method wraps the error at lines 94–97. Name the narrow error on the tree method. |
+| D7 · Confirmed | `lib.rs:29`, `de.rs:25–27` imply fused native conversion. `Vec<i64>` inherits a tree conversion at `traits.rs:94–97,300–313`. | Overrides are possible. State the default and identify specialized cases. |
+| D8 · Confirmed | `lib.rs:24,81–88` describes a zero-copy tree. `parser.rs:420–453` owns decoded text for `"a\nb"`. | The example borrows ordinary input. Qualify the claim by the need for unescaping and distinguish collection storage. |
+| D9 · Confirmed | The round-trip law at specification lines 512–516 lacks a reader domain. A callback retaining `app/t` and incrementing its integer changed `#app/t 0` to `#app/t 1` and then `#app/t 2` when reparsed. | The natural reading assumes the empty registries in [the fuzz target](../umol-edn/fuzz/fuzz_targets/fuzz_roundtrip.rs). Specify matching reader settings without transforming callbacks. Keep the callback contract at `parser.rs:677–679`. |
+| D10 · Confirmed | `lib.rs:69–73`, `serde.rs:3–6` promise foreign-format fallback generally. `DynEdn::parse("{[1] 2}")` succeeds. JSON serialization fails on the sequence key. | Examples at `dyn_edn.rs:705–736` work for compatible shapes. Limit the claim to representable targets, as required by `serde_json` 1.0.157 `ser.rs:632,1103–1104`. |
+| D11 · Confirmed | `traits.rs:656–675` promises list to `EdnSeq` to vector. Tests at lines 1101–1112 would accept list output. | Sequence equality is intentional. The shape claim requires matching the vector and contents after converting `(1)`. |
+| D12 · Confirmed | `streaming.rs:186–191` describes EOF on `read_value` but lacks the required `Errors` section. | The specification and tests at lines 493–504 cover more failures. Link the shared syntax and depth rules and state EOF. The method (`4ab4bc8e4`) postdates the rule (`cf52236ae`). |
+| D13 · Confirmed | §17 groups the ban on leading zeros and key uniqueness with choices about integer storage and Rust field names. | A summary can help. Label upstream requirements, clarifications, extensions and Rust conventions, or remove the repetition. Check against §§5, 13 and 271:1049–1051. |
+| D14 · Confirmed | README lines 11–13 claim strict conformance. Without `uuid`, `#uuid "bad"` survives per `parser.rs:630–650` and §15. | The feature table suggests optional checks. State this limit in the claim. Retain the feature-off behavior chosen in 271. |
+| D15 · Confirmed | `traits.rs:139–143` lists `u64`, absent from the native implementations at line 177. | Serde has its own support. Remove the list from the internal comment. |
+| D16 · Confirmed | That comment also implies `isize` rejects negatives. Lines 150,177 accept `-1`. | The warning fits unsigned targets. Describe the target range and distinguish S6 on output. |
+| X3 · Confirmed | `formatter.rs:95–111` promises `None` beyond the limit. `compact_len(Nil, 0)` returns `Some(3)`. | Callers recheck totals at lines 172–229. Describe early exit as opportunistic. Leave the scalar path alone. |
+
+### Common migration
+
+Native public interfaces from April precede August’s contract sections.
+Document each exported item’s purpose and the properties its operation
+first requires. Give fallible methods `Errors`, potentially panicking
+methods `Panics`, and optional methods the meaning of absence. Link common
+conditions once. Include nonfinite manual values in `Display` and
+`to_string_with`, list/vector equality, signed float zero and the
+difference between casting via `as_f64` and converting via `FromEdn`.
+
+Describe both derives on their own items. Add the missing `indexmap`
+row to both feature tables. It adds native conversions without changing
+`EdnMap` storage or ordering. Drop speculative implementation prose
+at `de.rs:66–68` and `collections.rs:395–397`, retaining present costs
+and limitations. Update error agreement and duplicate timing with the
+corresponding S6a decisions.
+
+## Tests and generators
+
+### Laws and samples
+
+The [property guide](../docs/development/property-tests.md) and
+[review guide](../docs/development/code-reviews.md#review-areas) ask
+how often the generated values exercise the stated law. For each
+strategy in [property.rs](../umol-edn/tests/property.rs), including
+the inline domains, pairs and triples, the review sampled 10,000 initial
+`new_tree().current()` values without shrinking. Proptest 1.9.0 used
+seed `27420261213`, reset for each strategy. This is separate from the
+1,000 cases per property in the test runs.
+
+- Root counts were nil 58, bool 54, integer 64, float 60, character 264,
+  string 80, keyword 68, symbol 129, list 1,886, vector 1,819, map 1,775,
+  set 1,884 and tag 1,859. Empty counts for list, vector, map and set were
+  229, 229, 470 and 311. No big numbers were generated.
+- Across 52,451 nodes, tree size had median 4, p90 12, p99 20 and maximum
+  38, counting keys and values. Maximum depth per tree from zero through
+  four had counts 777, 4,980, 3,976, 267 and zero. None of the 3,072
+  floats had magnitude below one. All 3,157 nested or root tags were
+  user-qualified.
+- Of the independent symbol names, 956 were qualified and 3,889 had
+  non-ASCII text. Of the tag names, all were qualified and 6,064 had
+  non-ASCII text. String samples included 178 empty, 3,418 non-ASCII
+  and 4,458 requiring an escape. Whitespace samples covered all 26
+  separators, lengths 1 to 12 with median 6, including 4,199 with a comma.
+- The mixed keyword domain gave 3,603 accepted inputs. The full timestamp
+  domain had 5,007 representable values. The transitivity premise held for
+  1,636 triples. The pairs included 336 map pairs, 383 set pairs and 28
+  pairs of singleton containers of the same unordered kind.
+
+All 13 properties have a source. The reverse check covered all four
+`Semantic properties` sections and the shape claim D11.
+
+| Lines in `tests/property.rs` | Checked law and source | Limits of this evidence |
+| --- | --- | --- |
+| 231–244, 357–369 | UTC recovery and equality across offsets, `tags.rs:80–83`, `edn.rs:314–320`, §§15–16. | Interpreted, malformed, borrowed and spelling cases also occur in `tests/tags.rs:494–625`. |
+| 248–283, 287–309 | Separator behavior, preserved string contents and full keyword acceptance, §§0–1, 7, 9–10. | Both keyword paths share a scanner. Agreement alone cannot establish its grammar. |
+| 312–318, 379–397 | Readable values round-trip and render stably, §§13–14 and Round-tripping. | Equality can hide a change of container. See T2. |
+| 321–333 | Duplicate offsets, §§0, 13–14. | Single-fault fixtures justify precise locations. Competing failures can return early. |
+| 336–353, 372–376 | Hash agreement, reflexivity, reversal, recursive comparison, equality and transitivity, §16, `collections.rs:226–229,467–470,957–975,1018–1034`. | The recursive comparison delegates scalar and unlike-kind cases. Its structural tag branch works for generated user tags. Interpreted instants need their own rule. |
+
+### Test findings
+
+| ID and verdict | Claim | Defense and proposal |
+| --- | --- | --- |
+| T1 · Confirmed | Of 10,000 independent pairs in the hash law (`tests/property.rs:336–340`) only 52 were equal. Of those, 51 were empty collections and one was a symbol. The first 1,000 yielded 12 empty pairs. | The implication is sound. Tag and borrowed-query fixtures exercise selected equivalences. None of these samples directly tested insertion-order independence on a nonempty map or set. Supplement the law with related equal pairs, permuted multi-entry collections and list/vector substitutions. Check retrieval too. |
+| T2 · Confirmed | `edn!(()) == edn!([])`. Equality in `parser.rs:805–816`, `tests/conformance.rs:576–583`, `tests/macros.rs:81–95,151–155` and `tests/parity.rs:339–353` cannot detect a swapped constructor. | Other Datalog and macro examples do inspect shape. Keep semantic equality for round trips. Match variants in shape tests, especially empty forms, per 271:1052–1057. |
+| T3 · Confirmed | All 13 `*_streaming` cases in `tests/conformance.rs:97–967` use the helper at lines 25–27, which calls the Serde tree path at `de.rs:36–42`. | They test real Serde behavior. Their names became inaccurate when that streaming implementation was removed in `90f19388c`. Rename for Serde. Count direct cursor tests separately. |
+| T4 · Refuted | `tests/conformance.rs:1007–1012` ignores the result on two malformed discards. Accidental success would pass. | The April tests (`49753aa97`, `3a36130b6`) promised only freedom from panic. The later [test guide](../.agents/skills/test-writing/SKILL.md) makes this a migration. Keep both cases under descriptive names and assert rejection without requiring error precedence. |
+| T5 · Confirmed | `tests/parity.rs:3–12` claims four paths for each wrapper. Lines 326–337 exercise only Serde for `EdnBigDecimal`. | `bigdecimal.rs:145–201` covers JSON and other Serde uses. Native `traits.rs:723–741` still has zero hits. Check native shape and recovery and describe the actual matrix. |
+
+### Measured module coverage
+
+The merged default and all-feature runs covered **4,520 of 4,987**
+distinct instrumented production lines (90.64%). All features alone
+covered 4,513 of 4,980. The difference is seven feature-off parser
+lines. These counts use LCOV `DA` records before each final unit-test
+module. They exclude downstream expansions and do not measure branches.
+
+Seven modules fell below the guide’s 80% baseline. **Refuted** here
+dismisses classification as a new defect. The uncovered sites in T6–8
+and T10–12 date to April, before `a9a690b0b` introduced the guide.
+They belong to one historical migration under its
+[findings rule](../docs/development/code-reviews.md#findings-and-evidence).
+The figures and useful missing cases stand.
+
+| ID and verdict | Module and covered lines | Evidence and disposition |
+| --- | --- | --- |
+| T6 · Refuted | `M/derive_to_edn` 182/228, 79.8% | Struct predicates have examples. Named variants generate distinct bindings at lines 192–213. Optional absence/presence crossed with zero/nonzero `skip_if` gave four expected maps in the probe. Include both conditions with V4. |
+| T7 · Refuted | `bigdecimal` 23/44, 52.3% | Equality and hash have fixtures. Delegated comparison at lines 43–51 lacks equivalent and distinct scale checks. Pair with L5. |
+| T8 · Refuted | `bigint` 35/56, 62.5% | Core conversions have examples. Parsing, mutation and extraction at lines 35–63 need a valid and an invalid integer. |
+| T9 · Confirmed | `error` 34/62, 54.8% | Composition has an example. Most parse variants at lines 53–68 are unexercised since `ab8cc922e`. S6a.4 keeps `shift_offset`. Check UTF-8 prefixes and unchanged details on EOF, bad escapes and duplicate errors. |
+| T10 · Refuted | `list` 56/74, 75.7% | Existing Serde tests establish list shape. Exercise ordered collection, mutation and extraction at lines 36–55,65–67. |
+| T11 · Refuted | `set` 62/80, 77.5% | EDN round trips and JSON output miss the newtype input visitor at lines 159–164. Use a JSON array with duplicates and check membership. |
+| T12 · Refuted | `config` 17/24, 70.8% | Only `TagReaders` debug output at lines 35–42 is missing. A name check could exercise it. No specific format was promised. Leave the spelling free. |
+
+The other counts were `collections` 352/366, `de` 482/540, `display`
+87/88, `dyn_edn` 218/245, `edn` 369/433, `formatter` 237/253, `parser`
+485/485, `reader` 35/35, `ser` 691/722, `streaming` 156/156, `tagged`
+43/46, `tags` 54/54, `traits` 312/370, `M/derive_from_edn` 319/352 and
+`M/lib` 271/274. Runtime `lib` and `serde` had no instrumented lines.
+Despite the `traits` aggregate, lines 530–566 and 679–741 had no hits
+for native `IndexMap` and big-number conversions. Of the five fuzz
+harnesses, only `fuzz_roundtrip` asserts semantic equality.
+
+## Disposition of the findings
+
+### Error integration
+
+Keep `umol-edn` independent of `umol-utils`. Retain concrete `EdnError`
+results and the existing conversions from the three individual errors.
+This is a local exception to the [workspace error convention](../docs/development/nomenclature.md#error).
+No current EDN caller needs promotion to `Box<dyn UmolError>`.
+The [standalone crate goal](063-rust-edn-reader-2026-03-31.md#naming)
+therefore takes precedence. No dependency or signature changes are needed.
+
+### Work already in 271
+
+The [S6a plan](271-edn-conformance-2026-12-12.md#s6a-simplifications)
+already covers these findings. The [implementation plan below](#implementation-plan)
+covers the remaining work from this review.
+
+| In 271 | Findings | Existing work |
+| --- | --- | --- |
+| S6a.3–4 | V1, V2 and the `Edn` case of V6 | Use the parent cursor, return an explicitly requested tree directly, omit skipped fields and apply defaults to named variants. |
+| S6a.7 | L7 | Skip readable forms directly. |
+| S6a.8 | S2–S4, X1 | Document caller responsibility for collection conversions and Serde names. Preserve ordinary insertion and direct compact output. |
+| S6a.9 | S6–S8, D15–D16 | Align compact Serde integer output with tree output. Keep native integer and float conversions. |
+| S6a.10 | L1–L4 | Check tuple length and accept only keywords and strings for Serde `EdnKeyword` input. |
+| S6a.11 | V5 | Expose the serializer output through `into_string`. |
+| S6a.13 | N2, S9 | Rename the namespace option. Document that callback errors pass through unchanged. |
+
+The [generic derive trial](271-edn-conformance-2026-12-12.md#generic-derives)
+keeps its existing limit. The [algorithm comparisons](#algorithms-and-dependencies)
+give no reason to replace float parsing, introduce an arena or change
+collection storage. Those experiments have no implementation items here.
+
+## Verification and limits
+
+- The five area reviews and supplemental probes used the same checkout.
+  A separate refutation pass checked the evidence, callers, history and
+  normative basis against the pinned revision. The review used the
+  repository [DSL serialization guidance](../.agents/skills/dsl-serialization/SKILL.md)
+  at the public boundary. There were no source changes or temporary worktrees.
+- Rust 1.99.1 on `aarch64-apple-darwin`, locked dependencies, offline.
+  `cargo llvm-cov` 0.9.2 ran `-p umol-edn -p umol-edn-macros` with
+  `--all-features` and again with defaults, with `--no-clean` for the
+  merged LCOV and seed `27420261213`. All **1,973** and **1,085** tests
+  respectively passed, including 13 and 11 property tests. Each run
+  included 53 macro tests. The temporary coverage build was removed.
+- Separate doctest runs passed, nine with all features and two with
+  defaults. `cargo doc --no-deps` for both crates with warnings denied
+  passed with all features and failed with defaults on the 17 unresolved
+  links in D3.
+- Standalone Rust probes used the locked all-feature release library and
+  `rustc -O`. The decimal panic was checked separately with overflow
+  checks enabled. The [allocation benchmark](../umol-edn/benches/memory.rs)
+  supplied the counting method. Timings use warmed operations, opaque
+  inputs and outputs and medians over nine batches. They are local
+  comparisons for the stated inputs. No comparison to earlier revisions
+  or estimate of typical workloads is implied.
+- The review did not run the full workspace, all intermediate feature
+  combinations, a fuzz campaign, Python tests or the S6b benchmark
+  matrix. Counts of Rust sources exclude downstream expansion. Direct
+  probes checked selected shapes, untrusted input examples and numerical
+  boundaries. They cannot establish completeness of the informal grammar,
+  all third-party `Serialize` implementations or every floating-point
+  conversion.
+
+## Implementation plan
+
+Each item owns its change, callers, documentation and focused tests.
+Additive items keep the build green. Breaking items move internal code
+and its users together. Keep the public import paths and signatures.
+The only dependency on work in 271 is the cursor method used in S1b.
+
+### S0 — Local fixes
+
+- **S0a · Additive** [dep: none] **Hash decimal keys without expanding
+  the exponent** (L5, L5a, L6, T1, T7). Use one hash implementation for
+  `EdnBigDecimal` and both key paths as described under
+  [decimal keys](#decimal-keys). Keep the stored value and equality.
+  Check zero, equal spellings, ordering, lookup and the minimum scale.
+  Compare allocation on both exponent families. Supplement the existing
+  [hash property](#test-findings) with related equal pairs, including
+  permuted maps and sets and list/vector substitutions.
+
+- **S0b · Additive** [dep: none] **Report unprintable keys** (S5, T9).
+  In `EdnMapHelper::finalize` and Serde identifier conversion, handle
+  formatting failure when describing a key. Keep the ordinary spelling
+  when formatting succeeds. Test a nonfinite number alone and nested
+  in a key. Exercise the existing `EdnError::shift_offset` directly on
+  EOF, escape and duplicate errors with a multibyte prefix. No additional
+  parsing or comparison of diagnostics between readers is needed.
+
+- **S0c · Additive** [dep: none] **Separate compact output tokens**
+  (S1, V11). In [ser.rs](../umol-edn/src/ser.rs), use container state
+  to decide when to write a separator. Reparse character literals for
+  `[`, `(` and `{` followed by numbers and names in sequences, maps,
+  structs and variants. In tree output, borrow static struct field
+  names and check the key storage.
+
+- **S0d · Additive** [dep: none] **Isolate generated bindings** (V3,
+  V4, N1, T6). In [the writer derive](../umol-edn-macros/src/derive_to_edn.rs),
+  keep map locals and pattern bindings distinct from the caller's
+  fields and predicates. Compile the [three examples](#derives) through
+  the exported derive. Check the emitted maps with optional fields
+  present and absent and with both predicate outcomes.
+
+### S1 — Readers and formatting
+
+- **S1a · Breaking** [dep: none] **Separate the two readers** (S11,
+  N3). Put the shared grammar, context and form boundaries in the parser
+  parent. Have the tree and cursor modules import from it. Keep
+  `read_value` as the explicit request for a tree. Name the cursor's
+  separator operation `skip_ws_and_discards`. Consume delimiters directly
+  where dispatch already established the byte. Check token boundaries,
+  comments, discards, nesting and the next cursor position against the
+  [separator examples](#edn-semantics).
+
+- **S1b · Additive** [dep: 271 S6a.3] **Move already parsed values**
+  (V6, V7, S12, D11). Use the [cursor method](#proposal-for-the-reader-boundary)
+  to move native EDN containers out of an owned tree and to take ownership
+  once for `DynEdn`. Keep lookup and uniqueness rules for generic maps
+  and sets. Copy borrowed trees to owned output in one traversal where
+  cloning rebuilds containers twice. Retain safe array conversion and
+  remove the redundant length error. Check borrowing, escapes, wrong
+  shapes and vector output from `EdnSeq`. Compare the [allocation
+  examples](#ownership-and-collection-adapters) for vectors, maps and tags.
+
+- **S1c · Additive** [dep: none] **Simplify Serde collection access**
+  (V9, V10, X2, L11, T10, T11). Share the map access protocol for
+  structs and maps, use ordinary element deserialization in the list
+  and set wrappers, and visit sets without an intermediate vector.
+  Forward remaining lengths from existing iterators. Check mixed keys,
+  struct variants, nested values, partially consumed iterators, list
+  order and JSON set input with duplicates. Compare allocations for
+  the 1,024-element sequence and set.
+
+- **S1d · Additive** [dep: none] **Preserve nested format settings**
+  (S10, L8, L9, X3). Apply the same layout options to [width estimation
+  and writing](#formatting), including commas and per-kind expansion.
+  Iterate sets directly for width. Describe the actual early exit of
+  `compact_len`. Write scalars directly to the destination and copy
+  unescaped string spans in `Display`. Check nested tags and collections,
+  a comma at the width boundary and all five escapes. Compare the flat
+  vector and the ASCII, Unicode and escape-heavy string inputs.
+
+### S2 — Interfaces, tests and documentation
+
+- **S2a · Breaking** [dep: S0c, S1a, S1c, S1d] **Narrow module
+  boundaries** (V8). Apply the [visibility map](#proposed-visibility-map).
+  Import Serde formatting functions directly from `ser`, remove the
+  forwarding functions and keep one public path per symbol. Check
+  [import paths](../umol-edn/tests/import_paths.rs), private module
+  access and feature combinations, including `bignum` without Serde.
+
+- **S2b · Additive** [dep: S0a, S0d, S1b, S2a] **Check names and
+  observable behavior** (N8–N10, T2–T5, T8). Apply the
+  [nomenclature review](#nomenclature) across both crates, including
+  private helpers, errors and test names. Distinguish Serde cases from
+  direct cursor tests. Check actual list and vector variants, malformed
+  discards, native big-number conversions and `IndexMap` entries.
+  Keep property laws intact. The [coverage evidence](#measured-module-coverage)
+  supplies cases, without prescribing a `Debug` spelling for T12.
+
+- **S2c · Additive** [dep: S0b, S2b] **Publish accurate contracts**
+  (D1–D10, D12–D14). Apply the [documentation corrections](#documentation)
+  to the specification, README, both derives and exported Rust items.
+  Distinguish reader costs, borrowing, conversion, feature limits,
+  errors and panics. Compile the README examples and check rustdoc
+  with warnings denied for defaults, Serde, big numbers and all features.
+
+**Verification.** Run focused checks with each item and the affected
+crate suites at each stage boundary. The longest local dependency chains
+run through S2a → S2b → S2c. S0 and the independent S1 items can proceed
+before the cursor method lands. Use the [timing](../umol-edn/benches/parsing.rs)
+and [allocation](../umol-edn/benches/memory.rs) benchmarks for the
+comparisons above. Reuse matching runs from [271](271-edn-conformance-2026-12-12.md#s6b-verification).
+Record results and any remaining limitations here.
