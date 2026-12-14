@@ -17,7 +17,7 @@ use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 
 #[cfg(feature = "serde")]
-use ::serde::de::{Deserialize, DeserializeSeed, Deserializer, SeqAccess, Visitor};
+use ::serde::de::{Deserialize, Deserializer, SeqAccess, Visitor};
 #[cfg(feature = "serde")]
 use ::serde::ser::{Serialize, SerializeSeq, Serializer};
 
@@ -135,7 +135,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ListVisitor<T> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<EdnList<T>, A::Error> {
         let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-        while let Some(v) = seq.next_element_seed(PhantomDataSeed::<T>::default())? {
+        while let Some(v) = seq.next_element::<T>()? {
             out.push(v);
         }
         Ok(EdnList(out))
@@ -146,29 +146,6 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ListVisitor<T> {
         deserializer: D,
     ) -> Result<EdnList<T>, D::Error> {
         Vec::<T>::deserialize(deserializer).map(EdnList)
-    }
-}
-
-#[cfg(feature = "serde")]
-struct PhantomDataSeed<T> {
-    _marker: PhantomData<T>,
-}
-
-#[cfg(feature = "serde")]
-impl<T> Default for PhantomDataSeed<T> {
-    fn default() -> Self {
-        Self {
-            _marker: PhantomData,
-        }
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de, T: Deserialize<'de>> DeserializeSeed<'de> for PhantomDataSeed<T> {
-    type Value = T;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
-        T::deserialize(deserializer)
     }
 }
 
@@ -186,13 +163,22 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for EdnList<T> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "serde")]
     use rstest::rstest;
 
     use super::*;
+    #[cfg(feature = "serde")]
+    use crate::error::EdnError;
     use crate::read_string;
     #[cfg(feature = "serde")]
-    use crate::serde::{from_str, to_string};
+    use crate::serde::{from_str, to_string, EdnSet};
+
+    #[rstest]
+    fn test_edn_list_from_iter() {
+        let mut list = EdnList::from_iter([5, 1, 5]);
+        assert_eq!(list.as_slice(), [5, 1, 5]);
+        list.push(3);
+        assert_eq!(list.into_inner(), [5, 1, 5, 3]);
+    }
 
     #[test]
     fn test_edn_list_from_edn() {
@@ -240,6 +226,33 @@ mod tests {
     fn test_edn_list_deserialize() {
         let list: EdnList<i64> = from_str("(1 2 3)").unwrap();
         assert_eq!(list.0, vec![1, 2, 3]);
+    }
+
+    #[cfg(feature = "serde")]
+    #[rstest]
+    fn test_edn_list_deserialize_sets() {
+        let expected = EdnList::from(vec![
+            EdnSet::from_iter([3, 5]),
+            EdnSet::new(),
+            EdnSet::from_iter([1]),
+        ]);
+        assert_eq!(
+            from_str::<EdnList<EdnSet<u8>>>("(#{5 3} #{} #{1})"),
+            Ok(expected)
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[rstest]
+    fn test_edn_list_deserialize_element_error() {
+        assert_eq!(
+            from_str::<EdnList<EdnSet<u8>>>("(#{1} #{:x})"),
+            Err(EdnError::De(DeError::TypeMismatch {
+                expected: "integer",
+                got: "keyword",
+                path: vec![],
+            }))
+        );
     }
 
     #[cfg(feature = "serde")]

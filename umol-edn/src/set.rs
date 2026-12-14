@@ -19,7 +19,7 @@ use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 
 #[cfg(feature = "serde")]
-use ::serde::de::{Deserialize, DeserializeSeed, Deserializer, SeqAccess, Visitor};
+use ::serde::de::{Deserialize, Deserializer, SeqAccess, Visitor};
 #[cfg(feature = "serde")]
 use ::serde::ser::{Serialize, SerializeSeq, Serializer};
 
@@ -150,7 +150,7 @@ where
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<EdnHashSet<T>, A::Error> {
         let mut out = HashSet::with_capacity(seq.size_hint().unwrap_or(0));
-        while let Some(v) = seq.next_element_seed(PhantomDataSeed::<T>::default())? {
+        while let Some(v) = seq.next_element::<T>()? {
             out.insert(v);
         }
         Ok(EdnHashSet(out))
@@ -161,29 +161,6 @@ where
         deserializer: D,
     ) -> Result<EdnHashSet<T>, D::Error> {
         HashSet::<T>::deserialize(deserializer).map(EdnHashSet)
-    }
-}
-
-#[cfg(feature = "serde")]
-struct PhantomDataSeed<T> {
-    _marker: PhantomData<T>,
-}
-
-#[cfg(feature = "serde")]
-impl<T> Default for PhantomDataSeed<T> {
-    fn default() -> Self {
-        Self {
-            _marker: PhantomData,
-        }
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de, T: Deserialize<'de>> DeserializeSeed<'de> for PhantomDataSeed<T> {
-    type Value = T;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
-        T::deserialize(deserializer)
     }
 }
 
@@ -204,6 +181,9 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "serde")]
+    use rstest::rstest;
+
     use super::*;
     use crate::read_string;
     #[cfg(feature = "serde")]
@@ -272,6 +252,15 @@ mod tests {
         assert!(set.contains(&1));
         assert!(set.contains(&2));
         assert!(set.contains(&3));
+    }
+
+    #[cfg(feature = "serde")]
+    #[rstest]
+    #[case::duplicates("[5,1,5,3]", HashSet::from([1, 3, 5]))]
+    #[case::empty("[]", HashSet::new())]
+    fn test_edn_hash_set_deserialize_json(#[case] input: &str, #[case] expected: HashSet<i64>) {
+        let set = serde_json::from_str::<EdnHashSet<i64>>(input).unwrap();
+        assert_eq!(set.into_inner(), expected);
     }
 
     #[cfg(feature = "serde")]

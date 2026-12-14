@@ -351,10 +351,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
             }
             SET_TOKEN => {
                 let items: Vec<DynEdn> = payload.newtype_variant()?;
-                let mut set: EdnSet<'static> = EdnSet::new();
-                for item in items {
-                    set.insert(item.0);
-                }
+                let set = items.into_iter().map(|item| item.0).collect();
                 Ok(DynEdn(Edn::Set(set)))
             }
             TAGGED_TOKEN => {
@@ -471,10 +468,7 @@ impl<'de> VariantAccess<'de> for ValueCarrierVariantAccess<'de> {
         match self.payload {
             ValuePayload::Str(s) => seed.deserialize(EdnDeserializer(Edn::Str(s))),
             ValuePayload::List(v) => seed.deserialize(EdnDeserializer(Edn::Vector(v))),
-            ValuePayload::Set(s) => {
-                let items: Vec<Edn<'de>> = s.into_iter().collect();
-                seed.deserialize(EdnDeserializer(Edn::Vector(EdnSeq::from(items))))
-            }
+            ValuePayload::Set(s) => seed.deserialize(EdnDeserializer(Edn::Set(s))),
             ValuePayload::Tagged(tag, inner) => {
                 let items = vec![Edn::Str(tag), inner];
                 seed.deserialize(EdnDeserializer(Edn::Vector(EdnSeq::from(items))))
@@ -655,6 +649,16 @@ mod tests {
         let v2: DynEdn = from_str(&s).unwrap();
         assert!(matches!(v2.as_edn(), Edn::Set(_)));
         assert_eq!(v, v2);
+    }
+
+    #[cfg(feature = "serde")]
+    #[rstest]
+    #[case::empty("#{}")]
+    #[case::nested("#{#app/steps #{(3 1)}}")]
+    fn test_dyn_edn_deserialize_set(#[case] input: &str) {
+        let value = from_str::<DynEdn>(input).unwrap();
+        assert_eq!(value.as_edn(), &read_string(input).unwrap());
+        assert_eq!(to_string(&value).unwrap(), input);
     }
 
     #[cfg(feature = "serde")]

@@ -591,8 +591,6 @@ impl Hash for EdnSet<'_> {
 #[derive(Clone, Debug)]
 pub struct EdnSeq<'a>(Vec<Edn<'a>>);
 
-pub(crate) type EdnSeqIntoIter<'a> = VecIntoIter<Edn<'a>>;
-
 impl<'a> EdnSeq<'a> {
     pub fn new() -> Self {
         Self(Default::default())
@@ -642,7 +640,7 @@ impl<'a> FromIterator<Edn<'a>> for EdnSeq<'a> {
 
 impl<'a> IntoIterator for EdnSeq<'a> {
     type Item = Edn<'a>;
-    type IntoIter = EdnSeqIntoIter<'a>;
+    type IntoIter = VecIntoIter<Edn<'a>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()

@@ -1313,14 +1313,32 @@ The only dependency on work in 271 is the cursor method used in S1b.
   of value and printed form after copying. Clippy, rustdoc and the
   graph-IR library check passed.
 
-- **S1c · Additive** [dep: none] **Simplify Serde collection access**
-  (V9, V10, X2, L11, T10, T11). Share the map access protocol for
-  structs and maps, use ordinary element deserialization in the list
-  and set wrappers, and visit sets without an intermediate vector.
-  Forward remaining lengths from existing iterators. Check mixed keys,
-  struct variants, nested values, partially consumed iterators, list
-  order and JSON set input with duplicates. Compare allocations for
-  the 1,024-element sequence and set.
+- **S1c · Additive** [dep: none] **Completed.** The [Serde deserializer](../umol-edn/src/de.rs)
+  uses one map adapter for maps, structs and struct variants (V9).
+  The field seed requests an identifier when reading a struct. Vectors,
+  lists and sets share one sequence adapter. Both adapters report the
+  remaining iterator length (L11). The sequence adapter takes the
+  iterator directly, so [collections](../umol-edn/src/collections.rs)
+  no longer exposes the `EdnSeqIntoIter` alias. The [list](../umol-edn/src/list.rs)
+  and [set](../umol-edn/src/set.rs) wrappers use `next_element` (V10).
+
+  For a set, [DynEdn](../umol-edn/src/dyn_edn.rs) passes the parsed set
+  directly to the `Vec<DynEdn>` visitor, eliminating the extra `Vec<Edn>`
+  (X2). Collecting the owned members into the final set lets it reserve
+  space from their known count. The all-feature [memory benchmark](../umol-edn/benches/memory.rs)
+  measured `serde::from_str` in the test profile on 1,024 integers.
+  Retained bytes were unchanged.
+
+  | Input and target | Requests | Requested bytes | Peak bytes |
+  | --- | ---: | ---: | ---: |
+  | Flat vector of ones into `Vec<i64>` | 18 → 10 | 114,464 → 106,304 | 57,344 → 57,344 |
+  | Set of 0 through 1,023 into `DynEdn` | 31 → 13 | 548,449 → 350,109 | 199,705 → 150,544 |
+
+  The default, Serde-only and all-feature EDN suites passed. Tests cover
+  mixed keys, struct variants, nested sets and tags, element errors,
+  partially consumed iterators, list order after mutation (T10) and
+  duplicate JSON array elements read into a set (T11). Clippy, rustdoc
+  and both benchmarks in test mode passed.
 
 - **S1d · Additive** [dep: none] **Preserve nested format settings**
   (S10, L8, X3). Apply the same layout options to [width estimation

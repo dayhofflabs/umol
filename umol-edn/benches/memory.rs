@@ -219,6 +219,17 @@ fn run_conformance() {
     measure("flat/Edn", || Edn::from_edn_str(&flat).unwrap());
     measure("flat/EdnSeq", || EdnSeq::from_edn_str(&flat).unwrap());
     measure("flat/DynEdn", || DynEdn::from_edn_str(&flat).unwrap());
+    measure("flat/serde/Vec<i64>", || {
+        from_str::<Vec<i64>>(&flat).unwrap()
+    });
+    let mut integers = String::from("#{");
+    for i in 0..1024 {
+        integers.push_str(&format!(" {i}"));
+    }
+    integers.push('}');
+    measure("set/1024/serde/DynEdn", || {
+        from_str::<DynEdn>(&integers).unwrap()
+    });
     for (label, input) in [
         ("flat", flat.as_str()),
         ("map", "{:a 1 :b 2}"),

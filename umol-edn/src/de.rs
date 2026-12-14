@@ -9,9 +9,8 @@ use ::serde::de::{
 };
 use ::serde::Deserializer;
 use hashbrown::hash_map::IntoIter as HashMapIntoIter;
-use hashbrown::hash_set::IntoIter as HashSetIntoIter;
 
-use crate::collections::{EdnMap, EdnSeq, EdnSeqIntoIter};
+use crate::collections::EdnMap;
 use crate::config::ParseConfig;
 use crate::edn::Edn;
 use crate::error::{DeError, EdnError};
@@ -138,11 +137,9 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
             },
             Edn::Keyword(k) => visit_cow_str(visitor, k.into_cow()),
             Edn::Symbol(s) => visit_cow_str(visitor, s.into_cow()),
-            Edn::List(v) | Edn::Vector(v) => visitor.visit_seq(EdnSeqAccess::new(v)),
+            Edn::List(v) | Edn::Vector(v) => visitor.visit_seq(EdnSeqAccess(v.into_iter())),
             Edn::Map(m) => visitor.visit_map(EdnMapAccess::new(m)),
-            Edn::Set(s) => visitor.visit_seq(EdnSetSeqAccess {
-                iter: s.into_iter(),
-            }),
+            Edn::Set(s) => visitor.visit_seq(EdnSeqAccess(s.into_iter())),
             Edn::Tagged(_tag, inner) => EdnDeserializer(*inner).deserialize_any(visitor),
         }
     }
@@ -180,9 +177,7 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
                 .into()),
             },
             SET_TOKEN => match self.0 {
-                Edn::Set(s) => visitor.visit_seq(EdnSetSeqAccess {
-                    iter: s.into_iter(),
-                }),
+                Edn::Set(s) => visitor.visit_seq(EdnSeqAccess(s.into_iter())),
                 other => Err(DeError::TypeMismatch {
                     expected: "set",
                     got: other.kind(),
@@ -191,7 +186,7 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
                 .into()),
             },
             LIST_TOKEN => match self.0 {
-                Edn::List(v) => visitor.visit_seq(EdnSeqAccess::new(v)),
+                Edn::List(v) => visitor.visit_seq(EdnSeqAccess(v.into_iter())),
                 other => Err(DeError::TypeMismatch {
                     expected: "list",
                     got: other.kind(),
@@ -334,16 +329,7 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        match self.0 {
-            Edn::Map(m) => visitor.visit_map(EdnStructMapAccess::new(m)),
-            Edn::Nil => visitor.visit_map(EdnStructMapAccess::new(EdnMap::new())),
-            other => Err(DeError::TypeMismatch {
-                expected: "map",
-                got: other.kind(),
-                path: Vec::new(),
-            }
-            .into()),
-        }
+        self.deserialize_map(visitor)
     }
 
     fn deserialize_unit_struct<V: Visitor<'de>>(
@@ -585,47 +571,23 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
     }
 }
 
-struct EdnSeqAccess<'de> {
-    iter: EdnSeqIntoIter<'de>,
-}
+struct EdnSeqAccess<I>(I);
 
-impl<'de> EdnSeqAccess<'de> {
-    fn new(v: EdnSeq<'de>) -> Self {
-        Self {
-            iter: v.into_iter(),
-        }
-    }
-}
-
-impl<'de> SeqAccess<'de> for EdnSeqAccess<'de> {
+impl<'de, I: ExactSizeIterator<Item = Edn<'de>>> SeqAccess<'de> for EdnSeqAccess<I> {
     type Error = EdnError;
 
     fn next_element_seed<T: DeserializeSeed<'de>>(
         &mut self,
         seed: T,
     ) -> Result<Option<T::Value>, Self::Error> {
-        match self.iter.next() {
+        match self.0.next() {
             Some(edn) => seed.deserialize(EdnDeserializer(edn)).map(Some),
             None => Ok(None),
         }
     }
-}
 
-struct EdnSetSeqAccess<'de> {
-    iter: HashSetIntoIter<Edn<'de>>,
-}
-
-impl<'de> SeqAccess<'de> for EdnSetSeqAccess<'de> {
-    type Error = EdnError;
-
-    fn next_element_seed<T: DeserializeSeed<'de>>(
-        &mut self,
-        seed: T,
-    ) -> Result<Option<T::Value>, Self::Error> {
-        match self.iter.next() {
-            Some(edn) => seed.deserialize(EdnDeserializer(edn)).map(Some),
-            None => Ok(None),
-        }
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.0.len())
     }
 }
 
@@ -697,46 +659,9 @@ impl<'de> MapAccess<'de> for EdnMapAccess<'de> {
         })?;
         seed.deserialize(EdnDeserializer(v))
     }
-}
 
-struct EdnStructMapAccess<'de> {
-    iter: HashMapIntoIter<Edn<'de>, Edn<'de>>,
-    pending_value: Option<Edn<'de>>,
-}
-
-impl<'de> EdnStructMapAccess<'de> {
-    fn new(map: EdnMap<'de>) -> Self {
-        Self {
-            iter: map.into_iter(),
-            pending_value: None,
-        }
-    }
-}
-
-impl<'de> de::MapAccess<'de> for EdnStructMapAccess<'de> {
-    type Error = EdnError;
-
-    fn next_key_seed<K: DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> Result<Option<K::Value>, Self::Error> {
-        match self.iter.next() {
-            Some((k, v)) => {
-                self.pending_value = Some(v);
-                seed.deserialize(EdnDeserializer(k)).map(Some)
-            }
-            None => Ok(None),
-        }
-    }
-
-    fn next_value_seed<V: DeserializeSeed<'de>>(
-        &mut self,
-        seed: V,
-    ) -> Result<V::Value, Self::Error> {
-        let v = self.pending_value.take().ok_or_else(|| {
-            DeError::Custom("next_value_seed called without preceding next_key_seed".into())
-        })?;
-        seed.deserialize(EdnDeserializer(v))
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.iter.len())
     }
 }
 
@@ -811,7 +736,7 @@ impl<'de> VariantAccess<'de> for EdnVariantAccess<'de> {
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         match self {
-            Self::Map(Edn::Map(fields)) => visitor.visit_map(EdnStructMapAccess::new(fields)),
+            Self::Map(Edn::Map(fields)) => visitor.visit_map(EdnMapAccess::new(fields)),
             Self::Map(other) => Err(DeError::TypeMismatch {
                 expected: "map",
                 got: other.kind(),
@@ -961,6 +886,18 @@ mod tests {
         assert_eq!(m["b"], 2);
     }
 
+    #[rstest]
+    fn test_from_str_map_keys() {
+        let input = r#"{:k 1 k 2 "k" 3 9 4}"#;
+        let expected = HashMap::from([
+            (DynEdn::new(Edn::Keyword(EdnKeyword::new("k"))), 1),
+            (DynEdn::new(Edn::Symbol(EdnSymbol::new("k"))), 2),
+            (DynEdn::new(Edn::Str("k".into())), 3),
+            (DynEdn::new(Edn::Int(9)), 4),
+        ]);
+        assert_eq!(from_str::<HashMap<DynEdn, i64>>(input), Ok(expected));
+    }
+
     #[derive(Debug, Deserialize, PartialEq)]
     #[serde(rename_all = "lowercase")]
     enum Color {
@@ -1024,6 +961,7 @@ mod tests {
     #[rstest]
     #[case::integer("{:x 1.0 12 99 :y 2.0}")]
     #[case::string(r#"{:x 1.0 "12" 99 :y 2.0}"#)]
+    #[case::mixed(r#"{x 1.0 12 99 "y" 2.0}"#)]
     fn test_from_str_identifier(#[case] input: &str) {
         #[derive(Debug, Deserialize, PartialEq)]
         struct Reading {
@@ -1133,6 +1071,40 @@ mod tests {
         assert_eq!(iter.next(), None);
     }
 
+    #[rstest]
+    #[case::sequence(vec![Edn::Int(3), Edn::Int(7)].into_iter())]
+    #[case::set(EdnSet::from_iter([Edn::Int(3), Edn::Int(7)]).into_iter())]
+    fn test_edn_seq_access_size_hint(#[case] iter: impl ExactSizeIterator<Item = Edn<'static>>) {
+        let mut access = EdnSeqAccess(iter);
+        assert_eq!(access.size_hint(), Some(2));
+        let first = access.next_element::<i64>().unwrap().unwrap();
+        assert_eq!(access.size_hint(), Some(1));
+        let second = access.next_element::<i64>().unwrap().unwrap();
+        assert_eq!(access.size_hint(), Some(0));
+        assert_eq!(access.next_element::<i64>(), Ok(None));
+        let mut elements = [first, second];
+        elements.sort_unstable();
+        assert_eq!(elements, [3, 7]);
+    }
+
+    #[rstest]
+    fn test_edn_map_access_size_hint() {
+        let map = EdnMap::from_iter([(Edn::Int(2), Edn::Int(3)), (Edn::Int(5), Edn::Int(7))]);
+        let mut access = EdnMapAccess::new(map);
+        assert_eq!(access.size_hint(), Some(2));
+        let key = access.next_key::<i64>().unwrap().unwrap();
+        assert_eq!(access.size_hint(), Some(1));
+        let value = access.next_value::<i64>().unwrap();
+        assert_eq!(access.size_hint(), Some(1));
+        let second = access.next_entry::<i64, i64>().unwrap().unwrap();
+        assert_eq!(access.size_hint(), Some(0));
+        assert_eq!(access.next_key::<i64>(), Ok(None));
+        assert_eq!(
+            HashMap::from([(key, value), second]),
+            HashMap::from([(2, 3), (5, 7)])
+        );
+    }
+
     #[derive(Debug, Deserialize, PartialEq)]
     enum Shape {
         Empty,
@@ -1152,6 +1124,7 @@ mod tests {
     #[case::newtype("{:Circle 5}", Shape::Circle(5.0))]
     #[case::tuple("{:Rect [3 5]}", Shape::Rect(3.0, 5.0))]
     #[case::named("{:Named {:height 5 :width 3}}", Shape::Named { width: 3.0, height: 5.0 })]
+    #[case::mixed(r#"{:Named {width 3 "height" 5}}"#, Shape::Named { width: 3.0, height: 5.0 })]
     #[case::renamed(
         "{:geom/Group [:Empty {:Circle 5} {:Rect [3 5]}]}",
         Shape::Group(vec![Shape::Empty, Shape::Circle(5.0), Shape::Rect(3.0, 5.0)])
@@ -1254,6 +1227,7 @@ mod tests {
     #[case::circle("#Circle 2.5", Shape::Circle(2.5))]
     #[case::rect("#Rect [1.0 2.0]", Shape::Rect(1.0, 2.0))]
     #[case::named("#Named {:width 5.0 :height 10.0}", Shape::Named { width: 5.0, height: 10.0 })]
+    #[case::mixed(r#"#Named {width 3 "height" 5}"#, Shape::Named { width: 3.0, height: 5.0 })]
     fn test_from_str_with_tagged_variant(#[case] input: &str, #[case] expected: Shape) {
         assert_eq!(from_str_permissive::<Shape>(input), expected);
     }
