@@ -4,6 +4,24 @@
 //! serialization/deserialization functions, the EDN serde adapters, and
 //! wrapper types that carry EDN-only constructs (keyword, symbol, list,
 //! set, tagged literal, bignum) through any serialization format.
+//!
+//! # Collection conversion
+//!
+//! Callers must keep distinct map keys and `EdnSet` members distinct under
+//! EDN equality for lossless output. For example, `None::<Option<u8>>` and
+//! `Some(None)` both encode as `nil`. Compact output may contain duplicate
+//! keys or members such as `{nil 1 nil 2}` or `#{nil nil}`. The default
+//! reader rejects these forms. Tree and pretty output can silently replace
+//! entries or merge members. Use valid, distinct keyword names for fields
+//! and variants without the leading `:`. The writer uses names verbatim.
+//!
+//! Tuples, tuple structs, tuple variants and arrays require exactly their
+//! declared length. Lists and vectors preserve positions. Sets have
+//! unspecified iteration order. In a single-entry map, a tuple variant
+//! requires a vector. Tagged variants also accept lists and sets.
+//!
+//! `EdnKeyword` accepts EDN keywords and strings. Callers supplying strings
+//! are responsible for valid keyword spelling.
 
 // -- Wrapper types (available even without the `serde` feature) -----------
 

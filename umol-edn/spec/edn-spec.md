@@ -13,7 +13,8 @@ language. There is no encoding detection or BOM handling.
 
 Parse offsets count UTF-8 bytes from zero in the original input, including
 preceding forms and separators. An unexpected end of input is at the byte
-length of the input.
+length of the input. Errors returned by a custom tag reader pass through
+unchanged. The callback supplies its own offset.
 
 The native `EdnStreamDeserializer::read_value` consumes one EDN value after
 leading whitespace, comments and discards. The returned `Edn` can borrow
@@ -22,15 +23,20 @@ limit. A stream with no remaining value gives `UnexpectedEof`.
 
 `read_subgrammar` consumes one value and expects a string. For any other
 valid EDN value it returns `DeError::TypeMismatch` with the actual EDN kind.
-`read_subgrammar_all` also checks for trailing input. For example, `7` gives
-a type mismatch and `7 8` gives `TrailingContent` at byte 2.
+`read_subgrammar_all` checks for trailing input after conversion succeeds.
+Both `7` and `7 8` give a type mismatch. For an integer grammar, `"7" 8`
+gives `TrailingContent` at byte 4.
 
 When an embedded grammar rejects a decoded string, the native stream records
 the opening quote's byte offset in the `DeError::Subgrammar` path. With three
 spaces before `"oops"`, the path is `["@3"]`. A derived struct reader preserves
 the original position across field boundaries, so a quantity reader rejecting
 the string in `{:qty "oops"}` reports `["@6"]`. Conversion from an already
-constructed `Edn` value has no source position.
+constructed `Edn` value has no source position. The default
+`FromEdn::from_edn_stream` reads a tree for one value and delegates to
+`from_edn`. A type can override the cursor method to read directly from
+the enclosing input and retain locations for embedded grammars. An override
+of `from_edn_str` alone applies only to whole inputs.
 
 For valid input supported by the reader, native `FromEdn::from_edn_str`
 implementations agree with `read_string` followed by `FromEdn::from_edn`
@@ -154,6 +160,11 @@ unless `bignum` is enabled, in which case it promotes the value to `Edn::BigInt`
 An `N` suffix always selects `Edn::BigInt` with that feature. The native stream's
 `read_i64` accepts only unsuffixed integers in the `i64` range.
 
+Compact, pretty and tree Serde writers use the `i64` range for ordinary
+integers. For a `u64` above `i64::MAX` all three return `SerError::OutOfRange`
+with target `i64`. With `bignum`, use `serde::EdnBigInt` explicitly for
+larger integers. Native `ToEdn` for `usize` panics above `i64::MAX`.
+
 ## 6. Floating-point numbers
 
 After the signed integer part, a number may have a fraction (`\.[0-9]+`),
@@ -236,6 +247,11 @@ name as defined in section 10. Examples include `:name`, `:café`, `:mol/Δ`
 and `:nil`. The standalone slash exception is specific to symbols.
 `:`, `::foo`, `:/`, `:/foo`, `:0` and `:-2` are invalid keywords.
 
+The Serde reader accepts keywords and strings for `EdnKeyword`. The
+caller is responsible for the spelling of a name supplied as a string.
+A symbol, character or tagged keyword is a different EDN type and fails
+this conversion. Native `FromEdn` requires a keyword.
+
 **Native Rust enums.** For a unit variant named `DarkBlue`, the derived
 `FromEdn` accepts `:dark-blue`, `"dark-blue"` and `{:dark-blue nil}`.
 The map must contain exactly one entry with a keyword key and a `nil`
@@ -287,6 +303,14 @@ list.
 Delimited by `[` `]`. Ordered sequence of zero or more values. `[]` is an empty
 vector.
 
+Native arrays and tuples accept a list or vector of exactly the declared
+length. Native tuples support one through eight elements and write a vector.
+
+Serde tuples, tuple structs and fixed-length arrays also require an exact
+length. For example, a pair accepts `[1 2]` and rejects `[1]` and `[1 2 3]`.
+Lists and sets are accepted too. A set gives no positional guarantee, so
+`#{1 2}` can yield either `(1, 2)` or `(2, 1)`.
+
 ## 13. Maps
 
 Delimited by `{` `}`. Sequence of key-value pairs. Keys and values are arbitrary
@@ -302,6 +326,17 @@ reader reports `DuplicateKey` at the first byte of the repeated key. With
 last value. For example, `{(1) :a [1] :b}` becomes `{(1) :b}`.
 
 Map iteration order is unspecified. Display sorts entries by key.
+
+**Key conversion.** Callers who need every entry must choose conversions
+that keep the keys distinct. Native `FromEdn` and `ToEdn` insert converted
+keys directly. Collisions can silently lose an entry, with no guarantee
+which value survives. For example, `{:a 2 "a" 3}` has distinct EDN keys.
+A derived unit enum `K { A }` reads both as `K::A`, leaving one entry in
+`BTreeMap<K, i64>`. The duplicate key policy applies before conversion.
+
+On output, `None::<Option<u8>>` and `Some(None)` both encode as `nil`.
+Compact Serde output can then contain `{nil 1 nil 2}`, which the default
+reader rejects. Serde tree and pretty output can silently replace an entry.
 
 **Native Rust structs.** The derived `FromEdn` matches fields by keyword,
 including names given by `#[edn(rename = "...")]`. It ignores other entries
@@ -321,10 +356,9 @@ valid, distinct keys.
 
 On structs, `#[edn(deny_unknown_fields)]` rejects every unrecognized key,
 including non-keywords and keys matching only skipped fields. Both readers
-check required fields and convert values in declaration order before
-reporting an unknown field. If several keys are unrecognized, `UnknownField`
-identifies the least one in `Edn` order. It gives the keyword name without
-`:` or the EDN display of any other key.
+can report any unrecognized key through `UnknownField`. It gives the
+keyword name without `:`. For other keys the cursor uses the source
+spelling and the tree uses EDN display.
 
 **Native Rust enums.** For a variant carrying data, the derives read and
 write a single-entry map keyed by the variant keyword. A newtype carries
@@ -332,6 +366,13 @@ its value directly, as in `{:count 3}`. A tuple carries a vector of the
 declared length, as in `{:point [3 5]}`. A named variant carries a field
 map, as in `{:size {:width 3 :height 5}}`. Unit variants also accept a map
 on input as described in [section 9](#9-keywords).
+
+A skipped field uses `Default::default()` on input and has no key or tuple
+position. For example, skipping the middle field of a three-field tuple
+variant leaves a two-element vector. Skipping the only field of a newtype
+variant gives the unit representation. A transparent wrapper with its sole
+field skipped writes `nil` and ignores the input form. On an enum,
+`#[edn(default)]` supplies defaults for missing fields of named variants.
 
 **Serde structs.** The deserializer passes keyword and symbol names and
 string contents to serde as field names. It uses the `Display` representation
@@ -354,7 +395,8 @@ use the same representation.
 
 The writer uses serde's names verbatim. For example, a newtype variant
 with `#[serde(rename = "geom/Disc")]` and value 5 produces `{:geom/Disc 5}`.
-Use valid, distinct [keyword names](#9-keywords) without the leading `:`.
+For both fields and variants, use valid, distinct
+[keyword names](#9-keywords) without the leading `:`.
 The serde writer does not check these names. A newtype variant renamed
 `"bad key"` with payload `5` produces `{:bad key 5}`. This map is
 [unreadable](#3-discard) because its last key has no value.
@@ -362,7 +404,10 @@ The serde writer does not check these names. A newtype variant renamed
 The reader also accepts a symbol, string or single-entry map with a
 `nil` value for a unit variant. It accepts tagged variants subject to
 the [tag rules](#15-tagged-literals). Reading `#Circle 5` requires
-`allow_unknown_tags = true`. A tagged unit variant requires a `nil` payload.
+`allow_unqualified_user_tags = true`. A tagged unit variant requires a
+`nil` payload. A tuple variant requires the declared length in either
+representation. A single-entry map requires a vector. A tagged tuple can
+also carry a list or set, with the positional rules in section 12.
 
 ## 14. Sets
 
@@ -382,6 +427,12 @@ In `#{1 #_ 2 1}` both copies of `1` remain, so the reader reports a duplicate.
 Set iteration order is unspecified. Display sorts members. Inserting an
 equal value directly into an `EdnSet` returns `false` and leaves the set unchanged.
 
+Callers must preserve distinct members under EDN equality for lossless
+output. For example, a `serde::EdnSet` containing `None::<Option<u8>>` and
+`Some(None)` can yield `#{nil nil}` in compact text, which the reader
+rejects. Tree and pretty output merge the members. Native `ToEdn` also
+merges members that become equal during conversion.
+
 ## 15. Tagged literals
 
 A tagged literal consists of `#` followed immediately by a tag name, then a
@@ -397,7 +448,7 @@ payload.
 
 EDN reserves unqualified tags for built-ins. User tags require a namespace,
 as in `#myapp/Person {...}`, even when a reader is registered for the name.
-The extension `ParseConfig::allow_unknown_tags = true` also admits unqualified
+The extension `ParseConfig::allow_unqualified_user_tags = true` also admits unqualified
 user tags such as `#Person`. Both modes enforce the same tag syntax and
 built-in payload rules.
 
@@ -537,12 +588,11 @@ Commas separate forms explicitly.
 | `first -name` | `first-name` | `first, -name` |
 | `? id` | `?id` | `?, id` |
 
-Rust normalizes identifiers to NFC. The macro checks the resulting names
-and rejects duplicate map keys and set members at compile time, including
-`{:Å 1 :Å 2}` and `#{(1) [1]}`. If equality depends on a feature as in
-section 16, the generated insertion panics on a duplicate and reports the
-one-based entry number. Within a discard the macro checks only the syntax
-of its Rust token input.
+Rust normalizes identifiers to NFC. Construction panics on duplicate
+map keys and set members, including `{:Å 1 :Å 2}` and `#{(1) [1]}`.
+Each insertion uses the equality rules of section 16 for the enabled
+features. A panic identifies the one-based entry number. Discarded
+forms must have complete macro syntax and are never constructed.
 
 Ordinary and raw Rust string literals become EDN strings. String contents
 and tag names borrow static data. Numbers are limited to `i64` and finite

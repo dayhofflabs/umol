@@ -12,8 +12,9 @@
 //! and arbitrary-precision numbers. [`FormatConfig`] drives the
 //! pretty-printer.
 //!
-//! Hot types may override [`FromEdn::from_edn_str`] to fuse parsing and
-//! construction in a single pass, bypassing the intermediate tree.
+//! [`FromEdn::from_edn_stream`] reads one value from a shared cursor.
+//! Native derives and common scalar and sequence types read directly.
+//! The default implementation converts one parsed tree.
 //!
 //! # Choosing the right entry point
 //!
@@ -26,7 +27,8 @@
 //! | [`read_all`] | `&str` | `Vec<Edn<'a>>` | Multiple top-level forms |
 //! | [`read_all_with`] | `&str`, [`ParseConfig`] | `Vec<Edn<'a>>` | Multiple forms + config |
 //! | `T::from_edn(&edn)` | `&Edn` | `T` | Tree → typed value via [`FromEdn`] |
-//! | `T::from_edn_str(s)` | `&str` | `T` | Fused parse+deserialize (overridable) |
+//! | `T::from_edn_stream(&mut stream)` | `&mut EdnStreamDeserializer` | `T` | One value |
+//! | `T::from_edn_str(s)` | `&str` | `T` | One complete input |
 //! | [`serde::from_str`] | `&str` | `T: Deserialize` | serde path (requires `serde` feature) |
 //! | [`serde::from_value`] | `Edn` (owned) | `T: Deserialize` | serde path from tree |
 //! | [`serde::from_value_ref`] | `&Edn` | `T: Deserialize` | serde path, borrows tree |
@@ -62,7 +64,7 @@
 //! - [`EdnMapHelper`] — keyword-keyed map reader with required/optional
 //!   field tracking and unknown-key detection.
 //! - [`EdnStreamDeserializer`] — byte-level streaming parser for fused
-//!   `FromEdn::from_edn_str` overrides.
+//!   `FromEdn::from_edn_stream` overrides.
 //!
 //! **[`serde`] module** — wrapper types and serde-feature functions:
 //!
@@ -108,6 +110,8 @@
 //! # Derive attributes
 //!
 //! The `macros` feature enables `#[derive(FromEdn)]` and `#[derive(ToEdn)]`.
+//! The derives support types without generic parameters. Implement the
+//! traits directly for types with lifetime, type or const parameters.
 //!
 //! ## Container attributes (`#[edn(...)]` on the type)
 //!
@@ -115,7 +119,7 @@
 //! |---|---|---|
 //! | `transparent` | Both | Single-field struct delegates to inner type |
 //! | `deny_unknown_fields` | `FromEdn` | Error on unrecognized map keys |
-//! | `default` | `FromEdn` | All fields optional via `Default::default()` |
+//! | `default` | `FromEdn` | Default missing named fields on structs and enum variants |
 //!
 //! ## Field attributes (`#[edn(...)]` on a field)
 //!
@@ -128,8 +132,12 @@
 //! |---|---|---|
 //! | `rename = "key"` | Both | Override the EDN keyword for this field |
 //! | `default` | `FromEdn` | Use `Default::default()` when key is missing |
-//! | `skip` | Both | Omit on output and use `Default::default()` without reading a key |
+//! | `skip` | Both | Omit the key or tuple position and use `Default::default()` on input |
 //! | `skip_if = "path"` | `ToEdn` | Omit from ser when `path(&field)` is true |
+//!
+//! A newtype variant with its only field skipped uses the unit spelling.
+//! A transparent wrapper with its field skipped writes `nil` and consumes
+//! one ignored input form.
 //!
 //! ## Variant attributes (`#[edn(...)]` on an enum variant)
 //!
@@ -224,20 +232,9 @@ pub use traits::{FromEdn, ToEdn};
 /// let _ = edn!(:0);
 /// ```
 ///
-/// Rust normalizes both identifiers to `Å` before expansion. Use
-/// [`read_string`] to preserve the exact spelling of EDN names.
-///
-/// ```compile_fail
-/// use umol_edn::edn;
-/// let _ = edn!({:Å 1 :Å 2});
-/// ```
-///
-/// Lists and vectors with equal elements count as the same set member.
-///
-/// ```compile_fail
-/// use umol_edn::edn;
-/// let _ = edn!(#{(1) [1]});
-/// ```
+/// Construction panics on duplicate keys or members. Rust normalizes
+/// `Å` and `Å` to the same identifier. Lists and vectors with equal
+/// elements also collide. Use [`read_string`] for exact name spellings.
 pub use umol_edn_macros::edn;
 #[cfg(feature = "macros")]
 pub use umol_edn_macros::{FromEdn, ToEdn};

@@ -14,7 +14,7 @@ use umol_edn::{
     FormatConfig, ParseConfig, ParseError, Reader,
 };
 
-fn assert_token_error(input: &str, error: ParseError) {
+fn assert_value_error(input: &str, error: ParseError) {
     let expected = EdnError::Parse(error.clone());
     assert_eq!(read_string(input), Err(expected.clone()), "{input:?}");
     assert_eq!(read_all(input), Err(expected.clone()), "{input:?}");
@@ -27,6 +27,10 @@ fn assert_token_error(input: &str, error: ParseError) {
         assert_eq!(iter.next(), Some(Err(expected)), "{input:?}");
         assert_eq!(iter.next(), None);
     }
+}
+
+fn assert_token_error(input: &str, error: ParseError) {
+    assert_value_error(input, error.clone());
     assert_eq!(
         EdnStreamDeserializer::new(input).read_skip_value(),
         Err(error.clone()),
@@ -115,7 +119,11 @@ fn test_read_string_bignum_error(#[case] input: &str) {
         offset: 0,
         feature: "bignum",
     };
-    assert_token_error(input, error.clone());
+    assert_value_error(input, error.clone());
+    assert_eq!(
+        EdnStreamDeserializer::new(input).read_value_slice(),
+        Ok(input)
+    );
     assert_eq!(EdnStreamDeserializer::new(input).read_i64(), Err(error));
 }
 
@@ -332,7 +340,9 @@ fn test_read_string_identifier(
 
     let surrounded = format!("\u{2003}{input}\"x\"");
     let mut stream = EdnStreamDeserializer::new(&surrounded);
-    assert!(matches!(stream.read_keyword_name(), Ok(Cow::Borrowed(s)) if s == name));
+    let borrowed = stream.read_keyword_name().unwrap();
+    assert_eq!(borrowed, name);
+    assert_eq!(borrowed.as_ptr(), surrounded[4..].as_ptr());
     assert_eq!(stream.position(), 3 + input.len());
     assert_eq!(stream.read_string(), Ok(Cow::Borrowed("x")));
     let mut stream = EdnStreamDeserializer::new(&surrounded);
@@ -467,7 +477,7 @@ fn test_read_string_keyword_error(#[case] token: &str) {
 fn test_read_string_tag_error(#[case] input: &str, #[case] error: ParseError) {
     assert_token_error(input, error.clone());
     let config = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         ..Default::default()
     };
     assert_eq!(

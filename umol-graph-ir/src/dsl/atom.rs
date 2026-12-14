@@ -1884,9 +1884,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::non_string("7 8", EdnParseError::TrailingContent { offset: 2 })]
-    #[case::subgrammar(r#""C#z" 8"#, EdnParseError::TrailingContent { offset: 6 })]
-    #[case::discard("7 #_ [", EdnParseError::UnexpectedEof { offset: 6 })]
+    #[case::non_string("7 8", DeError::TypeMismatch { expected: "string", got: "int", path: vec![] })]
+    #[case::subgrammar(r#""C#z" 8"#, DeError::Subgrammar { grammar: "atom", message: "unknown atom predicate: #z".into(), path: vec!["@0".into()] })]
+    #[case::discard("7 #_ [", DeError::TypeMismatch { expected: "string", got: "int", path: vec![] })]
+    fn test_atom_dsl_from_edn_str_conversion(#[case] input: &str, #[case] error: DeError) {
+        assert_eq!(AtomDsl::from_edn_str(input), Err(EdnError::De(error)));
+    }
+
+    #[rstest]
+    #[case::trailing(r#""C" 8"#, EdnParseError::TrailingContent { offset: 4 })]
     #[case::escape(r#""\q""#, EdnParseError::InvalidEscape { offset: 1 })]
     fn test_atom_dsl_from_edn_str_syntax(#[case] input: &str, #[case] error: EdnParseError) {
         let expected = EdnError::Parse(error);

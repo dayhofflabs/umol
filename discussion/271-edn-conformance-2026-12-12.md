@@ -34,16 +34,18 @@ now have permanent tests. The review sampled consumers and feature combinations.
 The [efficiency review](#efficiency-review) compares the implementation at
 `ecc3d1fb3` with alternatives and the [original measurements](#initial-cost-estimates).
 The completed stages in the [implementation plan](#implementation-plan)
-describe the code at each stage. [S6a](#s6a-simplifications) covers the
+describe the code at each stage. [S6a](#s6a-simplifications) implemented the
 revised Decisions 16, 19 and 21–23, [Decision 25](#native-reading-from-a-shared-cursor),
 [Decision 26](#skipping-readable-forms), [Decision 27](#native-map-key-conversion),
 [Decision 28](#serde-collection-output), [Decision 29](#serde-integer-output),
 [Decision 30](#rust-numeric-conversions), [Decision 31](#serde-positional-values),
-[Decision 32](#compact-serializer-output), the optional
-[generic derive trial](#generic-derives), [Decision 34](#native-tuples),
+[Decision 32](#compact-serializer-output), [Decision 34](#native-tuples),
 [Decision 35](#borrowed-keyword-names), [Decision 36](#tag-namespace-option),
 [Serde keyword input](#serde-keyword-input), [native derive attributes](#native-derive-attributes),
 [tag reader errors](#tag-reader-errors) and the removal of unnecessary ordering work.
+The [generic derive trial](#generic-derives) reached its agreed limit.
+Generic types still need manual implementations.
+[S6b](#s6b-verification) remains open.
 
 ## Whitespace, comments and discard
 
@@ -518,7 +520,7 @@ A handwritten implementation type-checked with a borrowed name, a
 `[T; N]` field, recursive children and a skipped cache. Requiring
 `Vec<Node<T>>: FromEdn<'de>` to implement `FromEdn<'de>` for `Node<T>`
 caused a cycle in a separate probe. A bound on `T` sufficed. The trial
-must still show that the macros can generate these bounds simply.
+checked whether the macros could generate these bounds simply.
 
 Limit the trial to one implementation pass of at most 20 minutes.
 Stop sooner if it needs custom type or lifetime analysis, new attributes,
@@ -526,6 +528,9 @@ dependencies or changes to the runtime traits. If the simple approach
 falls short, drop the experimental changes, record the specific limit
 in [274](274-edn-adversarial-review-2026-12-13.md#signature-limits-to-discuss-separately)
 and continue with the remaining work. Manual implementations remain available.
+
+The trial reached the limit on a skipped generic cache. See
+[S6a.12](#s6a-simplifications) for the outcome.
 
 ### Native tuples
 
@@ -580,7 +585,7 @@ the middle field skipped writes a two-element vector. Both native
 readers consume exactly those two elements. A skipped field needs no
 EDN conversion in either direction.
 
-**Proposed spelling when the only field is skipped.** For
+**Spelling when the only field is skipped.** For
 `Value(#[edn(skip)] String)`, reuse the unit variant representation
 in [Decision 24](#reader-contracts-and-costs) and write `:value`.
 A transparent wrapper has no variant name. Write `nil` and default
@@ -1814,7 +1819,7 @@ for internal helpers and track open findings in this worklist.
   cover punctuation, signs, slash, hyphen and normalization.
   [Tests](../umol-edn/tests/macros.rs) check the exact Datalog symbols and
   collection variants, discards and feature-dependent collisions. The
-  [compile-fail examples](../umol-edn/src/lib.rs) include the NFC collision.
+  compile-fail examples at this stage included the NFC collision.
   Across both EDN crates, 1,335 tests passed with `macros,indexmap` and
   1,982 with all features. Clippy passed for all targets with all features.
   A downstream compiler check verified 20 diagnostics in each build and
@@ -1824,228 +1829,124 @@ for internal helpers and track open findings in this worklist.
 
 #### S6a simplifications
 
-The [efficiency review](#efficiency-review) gives the inputs, measurements
-and tradeoffs. Add the methods in [Decision 25](#native-reading-from-a-shared-cursor)
-and [Decision 32](#compact-serializer-output). Change the keyword return
-type under [Decision 35](#borrowed-keyword-names) and rename the tag
-option under [Decision 36](#tag-namespace-option). Update the affected
-parts of the [specification](../umol-edn/spec/edn-spec.md), rustdoc and
-tests with each change. Use single-fault cases for precise diagnostics.
-Where several errors compete, exercise the early return without requiring
-the tree and stream to choose the same error.
+The [efficiency review](#efficiency-review) records the initial costs.
+The [specification](../umol-edn/spec/edn-spec.md) and rustdoc describe
+the revised contracts. Valid values agree across the native readers.
+When several errors compete, a cursor can stop at the first failure.
 
-- **S6a.1 · Breaking** [dep: S4d] **Stop after a failed conversion.**
-  In [streaming.rs](../umol-edn/src/streaming.rs), let `read_subgrammar_all`
-  return the conversion error immediately. Run `expect_eof` only on
-  success. Keep the cursor behavior and direct quote offsets of
-  `read_subgrammar`. Check `7 8`, a bad embedded string followed by an incomplete
-  discard, and a good string with trailing input. Adjust the
-  [atom consumer test](../umol-graph-ir/src/dsl/atom.rs) that requires
-  the trailing error to win. Handwritten molecular readers remain in
-  [273](273-molecular-dsl-parsing-2026-12-13.md).
+- **S6a.1 · Breaking** [dep: S4d] **Completed.** [read_subgrammar_all](../umol-edn/src/streaming.rs)
+  checks EOF only after successful conversion. A failed conversion on
+  `7 8` or a bad string followed by a dangling discard returns immediately.
+  Direct quote offsets and the single-value cursor behavior are unchanged.
+- **S6a.2 · Breaking** [dep: S4b, S4g] **Completed.** Lenient
+  [tree conversions](../umol-edn-macros/src/derive_from_edn.rs) look up
+  keywords directly. Strict records use [EdnMapHelper](../umol-edn/src/collections.rs)
+  and can report any unread key. Converting an existing `{:n 3}` or the
+  same tree with 1,024 ignored fields allocated nothing.
+- **S6a.3 · Breaking** [dep: S6a.2, S4d, S4e] **Completed.** The provided
+  [FromEdn::from_edn_stream](../umol-edn/src/traits.rs) converts one value
+  from the enclosing cursor. The default builds one tree. Maps and sets
+  retain that path and its uniqueness checks. `Edn` takes the value
+  directly. Scalars, strings, names, options, vectors, arrays and tuples
+  read from the cursor. Native tuples now cover arities 1–8. Whole-input
+  conversion checks EOF after success.
 
-- **S6a.2 · Breaking** [dep: S4b, S4g] **Remove ordering and unused
-  bookkeeping from tree conversion.** In
-  [collections.rs](../umol-edn/src/collections.rs), let
-  `EdnMapHelper::finalize` report any unread key without comparing all
-  candidates. In [derive_from_edn.rs](../umol-edn-macros/src/derive_from_edn.rs),
-  use direct keyword lookup for lenient structs and named variants
-  that never finalize. Preserve required, optional, defaulted, skipped
-  and renamed fields. Check a single unknown non-keyword and several
-  unknowns in a strict record. Check that converting an existing
-  `{:n 3}` tree no longer allocates a set of consumed names.
+  The [derive](../umol-edn-macros/src/derive_from_edn.rs) converts recognized
+  fields once, in input order. It checks presence before reading a repeated
+  field, rejects a strict unknown key immediately and skips ignored pairs
+  without storing keys. Missing fields and defaults are handled at the close.
+  [Tests](../umol-edn/tests/derives.rs) cover consecutive reads, nested
+  offsets, borrowing, depth and early failure. The cursor borrows the
+  complete keyword name as `&str`. The five [DSL callers](../umol-graph-ir/src/dsl)
+  use the borrow or copy into owned fields. The atom, overrides and map
+  tests account for the changed error order and skipped entries. The
+  molecular parsing policy remains in [273](273-molecular-dsl-parsing-2026-12-13.md).
+- **S6a.4 · Breaking** [dep: S6a.3, S4c] **Completed.** Enum variants
+  use the enclosing cursor without retries. Named variants share field
+  conversion and container defaults. Both derives omit skipped positions.
+  A skipped sole newtype field uses the unit spelling. A transparent
+  wrapper with a skipped field writes `nil`. `EdnError::shift_offset`
+  remains available for readers that parse subslices.
+- **S6a.5 · Breaking** [dep: S5c] **Completed.** The [literal macro](../umol-edn-macros/src/lib.rs)
+  checks each insertion once. Duplicates panic at construction with
+  the collection kind and entry number. Discards require complete macro
+  syntax and perform no insertion. All 61 [literal tests](../umol-edn/tests/macros.rs)
+  passed in release mode, including normalized names, compound keys,
+  forwarded tokens and both feature-dependent collisions.
+- **S6a.6 · Additive** [dep: S3c, S5b] **Completed.** The
+  [formatter](../umol-edn/src/formatter.rs) iterates unsorted collections
+  directly and measures set widths without a temporary vector. The
+  [ordering implementation](../umol-edn/src/collections.rs) compares
+  singleton pairs directly. Equal `{[:k] V}` and `{:k V}` comparisons
+  each requested zero bytes. Larger structured collections retain their
+  ordering strategy. The ordering properties passed. In the focused
+  `nested_ordering` run the structured singleton comparison took 9.9 µs.
+- **S6a.7 · Breaking** [dep: S6a.4, S3d] **Completed.** A shared
+  [syntax scan](../umol-edn/src/parser.rs) checks [readability](../umol-edn/spec/edn-spec.md#3-discard)
+  on discards, skips, slices and ignored entries. It shares token and
+  depth rules without constructing values, decoding strings into buffers,
+  comparing entries, invoking callbacks or checking numeric feature support.
+- **S6a.8 · Additive** [dep: S3d, S4c, S5b] **Completed.** The
+  [map](../umol-edn/spec/edn-spec.md#13-maps) and
+  [set](../umol-edn/spec/edn-spec.md#14-sets) rules, [native traits](../umol-edn/src/traits.rs)
+  and [Serde docs](../umol-edn/src/serde.rs) explain collisions after conversion, compact duplicate output,
+  tree insertion and the caller's responsibility for distinct valid names.
+  Collection conversions are unchanged.
+- **S6a.9 · Breaking** [dep: S5b] **Completed.** Both
+  [Serde writers](../umol-edn/src/ser.rs) use the `i64` limit for `u64`.
+  Larger values require explicit `serde::EdnBigInt` with `bignum`.
+  Native `usize` still panics above `i64::MAX`. Both `f32` casts are unchanged.
+- **S6a.10 · Breaking** [dep: S5a] **Completed.** The
+  [Serde reader](../umol-edn/src/de.rs) checks the available length for
+  tuples, arrays, tuple structs and tuple variants. Set iteration order
+  stays unspecified. `EdnKeyword` accepts only keyword and string input.
+  [Tests](../umol-edn/tests/parity.rs) include JSON, tagged variants and
+  integer and keyword inputs with and without `bignum`.
+- **S6a.11 · Additive** [dep: S5b] **Completed.**
+  [EdnSerializer::into_string](../umol-edn/src/ser.rs) moves out the compact
+  output. It may be partial after an error. `serde::to_string` uses the
+  same method as external callers.
+- **S6a.12 · Additive** [dep: S6a.4] **Trial completed, support deferred.**
+  Simple type parameter bounds supported borrowing, recursion, const
+  generics, defaults and a concrete skipped cache. They imposed both EDN
+  traits on a skipped generic cache. Distinguishing its uses exceeded the
+  agreed limit on type analysis. The trial changes were removed.
+  [274](274-edn-adversarial-review-2026-12-13.md#signature-limits-to-discuss-separately)
+  records the compile cases.
+- **S6a.13 · Breaking** [dep: S3b] **Completed.**
+  [ParseConfig::allow_unqualified_user_tags](../umol-edn/src/config.rs)
+  replaces `allow_unknown_tags`. The default remains `false`. Registration
+  and built-in validation are independent of this option. The
+  [tag tests](../umol-edn/tests/tags.rs) cover both modes. Callback errors
+  retain the offset supplied by the callback.
 
-- **S6a.3 · Breaking** [dep: S6a.2, S4d, S4e] **Read named fields once.**
-  Add `FromEdn::from_edn_stream` and update the default `from_edn_str`
-  in [traits.rs](../umol-edn/src/traits.rs) first. Specialize the cursor
-  method for primitives, strings, keywords, `Option`, vectors, arrays and
-  tuples. Preserve accepted list and vector forms. For `Edn`, return
-  the value from `read_value` directly. Keep maps and sets on the default
-  path pending separate consideration of uniqueness.
+##### Focused checks and measurements
 
-  Add the missing `impl_tuple!` invocations for lengths 1 and 5 under
-  [Decision 34](#native-tuples). Check both input forms, exact length
-  and cursor advancement for the new arities. Match `Edn::Vector` on
-  output since EDN equality alone also accepts a list. Document the
-  supported range in the native trait rustdoc.
+The [allocation benchmark](../umol-edn/benches/memory.rs) and
+[Criterion benchmark](../umol-edn/benches/parsing.rs) used release builds
+with all features. `V` contains 1,024 copies of `[1 2 3]`. The tree path
+includes parsing. Times are indicative estimates from a focused
+`--quick` run. The full comparison with S0c belongs to S6b.
 
-  Apply [Decision 35](#borrowed-keyword-names) in
-  [streaming.rs](../umol-edn/src/streaming.rs) and both keyword call
-  sites in the native derive. Check the original slice and the cursor
-  position after a qualified Unicode keyword. Update the
-  [token tests](../umol-edn/tests/tokens.rs) and
-  [identifier property](../umol-edn/tests/property.rs) while preserving
-  their coverage of the mixed reader.
+| Input | Tree requests | Cursor requests | Tree bytes requested | Cursor bytes requested | Tree time | Cursor time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `{:n 3}` | 1 | 0 | 396 | 0 | 143 ns | 41 ns |
+| Same with 1,024 ignored fields | 10 | 0 | 397,004 | 0 | 87.4 µs | 37.3 µs |
+| `{:rows V}` | 2,067 | 1,033 | 376,940 | 81,824 | 130.5 µs | 83.9 µs |
+| `{:data {:rows V}}` | 2,068 | 1,033 | 377,336 | 81,824 | 131.5 µs | 83.8 µs |
 
-  Limit [graph-IR](../umol-graph-ir/src/dsl) edits to the mechanical
-  migration of the direct callers in `boolean.rs`, `constraint.rs`,
-  `edn_utils.rs`, `molecule.rs` and `refs.rs`. Borrow for matching and
-  copy only for owned fields. Return `Cow::Borrowed` from the existing
-  `read_single_key_map_header` helper so its callers stay unchanged.
-  Run the affected DSL tests. Parsing policy stays in [273](273-molecular-dsl-parsing-2026-12-13.md).
+The two cursor results containing `V` each retained 57,344 bytes.
+The [earlier nested derive](#why-valid-records-can-cost-more-than-one-tree)
+requested 966,380 bytes in 4,133 requests. Skip, slice and discard each
+allocated nothing on `V`, a vector of 1,024 ones and maps and sets with
+16 or 1,024 entries. On `V` the three operations took 50.0–51.0 µs each,
+against 111.5 µs for tree construction.
 
-  In [derive_from_edn.rs](../umol-edn-macros/src/derive_from_edn.rs),
-  generate the cursor method for structs and transparent wrappers.
-  In the shared struct and named-variant code, read recognized fields in
-  input order through their types' `from_edn_stream` methods. Keep presence
-  independent of the field value.
-  Reject a repeated recognized key before reading its second value
-  and a strict unknown key as soon as identified. Skip ignored pairs
-  without an `EdnSet` or a second parse of non-keyword keys. Check for
-  missing fields and apply defaults when the map closes.
-
-  In the [derive tests](../umol-edn/tests/derives.rs), distinguish
-  repeated ignored keys from repeated recognized keys and duplicates
-  inside a parsed value. Test consecutive reads, an enclosing delimiter
-  and trailing input at the whole-string boundary. Use `read_subgrammar`
-  in the `Quantity` cursor override to check original quote offsets.
-  Cover borrowing, enclosing depth, direct syntax offsets and fallback
-  conversions without an interior location. Check
-  that a bad first field can fail before reading a large tail. Compare
-  the small record, 1,024 ignored keys and `:rows` in the
-  [timing](../umol-edn/benches/parsing.rs) and
-  [allocation](../umol-edn/benches/memory.rs) benchmarks. Include the
-  nested `:data` example from the review. The aim is one parse per
-  field while keeping the small record free of heap allocations.
-
-- **S6a.4 · Breaking** [dep: S6a.3, S4c] **Stop replaying rejected forms.**
-  In the [native derive](../umol-edn-macros/src/derive_from_edn.rs),
-  generate `from_edn_stream` for enums and remove whole-input retries
-  through `expand_from_tree`. Use the shared field reader for named
-  variants. Delegate newtype payloads and tuple elements to their
-  `from_edn_stream` methods. Fail on an incompatible shape, unknown variant or
-  extra entry without scanning the remaining input for a preferred error.
-  Keep all three unit spellings, `nil` for unit map payloads, exact tuple
-  arity and single-entry maps. Leave EOF to `from_edn_str`. Test valid
-  nested variants, wrong payloads and an invalid first element followed
-  by a large tail. Leave `EdnError::shift_offset` available to readers
-  that actually parse subslices.
-
-  Apply [Decisions 38 and 39](#native-derive-attributes) in the reader
-  and [writer](../umol-edn-macros/src/derive_to_edn.rs) as applicable.
-  Count only emitted tuple positions. Check the exact output and both
-  readers in [derives.rs](../umol-edn/tests/derives.rs) with a skipped
-  middle field, a skipped sole field and a named variant with missing,
-  optional and skipped fields. Use a skipped type that implements
-  `Default` alone. Clarify the [attribute table](../umol-edn/src/lib.rs)
-  and the [native enum mapping](../umol-edn/spec/edn-spec.md#13-maps).
-
-- **S6a.5 · Breaking** [dep: S5c] **Check literal duplicates at construction.**
-  In the [literal macro](../umol-edn-macros/src/lib.rs), remove `LiteralKey`,
-  the parallel collection trees and the search for built-in tags.
-  Check each generated insertion once, including in release builds.
-  Move duplicate cases from expansion diagnostics and
-  [compile-fail examples](../umol-edn/src/lib.rs) to
-  [construction tests](../umol-edn/tests/macros.rs). Cover NFC collisions,
-  equal list and vector keys, reordered maps, macro forwarding and both
-  feature-dependent cases. Check that discarded forms require complete
-  macro syntax and perform no duplicate checks. Keep syntax diagnostics
-  and derive name checks at expansion. Update the
-  [README](../umol-edn/README.md) and macro documentation.
-
-- **S6a.6 · Additive** [dep: S3c, S5b] **Limit ordering to its consumers.**
-  Keep stable `Display`, the existing formatting defaults and consistent
-  equality, hashing and `Ord`. In the [formatter](../umol-edn/src/formatter.rs),
-  iterate maps and sets directly when their sort flag is off. Check
-  inline and expanded layouts without prescribing hash iteration order.
-  In [collections.rs](../umol-edn/src/collections.rs), compare the sole
-  entries of two singleton maps or sets directly. Check the structured
-  key example from the review, the [ordering properties](../umol-edn/tests/property.rs)
-  and the `nested_ordering` benchmark. Keep the existing protection
-  against repeated comparisons of nested keys in larger collections.
-
-- **S6a.7 · Breaking** [dep: S6a.4, S3d] **Skip readable forms directly.**
-  Use one syntax scan for the [tree reader's](../umol-edn/src/parser.rs)
-  discards, the [cursor's](../umol-edn/src/streaming.rs) skips, slices
-  and discards, and ignored entries in the native derive (Decision 26).
-  Share the lexical rules. Check numeric feature support only when
-  converting a number. Avoid building values, decoding strings into
-  buffers or storing keys and members during the scan.
-
-  Pair the [§3 examples](../umol-edn/spec/edn-spec.md#3-discard) with
-  retained values. Update the parser's discarded map and set cases,
-  [ignored fields](../umol-edn/tests/derives.rs), [tag payloads](../umol-edn/tests/tags.rs),
-  [numeric tokens](../umol-edn/tests/tokens.rs) and discarded duplicates in
-  [whitespace](../umol-edn/tests/whitespace.rs) and
-  [conformance](../umol-edn/tests/conformance.rs) tests. Exercise unreadable
-  nested input, original offsets, depth 128/129, callback suppression and
-  the next cursor position. Compare skip, slice and discard allocations
-  on the [flat vector](274-edn-adversarial-review-2026-12-13.md#one-flat-vector)
-  and growing maps and sets.
-
-- **S6a.8 · Additive** [dep: S3d, S4c, S5b] **Document collection conversions.**
-  Use the [native map](#native-map-key-conversion) and
-  [Serde](#serde-collection-output) examples in
-  [§13](../umol-edn/spec/edn-spec.md#13-maps) and
-  [§14](../umol-edn/spec/edn-spec.md#14-sets). Document possible loss in
-  [FromEdn and ToEdn](../umol-edn/src/traits.rs). Explain the caller's
-  responsibility and the consequences for compact and tree output in
-  the [Serde rustdoc](../umol-edn/src/serde.rs). Include the
-  [field and variant name requirements](#serde-enum-representation).
-  Keep the implementations unchanged.
-
-- **S6a.9 · Breaking** [dep: S5b] **Use one integer range across Serde writers.**
-  In [ser.rs](../umol-edn/src/ser.rs), apply the tree writer's `u64`
-  limit to compact output under [Decision 29](#serde-integer-output).
-  Test `i64::MAX` as a `u64`, its successor and `u64::MAX` through
-  `serde::to_string`, `serde::to_string_pretty` and `serde::to_value`
-  with and without `bignum`. Check the value or the existing
-  `SerError::OutOfRange` with target `i64`. Cover explicit `serde::EdnBigInt`
-  output with `bignum`. Document the range in [§5](../umol-edn/spec/edn-spec.md#5-integers).
-
-  For [Decision 30](#rust-numeric-conversions), document the existing
-  `usize` precondition and panic in [ToEdn](../umol-edn/src/traits.rs).
-  Align the [error documentation](../umol-edn/src/error.rs) and correct
-  the integer macro comment about `u64` and signed input. Leave native
-  integer conversions and both `f32` casts unchanged.
-
-- **S6a.10 · Breaking** [dep: S5a] **Read Serde tuples and keywords by type.**
-  Apply [Decision 31](#serde-positional-values) in
-  [de.rs](../umol-edn/src/de.rs). Use the length already available
-  for each collection and the existing Serde length error. Keep the
-  `EdnTagged` wrapper protocol and variable-length sequences unchanged.
-  No sorting, buffering or second traversal is needed.
-
-  Test short, exact and long inputs for tuples, arrays, tuple structs
-  and both tuple variant representations. Cover lists, vectors and
-  sets where supported. Check set membership without prescribing order.
-  Document positional conversion in the [crate specification](../umol-edn/spec/edn-spec.md)
-  and [Serde rustdoc](../umol-edn/src/serde.rs).
-
-  For [Decision 37](#serde-keyword-input), use the existing keyword
-  token in [EdnKeyword](../umol-edn/src/edn.rs) and the EDN deserializer.
-  In [parity.rs](../umol-edn/tests/parity.rs) check keyword and string
-  input, JSON interoperability and rejection of symbols, characters,
-  tagged keywords and, with `bignum`, `12N` and `3.0M`. Avoid rescanning
-  names or changing other Serde string conversions.
-
-- **S6a.11 · Additive** [dep: S5b] **Expose the compact serializer's output.**
-  Implement [Decision 32](#compact-serializer-output) in
-  [ser.rs](../umol-edn/src/ser.rs). Use `into_string` in `serde::to_string`
-  after successful serialization. Document ownership and partial output
-  on error. From outside the crate, serialize through the public adapter
-  and compare the extracted text with `serde::to_string`. Exercise an
-  error without prescribing the contents of the partial buffer.
-
-- **S6a.12 · Additive, deferrable** [dep: S6a.4] **Try generic derives.**
-  Apply the [Decision 33 limit](#generic-derives) to
-  [FromEdn](../umol-edn-macros/src/derive_from_edn.rs) and
-  [ToEdn](../umol-edn-macros/src/derive_to_edn.rs). Use the existing
-  `syn` support for generics. Check borrowing through the tree and cursor,
-  owned text for escapes, an input lifetime already named `'de`, and
-  bounds for recursive, defaulted and skipped fields. Exercise structs,
-  enums and transparent wrappers in [derive tests](../umol-edn/tests/derives.rs).
-  Keep the changes only if both derives work and the focused tests pass.
-
-- **S6a.13 · Breaking** [dep: S3b] **Rename the tag namespace option.**
-  Apply [Decision 36](#tag-namespace-option) in [ParseConfig](../umol-edn/src/config.rs)
-  and the [parser](../umol-edn/src/parser.rs). Migrate rustdoc, the
-  [specification](../umol-edn/spec/edn-spec.md#15-tagged-literals), tests,
-  benchmarks and [fuzz targets](../umol-edn/fuzz/fuzz_targets). Verify
-  qualified and unqualified tags with and without registered readers in
-  [tags.rs](../umol-edn/tests/tags.rs). Keep built-in validation unchanged.
-  Document [Decision 40](#tag-reader-errors) on `TagFn` and in the
-  specification's offset rule. Keep the existing callback error test.
+The default EDN suite passed 1,062 tests. The `serde,macros` build
+passed 1,961. Both EDN crates together passed 2,056 tests with all
+features, including the property suites and doctests. The affected
+graph-IR DSL suite passed 3,261 tests. Clippy passed for both EDN crates
+with all targets and all features. Formatting and `git diff --check` passed.
 
 #### S6b verification
 
@@ -2088,7 +1989,6 @@ molecule, reaction and span examples and `edn_defaults` measurements moved to
 tests and lint remain integration checks. Record any molecular DSL findings
 in 273.
 
-**Remaining critical path.** S6a.2 → S6a.3 → S6a.4 → S6a.7 → S6b. The standalone
-reader, literal macro, ordering, collection documentation, Serde changes
-and tag option rename join that chain at S6b. S6a.12 is optional.
-Include it in S6b verification if retained.
+**Remaining work.** S6b verification. The review fixes in
+[274](274-edn-adversarial-review-2026-12-13.md#implementation-plan) remain
+a separate worklist.

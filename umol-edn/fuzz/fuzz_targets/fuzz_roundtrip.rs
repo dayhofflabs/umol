@@ -10,9 +10,9 @@ fuzz_target!(|data: &str| {
         assert_eq!(val, reparsed, "roundtrip mismatch: {displayed}");
     }
 
-    // Permissive config: unknown tags allowed, duplicate keys last-wins.
+    // Permissive config: unqualified user tags allowed, duplicate keys last-wins.
     let permissive = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         duplicate_keys: DuplicateKeyPolicy::LastWins,
         ..Default::default()
     };

@@ -34,9 +34,9 @@ that Rust can lose before expansion.
 
 The macro reads `ns / name` as `ns/name`, `+ 1` as `+1` and `first -name` as
 `first-name`. Use commas to separate forms, as in `edn!([+, 1 2])`.
-Duplicate keys and set members cause a compile error when visible to the
-macro. If two entries become equal only with `jiff` or `uuid`, construction
-panics. See the [Rust token conventions](spec/edn-spec.md#rust-literal-macro).
+Construction panics on duplicate keys or set members and reports the
+one-based entry number. Discards check syntax only.
+See the [Rust token conventions](spec/edn-spec.md#rust-literal-macro).
 
 ### Value-based parsing
 

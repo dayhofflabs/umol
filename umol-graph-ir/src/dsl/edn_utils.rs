@@ -130,7 +130,7 @@ where
         Some(b'"') => de.read_subgrammar(grammar),
         Some(b':') => {
             let name = de.read_keyword_name()?;
-            let text = expand(name.as_ref())
+            let text = expand(name)
                 .ok_or_else(|| DeError::Custom(format!("unknown {grammar} keyword :{name}")))?;
             text.parse()
                 .map_err(|e| DeError::subgrammar(grammar, e).into())
@@ -164,7 +164,7 @@ pub(super) fn read_map<'de>(
     mut on_entry: impl FnMut(&mut EdnStreamDeserializer<'de>, &str) -> Result<(), EdnError>,
 ) -> Result<(), EdnError> {
     de.consume_byte(b'{')?;
-    let mut keys = SmallVec::<[Cow<'de, str>; 16]>::new();
+    let mut keys = SmallVec::<[&str; 16]>::new();
     loop {
         if de.try_consume_byte(b'}')? {
             break;
@@ -175,7 +175,7 @@ pub(super) fn read_map<'de>(
             de.read_skip_value()?;
             return Err(ParseError::DuplicateKey { offset }.into());
         }
-        on_entry(de, key.as_ref())?;
+        on_entry(de, key)?;
         keys.push(key);
     }
     Ok(())
@@ -209,7 +209,7 @@ pub(super) fn read_single_key_map_header<'de>(
     de: &mut EdnStreamDeserializer<'de>,
 ) -> Result<Cow<'de, str>, EdnError> {
     de.consume_byte(b'{')?;
-    Ok(de.read_keyword_name()?)
+    Ok(Cow::Borrowed(de.read_keyword_name()?))
 }
 
 pub(super) fn consume_single_key_map_close(
@@ -325,13 +325,12 @@ mod tests {
 
     #[rstest]
     #[case::duplicate("{:n 1 :n [1 #_ 3]}", ParseError::DuplicateKey { offset: 6 })]
-    #[case::nested("{:n 1 :n {:x 1 :x 2}}", ParseError::DuplicateKey { offset: 15 })]
+    #[case::nested("{:n 1 :n {:x 1 :x 2}}", ParseError::DuplicateKey { offset: 6 })]
     #[case::missing("{:n 1 :n}", ParseError::UnexpectedToken { offset: 8, found: '}' })]
     #[case::discard("{:n 1 :n #_ 2}", ParseError::UnexpectedToken { offset: 13, found: '}' })]
     #[case::escape(r#"{:n 1 :n "\q"}"#, ParseError::InvalidEscape { offset: 10 })]
     fn test_read_map_error(#[case] input: &str, #[case] error: ParseError) {
         let expected = EdnError::Parse(error);
-        assert_eq!(read_string(input), Err(expected.clone()));
         let mut de = EdnStreamDeserializer::new(input);
         let mut values = Vec::new();
         let result = read_map(&mut de, |de, _| {

@@ -81,7 +81,7 @@ impl DynEdn {
     /// Parse an EDN string into a `DynEdn` using the default config.
     ///
     /// User tags require a namespace by default. To accept unqualified
-    /// user tags, enable [`ParseConfig::allow_unknown_tags`] and use
+    /// user tags, enable [`ParseConfig::allow_unqualified_user_tags`] and use
     /// [`DynEdn::parse_with`].
     pub fn parse(input: &str) -> Result<Self, EdnError> {
         Self::parse_with(input, &ParseConfig::default())
@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn test_dyn_edn_parse_with() {
         let config = ParseConfig {
-            allow_unknown_tags: true,
+            allow_unqualified_user_tags: true,
             ..Default::default()
         };
         let v = DynEdn::parse_with("#custom [1 2 3]", &config).unwrap();

@@ -51,7 +51,7 @@ fn empty() -> ParseConfig {
 #[fixture]
 fn overrides() -> ParseConfig {
     let mut config = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         ..Default::default()
     };
     for tag in ["inst", "uuid", "app/text"] {
@@ -191,10 +191,7 @@ fn assert_tag_format(
     let error = EdnError::Parse(parse.clone());
     assert_eq!(read_string_with(&input, empty), Err(error.clone()));
     assert_eq!(read_string_with(&input, overrides), Err(error.clone()));
-    assert_eq!(
-        EdnStreamDeserializer::new(&input).read_skip_value(),
-        Err(parse)
-    );
+    assert_eq!(EdnStreamDeserializer::new(&input).read_value(), Err(parse));
     #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<EdnTagged<String>>(&input), Err(error));
 }
@@ -208,9 +205,6 @@ fn assert_tag_format(
 })]
 #[case::inst_separators("[λ #inst #_ :drop, ;skip\r\n 7]", ParseError::InvalidInst {
     offset: 28, reason: "expected string after #inst".into(),
-})]
-#[case::uuid_discard("#_ {é [#uuid #_ 3 nil]} true", ParseError::InvalidUuid {
-    offset: 19, reason: "expected string after #uuid".into(),
 })]
 #[case::inst_tag("#inst #app/text 7", ParseError::InvalidInst {
     offset: 6, reason: "expected string after #inst".into(),
@@ -243,27 +237,37 @@ fn test_read_string_payload_error(
         Err(expected)
     );
     assert_eq!(
-        EdnStreamDeserializer::new(input).read_skip_value(),
+        EdnStreamDeserializer::new(input).read_value(),
         Err(error.clone())
     );
-    assert_eq!(
-        EdnStreamDeserializer::new(input).read_value_slice(),
-        Err(error)
-    );
+    if matches!(
+        error,
+        ParseError::InvalidInst { .. } | ParseError::InvalidUuid { .. }
+    ) {
+        assert_eq!(
+            EdnStreamDeserializer::new(input).read_value_slice(),
+            Ok(input)
+        );
+    } else {
+        assert_eq!(
+            EdnStreamDeserializer::new(input).read_value_slice(),
+            Err(error)
+        );
+    }
 }
 
 #[rstest]
 #[case::inst("\"é\" #inst #_ 1 ;x\r\n 7", ParseError::InvalidInst {
     offset: 21, reason: "expected string after #inst".into(),
 })]
-#[case::uuid("\"é\" #_ [#uuid , false] 7", ParseError::InvalidUuid {
-    offset: 17, reason: "expected string after #uuid".into(),
+#[case::uuid("\"é\" [#uuid , false]", ParseError::InvalidUuid {
+    offset: 14, reason: "expected string after #uuid".into(),
 })]
 #[cfg_attr(feature = "jiff", case::inst_format("\"é\" #inst #_ 1 ;x\r\n \"bad\"", ParseError::InvalidInst {
     offset: 21, reason: "\"bad\": expected an RFC 3339 timestamp".into(),
 }))]
-#[cfg_attr(feature = "uuid", case::uuid_format("\"é\" #_ [#uuid , \"bad\"] 7", ParseError::InvalidUuid {
-    offset: 17, reason: "\"bad\": expected a hyphenated UUID".into(),
+#[cfg_attr(feature = "uuid", case::uuid_format("\"é\" [#uuid , \"bad\"]", ParseError::InvalidUuid {
+    offset: 14, reason: "\"bad\": expected a hyphenated UUID".into(),
 }))]
 fn test_read_all_payload_error(
     #[case] input: &str,
@@ -286,10 +290,11 @@ fn test_read_all_payload_error(
     }
     let mut stream = EdnStreamDeserializer::new(input);
     assert_eq!(stream.read_string().unwrap(), "é");
-    assert_eq!(stream.read_value_slice(), Err(error.clone()));
+    assert_eq!(stream.read_value(), Err(error));
     let mut stream = EdnStreamDeserializer::new(input);
     stream.read_skip_value().unwrap();
-    assert_eq!(stream.read_skip_value(), Err(error));
+    assert_eq!(stream.read_skip_value(), Ok(()));
+    assert_eq!(stream.position(), input.len());
 }
 
 #[rstest]
@@ -350,25 +355,61 @@ fn test_read_string_with_reader(#[case] input: &str, #[case] expected: i64, doub
 
 #[rstest]
 #[case::unqualified("#double 5", 1)]
-#[case::discarded("#_ [#double 5] 9", 5)]
+#[case::nested("[#double 5]", 2)]
 fn test_read_string_with_namespace(#[case] input: &str, #[case] offset: usize) {
     let mut config = ParseConfig::default();
-    config
-        .tag_readers
-        .insert("double", Arc::new(|_| panic!("unexpected reader")));
     let error = EdnError::Parse(ParseError::InvalidTag {
         offset,
         tag: "double".into(),
     });
+    assert_eq!(read_string_with(input, &config), Err(error.clone()));
+    config
+        .tag_readers
+        .insert("double", Arc::new(|_| panic!("unexpected reader")));
     assert_eq!(read_string_with(input, &config), Err(error.clone()));
     #[cfg(feature = "serde")]
     assert_eq!(serde::from_str_with::<i64>(input, &config), Err(error));
 }
 
 #[rstest]
+#[case::unqualified("#_ [#double 5] 9", Edn::Int(9))]
+#[case::user("#_ #app/text 5 9", Edn::Int(9))]
+#[case::inst("#_ #inst 7 :ok", Edn::keyword("ok"))]
+#[case::uuid("#_ {é [#uuid #_ 3 nil]} true", Edn::Bool(true))]
+#[case::uuid_format(r#"#_ [#uuid , "bad"] 7"#, Edn::Int(7))]
+fn test_read_string_with_discarded_tag(
+    #[case] input: &str,
+    #[case] expected: Edn<'_>,
+    mut overrides: ParseConfig,
+) {
+    overrides.allow_unqualified_user_tags = false;
+    overrides
+        .tag_readers
+        .insert("double", Arc::new(|_| panic!("unexpected reader")));
+    assert_eq!(read_string_with(input, &overrides), Ok(expected));
+}
+
+#[rstest]
+#[case::qualified(false)]
+#[case::permissive(true)]
+fn test_read_string_with_qualified_tag(#[case] allow_unqualified_user_tags: bool, double: TagFn) {
+    let mut config = ParseConfig {
+        allow_unqualified_user_tags,
+        ..Default::default()
+    };
+    let input = "#calc/double 5";
+    assert_eq!(
+        read_string_with(input, &config),
+        Ok(Edn::Tagged("calc/double".into(), Box::new(Edn::Int(5))))
+    );
+    config.tag_readers.insert("calc/double", double);
+    assert_eq!(read_string_with(input, &config), Ok(Edn::Int(10)));
+}
+
+#[rstest]
 fn test_read_string_with_unqualified_tag(double: TagFn) {
     let mut config = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         ..Default::default()
     };
     assert_eq!(
@@ -405,7 +446,7 @@ fn test_read_string_with_discard_config(#[case] input: &str, double: TagFn) {
     let mut config = ParseConfig {
         duplicate_keys: DuplicateKeyPolicy::LastWins,
         tag_readers: TagReaders::empty(),
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
     };
     config.tag_readers.insert("double", double);
     assert_eq!(read_string_with(input, &config), Ok(Edn::Int(10)));

@@ -16,6 +16,9 @@ pub enum DuplicateKeyPolicy {
 
 /// A tag reader transforms the parsed value after a tag into an `Edn` value.
 ///
+/// The reader returns callback errors unchanged, including any byte offset
+/// supplied by the callback. Skipping a form never invokes a callback.
+///
 /// Stored as `Arc<dyn Fn>` so closures capturing external state (e.g. a
 /// registry of allowed tags) can be registered, and so that `ParseConfig`
 /// can keep its `Clone` impl.
@@ -79,5 +82,5 @@ pub struct ParseConfig {
     /// Allow unqualified user tags such as `#Variant`. By default, only
     /// `#inst` and `#uuid` may omit a namespace, even with a registered
     /// reader. This option leaves built-in validation unchanged.
-    pub allow_unknown_tags: bool,
+    pub allow_unqualified_user_tags: bool,
 }

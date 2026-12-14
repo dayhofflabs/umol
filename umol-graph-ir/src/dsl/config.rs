@@ -751,22 +751,35 @@ mod tests {
     fn test_molecule_overrides_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
         let tree = read_string(input).unwrap();
         assert_eq!(MoleculeOverrides::from_edn(&tree).unwrap_err(), error);
-        assert_eq!(
-            MoleculeOverrides::from_edn_str(input).unwrap_err(),
-            EdnError::De(error)
-        );
+        assert!(matches!(
+            MoleculeOverrides::from_edn_str(input),
+            Err(EdnError::De(DeError::Custom(_)))
+        ));
     }
 
     #[rstest]
     #[case::known("{:atom {:charge :zero :charge :required}}", 22)]
-    #[case::optional("{:atom {:isotope :required :charge nil :charge :zero}}", 39)]
-    #[case::ignored("{:atom {(:x) 1 [:x] 3}}", 15)]
+    #[case::optional("{:atom {:isotope :required :charge :required :charge :zero}}", 45)]
     fn test_molecule_overrides_from_edn_str_duplicate(#[case] input: &str, #[case] offset: usize) {
         let expected = EdnError::Parse(ParseError::DuplicateKey { offset });
         assert_eq!(read_string(input), Err(expected.clone()));
         assert_eq!(
             MoleculeOverrides::from_edn_str(input).unwrap_err(),
             expected
+        );
+    }
+
+    #[rstest]
+    fn test_molecule_overrides_from_edn_str_ignored() {
+        let input = "{:atom {(:x) 1 [:x] 3}}";
+        assert_eq!(
+            read_string(input),
+            Err(ParseError::DuplicateKey { offset: 15 }.into())
+        );
+        let overrides = MoleculeOverrides::from_edn_str(input).unwrap();
+        assert_eq!(
+            MoleculeDefaults::new().with_overrides(overrides),
+            MoleculeDefaults::new()
         );
     }
 

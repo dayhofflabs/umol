@@ -264,6 +264,10 @@ fn bench_conformance(c: &mut Criterion) {
         struct Rows {
             rows: Vec<Vec<i64>>,
         }
+        #[derive(Debug, PartialEq, FromEdn)]
+        struct Data {
+            data: Rows,
+        }
         bench_derived(&mut group, "small", "{:n 3}", Number { n: 3 });
         bench_derived(&mut group, "ignored", &map, Number { n: 3 });
         bench_derived(
@@ -272,6 +276,16 @@ fn bench_conformance(c: &mut Criterion) {
             &format!("{{:rows {rows}}}"),
             Rows {
                 rows: vec![vec![1, 2, 3]; 1024],
+            },
+        );
+        bench_derived(
+            &mut group,
+            "data",
+            &format!("{{:data {{:rows {rows}}}}}"),
+            Data {
+                data: Rows {
+                    rows: vec![vec![1, 2, 3]; 1024],
+                },
             },
         );
     }
@@ -443,6 +457,12 @@ fn bench_nested_ordering(c: &mut Criterion) {
     let flat_set_equal = flat_set.clone();
     group.bench_function("flat_set", |b| {
         b.iter(|| black_box(&flat_set).cmp(black_box(&flat_set_equal)))
+    });
+    let input = format!("{{[:k] [{}]}}", "[1 2 3] ".repeat(1024));
+    let map = read_string(&input).unwrap();
+    let other = map.clone();
+    group.bench_function("singleton", |b| {
+        b.iter(|| black_box(&map).cmp(black_box(&other)))
     });
     let mut input = String::from("{0 1}");
     for depth in 1..=12 {
@@ -698,7 +718,7 @@ const VALUE_MIXED: &str = r#"{:name :salt
 
 fn permissive_config() -> ParseConfig {
     ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         ..Default::default()
     }
 }

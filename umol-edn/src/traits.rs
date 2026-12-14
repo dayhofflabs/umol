@@ -16,11 +16,9 @@
 //!
 //! ## Parsing from a string
 //!
-//! [`FromEdn::from_edn_str`] has a default implementation that calls
-//! [`read_string`] to build a tree and then dispatches to `from_edn`. This
-//! is correct for every type. Hot types may override `from_edn_str` to fuse
-//! parsing and deserialization. Both paths must accept the same inputs
-//! and produce the same values. Their diagnostics may differ.
+//! [`FromEdn::from_edn_str`] reads one complete input. [`FromEdn::from_edn_stream`]
+//! reads one value from a shared cursor. Its default converts a parsed tree.
+//! Specializations can read fields directly, borrowing from the original input.
 //!
 //! ## Lifetimes
 //!
@@ -43,7 +41,7 @@ use crate::collections::{EdnMap, EdnSeq, EdnSet};
 use crate::edn::EdnBigDecimal;
 use crate::edn::{Edn, EdnKeyword, EdnSymbol};
 use crate::error::{DeError, EdnError};
-use crate::reader::read_string;
+use crate::streaming::EdnStreamDeserializer;
 
 // Variant discriminator strings come from `Edn::kind()`.
 
@@ -51,13 +49,19 @@ use crate::reader::read_string;
 ///
 /// # Implementing
 ///
-/// At minimum, implementations must provide [`from_edn`]. The default
-/// [`from_edn_str`] parses EDN source to a tree and dispatches through
-/// `from_edn`, which is correct for all types.
+/// Implement [`Self::from_edn`] to support all three entry points.
+/// Override [`Self::from_edn_stream`] to read directly from a cursor,
+/// including when nested in a derived record. A `from_edn_str` override
+/// applies only to whole inputs. Successful conversions must agree on
+/// well-formed input. Diagnostics and the order of failures can differ.
 ///
-/// Performance-critical types may override [`from_edn_str`] to fuse parsing
-/// and deserialization. The override must accept the same inputs as the
-/// default and return the same value for each accepted input.
+/// Native sequences accept vectors and lists. Arrays and tuples require
+/// the exact length. Tuple implementations cover arities one through eight.
+///
+/// Map and set conversions can silently merge keys or members. Choose a
+/// target type that keeps them distinct to preserve all entries. For
+/// example, a derived unit enum can read `:a` and `"a"` as the same key.
+/// There is no guarantee which map value survives.
 ///
 /// # Lifetime
 ///
@@ -67,33 +71,44 @@ use crate::reader::read_string;
 /// `impl<'de> FromEdn<'de> for MyType`. Borrowing types
 /// (`Cow<'a, str>` fields, `&'a str` fields) parameterize on `'de`:
 /// `impl<'de> FromEdn<'de> for MyType<'de>`.
-///
-/// [`from_edn`]: FromEdn::from_edn
-/// [`from_edn_str`]: FromEdn::from_edn_str
 pub trait FromEdn<'de>: Sized {
-    /// Build `Self` by walking a pre-parsed `Edn` tree.
+    /// Build a value by walking a parsed EDN tree.
     ///
-    /// Implementations should inspect the tree and report a precise
-    /// `EdnError` on shape mismatch. Borrowing string fields from the
-    /// tree is permitted via the `'de` lifetime.
+    /// # Errors
+    ///
+    /// Returns a conversion error for incompatible input.
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError>;
 
-    /// Build `Self` directly from EDN source text.
+    /// Read one value, leaving the following form or delimiter to the caller.
     ///
-    /// The default implementation calls [`read_string`] to materialize a
-    /// tree, then dispatches to [`from_edn`]. This is the canonical path
-    /// and supports the full EDN data model uniformly.
+    /// The default reads a tree for that value and calls [`Self::from_edn`].
+    /// An override shares the caller's input lifetime, position and nesting depth.
     ///
-    /// An override must validate the complete input before returning success.
-    /// On failure it may stop at the first error it encounters. The error
-    /// variant and the order in which errors are detected may differ from
-    /// the default. Report byte positions relative to `input`. When parsing
-    /// a subslice, use [`EdnError::shift_offset`] to translate its errors.
+    /// # Errors
     ///
-    /// [`from_edn`]: FromEdn::from_edn
+    /// Returns a parse or conversion error. A failure may leave the cursor
+    /// inside the value.
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        let value = stream.read_value()?;
+        Ok(Self::from_edn(&value)?)
+    }
+
+    /// Read one complete EDN input using [`Self::from_edn_stream`].
+    ///
+    /// Overrides must consume the whole input on success. Report offsets
+    /// relative to `input`. For a subslice, [`EdnError::shift_offset`] can
+    /// translate errors back to the original positions.
+    ///
+    /// # Errors
+    ///
+    /// Returns a reading or conversion error as soon as it is detected.
+    /// After successful conversion, rejects any trailing input other
+    /// than separators, comments and readable discards.
     fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
-        let tree = read_string(input)?;
-        Ok(Self::from_edn(&tree)?)
+        let mut stream = EdnStreamDeserializer::new(input);
+        let value = Self::from_edn_stream(&mut stream)?;
+        stream.expect_eof()?;
+        Ok(value)
     }
 }
 
@@ -105,13 +120,16 @@ pub trait FromEdn<'de>: Sized {
 /// borrows. This allows callers to delegate through temporaries
 /// (e.g. converting through a temporary and then calling `to_edn()`) without lifetime issues.
 ///
-/// # Infallibility
+/// Tuples of one through eight elements produce vectors. To preserve every
+/// map entry or set member, choose conversions that keep distinct keys and
+/// members distinct under EDN equality. For example, `None::<Option<u8>>`
+/// and `Some(None)` both encode as `nil`. Insertion can silently merge
+/// members or replace a map entry without specifying which value survives.
 ///
-/// `to_edn` is infallible. Types whose serialized form depends on
-/// validation should perform that validation at construction time so that
-/// every reachable `&self` is serializable. Types that need fallible
-/// serialization should add their own `try_to_edn` method until a concrete
-/// need establishes a trait-level contract for it.
+/// # Panics
+///
+/// Native `usize` output must fit in `i64`. Larger values panic even with
+/// the `bignum` feature enabled.
 pub trait ToEdn {
     /// Produce a fully owned `Edn` value representing `self`.
     fn to_edn(&self) -> Edn<'static>;
@@ -128,6 +146,19 @@ impl<'de> FromEdn<'de> for bool {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        match stream.read_symbol()? {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            name => Err(DeError::TypeMismatch {
+                expected: "bool",
+                got: if name == "nil" { "nil" } else { "symbol" },
+                path: Vec::new(),
+            }
+            .into()),
+        }
+    }
 }
 
 impl ToEdn for bool {
@@ -138,9 +169,9 @@ impl ToEdn for bool {
 
 /// FromEdn/ToEdn for integer types that round-trip through `i64`.
 ///
-/// `i128`/`u128` are omitted (would need bignum). `u64`, `usize`, and `isize`
-/// are included: values > `i64::MAX` panic in `to_edn`, and negative or
-/// out-of-range EDN ints return `OutOfRange` in `from_edn`.
+/// `u64`, `i128` and `u128` have no native implementation. Input must
+/// fit the target type. Unsigned targets also reject negative integers.
+/// On output `usize` must fit in `i64`.
 macro_rules! impl_int {
     ($($t:ty),* $(,)?) => {
         $(
@@ -160,6 +191,15 @@ macro_rules! impl_int {
                             path: Vec::new(),
                         }),
                     }
+                }
+
+                fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+                    let n = stream.read_i64()?;
+                    Self::try_from(n).map_err(|_| DeError::OutOfRange {
+                        value: n.to_string(),
+                        target: stringify!($t),
+                        path: Vec::new(),
+                    }.into())
                 }
             }
 
@@ -187,6 +227,10 @@ impl<'de> FromEdn<'de> for f64 {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_f64()?)
+    }
 }
 
 impl ToEdn for f64 {
@@ -205,6 +249,10 @@ impl<'de> FromEdn<'de> for f32 {
                 path: Vec::new(),
             }),
         }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_f64()? as f32)
     }
 }
 
@@ -225,6 +273,10 @@ impl<'de> FromEdn<'de> for char {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_char()?)
+    }
 }
 
 impl ToEdn for char {
@@ -243,6 +295,10 @@ impl<'de> FromEdn<'de> for String {
                 path: Vec::new(),
             }),
         }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_string()?.into_owned())
     }
 }
 
@@ -271,6 +327,10 @@ impl<'de> FromEdn<'de> for Cow<'de, str> {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_string()?)
+    }
 }
 
 impl<'a> ToEdn for Cow<'a, str> {
@@ -284,6 +344,14 @@ impl<'de, T: FromEdn<'de>> FromEdn<'de> for Option<T> {
         match edn {
             Edn::Nil => Ok(None),
             other => T::from_edn(other).map(Some),
+        }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        if stream.try_consume_nil()? {
+            Ok(None)
+        } else {
+            T::from_edn_stream(stream).map(Some)
         }
     }
 }
@@ -310,6 +378,15 @@ impl<'de, T: FromEdn<'de>> FromEdn<'de> for Vec<T> {
             }
         };
         seq.iter().map(T::from_edn).collect()
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        let end = stream.read_sequence_start()?;
+        let mut values = Vec::new();
+        while !stream.try_consume_byte(end)? {
+            values.push(T::from_edn_stream(stream)?);
+        }
+        Ok(values)
     }
 }
 
@@ -344,6 +421,24 @@ impl<'de, T: FromEdn<'de>, const N: usize> FromEdn<'de> for [T; N] {
         parsed
             .try_into()
             .map_err(|_| DeError::Custom("array length conversion failed".into()))
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        let end = stream.read_sequence_start()?;
+        let mut values = Vec::with_capacity(N);
+        for _ in 0..N {
+            if stream.try_consume_byte(end)? {
+                return Err(DeError::OutOfRange {
+                    value: values.len().to_string(),
+                    target: "fixed-length array",
+                    path: Vec::new(),
+                }
+                .into());
+            }
+            values.push(T::from_edn_stream(stream)?);
+        }
+        stream.consume_byte(end)?;
+        Ok(values.try_into().unwrap_or_else(|_| unreachable!()))
     }
 }
 
@@ -380,6 +475,13 @@ macro_rules! impl_tuple {
                 }
                 Ok(($($t::from_edn(&seq[$n])?,)+))
             }
+
+            fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+                let end = stream.read_sequence_start()?;
+                let value = ($($t::from_edn_stream(stream)?,)+);
+                stream.consume_byte(end)?;
+                Ok(value)
+            }
         }
 
         impl<$($t: ToEdn),+> ToEdn for ($($t,)+) {
@@ -390,9 +492,11 @@ macro_rules! impl_tuple {
     };
 }
 
+impl_tuple!(0 A);
 impl_tuple!(0 A, 1 B);
 impl_tuple!(0 A, 1 B, 2 C);
 impl_tuple!(0 A, 1 B, 2 C, 3 D);
+impl_tuple!(0 A, 1 B, 2 C, 3 D, 4 E);
 impl_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F);
 impl_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G);
 impl_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G, 7 H);
@@ -569,6 +673,10 @@ impl<'de> FromEdn<'de> for Edn<'de> {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
         Ok(edn.clone())
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_value()?)
+    }
 }
 
 impl<'a> ToEdn for Edn<'a> {
@@ -588,6 +696,10 @@ impl<'de> FromEdn<'de> for EdnKeyword<'static> {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(Self::owned(stream.read_keyword_name()?.to_owned()))
+    }
 }
 
 impl<'a> ToEdn for EdnKeyword<'a> {
@@ -606,6 +718,21 @@ impl<'de> FromEdn<'de> for EdnSymbol<'static> {
                 path: Vec::new(),
             }),
         }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        let symbol = stream.read_symbol()?;
+        let got = match symbol {
+            "nil" => "nil",
+            "true" | "false" => "bool",
+            _ => return Ok(Self::owned(symbol.to_owned())),
+        };
+        Err(DeError::TypeMismatch {
+            expected: "symbol",
+            got,
+            path: Vec::new(),
+        }
+        .into())
     }
 }
 
@@ -745,6 +872,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::{read_all, ParseError};
 
     #[rstest]
     #[case::bool_true(true)]
@@ -1195,5 +1323,86 @@ mod tests {
         s.insert(3i32);
         let e = s.to_edn();
         assert!(matches!(e, Edn::Set(_)));
+    }
+
+    #[rstest]
+    #[case::list("(1) (2 3 4 5 6) :end")]
+    #[case::vector("[1] [2 3 4 5 6] :end")]
+    fn test_tuple_from_edn_stream(#[case] input: &str) {
+        let mut stream = EdnStreamDeserializer::new(input);
+        let one = <(i64,)>::from_edn_stream(&mut stream).unwrap();
+        let five = <(i64, i64, i64, i64, i64)>::from_edn_stream(&mut stream).unwrap();
+        assert_eq!(one, (1,));
+        assert_eq!(five, (2, 3, 4, 5, 6));
+        let forms = read_all(input).unwrap();
+        assert_eq!(<(i64,)>::from_edn(&forms[0]), Ok(one));
+        assert_eq!(<(i64, i64, i64, i64, i64)>::from_edn(&forms[1]), Ok(five));
+        assert_eq!(stream.read_keyword_name(), Ok("end"));
+        let Edn::Vector(single) = one.to_edn() else {
+            panic!("expected vector")
+        };
+        assert_eq!(single.as_ref(), &[Edn::Int(1)]);
+        let Edn::Vector(many) = five.to_edn() else {
+            panic!("expected vector")
+        };
+        assert_eq!(
+            many.as_ref(),
+            &[
+                Edn::Int(2),
+                Edn::Int(3),
+                Edn::Int(4),
+                Edn::Int(5),
+                Edn::Int(6)
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::long("[1 2]", ParseError::UnexpectedToken { offset: 3, found: '2' })]
+    #[case::short("()", ParseError::InvalidNumber { offset: 1 })]
+    fn test_tuple1_from_edn_str_error(#[case] input: &str, #[case] error: ParseError) {
+        assert_eq!(<(i64,)>::from_edn_str(input), Err(error.into()));
+    }
+
+    #[rstest]
+    #[case::long("[1 2 3 4 5 6]", ParseError::UnexpectedToken { offset: 11, found: '6' })]
+    #[case::short("(1 2 3 4)", ParseError::InvalidNumber { offset: 8 })]
+    fn test_tuple5_from_edn_str_error(#[case] input: &str, #[case] error: ParseError) {
+        assert_eq!(
+            <(i64, i64, i64, i64, i64)>::from_edn_str(input),
+            Err(error.into())
+        );
+    }
+
+    #[rstest]
+    fn test_tuple_from_edn_stream_nested() {
+        let input = r#"(false 3.0 -1e-3 \λ :app/id [nil nilx] (2 3) "é")"#;
+        let mut de = EdnStreamDeserializer::new(input);
+        let value = <(
+            bool,
+            f32,
+            f64,
+            char,
+            EdnKeyword,
+            Vec<Option<EdnSymbol>>,
+            [u8; 2],
+            Cow<str>,
+        )>::from_edn_stream(&mut de)
+        .unwrap();
+        assert_eq!(
+            value,
+            (
+                false,
+                3.0,
+                -0.001,
+                'λ',
+                EdnKeyword::new("app/id"),
+                vec![None, Some(EdnSymbol::new("nilx"))],
+                [2, 3],
+                Cow::Borrowed("é")
+            )
+        );
+        assert!(matches!(value.7, Cow::Borrowed("é")));
+        de.expect_eof().unwrap();
     }
 }

@@ -134,6 +134,12 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::
                     #name::#ident => ::umol_edn::Edn::keyword(#key),
                 }
             }
+            Fields::Unnamed(fields)
+                if fields.unnamed.len() == 1
+                    && FieldAttrs::parse(&fields.unnamed[0].attrs)?.skip =>
+            {
+                quote! { Self::#ident(_) => ::umol_edn::Edn::keyword(#key), }
+            }
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
                 quote! {
                     #name::#ident(ref __v0) => {
@@ -147,19 +153,17 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::
                 }
             }
             Fields::Unnamed(fields) => {
-                let field_refs: Vec<_> = (0..fields.unnamed.len())
-                    .map(|i| {
-                        let name = syn::Ident::new(&format!("__v{}", i), ident.span());
-                        quote! { ref #name }
-                    })
-                    .collect();
-                let field_edns: Vec<_> = (0..fields.unnamed.len())
-                    .map(|i| {
-                        let name = syn::Ident::new(&format!("__v{}", i), ident.span());
-                        quote! { ::umol_edn::ToEdn::to_edn(#name) }
-                    })
-                    .collect();
-
+                let mut field_refs = Vec::new();
+                let mut field_edns = Vec::new();
+                for (index, field) in fields.unnamed.iter().enumerate() {
+                    if FieldAttrs::parse(&field.attrs)?.skip {
+                        field_refs.push(quote! { _ });
+                    } else {
+                        let binding = syn::Ident::new(&format!("__v{index}"), ident.span());
+                        field_refs.push(quote! { ref #binding });
+                        field_edns.push(quote! { ::umol_edn::ToEdn::to_edn(#binding) });
+                    }
+                }
                 quote! {
                     #name::#ident(#(#field_refs),*) => {
                         let mut __m = ::umol_edn::EdnMap::with_capacity(1);
@@ -260,7 +264,7 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::
 // Transparent structs
 fn expand_transparent(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
     let name = &input.ident;
-    let accessor = match &input.data {
+    let (field, accessor) = match &input.data {
         Data::Struct(DataStruct {
             fields: Fields::Named(named),
             ..
@@ -271,8 +275,9 @@ fn expand_transparent(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
                     "transparent requires exactly one field",
                 ));
             }
-            let ident = named.named.first().unwrap().ident.as_ref().unwrap();
-            quote! { &self.#ident }
+            let field = &named.named[0];
+            let ident = field.ident.as_ref().unwrap();
+            (field, quote! { &self.#ident })
         }
         Data::Struct(DataStruct {
             fields: Fields::Unnamed(unnamed),
@@ -284,7 +289,7 @@ fn expand_transparent(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
                     "transparent requires exactly one field",
                 ));
             }
-            quote! { &self.0 }
+            (&unnamed.unnamed[0], quote! { &self.0 })
         }
         _ => {
             return Err(syn::Error::new_spanned(
@@ -294,10 +299,15 @@ fn expand_transparent(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
         }
     };
 
+    let value = if FieldAttrs::parse(&field.attrs)?.skip {
+        quote! { ::umol_edn::Edn::Nil }
+    } else {
+        quote! { ::umol_edn::ToEdn::to_edn(#accessor) }
+    };
     Ok(quote! {
         impl ::umol_edn::ToEdn for #name {
             fn to_edn(&self) -> ::umol_edn::Edn<'static> {
-                ::umol_edn::ToEdn::to_edn(#accessor)
+                #value
             }
         }
     })

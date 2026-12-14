@@ -9,7 +9,7 @@ use ::serde::Serialize;
 use itoa::Buffer as ItoaBuffer;
 use zmij::Buffer as ZmijBuffer;
 
-use crate::collections::{sort_by_edn, EdnMap};
+use crate::collections::{sort_by_edn, EdnMap, EdnSet};
 use crate::edn::Edn;
 #[cfg(feature = "serde")]
 use crate::error::EdnError;
@@ -72,14 +72,18 @@ fn write_edn(out: &mut String, edn: &Edn<'_>, fmt: &FormatConfig, depth: usize) 
     match edn {
         Edn::List(items) => write_seq(out, "(", ")", items, fmt, depth),
         Edn::Vector(items) => write_seq(out, "[", "]", items, fmt, depth),
-        Edn::Map(m) => write_map(out, m, fmt, depth),
-        Edn::Set(s) => {
-            let mut items: Vec<&Edn<'_>> = s.iter().collect();
-            if fmt.sort_sets {
-                sort_by_edn(&mut items, |item| *item);
-            }
-            write_set(out, &items, fmt, depth);
+        Edn::Map(m) if fmt.sort_maps => {
+            let mut entries: Vec<_> = m.iter().collect();
+            sort_by_edn(&mut entries, |(key, _)| *key);
+            write_map(out, m, entries.into_iter(), fmt, depth);
         }
+        Edn::Map(m) => write_map(out, m, m.iter(), fmt, depth),
+        Edn::Set(s) if fmt.sort_sets => {
+            let mut items: Vec<_> = s.iter().collect();
+            sort_by_edn(&mut items, |item| *item);
+            write_set(out, s, items.into_iter(), fmt, depth);
+        }
+        Edn::Set(s) => write_set(out, s, s.iter(), fmt, depth),
         Edn::Tagged(tag, inner) => {
             out.push('#');
             out.push_str(tag);
@@ -109,13 +113,10 @@ fn compact_len(edn: &Edn<'_>, limit: usize) -> Option<usize> {
         Edn::Str(s) => Some(display_string_len(s)),
         Edn::Keyword(k) => Some(1 + k.as_str().len()), // :name
         Edn::Symbol(s) => Some(s.as_str().len()),
-        Edn::List(items) => seq_compact_len(items, 2, limit), // ()
-        Edn::Vector(items) => seq_compact_len(items, 2, limit), // []
+        Edn::List(items) => seq_compact_len(items.iter(), 2, limit), // ()
+        Edn::Vector(items) => seq_compact_len(items.iter(), 2, limit), // []
         Edn::Map(m) => map_compact_len(m, limit),
-        Edn::Set(s) => {
-            let items: Vec<&Edn<'_>> = s.iter().collect();
-            set_compact_len(&items, limit)
-        }
+        Edn::Set(s) => seq_compact_len(s.iter(), 3, limit),
         Edn::Tagged(tag, inner) => {
             let prefix = 1 + tag.len() + 1; // # + tag + space
             compact_len(inner, limit.checked_sub(prefix)?).map(|n| prefix + n)
@@ -169,12 +170,13 @@ fn display_string_len(s: &str) -> usize {
     len
 }
 
-fn seq_compact_len(items: &[Edn<'_>], overhead: usize, limit: usize) -> Option<usize> {
-    if items.is_empty() {
-        return Some(overhead);
-    }
+fn seq_compact_len<'a>(
+    items: impl Iterator<Item = &'a Edn<'a>>,
+    overhead: usize,
+    limit: usize,
+) -> Option<usize> {
     let mut total = overhead; // delimiters
-    for (i, item) in items.iter().enumerate() {
+    for (i, item) in items.enumerate() {
         if i > 0 {
             total += 1; // space
         }
@@ -198,23 +200,6 @@ fn map_compact_len(m: &EdnMap<'_>, limit: usize) -> Option<usize> {
         total += compact_len(k, limit.checked_sub(total)?)?;
         total += 1; // space between key and value
         total += compact_len(v, limit.checked_sub(total)?)?;
-        if total > limit {
-            return None;
-        }
-    }
-    Some(total)
-}
-
-fn set_compact_len(items: &[&Edn<'_>], limit: usize) -> Option<usize> {
-    if items.is_empty() {
-        return Some(3); // #{}
-    }
-    let mut total = 3usize; // #{ }
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            total += 1; // space
-        }
-        total += compact_len(item, limit.checked_sub(total)?)?;
         if total > limit {
             return None;
         }
@@ -251,7 +236,7 @@ fn write_seq(
     }
 
     let limit = fmt.line_width.unwrap_or(0);
-    if fmt.compact_seqs && fits_compact(fmt, depth, seq_compact_len(items, 2, limit)) {
+    if fmt.compact_seqs && fits_compact(fmt, depth, seq_compact_len(items.iter(), 2, limit)) {
         out.push_str(open);
         for (i, item) in items.iter().enumerate() {
             if i > 0 {
@@ -271,17 +256,13 @@ fn write_seq(
     out.push_str(close);
 }
 
-fn write_map(out: &mut String, m: &EdnMap<'_>, fmt: &FormatConfig, depth: usize) {
-    if m.is_empty() {
-        out.push_str("{}");
-        return;
-    }
-
-    let mut entries: Vec<_> = m.iter().collect();
-    if fmt.sort_maps {
-        sort_by_edn(&mut entries, |(key, _)| *key);
-    }
-
+fn write_map<'a>(
+    out: &mut String,
+    m: &EdnMap<'_>,
+    entries: impl Iterator<Item = (&'a Edn<'a>, &'a Edn<'a>)>,
+    fmt: &FormatConfig,
+    depth: usize,
+) {
     let separator = if fmt.commas { ", " } else { " " };
     let limit = fmt.line_width.unwrap_or(0);
 
@@ -298,7 +279,7 @@ fn write_map(out: &mut String, m: &EdnMap<'_>, fmt: &FormatConfig, depth: usize)
         )
     {
         out.push('{');
-        for (i, (k, v)) in entries.iter().enumerate() {
+        for (i, (k, v)) in entries.enumerate() {
             if i > 0 {
                 out.push_str(separator);
             }
@@ -309,7 +290,7 @@ fn write_map(out: &mut String, m: &EdnMap<'_>, fmt: &FormatConfig, depth: usize)
     }
 
     out.push('{');
-    for (i, (k, v)) in entries.iter().enumerate() {
+    for (i, (k, v)) in entries.enumerate() {
         if i > 0 && fmt.commas {
             out.push(',');
         }
@@ -321,16 +302,17 @@ fn write_map(out: &mut String, m: &EdnMap<'_>, fmt: &FormatConfig, depth: usize)
     out.push('}');
 }
 
-fn write_set(out: &mut String, items: &[&Edn<'_>], fmt: &FormatConfig, depth: usize) {
-    if items.is_empty() {
-        out.push_str("#{}");
-        return;
-    }
-
+fn write_set<'a>(
+    out: &mut String,
+    set: &EdnSet<'_>,
+    items: impl Iterator<Item = &'a Edn<'a>>,
+    fmt: &FormatConfig,
+    depth: usize,
+) {
     let limit = fmt.line_width.unwrap_or(0);
-    if fmt.compact_sets && fits_compact(fmt, depth, set_compact_len(items, limit)) {
+    if fmt.compact_sets && fits_compact(fmt, depth, seq_compact_len(set.iter(), 3, limit)) {
         out.push_str("#{");
-        for (i, item) in items.iter().enumerate() {
+        for (i, item) in items.enumerate() {
             if i > 0 {
                 out.push(' ');
             }
@@ -341,7 +323,7 @@ fn write_set(out: &mut String, items: &[&Edn<'_>], fmt: &FormatConfig, depth: us
     }
 
     out.push_str("#{");
-    for item in items.iter() {
+    for item in items {
         write_newline(out, fmt, depth + 1);
         write_edn(out, item, fmt, depth + 1);
     }
@@ -609,29 +591,22 @@ mod tests {
         assert!(result.contains('\n'));
     }
 
-    #[test]
-    fn test_formatter_sort_sets_false() {
-        let fmt = FormatConfig {
-            sort_sets: false,
-            ..Default::default()
-        };
-        let edn = read_string("#{3 1 2}").unwrap();
-        let result = edn.to_string_with(&fmt);
-        assert!(result.starts_with("#{"));
-        assert!(result.ends_with('}'));
-    }
-
-    #[test]
-    fn test_formatter_sort_maps_false() {
+    #[rstest]
+    #[case::map("{:a 1 :b 2}", true)]
+    #[case::map_expanded("{:a 1 :b 2}", false)]
+    #[case::set("#{1 2 3}", true)]
+    #[case::set_expanded("#{1 2 3}", false)]
+    fn test_edn_to_string_with_unsorted(#[case] input: &str, #[case] compact: bool) {
         let fmt = FormatConfig {
             sort_maps: false,
+            sort_sets: false,
+            line_width: compact.then_some(80),
             ..Default::default()
         };
-        let mut m = EdnMap::new();
-        m.insert(Edn::keyword("b"), Edn::Int(2));
-        m.insert(Edn::keyword("a"), Edn::Int(1));
-        let result = Edn::Map(m).to_string_with(&fmt);
-        assert!(result.contains(":a") && result.contains(":b"));
+        let edn = read_string(input).unwrap();
+        let result = edn.to_string_with(&fmt);
+        assert_eq!(result.contains('\n'), !compact);
+        assert_eq!(read_string(&result).unwrap(), edn);
     }
 
     #[test]
@@ -646,7 +621,7 @@ mod tests {
         use crate::config::ParseConfig;
         use crate::reader::read_string_with;
         let config = ParseConfig {
-            allow_unknown_tags: true,
+            allow_unqualified_user_tags: true,
             ..Default::default()
         };
         let edn = read_string_with("#my/tag [1 2 3]", &config).unwrap();

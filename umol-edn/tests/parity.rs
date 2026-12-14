@@ -23,14 +23,17 @@ use rstest::rstest;
 use serde::{Deserialize, Serialize};
 use umol_edn::serde::{
     from_str, from_str_with, from_value, to_string, to_string_pretty, to_value, DynEdn, EdnList,
-    EdnSet, EdnTagged,
+    EdnSerializer, EdnSet, EdnTagged,
 };
-use umol_edn::{read_string, Edn, EdnKeyword, EdnSymbol, FromEdn, ParseConfig, ToEdn};
+use umol_edn::{
+    read_string, DeError, Edn, EdnError, EdnKeyword, EdnSymbol, FromEdn, ParseConfig, SerError,
+    ToEdn,
+};
 
 /// Permit unqualified user tags in `EdnTagged<T>` and `DynEdn`.
 fn from_str_permissive<'a, T: serde::Deserialize<'a>>(s: &'a str) -> T {
     let config = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         ..Default::default()
     };
     from_str_with(s, &config).unwrap()
@@ -443,7 +446,7 @@ fn test_parity_multiple_wrappers_in_one_struct() {
         extra: DynEdn,
     }
     let config = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         ..Default::default()
     };
     let v = S {
@@ -477,4 +480,151 @@ fn test_parity_hashmap_string_to_wrapper() {
 fn test_parity_primitive_edn_roundtrip(#[case] input: &str, #[case] expected: Edn<'static>) {
     let v: DynEdn = from_str(input).unwrap();
     assert_eq!(v.as_edn(), &expected);
+}
+
+#[rstest]
+#[case::symbol("a", "symbol")]
+#[case::character(r"\a", "char")]
+#[case::tagged("#app/key :a", "tagged")]
+#[cfg_attr(feature = "bignum", case::integer("12N", "bigint"))]
+#[cfg_attr(feature = "bignum", case::decimal("3.0M", "bigdecimal"))]
+fn test_edn_keyword_deserialize_error(#[case] input: &str, #[case] got: &'static str) {
+    assert_eq!(
+        from_str::<EdnKeyword>(input),
+        Err(EdnError::De(DeError::TypeMismatch {
+            expected: "keyword or string",
+            got,
+            path: Vec::new(),
+        }))
+    );
+}
+
+#[rstest]
+fn test_edn_serializer_into_string() {
+    let mut serializer = EdnSerializer::new();
+    let value = (EdnKeyword::new("app/data"), [1, 3]);
+    value.serialize(&mut serializer).unwrap();
+    assert_eq!(serializer.into_string(), to_string(&value).unwrap());
+}
+
+#[rstest]
+fn test_edn_serializer_into_string_error() {
+    let mut serializer = EdnSerializer::new();
+    let error = (1, u64::MAX).serialize(&mut serializer).unwrap_err();
+    assert_eq!(
+        error,
+        EdnError::Ser(SerError::OutOfRange {
+            value: u64::MAX.to_string(),
+            target: "i64",
+        })
+    );
+    let _ = serializer.into_string();
+}
+
+#[rstest]
+fn test_serde_to_string_u64() {
+    let value = i64::MAX as u64;
+    assert_eq!(to_string(&value), Ok(value.to_string()));
+    assert_eq!(to_string_pretty(&value), Ok(value.to_string()));
+    assert_eq!(to_value(&value), Ok(Edn::Int(i64::MAX)));
+}
+
+#[rstest]
+#[case::successor(i64::MAX as u64 + 1)]
+#[case::max(u64::MAX)]
+fn test_serde_to_string_u64_error(#[case] value: u64) {
+    let error = EdnError::Ser(SerError::OutOfRange {
+        value: value.to_string(),
+        target: "i64",
+    });
+    assert_eq!(to_string(&value), Err(error.clone()));
+    assert_eq!(to_string_pretty(&value), Err(error.clone()));
+    assert_eq!(to_value(&value), Err(error));
+}
+
+#[cfg(feature = "bignum")]
+#[rstest]
+fn test_serde_to_string_bigint() {
+    let value = EdnBigInt(u64::MAX.into());
+    let text = format!("{}N", u64::MAX);
+    assert_eq!(to_string(&value).unwrap(), text);
+    assert_eq!(to_string_pretty(&value).unwrap(), text);
+    assert_eq!(to_value(&value), Ok(Edn::BigInt(u64::MAX.into())));
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Pair(i64, i64);
+
+#[derive(Debug, PartialEq, Deserialize)]
+enum Point {
+    #[serde(rename = "app/Pair")]
+    Pair(i64, i64),
+}
+
+#[rstest]
+#[case::vector("[1 2]")]
+#[case::list("(1 2)")]
+#[case::set("#{1 2}")]
+fn test_serde_from_str_positional(#[case] input: &str) {
+    let (a, b) = from_str::<(i64, i64)>(input).unwrap();
+    let Pair(c, d) = from_str(input).unwrap();
+    let mut values = [[a, b], from_str::<[i64; 2]>(input).unwrap(), [c, d]];
+    for pair in &mut values {
+        if input.starts_with('#') {
+            pair.sort();
+        }
+        assert_eq!(*pair, [1, 2]);
+    }
+}
+
+#[rstest]
+#[case::short_vector("[1]", 1)]
+#[case::long_vector("[1 2 3]", 3)]
+#[case::short_list("(1)", 1)]
+#[case::long_list("(1 2 3)", 3)]
+#[case::short_set("#{1}", 1)]
+#[case::long_set("#{1 2 3}", 3)]
+#[case::tagged("#app/coords [1 2 3]", 3)]
+fn test_serde_from_str_positional_length(#[case] input: &str, #[case] len: usize) {
+    for error in [
+        from_str::<(i64, i64)>(input).unwrap_err(),
+        from_str::<Pair>(input).unwrap_err(),
+        from_str::<[i64; 2]>(input).unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, EdnError::De(DeError::Custom(ref message))
+            if message.starts_with(&format!("invalid length {len},"))),
+            "{error}"
+        );
+    }
+}
+
+#[rstest]
+#[case::map("{:app/Pair [1 2]}")]
+#[case::tagged("#app/Pair [1 2]")]
+#[case::list("#app/Pair (1 2)")]
+#[case::set("#app/Pair #{1 2}")]
+fn test_serde_from_str_tuple_variant(#[case] input: &str) {
+    let Point::Pair(a, b) = from_str(input).unwrap();
+    if input.contains("#{") {
+        assert!(matches!((a, b), (1, 2) | (2, 1)));
+    } else {
+        assert_eq!((a, b), (1, 2));
+    }
+}
+
+#[rstest]
+#[case::short_map("{:app/Pair [1]}", 1)]
+#[case::long_map("{:app/Pair [1 2 3]}", 3)]
+#[case::short_tagged("#app/Pair [1]", 1)]
+#[case::long_tagged("#app/Pair [1 2 3]", 3)]
+#[case::list("#app/Pair (1 2 3)", 3)]
+#[case::set("#app/Pair #{1}", 1)]
+fn test_serde_from_str_tuple_variant_length(#[case] input: &str, #[case] len: usize) {
+    let error = from_str::<Point>(input).unwrap_err();
+    assert!(
+        matches!(error, EdnError::De(DeError::Custom(ref message))
+        if message.starts_with(&format!("invalid length {len},"))),
+        "{error}"
+    );
 }

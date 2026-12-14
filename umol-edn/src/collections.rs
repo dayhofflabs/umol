@@ -349,6 +349,9 @@ impl PartialOrd for EdnMap<'_> {
 
 impl Ord for EdnMap<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
+        if self.len() == 1 && other.len() == 1 {
+            return self.iter().cmp(other.iter());
+        }
         if self.keys().chain(other.keys()).any(|key| {
             matches!(
                 key,
@@ -438,18 +441,13 @@ impl<'m, 'de: 'm> EdnMapHelper<'m, 'de> {
     ///
     /// # Errors
     ///
-    /// Returns [`DeError::UnknownField`] for the least unread key in [`Edn`]
-    /// order. Keywords use their names and other keys use their EDN display.
+    /// Returns [`DeError::UnknownField`] for any unread key. Keywords use
+    /// their names and other keys use their EDN display.
     pub fn finalize(self) -> Result<(), DeError> {
         if self.consumed.len() == self.map.len() {
             return Ok(());
         }
-        if let Some(key) = self
-            .map
-            .keys()
-            .filter(|key| !self.consumed.contains(key))
-            .min()
-        {
+        if let Some(key) = self.map.keys().find(|key| !self.consumed.contains(key)) {
             return Err(DeError::UnknownField {
                 key: match key {
                     Edn::Keyword(name) => name.as_str().to_owned(),
@@ -551,6 +549,9 @@ impl PartialOrd for EdnSet<'_> {
 
 impl Ord for EdnSet<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
+        if self.len() == 1 && other.len() == 1 {
+            return self.iter().cmp(other.iter());
+        }
         if self.iter().chain(other.iter()).any(|value| {
             matches!(
                 value,
@@ -963,6 +964,11 @@ mod tests {
     #[case::nested_value("{0 #{[1]}}", "{0 #{[2]}}", Ordering::Less)]
     #[case::sequence_kind("{(1) #{2}}", "{[1] #{2}}", Ordering::Equal)]
     #[case::tagged("{0 #ex/tag {:a [1]}}", "{0 #ex/tag {:a (2)}}", Ordering::Less)]
+    #[case::structured(
+        "{[:k] [[1 2 3] [4 5 6]]}",
+        "{(:k) [(1 2 3) [4 5 6]]}",
+        Ordering::Equal
+    )]
     fn test_edn_map_ord(#[case] left: &str, #[case] right: &str, #[case] expected: Ordering) {
         let Edn::Map(left) = read_string(left).unwrap() else {
             unreachable!()

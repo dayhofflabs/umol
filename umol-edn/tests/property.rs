@@ -298,13 +298,13 @@ proptest! {
         });
         let mut reader = EdnStreamDeserializer::new(&input);
         let keyword = reader.read_keyword_name()
-            .and_then(|name| reader.expect_eof().map(|()| name.into_owned()))
+            .and_then(|name| reader.expect_eof().map(|()| name))
             .ok();
         let mut reader = EdnStreamDeserializer::new(&input);
         let string_or_keyword = reader.read_string_or_keyword()
             .and_then(|name| reader.expect_eof().map(|()| name.into_owned()))
             .ok();
-        prop_assert_eq!(&keyword, &tree);
+        prop_assert_eq!(keyword, tree.as_deref());
         prop_assert_eq!(&string_or_keyword, &tree);
     }
 

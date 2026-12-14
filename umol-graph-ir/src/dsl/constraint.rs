@@ -62,7 +62,7 @@ pub(super) fn read_num_dsl(de: &mut EdnStreamDeserializer<'_>) -> Result<NumDsl,
         }
         b':' => {
             let name = de.read_keyword_name()?;
-            if name.as_ref() == "undetermined" {
+            if name == "undetermined" {
                 Ok(NumDsl(NumForm::Undetermined))
             } else {
                 Err(
@@ -106,7 +106,7 @@ pub(super) fn read_aromatic_valence_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            match name.as_ref() {
+            match name {
                 "undetermined" => Ok(AromaticValenceDsl(AromaticValenceForm::Undetermined)),
                 "not-aromatic" => Ok(AromaticValenceDsl(AromaticValenceForm::NotAromatic)),
                 other => Err(DeError::Custom(format!(
@@ -146,7 +146,7 @@ pub(super) fn read_multicenter_valence_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            match name.as_ref() {
+            match name {
                 "undetermined" => Ok(MulticenterValenceDsl(MulticenterValenceForm::Undetermined)),
                 "not-multicenter" => Ok(MulticenterValenceDsl(
                     MulticenterValenceForm::NotMulticenter,
@@ -284,7 +284,7 @@ macro_rules! read_stereo_site_dsl {
             match de.peek_byte()?.ok_or_else(eof_err)? {
                 b':' => {
                     let name = de.read_keyword_name()?;
-                    match name.as_ref() {
+                    match name {
                         "undetermined" => Ok($form::Undetermined),
                         "not-stereo" => Ok($form::NotStereo),
                         "stereo" => Ok($form::Stereo),
@@ -501,7 +501,7 @@ fn read_permutation(
 fn read_relation_value(de: &mut EdnStreamDeserializer<'_>) -> Result<RelationValue, EdnError> {
     match de.peek_byte()? {
         Some(b'[') => Ok(RelationValue::Many(read_vec(de, |de| {
-            Ok(de.read_keyword_name()?.into_owned())
+            Ok(de.read_keyword_name()?.to_owned())
         })?)),
         Some(b'{') => {
             let mut complement = None;
@@ -509,7 +509,7 @@ fn read_relation_value(de: &mut EdnStreamDeserializer<'_>) -> Result<RelationVal
                 match key {
                     "not-in" => {
                         complement =
-                            Some(read_vec(de, |de| Ok(de.read_keyword_name()?.into_owned()))?);
+                            Some(read_vec(de, |de| Ok(de.read_keyword_name()?.to_owned()))?);
                     }
                     other => {
                         return Err(DeError::UnknownField {
@@ -527,11 +527,11 @@ fn read_relation_value(de: &mut EdnStreamDeserializer<'_>) -> Result<RelationVal
             Ok(RelationValue::NotIn(complement))
         }
         _ => {
-            let kw = de.read_keyword_name()?.into_owned();
+            let kw = de.read_keyword_name()?;
             Ok(if kw == "undetermined" {
                 RelationValue::Undetermined
             } else {
-                RelationValue::One(kw)
+                RelationValue::One(kw.to_owned())
             })
         }
     }
@@ -548,7 +548,7 @@ fn read_ligand_symmetry(
         match key {
             "permutation" => permutation = Some(read_permutation(de, kind.degree())?),
             "orientation" => {
-                orientation = match de.read_keyword_name()?.as_ref() {
+                orientation = match de.read_keyword_name()? {
                     "proper" => Orientation::Proper,
                     "improper" => Orientation::Improper,
                     other => {
@@ -640,7 +640,7 @@ macro_rules! read_stereo_constraint_dsl {
     ($name:ident, $constraint:ident, $dsl:ident, $context:literal) => {
         fn $name(de: &mut EdnStreamDeserializer<'_>) -> Result<$dsl, EdnError> {
             de.consume_byte(b'[')?;
-            let kind = stereo_kind_from_name(de.read_keyword_name()?.as_ref())?;
+            let kind = stereo_kind_from_name(de.read_keyword_name()?)?;
             let key = read_single_key_map_header(de)?;
             let constraint = match key.as_ref() {
                 "ligand-symmetry" => $constraint::LigandSymmetry(read_ligand_symmetry(de, kind)?),
@@ -1022,7 +1022,7 @@ pub(super) fn read_molecule_constraint_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            match name.as_ref() {
+            match name {
                 "connected" => Ok(MoleculeConstraintDsl::Connected),
                 other => Err(DeError::Custom(format!(
                     "unknown molecule-constraint keyword :{}",
@@ -1065,7 +1065,7 @@ pub(super) fn read_constraint_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            match name.as_ref() {
+            match name {
                 "connected" => Ok(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected)),
                 other => {
                     Err(DeError::Custom(format!("unknown constraint keyword :{}", other)).into())

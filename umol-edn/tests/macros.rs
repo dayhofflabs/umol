@@ -199,8 +199,40 @@ fn test_edn_list() {
 #[case::map(edn!({:n #_ 1 2 #_ :n}), Edn::Map([(Edn::keyword("n"), Edn::Int(2))].into_iter().collect()))]
 #[case::set(edn!(#{1 #_ 1 1.0 #_ 2}), Edn::Set([Edn::Int(1), Edn::Float(1.0)].into_iter().collect()))]
 #[case::tag(edn!(#app/id #_ 1 2), Edn::Tagged("app/id".into(), Box::new(Edn::Int(2))))]
+#[case::duplicate_map(edn!(#_ {:n 1 :n 2} 3), Edn::Int(3))]
+#[case::duplicate_set(edn!(#_ #{(1) [1]} 3), Edn::Int(3))]
 fn test_edn_discard(#[case] actual: Edn<'static>, #[case] expected: Edn<'static>) {
     assert_eq!(actual, expected);
+}
+
+#[rstest]
+#[case::keyword(|| edn!({:x 1 :x 2}))]
+#[case::normalized(|| edn!({:Å 1 :Å 2}))]
+#[case::sequence(|| edn!({[1] 2 (1) 3}))]
+#[case::tagged(|| edn!({#inst "s" 1 #inst "s" 2}))]
+#[should_panic(expected = "duplicate EDN map key at entry 2")]
+fn test_edn_macro_error_key(#[case] construct: fn() -> Edn<'static>) {
+    construct();
+}
+
+#[rstest]
+#[case::strings(|| edn!(#{"a" "\x61"}))]
+#[case::float(|| edn!(#{1e0 1.0}))]
+#[case::sequences(|| edn!(#{(1) [1]}))]
+#[case::maps(|| edn!(#{{:a 1 :b [2]} {:b (2) :a 1}}))]
+#[case::sets(|| edn!(#{#{1 2} #{2 1}}))]
+#[should_panic(expected = "duplicate EDN set member at entry 2")]
+fn test_edn_macro_error_member(#[case] construct: fn() -> Edn<'static>) {
+    construct();
+}
+
+#[rstest]
+#[should_panic(expected = "duplicate EDN map key at entry 3")]
+fn test_edn_macro_error_forwarding() {
+    macro_rules! with_key {
+        ($($key:tt)*) => { edn!({:n 3 #_ :skip :m 2 $($key)* 1}) };
+    }
+    with_key!(:n);
 }
 
 #[rstest]

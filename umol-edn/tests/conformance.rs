@@ -676,7 +676,6 @@ fn test_set() {
 #[rstest]
 #[case::repeat("#{1 1 2}", 4)]
 #[case::nested("#{#{1 2} #{2 1}}", 9)]
-#[case::discarded("#_ #{1 1} 2", 7)]
 fn test_read_string_duplicate_set_member(
     #[case] input: &str,
     #[case] offset: usize,
@@ -742,7 +741,7 @@ fn test_bare_tag_rejected_by_serde_default() {
 #[test]
 fn test_bare_tag_passes_through_serde_with_permissive_config() {
     let config = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         ..Default::default()
     };
     assert_eq!(from_str_with::<i64>("#foo 1", &config).unwrap(), 1);
@@ -800,6 +799,7 @@ fn test_comment_inside_vector() {
 #[case::skip_middle("[1 #_ 2 3]", vec![1, 3])]
 #[case::nested_discard("[#_ #_ 1 2 3]", vec![3])]
 #[case::discard_tagged("[#_ #my/tag \"2024\" 1]", vec![1])]
+#[case::equal_members("[#_ #{(1) [1]} 7]", vec![7])]
 fn test_discard(#[case] input: &str, #[case] expected: Vec<i64>) {
     let parsed = parse(input).unwrap();
     let items: Vec<i64> = match parsed {

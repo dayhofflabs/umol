@@ -11,7 +11,7 @@ use winnow::stream::{Location, Stream};
 use winnow::{LocatingSlice, Parser};
 
 use crate::collections::{EdnMap, EdnSeq, EdnSet};
-use crate::config::{DuplicateKeyPolicy, ParseConfig, TagReaders};
+use crate::config::{DuplicateKeyPolicy, ParseConfig};
 #[cfg(feature = "bignum")]
 use crate::edn::EdnBigDecimal;
 use crate::edn::{Edn, EdnKeyword, EdnSymbol};
@@ -118,7 +118,7 @@ pub(crate) fn is_ws(c: char) -> bool {
 }
 
 #[inline]
-pub(crate) fn skip_ws_and_comments(input: &str) -> &str {
+fn skip_ws_and_comments(input: &str) -> &str {
     let bytes = input.as_bytes();
     let mut pos = 0;
     while let Some(&b) = bytes.get(pos) {
@@ -142,26 +142,83 @@ pub(crate) fn skip_ws_and_comments(input: &str) -> &str {
 }
 
 fn skip_ws_and_discards(input: &mut Input<'_>, context: ParseContext<'_>) -> PResult<()> {
+    let len =
+        skip_ignored(rest(input), input.current_token_start(), context).map_err(ErrMode::Cut)?;
+    input.next_slice(len);
+    Ok(())
+}
+
+/// Length of the leading separators, comments and complete discards.
+#[inline]
+pub(crate) fn skip_ignored(
+    input: &str,
+    offset: usize,
+    context: ParseContext<'_>,
+) -> Result<usize, ParseError> {
+    let mut pos = 0;
     loop {
-        let before = rest(input);
-        let after = skip_ws_and_comments(before);
-        input.next_slice(before.len() - after.len());
-        if !after.starts_with("#_") {
-            return Ok(());
+        let rest = skip_ws_and_comments(&input[pos..]);
+        pos = input.len() - rest.len();
+        let Some(operand) = rest.strip_prefix("#_") else {
+            return Ok(pos);
+        };
+        let mut discard = context;
+        discard.enter_scope(offset + pos)?;
+        pos += 2 + skip_operand(operand, offset + pos + 2, discard)?;
+    }
+}
+
+fn skip_operand(
+    input: &str,
+    offset: usize,
+    context: ParseContext<'_>,
+) -> Result<usize, ParseError> {
+    let pos = skip_ignored(input, offset, context)?;
+    Ok(pos + skip_form(&input[pos..], offset + pos, context)?)
+}
+
+/// Length of one readable form, starting at its first byte.
+pub(crate) fn skip_form(
+    input: &str,
+    offset: usize,
+    mut context: ParseContext<'_>,
+) -> Result<usize, ParseError> {
+    let first = *input
+        .as_bytes()
+        .first()
+        .ok_or(ParseError::UnexpectedEof { offset })?;
+    let (mut pos, close) = match first {
+        b'(' => (1, b')'),
+        b'[' => (1, b']'),
+        b'{' => (1, b'}'),
+        b'#' if input.starts_with("#{") => (2, b'}'),
+        b'#' => {
+            context.enter_scope(offset)?;
+            let tag = scan_identifier(&input[1..], offset + 1, IdentifierKind::Tag)?;
+            let pos = 1 + tag.len();
+            return Ok(pos + skip_operand(&input[pos..], offset + pos, context)?);
         }
-        let config = ParseConfig {
-            tag_readers: TagReaders::empty(),
-            ..*context.config
-        };
-        let mut discard = ParseContext {
-            config: &config,
-            ..context
-        };
-        discard
-            .enter_scope(input.current_token_start())
-            .map_err(ErrMode::Cut)?;
-        input.next_slice(2);
-        edn_value(discard).parse_next(input)?;
+        b':' => {
+            return Ok(1 + scan_identifier(&input[1..], offset + 1, IdentifierKind::Keyword)?.len())
+        }
+        b'"' => return scan_string_len(input, offset, None),
+        b'\\' => return scan_char(input, offset).map(|(_, len)| len),
+        b'0'..=b'9' => return Ok(scan_number_token(input, offset)?.len()),
+        b'+' | b'-' if input.as_bytes().get(1).is_some_and(u8::is_ascii_digit) => {
+            return Ok(scan_number_token(input, offset)?.len())
+        }
+        _ => return Ok(scan_identifier(input, offset, IdentifierKind::Symbol)?.len()),
+    };
+    context.enter_scope(offset)?;
+    loop {
+        pos += skip_ignored(&input[pos..], offset + pos, context)?;
+        if input.as_bytes().get(pos) == Some(&close) {
+            return Ok(pos + 1);
+        }
+        pos += skip_form(&input[pos..], offset + pos, context)?;
+        if first == b'{' {
+            pos += skip_operand(&input[pos..], offset + pos, context)?;
+        }
     }
 }
 
@@ -189,7 +246,11 @@ fn edn_value_dispatch<'a>(input: &mut Input<'a>, context: ParseContext<'_>) -> P
         b'#' => edn_dispatch(nested()?).parse_next(input),
         b':' => edn_keyword(input),
         b'"' => edn_string(input).map(Edn::Str),
-        b'\\' => edn_char().parse_next(input),
+        b'\\' => {
+            let (ch, len) = scan_char(rest(input), offset).map_err(ErrMode::Cut)?;
+            input.next_slice(len);
+            Ok(Edn::Char(ch))
+        }
         b'+' | b'-' => edn_number_or_symbol().parse_next(input),
         b'0'..=b'9' => edn_number(input),
         _ => edn_symbol_or_literal(input),
@@ -294,7 +355,7 @@ fn edn_keyword<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
 }
 
 #[inline]
-fn is_token_boundary(rest: &str) -> bool {
+pub(crate) fn is_token_boundary(rest: &str) -> bool {
     match rest.as_bytes().first() {
         None | Some(b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'"' | b'\\' | b';') => true,
         Some(&b) if b.is_ascii() => is_ws_byte(b),
@@ -305,6 +366,19 @@ fn is_token_boundary(rest: &str) -> bool {
 /// Borrow one complete number, including its optional suffix.
 #[inline]
 pub(crate) fn scan_number(input: &str, offset: usize) -> Result<&str, ParseError> {
+    let token = scan_number_token(input, offset)?;
+    #[cfg(not(feature = "bignum"))]
+    if token.ends_with(['N', 'M']) {
+        return Err(ParseError::UnsupportedFeature {
+            offset,
+            feature: "bignum",
+        });
+    }
+    Ok(token)
+}
+
+#[inline]
+fn scan_number_token(input: &str, offset: usize) -> Result<&str, ParseError> {
     let bytes = input.as_bytes();
     let invalid = || ParseError::InvalidNumber { offset };
     let digits = |mut pos: usize| {
@@ -348,13 +422,6 @@ pub(crate) fn scan_number(input: &str, offset: usize) -> Result<&str, ParseError
     if !is_token_boundary(&input[pos..]) {
         return Err(invalid());
     }
-    #[cfg(not(feature = "bignum"))]
-    if suffix {
-        return Err(ParseError::UnsupportedFeature {
-            offset,
-            feature: "bignum",
-        });
-    }
     Ok(&input[..pos])
 }
 
@@ -377,11 +444,9 @@ fn edn_number<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
     }
 
     if memchr::memchr3(b'.', b'e', b'E', num_str.as_bytes()).is_some() {
-        let f: f64 = num_str.parse().map_err(|_| invalid())?;
-        if !f.is_finite() {
-            return Err(invalid());
-        }
-        Ok(Edn::Float(f))
+        parse_float(num_str, offset)
+            .map(Edn::Float)
+            .map_err(ErrMode::Cut)
     } else {
         match num_str.parse::<i64>() {
             Ok(n) => Ok(Edn::Int(n)),
@@ -391,6 +456,14 @@ fn edn_number<'a>(input: &mut Input<'a>) -> PResult<Edn<'a>> {
             Err(_) => Err(invalid()),
         }
     }
+}
+
+pub(crate) fn parse_float(token: &str, offset: usize) -> Result<f64, ParseError> {
+    token
+        .parse::<f64>()
+        .ok()
+        .filter(|f| f.is_finite())
+        .ok_or(ParseError::InvalidNumber { offset })
 }
 
 fn edn_number_or_symbol<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
@@ -407,6 +480,22 @@ fn edn_number_or_symbol<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
 /// Return the decoded string and the byte length of its spelling, including both quotes.
 #[inline]
 pub(crate) fn scan_string(input: &str, offset: usize) -> Result<(Cow<'_, str>, usize), ParseError> {
+    let mut decoded = String::new();
+    let len = scan_string_len(input, offset, Some(&mut decoded))?;
+    let value = if decoded.is_empty() {
+        Cow::Borrowed(&input[1..len - 1])
+    } else {
+        Cow::Owned(decoded)
+    };
+    Ok((value, len))
+}
+
+#[inline]
+fn scan_string_len(
+    input: &str,
+    offset: usize,
+    mut decoded: Option<&mut String>,
+) -> Result<usize, ParseError> {
     debug_assert!(input.starts_with('"'));
     let bytes = input.as_bytes();
     let eof = || ParseError::UnexpectedEof {
@@ -419,10 +508,9 @@ pub(crate) fn scan_string(input: &str, offset: usize) -> Result<(Cow<'_, str>, u
     };
     let first = next_delimiter(1)?;
     if bytes[first] == b'"' {
-        return Ok((Cow::Borrowed(&input[1..first]), first + 1));
+        return Ok(first + 1);
     }
 
-    let mut decoded = String::new();
     let mut backslash = first;
     loop {
         let escaped = match bytes.get(backslash + 1).ok_or_else(eof)? {
@@ -439,18 +527,20 @@ pub(crate) fn scan_string(input: &str, offset: usize) -> Result<(Cow<'_, str>, u
         };
         let start = backslash + 2;
         let end = next_delimiter(start)?;
-        let span = &input[start..end];
-        if backslash == first {
-            let prefix = &input[1..first];
-            // Estimate capacity up to the next quote, which may itself be escaped.
-            let tail = memchr::memchr(b'"', &bytes[end..]).unwrap_or(0);
-            decoded.reserve(prefix.len() + 1 + span.len() + tail);
-            decoded.push_str(prefix);
+        if let Some(decoded) = decoded.as_deref_mut() {
+            let span = &input[start..end];
+            if backslash == first {
+                let prefix = &input[1..first];
+                // Estimate capacity up to the next quote, which may itself be escaped.
+                let tail = memchr::memchr(b'"', &bytes[end..]).unwrap_or(0);
+                decoded.reserve(prefix.len() + 1 + span.len() + tail);
+                decoded.push_str(prefix);
+            }
+            decoded.push(escaped);
+            decoded.push_str(span);
         }
-        decoded.push(escaped);
-        decoded.push_str(span);
         if bytes[end] == b'"' {
-            return Ok((Cow::Owned(decoded), end + 1));
+            return Ok(end + 1);
         }
         backslash = end;
     }
@@ -463,50 +553,46 @@ fn edn_string<'a>(input: &mut Input<'a>) -> PResult<Cow<'a, str>> {
     Ok(value)
 }
 
-fn edn_char<'a>() -> impl Parser<Input<'a>, Edn<'a>, E> {
-    move |input: &mut Input<'a>| -> PResult<Edn<'a>> {
-        let _ = '\\'.parse_next(input)?;
-        let offset = input.current_token_start();
-        let invalid = || ErrMode::Cut(ParseError::InvalidCharLiteral { offset });
-        let s = rest(input);
-        let first = s
-            .chars()
-            .next()
-            .ok_or(ErrMode::Cut(ParseError::UnexpectedEof { offset }))?;
-        if is_ws(first) {
-            return Err(invalid());
-        }
-        if is_token_boundary(&s[first.len_utf8()..]) {
-            input.next_slice(first.len_utf8());
-            return Ok(Edn::Char(first));
-        }
-
-        let (ch, len) = if first == 'u' {
-            let hex = s
-                .get(1..5)
-                .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
-                .ok_or_else(invalid)?;
-            let cp = u32::from_str_radix(hex, 16).map_err(|_| invalid())?;
-            (char::from_u32(cp).ok_or_else(invalid)?, 5)
-        } else {
-            const NAMED: &[(&str, char)] = &[
-                ("newline", '\n'),
-                ("return", '\r'),
-                ("space", ' '),
-                ("tab", '\t'),
-            ];
-            let &(name, ch) = NAMED
-                .iter()
-                .find(|(name, _)| s.starts_with(name))
-                .ok_or_else(invalid)?;
-            (ch, name.len())
-        };
-        if !is_token_boundary(&s[len..]) {
-            return Err(invalid());
-        }
-        input.next_slice(len);
-        Ok(Edn::Char(ch))
+/// Scan a character starting at its backslash.
+pub(crate) fn scan_char(input: &str, offset: usize) -> Result<(char, usize), ParseError> {
+    let s = &input[1..];
+    let offset = offset + 1;
+    let invalid = || ParseError::InvalidCharLiteral { offset };
+    let first = s
+        .chars()
+        .next()
+        .ok_or(ParseError::UnexpectedEof { offset })?;
+    if is_ws(first) {
+        return Err(invalid());
     }
+    if is_token_boundary(&s[first.len_utf8()..]) {
+        return Ok((first, 1 + first.len_utf8()));
+    }
+
+    let (ch, len) = if first == 'u' {
+        let hex = s
+            .get(1..5)
+            .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(invalid)?;
+        let cp = u32::from_str_radix(hex, 16).map_err(|_| invalid())?;
+        (char::from_u32(cp).ok_or_else(invalid)?, 5)
+    } else {
+        const NAMED: &[(&str, char)] = &[
+            ("newline", '\n'),
+            ("return", '\r'),
+            ("space", ' '),
+            ("tab", '\t'),
+        ];
+        let &(name, ch) = NAMED
+            .iter()
+            .find(|(name, _)| s.starts_with(name))
+            .ok_or_else(invalid)?;
+        (ch, name.len())
+    };
+    if !is_token_boundary(&s[len..]) {
+        return Err(invalid());
+    }
+    Ok((ch, len + 1))
 }
 
 fn edn_list<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>, E> + '_ {
@@ -663,7 +749,7 @@ fn edn_dispatch<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>
                 skip_ws_and_discards(input, context)?;
                 edn_builtin_payload(input, tag)?
             }
-            _ if context.config.allow_unknown_tags || tag.contains('/') => {
+            _ if context.config.allow_unqualified_user_tags || tag.contains('/') => {
                 edn_value(context).parse_next(input)?
             }
             _ => {
@@ -887,6 +973,8 @@ mod tests {
     #[case::in_vector("[1 #_ 2 3]", Edn::Vector(vec![Edn::Int(1), Edn::Int(3)].into()))]
     #[case::in_set("#{1 #_ 1 2}", Edn::Set(EdnSet::from_iter([Edn::Int(1), Edn::Int(2)])))]
     #[case::in_map("{:a 1 #_ :a}", Edn::Map(EdnMap::from_iter([(Edn::keyword("a"), Edn::Int(1))])))]
+    #[case::duplicate_map("#_ {:a 1 :a 2} 3", Edn::Int(3))]
+    #[case::duplicate_set("#_ #{1 1} 2", Edn::Int(2))]
     fn test_read_string_discard(#[case] input: &str, #[case] expected: Edn<'_>) {
         assert_eq!(read_string(input).unwrap(), expected);
     }
@@ -927,11 +1015,9 @@ mod tests {
     #[rstest]
     #[case::key("{:a 1 :a 2}", ParseError::DuplicateKey { offset: 6 })]
     #[case::sequence_key("{(1) 2 [1] 3}", ParseError::DuplicateKey { offset: 7 })]
-    #[case::discarded_map("#_ {:a 1 :a 2} 3", ParseError::DuplicateKey { offset: 9 })]
     #[case::member("#{1 1}", ParseError::DuplicateSetMember { offset: 4 })]
     #[case::sequence_member("#{(1) [1]}", ParseError::DuplicateSetMember { offset: 6 })]
     #[case::maps("#{{:a 2 :b 3} {:b 3 :a 2}}", ParseError::DuplicateSetMember { offset: 14 })]
-    #[case::discarded_set("#_ #{1 1} 2", ParseError::DuplicateSetMember { offset: 7 })]
     fn test_read_string_duplicate_error(#[case] input: &str, #[case] error: ParseError) {
         assert_eq!(read_string(input), Err(EdnError::Parse(error)));
     }

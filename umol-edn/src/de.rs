@@ -17,7 +17,7 @@ use crate::error::{DeError, EdnError};
 use crate::reader::{default_config, read_string_with, Reader};
 #[cfg(feature = "bignum")]
 use crate::serde::{BIGDECIMAL_TOKEN, BIGINT_TOKEN};
-use crate::serde::{LIST_TOKEN, SET_TOKEN, SYMBOL_TOKEN, TAGGED_TOKEN, VALUE_TOKEN};
+use crate::serde::{KEYWORD_TOKEN, LIST_TOKEN, SET_TOKEN, SYMBOL_TOKEN, TAGGED_TOKEN, VALUE_TOKEN};
 
 /// Deserialize a Rust value from an EDN string.
 ///
@@ -32,7 +32,7 @@ pub fn from_str<'a, T: Deserialize<'a>>(s: &'a str) -> Result<T, EdnError> {
 /// Deserialize a Rust value from an EDN string using a custom config.
 ///
 /// Unqualified user tags such as `#Variant` require
-/// [`ParseConfig::allow_unknown_tags`] even with a registered reader.
+/// [`ParseConfig::allow_unqualified_user_tags`] even with a registered reader.
 pub fn from_str_with<'a, T: Deserialize<'a>>(
     s: &'a str,
     config: &ParseConfig,
@@ -155,6 +155,16 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         match name {
+            KEYWORD_TOKEN => match self.0 {
+                Edn::Keyword(key) => visit_cow_str(visitor, key.into_cow()),
+                Edn::Str(text) => visit_cow_str(visitor, text),
+                other => Err(DeError::TypeMismatch {
+                    expected: "keyword or string",
+                    got: other.kind(),
+                    path: Vec::new(),
+                }
+                .into()),
+            },
             SYMBOL_TOKEN => match self.0 {
                 Edn::Symbol(s) => visit_cow_str(visitor, s.into_cow()),
                 other => Err(DeError::TypeMismatch {
@@ -341,16 +351,27 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
 
     fn deserialize_tuple<V: Visitor<'de>>(
         self,
-        _len: usize,
+        len: usize,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
+        let actual = match self.0 {
+            Edn::Vector(ref items) | Edn::List(ref items) => items.len(),
+            Edn::Set(ref items) => items.len(),
+            Edn::Tagged(_, inner) => {
+                return EdnDeserializer(*inner).deserialize_tuple(len, visitor)
+            }
+            _ => return self.deserialize_seq(visitor),
+        };
+        if actual != len {
+            return Err(de::Error::invalid_length(actual, &visitor));
+        }
         self.deserialize_seq(visitor)
     }
 
     fn deserialize_tuple_struct<V: Visitor<'de>>(
         self,
         name: &'static str,
-        _len: usize,
+        len: usize,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         if name == TAGGED_TOKEN {
@@ -367,7 +388,7 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
                 .into()),
             };
         }
-        self.deserialize_seq(visitor)
+        self.deserialize_tuple(len, visitor)
     }
 
     fn deserialize_i8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -765,11 +786,8 @@ impl<'de> VariantAccess<'de> for EdnVariantAccess<'de> {
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         match self {
-            Self::Map(Edn::Vector(items)) => {
-                if items.len() != len {
-                    return Err(de::Error::invalid_length(items.len(), &visitor));
-                }
-                visitor.visit_seq(EdnSeqAccess::new(items))
+            Self::Map(value @ Edn::Vector(_)) | Self::Tagged(value) => {
+                EdnDeserializer(value).deserialize_tuple(len, visitor)
             }
             Self::Map(other) => Err(DeError::TypeMismatch {
                 expected: "vector",
@@ -777,7 +795,6 @@ impl<'de> VariantAccess<'de> for EdnVariantAccess<'de> {
                 path: Vec::new(),
             }
             .into()),
-            Self::Tagged(value) => EdnDeserializer(value).deserialize_seq(visitor),
         }
     }
 
@@ -818,7 +835,7 @@ mod tests {
     /// Permit unqualified variant tags such as `#Variant`.
     fn from_str_permissive<'a, T: Deserialize<'a>>(s: &'a str) -> T {
         let config = ParseConfig {
-            allow_unknown_tags: true,
+            allow_unqualified_user_tags: true,
             ..Default::default()
         };
         from_str_with(s, &config).unwrap()
@@ -1231,7 +1248,7 @@ mod tests {
     #[case::string("#Red \"hello\"")]
     fn test_deserialize_tagged_unit_variant_error(#[case] input: &str) {
         let config = ParseConfig {
-            allow_unknown_tags: true,
+            allow_unqualified_user_tags: true,
             ..Default::default()
         };
         assert!(from_str_with::<UnitEnum>(input, &config).is_err());

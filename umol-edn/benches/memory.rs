@@ -202,17 +202,40 @@ fn run_conformance() {
     });
 
     let rows = format!("[{}]", "[1 2 3] ".repeat(1024));
-    let discard = format!("#_ {rows} nil");
-    measure("vector/tree", || read_string(&rows).unwrap());
-    measure("vector/skip", || {
-        EdnStreamDeserializer::new(&rows).read_skip_value().unwrap()
-    });
-    measure("vector/slice", || {
-        EdnStreamDeserializer::new(&rows)
-            .read_value_slice()
-            .unwrap()
-    });
-    measure("vector/discard", || read_string(&discard).unwrap());
+    let flat = format!("[{}]", "1 ".repeat(1024));
+    let measure_form = |label: &str, form: &str| {
+        let discard = format!("#_ {form} nil");
+        measure(&format!("{label}/tree"), || read_string(form).unwrap());
+        measure(&format!("{label}/skip"), || {
+            EdnStreamDeserializer::new(form).read_skip_value().unwrap()
+        });
+        measure(&format!("{label}/slice"), || {
+            EdnStreamDeserializer::new(form).read_value_slice().unwrap()
+        });
+        measure(&format!("{label}/discard"), || {
+            read_string(&discard).unwrap()
+        });
+    };
+    measure_form("vector", &rows);
+    measure_form("flat", &flat);
+    for size in [16, 1024] {
+        let mut keys = String::from("{");
+        let mut members = String::from("#{");
+        for i in 0..size {
+            keys.push_str(&format!(" :k{i} 1"));
+            members.push_str(&format!(" :k{i}"));
+        }
+        keys.push('}');
+        members.push('}');
+        measure_form(&format!("map/{size}"), &keys);
+        measure_form(&format!("set/{size}"), &members);
+    }
+    for (label, key) in [("simple", ":k"), ("structured", "[:k]")] {
+        let input = format!("{{{key} {rows}}}");
+        let value = read_string(&input).unwrap();
+        let other = value.clone();
+        measure(&format!("singleton/{label}"), || value.cmp(&other));
+    }
 
     #[cfg(feature = "macros")]
     {
@@ -224,7 +247,15 @@ fn run_conformance() {
         struct Rows {
             rows: Vec<Vec<i64>>,
         }
+        #[derive(Debug, PartialEq, FromEdn)]
+        struct Data {
+            data: Rows,
+        }
         for (label, input) in [("small", "{:n 3}"), ("ignored", map.as_str())] {
+            let tree = read_string(input).unwrap();
+            measure(&format!("{label}/from_edn"), || {
+                Number::from_edn(&tree).unwrap()
+            });
             measure(&format!("{label}/tree_then_from_edn"), || {
                 Number::from_edn(&read_string(input).unwrap()).unwrap()
             });
@@ -237,6 +268,11 @@ fn run_conformance() {
             Rows::from_edn(&read_string(&record).unwrap()).unwrap()
         });
         measure("rows/generated", || Rows::from_edn_str(&record).unwrap());
+        let nested = format!("{{:data {record}}}");
+        measure("data/tree_then_from_edn", || {
+            Data::from_edn(&read_string(&nested).unwrap()).unwrap()
+        });
+        measure("data/generated", || Data::from_edn_str(&nested).unwrap());
     }
 }
 
@@ -275,7 +311,7 @@ fn run_tags() {
         measure(&format!("{tag}/display"), || value.to_string());
     }
     let cfg = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         ..Default::default()
     };
     let vector = format!("[{}]", "1 ".repeat(64));

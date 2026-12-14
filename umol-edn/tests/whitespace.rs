@@ -166,7 +166,9 @@ fn test_read_string_eof(#[case] input: &str) {
 #[case::unclosed_vector("\"é\" #_ [", ParseError::UnexpectedEof { offset: 9 })]
 #[case::escape("\"é\" #_ \"\\q\"", ParseError::InvalidEscape { offset: 9 })]
 #[case::unicode_escape(r#""é" #_ "\u0041""#, ParseError::InvalidEscape { offset: 9 })]
-#[case::duplicate_member("\"é\" #_ #{1 1}", ParseError::DuplicateSetMember { offset: 12 })]
+#[case::exponent("\"é\" #_ 1e+ 7", ParseError::InvalidNumber { offset: 8 })]
+#[case::unpaired("\"é\" #_ {:a #_ 1} 7", ParseError::UnexpectedToken { offset: 16, found: '}' })]
+#[case::mismatched("\"é\" #_ [(1]]", ParseError::UnexpectedToken { offset: 11, found: ']' })]
 fn test_read_string_discard_error(#[case] input: &str, #[case] error: ParseError) {
     let expected = EdnError::Parse(error.clone());
     assert_eq!(read_string(input), Err(expected.clone()));
@@ -292,6 +294,7 @@ fn test_reader_next_empty(#[case] input: &str) {
 #[case::paragraph_separator("1;c\u{2029}2")]
 #[case::leading_and_trailing(";before\r1 ;after")]
 #[case::discard("1 #_ 2 ;tail")]
+#[case::duplicate("1 #_ #{1 1}")]
 fn test_reader_next_comments(#[case] input: &str) {
     assert_eq!(read_string(input), Ok(Edn::Int(1)));
     assert_eq!(read_all(input).unwrap(), [Edn::Int(1)]);
@@ -333,8 +336,29 @@ fn test_reader_next_error(#[case] input: &str, #[case] error: ParseError) {
     }
     let mut stream = EdnStreamDeserializer::new(input);
     assert_eq!(stream.read_value_slice(), Ok("\"é\""));
-    assert_eq!(stream.read_skip_value(), Err(error.clone()));
-    let mut stream = EdnStreamDeserializer::new(input);
+    assert_eq!(stream.read_value(), Err(error));
+}
+
+#[rstest]
+#[case::duplicate_key("{:a 1 :a 2}")]
+#[case::duplicate_member("#{:λ,#_ :λ ;c\r\n\u{2003}:λ}")]
+#[case::equal_members("#{(1) [1]}")]
+#[case::tag("#inst 7")]
+#[case::integer("1N")]
+#[case::decimal("-3.5M")]
+#[case::overflow("1e500")]
+#[case::nested(r#"[{:a "a\tb" :a #unknown #_ 1 #{2 2}}]"#)]
+fn test_edn_stream_deserializer_read_value_slice_readable(#[case] form: &str) {
+    let input = format!(";é\r\n{form} 7");
+    let mut stream = EdnStreamDeserializer::new(&input);
+    assert_eq!(stream.read_value_slice(), Ok(form));
+    assert_eq!(stream.position(), 5 + form.len());
+    assert_eq!(stream.read_i64(), Ok(7));
+    let mut stream = EdnStreamDeserializer::new(&input);
     stream.read_skip_value().unwrap();
-    assert_eq!(stream.read_value_slice(), Err(error));
+    assert_eq!(stream.position(), 5 + form.len());
+    assert_eq!(stream.read_i64(), Ok(7));
+    let discarded = format!("#_ {input}");
+    assert_eq!(read_string(&discarded), Ok(Edn::Int(7)));
+    assert_eq!(EdnStreamDeserializer::new(&discarded).read_i64(), Ok(7));
 }

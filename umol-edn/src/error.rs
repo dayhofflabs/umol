@@ -7,8 +7,7 @@
 //! - [`ParseError`] — syntactic failures while reading EDN text.
 //! - [`DeError`] — schema/shape failures while turning an [`Edn`] tree
 //!   into a Rust value (`FromEdn` and the serde `Deserializer`).
-//! - [`SerError`] — failures while turning a Rust value into EDN (the
-//!   serde `Serializer`; native `ToEdn` is infallible).
+//! - [`SerError`] — failures while serializing Rust values through Serde.
 //!
 //! The sub-enums are re-exported so callers who want to match on a
 //! specific category can `match err { EdnError::Parse(e) => … }`. The
@@ -182,9 +181,9 @@ impl DeError {
     }
 }
 
-/// Errors raised while turning a Rust value into EDN via the serde
-/// `Serializer`. Native `ToEdn` is infallible, so this is only reached
-/// through the `serde` feature.
+/// Errors raised while turning a Rust value into EDN through Serde.
+/// Native [`crate::ToEdn`] returns a value directly. A `usize` above
+/// `i64::MAX` panics on that path.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum SerError {
     #[error("EDN cannot represent {0}")]

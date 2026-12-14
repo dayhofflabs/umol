@@ -130,7 +130,7 @@ mod tests {
     #[cfg(feature = "serde")]
     fn from_str_permissive<'a, T: ::serde::Deserialize<'a>>(s: &'a str) -> T {
         let config = ParseConfig {
-            allow_unknown_tags: true,
+            allow_unqualified_user_tags: true,
             ..Default::default()
         };
         from_str_with(s, &config).unwrap()

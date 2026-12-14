@@ -39,33 +39,103 @@ fn test_color_from_edn_str_roundtrip(
 }
 
 #[rstest]
+#[case::integer(
+    "7",
+    DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] },
+    ParseError::UnexpectedToken { offset: 0, found: '7' }.into()
+)]
+#[case::empty(
+    "{}",
+    DeError::Custom("expected single-key map for Color variant, got 0 keys".into()),
+    ParseError::UnexpectedToken { offset: 1, found: '}' }.into()
+)]
+#[case::multiple(
+    "{:red 1 :dark-blue nil}",
+    DeError::Custom("expected single-key map for Color variant, got 2 keys".into()),
+    DeError::Custom("expected nil for Color variant red".into()).into()
+)]
+#[case::string_key(
+    r#"{"red" nil}"#,
+    DeError::TypeMismatch { expected: "keyword", got: "string", path: vec![] },
+    ParseError::UnexpectedToken { offset: 1, found: '"' }.into()
+)]
+#[case::symbol_key(
+    "{red nil}",
+    DeError::TypeMismatch { expected: "keyword", got: "symbol", path: vec![] },
+    ParseError::UnexpectedToken { offset: 1, found: 'r' }.into()
+)]
+#[case::number(
+    "{:red 3}",
+    DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] },
+    DeError::Custom("expected nil for Color variant red".into()).into()
+)]
+#[case::string(
+    r#"{:red "nil"}"#,
+    DeError::TypeMismatch { expected: "nil", got: "string", path: vec![] },
+    DeError::Custom("expected nil for Color variant red".into()).into()
+)]
+#[case::keyword(
+    "{:red :nil}",
+    DeError::TypeMismatch { expected: "nil", got: "keyword", path: vec![] },
+    DeError::Custom("expected nil for Color variant red".into()).into()
+)]
+#[case::vector(
+    "{:dark-blue []}",
+    DeError::TypeMismatch { expected: "nil", got: "vector", path: vec![] },
+    DeError::Custom("expected nil for Color variant dark-blue".into()).into()
+)]
+fn test_color_from_edn_str_error(
+    #[case] input: &str,
+    #[case] error: DeError,
+    #[case] stream_error: EdnError,
+) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Color::from_edn(&tree), Err(error));
+    assert_eq!(Color::from_edn_str(input), Err(stream_error));
+}
+
+#[rstest]
 #[case::unknown(":magenta", DeError::Custom(r#"unknown Color variant: "magenta""#.into()))]
 #[case::unknown_map("{:magenta nil}", DeError::Custom(r#"unknown Color variant: "magenta""#.into()))]
-#[case::integer("7", DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] })]
-#[case::empty("{}", DeError::Custom("expected single-key map for Color variant, got 0 keys".into()))]
-#[case::multiple("{:red 1 :dark-blue nil}", DeError::Custom("expected single-key map for Color variant, got 2 keys".into()))]
-#[case::string_key(r#"{"red" nil}"#, DeError::TypeMismatch { expected: "keyword", got: "string", path: vec![] })]
-#[case::symbol_key("{red nil}", DeError::TypeMismatch { expected: "keyword", got: "symbol", path: vec![] })]
-#[case::number("{:red 3}", DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] })]
-#[case::string(r#"{:red "nil"}"#, DeError::TypeMismatch { expected: "nil", got: "string", path: vec![] })]
-#[case::keyword("{:red :nil}", DeError::TypeMismatch { expected: "nil", got: "keyword", path: vec![] })]
-#[case::vector("{:dark-blue []}", DeError::TypeMismatch { expected: "nil", got: "vector", path: vec![] })]
-fn test_color_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+fn test_color_from_edn_str_variant(#[case] input: &str, #[case] error: DeError) {
     let tree = read_string(input).unwrap();
     assert_eq!(Color::from_edn(&tree), Err(error.clone()));
     assert_eq!(Color::from_edn_str(input), Err(EdnError::De(error)));
 }
 
 #[rstest]
-#[case::missing("{:red}", ParseError::UnexpectedToken { offset: 5, found: '}' })]
-#[case::escape(r#""r\u0065d""#, ParseError::InvalidEscape { offset: 2 })]
-#[case::duplicate("{:red nil :red nil}", ParseError::DuplicateKey { offset: 10 })]
-#[case::trailing("{:red nil} tail", ParseError::TrailingContent { offset: 11 })]
-#[case::discard("{:red nil} #_ [", ParseError::UnexpectedEof { offset: 15 })]
-fn test_color_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
-    let expected = EdnError::Parse(error);
-    assert_eq!(read_string(input), Err(expected.clone()));
-    assert_eq!(Color::from_edn_str(input), Err(expected));
+#[case::missing(
+    "{:red}",
+    ParseError::UnexpectedToken { offset: 5, found: '}' },
+    DeError::Custom("expected nil for Color variant red".into()).into()
+)]
+#[case::escape(
+    r#""r\u0065d""#,
+    ParseError::InvalidEscape { offset: 2 },
+    ParseError::InvalidEscape { offset: 2 }.into()
+)]
+#[case::duplicate(
+    "{:red nil :red nil}",
+    ParseError::DuplicateKey { offset: 10 },
+    ParseError::UnexpectedToken { offset: 10, found: ':' }.into()
+)]
+#[case::trailing(
+    "{:red nil} tail",
+    ParseError::TrailingContent { offset: 11 },
+    ParseError::TrailingContent { offset: 11 }.into()
+)]
+#[case::discard(
+    "{:red nil} #_ [",
+    ParseError::UnexpectedEof { offset: 15 },
+    ParseError::UnexpectedEof { offset: 15 }.into()
+)]
+fn test_color_from_edn_str_syntax(
+    #[case] input: &str,
+    #[case] error: ParseError,
+    #[case] stream_error: EdnError,
+) {
+    assert_eq!(read_string(input), Err(error.into()));
+    assert_eq!(Color::from_edn_str(input), Err(stream_error));
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, FromEdn, ToEdn)]
@@ -149,39 +219,129 @@ fn test_value_from_edn_str_roundtrip(
 }
 
 #[rstest]
+#[case::integer(
+    "123",
+    DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] },
+    ParseError::UnexpectedToken { offset: 0, found: '1' }.into()
+)]
+#[case::empty(
+    "{}",
+    DeError::Custom("expected single-key map for Value variant, got 0 keys".into()),
+    ParseError::UnexpectedToken { offset: 1, found: '}' }.into()
+)]
+#[case::multiple(
+    "{:nil nil :int 1}",
+    DeError::Custom("expected single-key map for Value variant, got 2 keys".into()),
+    ParseError::UnexpectedToken { offset: 10, found: ':' }.into()
+)]
+#[case::multiple_data(
+    "{:int [] :nil nil}",
+    DeError::Custom("expected single-key map for Value variant, got 2 keys".into()),
+    ParseError::InvalidNumber { offset: 6 }.into()
+)]
+#[case::discarded(
+    "{#_ :int #_ 5}",
+    DeError::Custom("expected single-key map for Value variant, got 0 keys".into()),
+    ParseError::UnexpectedToken { offset: 13, found: '}' }.into()
+)]
+#[case::string_key(
+    r#"{"nil" nil}"#,
+    DeError::TypeMismatch { expected: "keyword", got: "string", path: vec![] },
+    ParseError::UnexpectedToken { offset: 1, found: '"' }.into()
+)]
+#[case::number(
+    "{:nil 5}",
+    DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] },
+    DeError::Custom("expected nil for Value variant nil".into()).into()
+)]
+#[case::boolean(
+    "{:item/empty false}",
+    DeError::TypeMismatch { expected: "nil", got: "bool", path: vec![] },
+    DeError::Custom("expected nil for Value variant item/empty".into()).into()
+)]
+#[case::vector(
+    "{:nil [1 2]}",
+    DeError::TypeMismatch { expected: "nil", got: "vector", path: vec![] },
+    DeError::Custom("expected nil for Value variant nil".into()).into()
+)]
+#[case::newtype(
+    r#"{:int "3"}"#,
+    DeError::TypeMismatch { expected: "int", got: "string", path: vec![] },
+    ParseError::InvalidNumber { offset: 6 }.into()
+)]
+#[case::tuple(
+    "{:pair [3 nil]}",
+    DeError::TypeMismatch { expected: "int", got: "nil", path: vec![] },
+    ParseError::InvalidNumber { offset: 10 }.into()
+)]
+#[case::named(
+    "{:named {:name 3 :value 1}}",
+    DeError::TypeMismatch { expected: "string", got: "int", path: vec![] },
+    ParseError::UnexpectedToken { offset: 15, found: '3' }.into()
+)]
+fn test_value_from_edn_str_error(
+    #[case] input: &str,
+    #[case] error: DeError,
+    #[case] stream_error: EdnError,
+) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(Value::from_edn(&tree), Err(error));
+    assert_eq!(Value::from_edn_str(input), Err(stream_error));
+}
+
+#[rstest]
 #[case::unknown(":bogus", DeError::Custom(r#"unknown Value variant: "bogus""#.into()))]
 #[case::rename("{:empty nil}", DeError::Custom(r#"unknown Value variant: "empty""#.into()))]
 #[case::bare_data(r#""int""#, DeError::Custom(r#"unknown Value variant: "int""#.into()))]
-#[case::integer("123", DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] })]
-#[case::empty("{}", DeError::Custom("expected single-key map for Value variant, got 0 keys".into()))]
-#[case::multiple("{:nil nil :int 1}", DeError::Custom("expected single-key map for Value variant, got 2 keys".into()))]
-#[case::multiple_data("{:int [] :nil nil}", DeError::Custom("expected single-key map for Value variant, got 2 keys".into()))]
-#[case::discarded("{#_ :int #_ 5}", DeError::Custom("expected single-key map for Value variant, got 0 keys".into()))]
-#[case::string_key(r#"{"nil" nil}"#, DeError::TypeMismatch { expected: "keyword", got: "string", path: vec![] })]
-#[case::number("{:nil 5}", DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] })]
-#[case::boolean("{:item/empty false}", DeError::TypeMismatch { expected: "nil", got: "bool", path: vec![] })]
-#[case::vector("{:nil [1 2]}", DeError::TypeMismatch { expected: "nil", got: "vector", path: vec![] })]
-#[case::newtype(r#"{:int "3"}"#, DeError::TypeMismatch { expected: "int", got: "string", path: vec![] })]
-#[case::tuple("{:pair [3 nil]}", DeError::TypeMismatch { expected: "int", got: "nil", path: vec![] })]
-#[case::named("{:named {:name 3 :value 1}}", DeError::TypeMismatch { expected: "string", got: "int", path: vec![] })]
-fn test_value_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+fn test_value_from_edn_str_variant(#[case] input: &str, #[case] error: DeError) {
     let tree = read_string(input).unwrap();
     assert_eq!(Value::from_edn(&tree), Err(error.clone()));
     assert_eq!(Value::from_edn_str(input), Err(EdnError::De(error)));
 }
 
 #[rstest]
-#[case::unit("{:nil nil :nil 5}", ParseError::DuplicateKey { offset: 10 })]
-#[case::newtype("{:int [] :int 1}", ParseError::DuplicateKey { offset: 9 })]
-#[case::tuple("{:pair [1 2] :pair [3 4]}", ParseError::DuplicateKey { offset: 13 })]
-#[case::named("{:named {} :named {}}", ParseError::DuplicateKey { offset: 11 })]
-#[case::missing("{:nil #_ 5}", ParseError::UnexpectedToken { offset: 10, found: '}' })]
-#[case::value(r#"{:nil 8 :n "\q"}"#, ParseError::InvalidEscape { offset: 12 })]
-#[case::trailing("{:nil 1} more", ParseError::TrailingContent { offset: 9 })]
-fn test_value_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
-    let expected = EdnError::Parse(error);
-    assert_eq!(read_string(input), Err(expected.clone()));
-    assert_eq!(Value::from_edn_str(input), Err(expected));
+#[case::unit(
+    "{:nil nil :nil 5}",
+    ParseError::DuplicateKey { offset: 10 },
+    ParseError::UnexpectedToken { offset: 10, found: ':' }.into()
+)]
+#[case::newtype(
+    "{:int [] :int 1}",
+    ParseError::DuplicateKey { offset: 9 },
+    ParseError::InvalidNumber { offset: 6 }.into()
+)]
+#[case::tuple(
+    "{:pair [1 2] :pair [3 4]}",
+    ParseError::DuplicateKey { offset: 13 },
+    ParseError::UnexpectedToken { offset: 13, found: ':' }.into()
+)]
+#[case::named(
+    "{:named {} :named {}}",
+    ParseError::DuplicateKey { offset: 11 },
+    DeError::MissingField { key: "name".into(), path: vec![] }.into()
+)]
+#[case::missing(
+    "{:nil #_ 5}",
+    ParseError::UnexpectedToken { offset: 10, found: '}' },
+    DeError::Custom("expected nil for Value variant nil".into()).into()
+)]
+#[case::value(
+    r#"{:nil 8 :n "\q"}"#,
+    ParseError::InvalidEscape { offset: 12 },
+    DeError::Custom("expected nil for Value variant nil".into()).into()
+)]
+#[case::trailing(
+    "{:nil 1} more",
+    ParseError::TrailingContent { offset: 9 },
+    DeError::Custom("expected nil for Value variant nil".into()).into()
+)]
+fn test_value_from_edn_str_syntax(
+    #[case] input: &str,
+    #[case] error: ParseError,
+    #[case] stream_error: EdnError,
+) {
+    assert_eq!(read_string(input), Err(error.into()));
+    assert_eq!(Value::from_edn_str(input), Err(stream_error));
 }
 
 // ---------------------------------------------------------------------------
@@ -305,12 +465,27 @@ fn test_struct_from_edn_str_error() {
 }
 
 #[rstest]
+#[case::set(r#"{:name "é" :ignored #{(1) [1]}}"#, ParseError::DuplicateSetMember { offset: 27 })]
+#[case::map(r#"{:name "é" :ignored {:a 1 :a 2}}"#, ParseError::DuplicateKey { offset: 27 })]
+#[case::discard(r#"{:name "é" :λ 1 #_ 0 , :λ 2}"#, ParseError::DuplicateKey { offset: 25 })]
+fn test_config_from_edn_str_ignored(#[case] input: &str, #[case] error: ParseError) {
+    assert_eq!(read_string(input), Err(error.into()));
+    assert_eq!(
+        Config::from_edn_str(input),
+        Ok(Config {
+            name: "é".into(),
+            items: vec![],
+            tags: HashSet::new(),
+            metadata: HashMap::new(),
+            label: None,
+        })
+    );
+}
+
+#[rstest]
 #[case::field(r#"{:name "é" :tags #{"a" "a"}}"#, ParseError::DuplicateSetMember { offset: 24 })]
-#[case::ignored_set(r#"{:name "é" :ignored #{(1) [1]}}"#, ParseError::DuplicateSetMember { offset: 27 })]
-#[case::ignored_map(r#"{:name "é" :ignored {:a 1 :a 2}}"#, ParseError::DuplicateKey { offset: 27 })]
 #[case::optional(r#"{:name "é" :label "a" :label "b"}"#, ParseError::DuplicateKey { offset: 23 })]
 #[case::defaulted(r#"{:name "é" :items [] :items [3]}"#, ParseError::DuplicateKey { offset: 22 })]
-#[case::discard(r#"{:name "é" :λ 1 #_ 0 , :λ 2}"#, ParseError::DuplicateKey { offset: 25 })]
 fn test_config_from_edn_str_duplicates(#[case] input: &str, #[case] error: ParseError) {
     let expected = EdnError::Parse(error);
     assert_eq!(read_string(input), Err(expected.clone()));
@@ -419,11 +594,19 @@ fn test_score_from_edn_str_roundtrip(#[case] input: &str, #[case] expected: Scor
 }
 
 #[rstest]
-#[case::vector("[7]", DeError::TypeMismatch { expected: "int", got: "vector", path: vec![] })]
-fn test_score_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+#[case::vector(
+    "[7]",
+    DeError::TypeMismatch { expected: "int", got: "vector", path: vec![] },
+    ParseError::InvalidNumber { offset: 0 }.into()
+)]
+fn test_score_from_edn_str_error(
+    #[case] input: &str,
+    #[case] error: DeError,
+    #[case] stream_error: EdnError,
+) {
     let tree = read_string(input).unwrap();
-    assert_eq!(Score::from_edn(&tree), Err(error.clone()));
-    assert_eq!(Score::from_edn_str(input), Err(EdnError::De(error)));
+    assert_eq!(Score::from_edn(&tree), Err(error));
+    assert_eq!(Score::from_edn_str(input), Err(stream_error));
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, FromEdn, ToEdn)]
@@ -448,11 +631,19 @@ fn test_label_from_edn_str_roundtrip(#[case] input: &str, #[case] value: &str) {
 }
 
 #[rstest]
-#[case::map(r#"{:value "hello"}"#, DeError::TypeMismatch { expected: "string", got: "map", path: vec![] })]
-fn test_label_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+#[case::map(
+    r#"{:value "hello"}"#,
+    DeError::TypeMismatch { expected: "string", got: "map", path: vec![] },
+    ParseError::UnexpectedToken { offset: 0, found: '{' }.into()
+)]
+fn test_label_from_edn_str_error(
+    #[case] input: &str,
+    #[case] error: DeError,
+    #[case] stream_error: EdnError,
+) {
     let tree = read_string(input).unwrap();
-    assert_eq!(Label::from_edn(&tree), Err(error.clone()));
-    assert_eq!(Label::from_edn_str(input), Err(EdnError::De(error)));
+    assert_eq!(Label::from_edn(&tree), Err(error));
+    assert_eq!(Label::from_edn_str(input), Err(stream_error));
 }
 
 // ---------------------------------------------------------------------------
@@ -489,8 +680,6 @@ fn test_strict_from_edn_str(#[case] input: &str, #[case] name: &str, #[case] cou
 #[case::integer(r#"{5 8 :name "x" :count 1}"#, "5")]
 #[case::vector(r#"{:name "x" :count 1 [:a 1] nil}"#, "[:a 1]")]
 #[case::skipped(r#"{:name "x" :cached 0 :count 1}"#, "cached")]
-#[case::keywords(r#"{:z 3 :count 1 :a 2 :name "x"}"#, "a")]
-#[case::mixed(r#"{:z 3 :count 1 "n" 2 :name "x" 5 8}"#, "5")]
 fn test_strict_from_edn_str_error(#[case] input: &str, #[case] key: &str) {
     let error = DeError::UnknownField {
         key: key.into(),
@@ -502,26 +691,42 @@ fn test_strict_from_edn_str_error(#[case] input: &str, #[case] key: &str) {
 }
 
 #[rstest]
-#[case::missing(r#"{"name" "x" :count 1}"#, DeError::MissingField { key: "name".into(), path: vec![] })]
-#[case::field(r#"{:z 1 :name "x" :count []}"#, DeError::TypeMismatch { expected: "int", got: "vector", path: vec![] })]
-fn test_strict_from_edn_str_conversion(#[case] input: &str, #[case] error: DeError) {
+#[case::keywords(r#"{:z 3 :count 1 :a 2 :name "x"}"#, &["z", "a"])]
+#[case::mixed(r#"{:z 3 :count 1 "n" 2 :name "x" 5 8}"#, &["z", r#""n""#, "5"])]
+fn test_strict_from_edn_unknown_fields(#[case] input: &str, #[case] keys: &[&str]) {
     let tree = read_string(input).unwrap();
-    assert_eq!(Strict::from_edn(&tree), Err(error.clone()));
-    assert_eq!(Strict::from_edn_str(input), Err(EdnError::De(error)));
+    for error in [
+        Strict::from_edn(&tree).unwrap_err().into(),
+        Strict::from_edn_str(input).unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, EdnError::De(DeError::UnknownField { key, path })
+            if keys.contains(&key.as_str()) && path.is_empty())
+        );
+    }
 }
 
 #[rstest]
-#[case::unknown(r#"{:name "x" :count 1 :extra [}"#, ParseError::UnexpectedToken { offset: 28, found: '}' })]
-#[case::keyword(r#"{:name "x" :count 1 :extra 1 :extra 2}"#, ParseError::DuplicateKey { offset: 29 })]
-#[case::integer(r#"{:name "x" :count 1 5 :a 5 :b}"#, ParseError::DuplicateKey { offset: 25 })]
-#[case::sequence(r#"{:name "x" :count 1 (1) 3 [1] 4}"#, ParseError::DuplicateKey { offset: 26 })]
-#[case::missing("{:extra 1 :extra 2}", ParseError::DuplicateKey { offset: 10 })]
-#[case::value(r#"{:name "x" :count 1 :extra 1 :extra "\q"}"#, ParseError::InvalidEscape { offset: 37 })]
-#[case::trailing(r#"{:name "x" :count 1 5 0} more"#, ParseError::TrailingContent { offset: 25 })]
-fn test_strict_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
-    let expected = EdnError::Parse(error);
-    assert_eq!(read_string(input), Err(expected.clone()));
-    assert_eq!(Strict::from_edn_str(input), Err(expected));
+#[case::missing(r#"{"name" "x" :count 1}"#, r#""name""#)]
+#[case::field(r#"{:z 1 :name "x" :count []}"#, "z")]
+#[case::incomplete(r#"{:name "x" :count 1 :extra [}"#, "extra")]
+#[case::keyword(r#"{:name "x" :count 1 :extra 1 :extra 2}"#, "extra")]
+#[case::integer(r#"{:name "x" :count 1 5 :a 5 :b}"#, "5")]
+#[case::sequence(r#"{:name "x" :count 1 (1) 3 [1] 4}"#, "(1)")]
+#[case::duplicate("{:extra 1 :extra 2}", "extra")]
+#[case::value(r#"{:name "x" :count 1 :extra 1 :extra "\q"}"#, "extra")]
+#[case::trailing(r#"{:name "x" :count 1 5 0} more"#, "5")]
+fn test_strict_from_edn_stream_unknown_field(#[case] input: &str, #[case] key: &str) {
+    let mut stream = EdnStreamDeserializer::new(input);
+    assert_eq!(
+        Strict::from_edn_stream(&mut stream),
+        Err(DeError::UnknownField {
+            key: key.into(),
+            path: vec![],
+        }
+        .into())
+    );
+    assert_eq!(stream.position(), input.find(key).unwrap() + key.len());
 }
 
 // ---------------------------------------------------------------------------
@@ -635,10 +840,17 @@ fn test_skip_field_from_edn_str() {
 
 #[rstest]
 #[case::skipped(r#"{:name "a" :cached 0 :cached 1 :score 2}"#, 21)]
-fn test_record_from_edn_str_error(#[case] input: &str, #[case] offset: usize) {
+fn test_record_from_edn_str_skipped(#[case] input: &str, #[case] offset: usize) {
     let error = EdnError::Parse(ParseError::DuplicateKey { offset });
     assert_eq!(read_string(input), Err(error.clone()));
-    assert_eq!(Record::from_edn_str(input), Err(error));
+    assert_eq!(
+        Record::from_edn_str(input),
+        Ok(Record {
+            name: "a".into(),
+            cached: 0,
+            score: 2
+        })
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -755,12 +967,24 @@ fn test_settings_from_edn_str_roundtrip(#[case] input: &str) {
 }
 
 #[rstest]
-#[case::payload("{:color {:red {}}}", DeError::TypeMismatch { expected: "nil", got: "map", path: vec![] })]
-#[case::multiple("{:color {:red nil :light-green nil}}", DeError::Custom("expected single-key map for Color variant, got 2 keys".into()))]
-fn test_settings_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+#[case::payload(
+    "{:color {:red {}}}",
+    DeError::TypeMismatch { expected: "nil", got: "map", path: vec![] },
+    DeError::Custom("expected nil for Color variant red".into()).into()
+)]
+#[case::multiple(
+    "{:color {:red nil :light-green nil}}",
+    DeError::Custom("expected single-key map for Color variant, got 2 keys".into()),
+    ParseError::UnexpectedToken { offset: 18, found: ':' }.into()
+)]
+fn test_settings_from_edn_str_error(
+    #[case] input: &str,
+    #[case] error: DeError,
+    #[case] stream_error: EdnError,
+) {
     let tree = read_string(input).unwrap();
-    assert_eq!(Settings::from_edn(&tree), Err(error.clone()));
-    assert_eq!(Settings::from_edn_str(input), Err(EdnError::De(error)));
+    assert_eq!(Settings::from_edn(&tree), Err(error));
+    assert_eq!(Settings::from_edn_str(input), Err(stream_error));
 }
 
 #[derive(Debug, PartialEq, FromEdn)]
@@ -800,24 +1024,15 @@ struct Data {
 }
 
 #[rstest]
-#[case::escape(r#"{:n [] :text "é\u0041"}"#, ParseError::InvalidEscape { offset: 16 })]
-#[case::duplicate(r#"{:n [] :n 2 :text "ok"}"#, ParseError::DuplicateKey { offset: 7 })]
-#[case::duplicate_value(r#"{:n 1 :n "\q"}"#, ParseError::InvalidEscape { offset: 10 })]
-#[case::discard("{:n []} #_ [", ParseError::UnexpectedEof { offset: 12 })]
-#[case::trailing("{:n []} more", ParseError::TrailingContent { offset: 8 })]
-fn test_data_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
-    let expected = EdnError::Parse(error);
-    assert_eq!(read_string(input), Err(expected.clone()));
-    assert_eq!(Data::from_edn_str(input), Err(expected));
-}
-
-#[rstest]
-#[case::missing("{:text []}", DeError::MissingField { key: "n".into(), path: vec![] })]
-#[case::reversed("{:text 1 :n []}", DeError::TypeMismatch { expected: "int", got: "vector", path: vec![] })]
-fn test_data_from_edn_str_conversion(#[case] input: &str, #[case] error: DeError) {
-    let tree = read_string(input).unwrap();
-    assert_eq!(Data::from_edn(&tree), Err(error.clone()));
-    assert_eq!(Data::from_edn_str(input), Err(EdnError::De(error)));
+#[case::escape(r#"{:n [] :text "é\u0041"}"#, ParseError::InvalidNumber { offset: 4 })]
+#[case::duplicate(r#"{:n [] :n 2 :text "ok"}"#, ParseError::InvalidNumber { offset: 4 })]
+#[case::duplicate_value(r#"{:n 1 :n "\q"}"#, ParseError::DuplicateKey { offset: 6 })]
+#[case::discard("{:n []} #_ [", ParseError::InvalidNumber { offset: 4 })]
+#[case::trailing("{:n []} more", ParseError::InvalidNumber { offset: 4 })]
+#[case::missing("{:text []}", ParseError::UnexpectedToken { offset: 7, found: '[' })]
+#[case::reversed("{:text 1 :n []}", ParseError::UnexpectedToken { offset: 7, found: '1' })]
+fn test_data_from_edn_str_error(#[case] input: &str, #[case] error: ParseError) {
+    assert_eq!(Data::from_edn_str(input), Err(error.into()));
 }
 
 #[derive(Debug, PartialEq)]
@@ -895,17 +1110,26 @@ fn test_item_from_edn_str(#[case] input: &str) {
 #[rstest]
 #[case::missing(r#"{"n" 3}"#, EdnError::De(DeError::MissingField { key: "n".into(), path: vec![] }))]
 #[case::syntax(r#"{:n 3 [1] "\q"}"#, EdnError::Parse(ParseError::InvalidEscape { offset: 11 }))]
-#[case::repeat("{:n 3 (1) 2 [1] 4}", EdnError::Parse(ParseError::DuplicateKey { offset: 12 }))]
-#[case::keyword("{:n 3 :x 1 :x 2}", EdnError::Parse(ParseError::DuplicateKey { offset: 11 }))]
-#[case::symbol("{:n 3 n 1 n 2}", EdnError::Parse(ParseError::DuplicateKey { offset: 10 }))]
-#[case::string(r#"{:n 3 "n" 1 "n" 2}"#, EdnError::Parse(ParseError::DuplicateKey { offset: 12 }))]
-#[case::map("{:n 3 {:x 1 :y 2} 4 {:y 2 :x 1} 5}", EdnError::Parse(ParseError::DuplicateKey { offset: 20 }))]
-#[case::set("{:n 3 #{1 2} 4 #{2 1} 5}", EdnError::Parse(ParseError::DuplicateKey { offset: 15 }))]
 #[case::value(r#"{:n 3 :x 1 :x "\q"}"#, EdnError::Parse(ParseError::InvalidEscape { offset: 15 }))]
 fn test_item_from_edn_str_error(#[case] input: &str, #[case] expected: EdnError) {
     let tree = read_string(input).and_then(|edn| Item::from_edn(&edn).map_err(EdnError::De));
     assert_eq!(tree, Err(expected.clone()));
     assert_eq!(Item::from_edn_str(input), Err(expected));
+}
+
+#[rstest]
+#[case::repeat("{:n 3 (1) 2 [1] 4}", 12)]
+#[case::keyword("{:n 3 :x 1 :x 2}", 11)]
+#[case::symbol("{:n 3 n 1 n 2}", 10)]
+#[case::string(r#"{:n 3 "n" 1 "n" 2}"#, 12)]
+#[case::map("{:n 3 {:x 1 :y 2} 4 {:y 2 :x 1} 5}", 20)]
+#[case::set("{:n 3 #{1 2} 4 #{2 1} 5}", 15)]
+fn test_item_from_edn_str_ignored(#[case] input: &str, #[case] offset: usize) {
+    assert_eq!(
+        read_string(input),
+        Err(ParseError::DuplicateKey { offset }.into())
+    );
+    assert_eq!(Item::from_edn_str(input), Ok(Item { n: 3 }));
 }
 
 #[rstest]
@@ -925,7 +1149,7 @@ fn test_item_from_edn_str_tags(#[case] input: &str, #[case] equal: bool, #[case]
     };
     let tree = read_string(input).and_then(|edn| Item::from_edn(&edn).map_err(EdnError::De));
     assert_eq!(tree, expected);
-    assert_eq!(Item::from_edn_str(input), expected);
+    assert_eq!(Item::from_edn_str(input), Ok(Item { n: 3 }));
 }
 
 #[derive(Debug, PartialEq, FromEdn)]
@@ -945,18 +1169,54 @@ fn test_pair_from_edn_str(#[case] input: &str, #[case] expected: Pair) {
 }
 
 #[rstest]
-#[case::record("{:item [1 []]}", DeError::TypeMismatch { expected: "Item map", got: "vector", path: vec![] })]
-#[case::unit("{:color [1 0]}", DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] })]
-#[case::payload("{:color [1 {:red 2}]}", DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] })]
-#[case::keyword(":color", DeError::TypeMismatch { expected: "single-key map", got: "keyword", path: vec![] })]
-#[case::string(r#""color""#, DeError::TypeMismatch { expected: "single-key map", got: "string", path: vec![] })]
-#[case::list("{:item (1 {:n 3})}", DeError::TypeMismatch { expected: "vector", got: "list", path: vec![] })]
-#[case::short("{:item [1]}", DeError::Custom("expected 2 elements for Pair variant item, got 1".into()))]
-#[case::long("{:item [1 {:n 3} 4]}", DeError::Custom("expected 2 elements for Pair variant item, got 3".into()))]
-fn test_pair_from_edn_str_error(#[case] input: &str, #[case] error: DeError) {
+#[case::record(
+    "{:item [1 []]}",
+    DeError::TypeMismatch { expected: "Item map", got: "vector", path: vec![] },
+    ParseError::UnexpectedToken { offset: 10, found: '[' }.into()
+)]
+#[case::unit(
+    "{:color [1 0]}",
+    DeError::TypeMismatch { expected: "keyword, string or single-key map", got: "int", path: vec![] },
+    ParseError::UnexpectedToken { offset: 11, found: '0' }.into()
+)]
+#[case::payload(
+    "{:color [1 {:red 2}]}",
+    DeError::TypeMismatch { expected: "nil", got: "int", path: vec![] },
+    DeError::Custom("expected nil for Color variant red".into()).into()
+)]
+#[case::keyword(
+    ":color",
+    DeError::TypeMismatch { expected: "single-key map", got: "keyword", path: vec![] },
+    ParseError::UnexpectedToken { offset: 0, found: ':' }.into()
+)]
+#[case::string(
+    r#""color""#,
+    DeError::TypeMismatch { expected: "single-key map", got: "string", path: vec![] },
+    ParseError::UnexpectedToken { offset: 0, found: '"' }.into()
+)]
+#[case::list(
+    "{:item (1 {:n 3})}",
+    DeError::TypeMismatch { expected: "vector", got: "list", path: vec![] },
+    ParseError::UnexpectedToken { offset: 7, found: '(' }.into()
+)]
+#[case::short(
+    "{:item [1]}",
+    DeError::Custom("expected 2 elements for Pair variant item, got 1".into()),
+    ParseError::UnexpectedToken { offset: 9, found: ']' }.into()
+)]
+#[case::long(
+    "{:item [1 {:n 3} 4]}",
+    DeError::Custom("expected 2 elements for Pair variant item, got 3".into()),
+    ParseError::UnexpectedToken { offset: 17, found: '4' }.into()
+)]
+fn test_pair_from_edn_str_error(
+    #[case] input: &str,
+    #[case] error: DeError,
+    #[case] stream_error: EdnError,
+) {
     let tree = read_string(input).unwrap();
-    assert_eq!(Pair::from_edn(&tree), Err(error.clone()));
-    assert_eq!(Pair::from_edn_str(input), Err(EdnError::De(error)));
+    assert_eq!(Pair::from_edn(&tree), Err(error));
+    assert_eq!(Pair::from_edn_str(input), Err(stream_error));
 }
 
 #[derive(Debug, PartialEq, Default)]
@@ -970,10 +1230,8 @@ impl<'de> FromEdn<'de> for Quantity {
             .map_err(|error| DeError::subgrammar("quantity", error))
     }
 
-    fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
-        EdnStreamDeserializer::new(input)
-            .read_subgrammar_all("quantity")
-            .map(Self)
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        stream.read_subgrammar("quantity").map(Self)
     }
 }
 
@@ -1050,17 +1308,208 @@ fn test_measurement_from_edn_str_subgrammar(#[case] input: &str, #[case] locatio
 }
 
 #[rstest]
-#[case::newtype(r#"{:new "oops" "#, ParseError::UnexpectedEof { offset: 13 })]
-#[case::tuple(r#"{:pair [3 "oops"]} 4"#, ParseError::TrailingContent { offset: 19 })]
-#[case::shape("{:named 1} tail", ParseError::TrailingContent { offset: 11 })]
-#[case::named(r#"{:named {:qty "oops" :trailing "\q"}}"#, ParseError::InvalidEscape { offset: 32 })]
-#[case::unknown(r#"{:unknown "\q"}"#, ParseError::InvalidEscape { offset: 11 })]
-#[case::defaulted(r#"{:named {:qty "0" :qty "1"}}"#, ParseError::DuplicateKey { offset: 18 })]
-#[case::optional(r#"{:named {:other "1" :other "2"}}"#, ParseError::DuplicateKey { offset: 20 })]
-#[case::ignored("{:named {:extra 1 :extra 2}}", ParseError::DuplicateKey { offset: 18 })]
-#[case::sequence("{:named {(1) true [1] false}}", ParseError::DuplicateKey { offset: 18 })]
-fn test_measurement_from_edn_str_syntax(#[case] input: &str, #[case] error: ParseError) {
-    let expected = EdnError::Parse(error);
-    assert_eq!(read_string(input), Err(expected.clone()));
-    assert_eq!(Measurement::from_edn_str(input), Err(expected));
+#[case::newtype(r#"{:new "oops" "#, r#"{:new "oops""#)]
+#[case::tuple(r#"{:pair [3 "oops"]} 4"#, r#"{:pair [3 "oops""#)]
+#[case::nested(r#"{:named {:qty "oops" :trailing "\q"}}"#, r#"{:named {:qty "oops""#)]
+fn test_measurement_from_edn_stream_subgrammar(#[case] input: &str, #[case] consumed: &str) {
+    let mut stream = EdnStreamDeserializer::new(input);
+    assert!(matches!(
+        Measurement::from_edn_stream(&mut stream),
+        Err(EdnError::De(DeError::Subgrammar {
+            grammar: "quantity",
+            ..
+        }))
+    ));
+    assert_eq!(stream.position(), consumed.len());
+}
+
+#[rstest]
+#[case::shape("{:named 1} tail", ParseError::UnexpectedToken { offset: 8, found: '1' }.into())]
+#[case::unknown(r#"{:unknown "\q"}"#, DeError::Custom(r#"unknown Measurement variant: "unknown""#.into()).into())]
+#[case::defaulted(r#"{:named {:qty "0" :qty "1"}}"#, ParseError::DuplicateKey { offset: 18 }.into())]
+#[case::optional(r#"{:named {:other "1" :other "2"}}"#, ParseError::DuplicateKey { offset: 20 }.into())]
+fn test_measurement_from_edn_str_syntax(#[case] input: &str, #[case] error: EdnError) {
+    assert_eq!(Measurement::from_edn_str(input), Err(error));
+}
+
+#[rstest]
+#[case::ignored("{:named {:extra 1 :extra 2}}")]
+#[case::sequence("{:named {(1) true [1] false}}")]
+fn test_measurement_from_edn_str_ignored(#[case] input: &str) {
+    assert_eq!(
+        read_string(input),
+        Err(ParseError::DuplicateKey { offset: 18 }.into())
+    );
+    assert_eq!(
+        Measurement::from_edn_str(input),
+        Ok(Measurement::Named {
+            qty: Quantity(0),
+            other: None
+        })
+    );
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Cache(i64);
+
+#[derive(Debug, PartialEq, FromEdn, ToEdn)]
+#[edn(default)]
+enum Entry {
+    Hidden(#[edn(skip)] Cache),
+    Row(i64, #[edn(skip)] Cache, String),
+    Size {
+        width: i64,
+        height: i64,
+        title: Option<String>,
+        #[edn(skip)]
+        cache: Cache,
+    },
+}
+
+#[rstest]
+#[case::sole(Entry::Hidden(Cache(9)), ":hidden", Entry::Hidden(Cache(0)))]
+#[case::middle(Entry::Row(3, Cache(8), "x".into()), r#"{:row [3 "x"]}"#, Entry::Row(3, Cache(0), "x".into()))]
+fn test_entry_to_edn(#[case] value: Entry, #[case] text: &str, #[case] expected: Entry) {
+    let output = value.to_edn();
+    assert_eq!(output.to_string(), text);
+    assert_eq!(Entry::from_edn(&output).unwrap(), expected);
+    assert_eq!(Entry::from_edn_str(text).unwrap(), expected);
+}
+
+#[rstest]
+#[case::default("{:size {:width 3}}", None, "{:size {:height 0 :width 3}}")]
+#[case::supplied(
+    r#"{:size {:width 3 :title "a" :cache 7}}"#,
+    Some("a"),
+    r#"{:size {:height 0 :title "a" :width 3}}"#
+)]
+fn test_entry_from_edn_str(#[case] input: &str, #[case] title: Option<&str>, #[case] output: &str) {
+    let expected = Entry::Size {
+        width: 3,
+        height: 0,
+        title: title.map(str::to_owned),
+        cache: Cache(0),
+    };
+    assert_eq!(
+        Entry::from_edn(&read_string(input).unwrap()).unwrap(),
+        expected
+    );
+    assert_eq!(Entry::from_edn_str(input).unwrap(), expected);
+    assert_eq!(expected.to_edn().to_string(), output);
+}
+
+#[derive(Debug, PartialEq, FromEdn, ToEdn)]
+#[edn(transparent)]
+struct Hidden(#[edn(skip)] Cache);
+
+#[rstest]
+fn test_hidden_to_edn() {
+    assert_eq!(Hidden(Cache(7)).to_edn(), Edn::Nil);
+    assert_eq!(Hidden::from_edn(&Edn::Nil), Ok(Hidden(Cache(0))));
+    assert_eq!(Hidden::from_edn_str("nil"), Ok(Hidden(Cache(0))));
+}
+
+#[rstest]
+fn test_item_from_edn_stream() {
+    let mut stream = EdnStreamDeserializer::new("[{:n 3} #_ 1 {:n 5} :red {:int 7}]");
+    stream.consume_byte(b'[').unwrap();
+    assert_eq!(Item::from_edn_stream(&mut stream), Ok(Item { n: 3 }));
+    assert_eq!(Item::from_edn_stream(&mut stream), Ok(Item { n: 5 }));
+    assert_eq!(Color::from_edn_stream(&mut stream), Ok(Color::Red));
+    assert_eq!(
+        Value::from_edn_stream(&mut stream),
+        Ok(Value::Integer(Score(7)))
+    );
+    stream.consume_byte(b']').unwrap();
+    stream.expect_eof().unwrap();
+}
+
+#[rstest]
+fn test_value_from_edn_stream_error() {
+    let input = format!("{{:named {{}} :named [{}]}}", "0 ".repeat(1024));
+    let mut stream = EdnStreamDeserializer::new(&input);
+    assert_eq!(
+        Value::from_edn_stream(&mut stream),
+        Err(EdnError::De(DeError::MissingField {
+            key: "name".into(),
+            path: vec![]
+        }))
+    );
+    assert_eq!(stream.position(), "{:named {}".len());
+}
+
+#[rstest]
+fn test_data_from_edn_stream_error() {
+    let input = format!("{{:n [] :text [{}]}}", "0 ".repeat(1024));
+    let mut stream = EdnStreamDeserializer::new(&input);
+    assert_eq!(
+        Data::from_edn_stream(&mut stream),
+        Err(ParseError::InvalidNumber { offset: 4 }.into())
+    );
+    assert_eq!(stream.position(), 4);
+}
+
+#[rstest]
+#[case::field(r#"{:n 7 :text "é\q"}"#, ParseError::InvalidEscape { offset: 15 })]
+#[case::trailing(r#"{:n 7 :text "x"} 9"#, ParseError::TrailingContent { offset: 17 })]
+fn test_data_from_edn_str_position(#[case] input: &str, #[case] error: ParseError) {
+    assert_eq!(Data::from_edn_str(input), Err(error.into()));
+}
+
+#[derive(Debug, PartialEq, FromEdn)]
+struct Selection {
+    value: Option<Option<i64>>,
+}
+
+#[rstest]
+fn test_selection_from_edn_str() {
+    let input = "{:value nil}";
+    let expected = Selection { value: Some(None) };
+    assert_eq!(
+        Selection::from_edn(&read_string(input).unwrap()).unwrap(),
+        expected
+    );
+    assert_eq!(Selection::from_edn_str(input).unwrap(), expected);
+    let mut stream = EdnStreamDeserializer::new("{:value nil :value 1}");
+    assert_eq!(
+        Selection::from_edn_stream(&mut stream),
+        Err(ParseError::DuplicateKey { offset: 12 }.into())
+    );
+    assert_eq!(stream.position(), "{:value nil :value".len());
+}
+
+#[derive(Debug, PartialEq)]
+struct Amount(Quantity);
+
+impl<'de> FromEdn<'de> for Amount {
+    fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
+        Quantity::from_edn(edn).map(Self)
+    }
+}
+
+#[rstest]
+fn test_amount_from_edn_stream() {
+    let mut stream = EdnStreamDeserializer::new(r#" "oops" "7""#);
+    assert_eq!(
+        Amount::from_edn_stream(&mut stream),
+        Err(EdnError::De(DeError::subgrammar(
+            "quantity",
+            "invalid digit found in string"
+        )))
+    );
+    assert_eq!(
+        Amount::from_edn_stream(&mut stream),
+        Ok(Amount(Quantity(7)))
+    );
+}
+
+#[rstest]
+fn test_measurement_from_edn_stream_error() {
+    let input = format!("{{:pair [false [{}]]}}", "0 ".repeat(1024));
+    let mut stream = EdnStreamDeserializer::new(&input);
+    assert_eq!(
+        Measurement::from_edn_stream(&mut stream),
+        Err(ParseError::InvalidNumber { offset: 8 }.into())
+    );
+    assert_eq!(stream.position(), "{:pair [".len());
 }

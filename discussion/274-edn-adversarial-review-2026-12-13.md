@@ -486,11 +486,40 @@ escapes and keeps `Cow`. No evidence here justifies replacing
   with E0726 and E0261. Manual implementations can borrow. Both derives
   emit bare names without generics or where clauses
   (`M/derive_from_edn.rs:56–75,126,523,619`, `M/derive_to_edn.rs:50–60,111,250,298`).
-  [Decision 33](271-edn-conformance-2026-12-12.md#generic-derives) authorizes
-  one bounded attempt at generic derives. If deferred, document the limit
-  and retain the borrowing example for a future compile test. Generated
-  paths assume the dependency name `umol_edn`. Support for renamed
-  dependencies remains a separate question.
+  Generated paths assume the dependency name `umol_edn`. Support for
+  renamed dependencies remains a separate question.
+
+**Generic derive trial under [Decision 33](271-edn-conformance-2026-12-12.md#generic-derives).**
+With bounds on type parameters, the trial passed the borrowed record,
+escaped text, recursive `Vec<Node<'a, T, N>>`, `[T; N]`, defaulted fields,
+a concrete skipped cache, a where clause, an enum and a transparent wrapper
+using `'de`. It failed on the generic skipped cache below. Both derives
+required EDN traits on `C`, though only the reader needs `C: Default`.
+Blindly bounding every field instead makes the recursive example cyclic.
+Distinguishing parameters used only by skipped fields from those needed
+for conversion requires inspecting type uses. That exceeds the agreed
+limit. The trial code was removed. Use manual implementations for generics.
+
+Keep these cases together in a future compile test. Check borrowing on
+both read paths for `R` and instantiate `Cached<i64, Cache>` with a cache
+that implements only `Default`.
+
+```rust
+#[derive(FromEdn, ToEdn)]
+struct R<'a> {
+    name: Cow<'a, str>,
+}
+
+#[derive(Default)]
+struct Cache;
+
+#[derive(FromEdn, ToEdn)]
+struct Cached<T, C> {
+    data: T,
+    #[edn(skip)]
+    cache: C,
+}
+```
 
 ## Nomenclature
 

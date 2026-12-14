@@ -218,7 +218,7 @@ pub(super) fn read_atom_entry(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b'[' => {
             de.consume_byte(b'[')?;
-            let keyword = de.read_keyword_name()?.into_owned();
+            let keyword = de.read_keyword_name()?.to_owned();
             let spec = read_atom_spec(de)?;
             de.consume_byte(b']')?;
             Ok(AtomEntryInput {
@@ -241,7 +241,7 @@ fn read_atom_spec(de: &mut EdnStreamDeserializer<'_>) -> Result<AtomSpecInput, E
         }
         b':' => {
             let name = de.read_keyword_name()?;
-            Ok(AtomSpecInput::Alias(name.into_owned()))
+            Ok(AtomSpecInput::Alias(name.to_owned()))
         }
         b => Err(DeError::TypeMismatch {
             expected: "atom-string or :alias",
@@ -276,7 +276,7 @@ pub(super) fn read_bond_entry(
             let mut bond = None;
             read_map(de, |de, key| {
                 match key {
-                    "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
+                    "id" => keyword = Some(de.read_keyword_name()?.to_owned()),
                     "atoms" => atoms = Some(read_vec(de, read_atom_ref)?),
                     "attrs" => bond = Some(read_bond_dsl(de)?),
                     other => {
@@ -316,7 +316,7 @@ pub(super) fn read_dative_bond_entry(
     let mut bond = None;
     read_map(de, |de, key| {
         match key {
-            "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
+            "id" => keyword = Some(de.read_keyword_name()?.to_owned()),
             "donors" => donors = Some(read_vec(de, read_atom_ref)?),
             "acceptor" => acceptor = Some(read_atom_ref(de)?),
             "attrs" => bond = Some(read_dative_dsl(de)?),
@@ -346,7 +346,7 @@ pub(super) fn read_aromatic_system_entry(
     let mut system = None;
     read_map(de, |de, key| {
         match key {
-            "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
+            "id" => keyword = Some(de.read_keyword_name()?.to_owned()),
             "atoms" => atoms = Some(read_vec(de, read_atom_ref)?),
             "attrs" => system = Some(de.read_subgrammar("aromatic")?),
             other => {
@@ -375,7 +375,7 @@ pub(super) fn read_multicenter_bond_entry(
     let mut bond = None;
     read_map(de, |de, key| {
         match key {
-            "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
+            "id" => keyword = Some(de.read_keyword_name()?.to_owned()),
             "atoms" => atoms = Some(read_vec(de, read_atom_ref)?),
             "attrs" => bond = Some(de.read_subgrammar("multicenter")?),
             other => {
@@ -404,7 +404,7 @@ pub(super) fn read_noncovalent_bond_entry(
     let mut bond = None;
     read_map(de, |de, key| {
         match key {
-            "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
+            "id" => keyword = Some(de.read_keyword_name()?.to_owned()),
             "atoms" => atoms = Some(read_vec(de, read_atom_ref)?),
             "attrs" => bond = Some(de.read_subgrammar("noncovalent")?),
             other => {
@@ -436,7 +436,7 @@ pub(super) fn read_stereo_atom_entry(
     let mut stereo = None;
     read_map(de, |de, key| {
         match key {
-            "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
+            "id" => keyword = Some(de.read_keyword_name()?.to_owned()),
             "site" => site = Some(read_atom_ref(de)?),
             "ligands" => ligands = Some(read_vec(de, read_stereo_ligand)?),
             "attrs" => stereo = Some(read_stereo_atom(de)?),
@@ -467,7 +467,7 @@ pub(super) fn read_stereo_bond_entry(
     let mut stereo = None;
     read_map(de, |de, key| {
         match key {
-            "id" => keyword = Some(de.read_keyword_name()?.into_owned()),
+            "id" => keyword = Some(de.read_keyword_name()?.to_owned()),
             "site" => site = Some(read_bond_ref(de)?),
             "ligands" => ligands = Some(read_vec(de, read_stereo_ligand)?),
             "attrs" => stereo = Some(read_stereo_bond(de)?),
@@ -498,7 +498,7 @@ pub(super) fn read_atom_aliases(
         if de.try_consume_byte(b']')? {
             break;
         }
-        let name = de.read_keyword_name()?.into_owned();
+        let name = de.read_keyword_name()?.to_owned();
         if de.try_consume_byte(b']')? {
             return Err(DeError::Custom(
                 ":atom-aliases must have even length (keyword/atom-string pairs)".into(),

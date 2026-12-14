@@ -136,9 +136,36 @@ impl Serialize for EdnKeyword<'_> {
 }
 
 #[cfg(feature = "serde")]
+struct EdnKeywordVisitor;
+
+#[cfg(feature = "serde")]
+impl<'de> Visitor<'de> for EdnKeywordVisitor {
+    type Value = EdnKeyword<'static>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an EDN keyword or a string")
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(EdnKeyword::owned(value.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(EdnKeyword::owned(value))
+    }
+
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        String::deserialize(deserializer).map(EdnKeyword::owned)
+    }
+}
+
+#[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for EdnKeyword<'static> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(EdnKeyword::owned)
+        deserializer.deserialize_newtype_struct(KEYWORD_TOKEN, EdnKeywordVisitor)
     }
 }
 

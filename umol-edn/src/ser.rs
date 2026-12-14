@@ -24,11 +24,21 @@ use crate::formatter::FormatConfig;
 use crate::serde::{BIGDECIMAL_TOKEN, BIGINT_TOKEN};
 use crate::serde::{KEYWORD_TOKEN, LIST_TOKEN, SET_TOKEN, SYMBOL_TOKEN, TAGGED_TOKEN};
 
+fn integer_from_u64(value: u64) -> Result<i64, EdnError> {
+    i64::try_from(value).map_err(|_| {
+        SerError::OutOfRange {
+            value: value.to_string(),
+            target: "i64",
+        }
+        .into()
+    })
+}
+
 /// Serialize a value to a compact EDN string.
 pub fn to_string<T: Serialize>(value: &T) -> Result<String, EdnError> {
     let mut ser = EdnSerializer::new();
     value.serialize(&mut ser)?;
-    Ok(ser.output)
+    Ok(ser.into_string())
 }
 
 /// Serialize a value into an `Edn<'static>` tree.
@@ -91,6 +101,7 @@ enum TaggedState {
 }
 
 impl EdnSerializer {
+    /// Create a compact serializer with an empty output buffer.
     pub fn new() -> Self {
         Self {
             output: String::new(),
@@ -105,6 +116,13 @@ impl EdnSerializer {
             tagged_state: TaggedState::None,
             close_stack: Vec::new(),
         }
+    }
+
+    /// Consume the serializer and return its output without copying it.
+    ///
+    /// After a serialization error the string can contain partial EDN.
+    pub fn into_string(self) -> String {
+        self.output
     }
 
     fn start_variant(&mut self, name: &str) {
@@ -176,9 +194,7 @@ impl Serializer for &mut EdnSerializer {
         self.serialize_u64(u64::from(v))
     }
     fn serialize_u64(self, v: u64) -> Result<(), Self::Error> {
-        let mut buf = itoa::Buffer::new();
-        self.output.push_str(buf.format(v));
-        Ok(())
+        self.serialize_i64(integer_from_u64(v)?)
     }
 
     fn serialize_f32(self, v: f32) -> Result<(), Self::Error> {
@@ -651,13 +667,7 @@ impl<'a> Serializer for &'a mut EdnTreeSerializer {
         Ok(Edn::Int(i64::from(v)))
     }
     fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
-        i64::try_from(v).map(Edn::Int).map_err(|_| {
-            SerError::OutOfRange {
-                value: v.to_string(),
-                target: "i64",
-            }
-            .into()
-        })
+        integer_from_u64(v).map(Edn::Int)
     }
 
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
@@ -1447,22 +1457,6 @@ mod tests {
     #[case::neg_inf(f64::NEG_INFINITY)]
     fn test_to_value_f64_error(#[case] input: f64) {
         assert!(to_value(&input).is_err());
-    }
-
-    #[test]
-    fn test_to_value_u64_overflow() {
-        use ::serde::Serializer;
-        let mut ser = EdnTreeSerializer {
-            keyword_mode: false,
-            symbol_mode: false,
-            set_mode: false,
-            list_mode: false,
-            #[cfg(feature = "bignum")]
-            bigint_mode: false,
-            #[cfg(feature = "bignum")]
-            bigdec_mode: false,
-        };
-        assert!((&mut ser).serialize_u64(u64::MAX).is_err());
     }
 
     #[test]

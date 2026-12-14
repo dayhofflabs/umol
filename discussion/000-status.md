@@ -320,7 +320,7 @@ the statuses recorded here remain authoritative.
 | [268-stereo-model-perception-2026-12-10.md](268-stereo-model-perception-2026-12-10.md)                           | Completed     | 2026-12-11   | |
 | [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | Completed     | 2026-12-11   | |
 | [270-stereo-wedge-joins-2026-12-12.md](270-stereo-wedge-joins-2026-12-12.md)                                     | Completed     | 2026-12-12   | |
-| [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | In Progress   | 2026-12-13   | Implement [S6a](271-edn-conformance-2026-12-12.md#s6a-simplifications) and run [S6b](271-edn-conformance-2026-12-12.md#s6b-verification). |
+| [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | In Progress   | 2026-12-13   | Run [S6b verification](271-edn-conformance-2026-12-12.md#s6b-verification). |
 | [272-aromaticity-kekule-fixes-2026-12-13.md](272-aromaticity-kekule-fixes-2026-12-13.md)                         | Proposed      | 2026-12-13   | |
 | [273-molecular-dsl-parsing-2026-12-13.md](273-molecular-dsl-parsing-2026-12-13.md)                               | Proposed      | 2026-12-13   | Review integer representation, embedded grammar locations, reader costs and graph-IR verification. |
 | [274-edn-adversarial-review-2026-12-13.md](274-edn-adversarial-review-2026-12-13.md)                             | Proposed      | 2026-12-13   | Implement the [review fixes](274-edn-adversarial-review-2026-12-13.md#implementation-plan). |

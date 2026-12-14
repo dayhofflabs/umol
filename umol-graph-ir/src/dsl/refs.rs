@@ -125,7 +125,7 @@ macro_rules! define_ref {
 
         pub(super) fn $reader(de: &mut EdnStreamDeserializer<'_>) -> Result<$name, EdnError> {
             match de.peek_byte()?.ok_or_else(eof_err)? {
-                b':' => Ok($name::Keyword(de.read_keyword_name()?.into_owned())),
+                b':' => Ok($name::Keyword(de.read_keyword_name()?.to_owned())),
                 $( b'{' => Ok($name::Structural($read_structural(de)?)), )?
                 _ => {
                     let n = de.read_i64()?;
@@ -617,7 +617,7 @@ pub(super) fn read_stereo_ligand(
 ) -> Result<StereoLigandRef, EdnError> {
     if de.peek_byte()?.ok_or_else(eof_err)? == b'[' {
         de.consume_byte(b'[')?;
-        let kind = stereo_ligand_kind(de.read_keyword_name()?.as_ref())?;
+        let kind = stereo_ligand_kind(de.read_keyword_name()?)?;
         let atom = read_atom_ref(de)?;
         de.consume_byte(b']')?;
         Ok(StereoLigandRef { kind, atom })

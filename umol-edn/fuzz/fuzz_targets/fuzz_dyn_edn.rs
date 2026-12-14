@@ -5,7 +5,7 @@ use umol_edn::ParseConfig;
 
 fuzz_target!(|data: &str| {
     let mut cfg = ParseConfig::default();
-    cfg.allow_unknown_tags = true;
+    cfg.allow_unqualified_user_tags = true;
 
     if let Ok(val) = from_str_with::<DynEdn>(data, &cfg) {
         // Serialize must not panic.

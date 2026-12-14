@@ -1,7 +1,7 @@
 //! Streaming EDN reader.
 //!
 //! `EdnStreamDeserializer` exposes byte-level primitives for fused
-//! `FromEdn::from_edn_str` overrides. It is a low-level primitive used by
+//! `FromEdn::from_edn_stream` overrides. It is a low-level primitive used by
 //! the `umol-edn-macros` derive output and by hand-written hot-path
 //! parsers; it is not a serde Deserializer.
 
@@ -13,8 +13,8 @@ use std::str::FromStr;
 use crate::edn::Edn;
 use crate::error::{DeError, EdnError, ParseError};
 use crate::parser::{
-    parse_next, scan_identifier, scan_number, scan_string, skip_ws_and_comments, IdentifierKind,
-    ParseContext,
+    is_token_boundary, parse_float, parse_next, scan_char, scan_identifier, scan_number,
+    scan_string, skip_form, skip_ignored, IdentifierKind, ParseContext,
 };
 use crate::reader::default_config;
 
@@ -54,27 +54,19 @@ impl<'de> EdnStreamDeserializer<'de> {
 
     #[inline]
     fn skip_ws(&mut self) -> Result<(), ParseError> {
-        while let Some(input) = self.input.get(self.pos..) {
-            let rest = skip_ws_and_comments(input);
-            self.pos = self.input.len() - rest.len();
-            if !rest.starts_with("#_") {
-                break;
-            }
-            let mut discard = *self.context;
-            discard.enter_scope(self.pos)?;
-            self.pos += 2;
-            self.parse_value(discard)?;
+        if let Some(input) = self.input.get(self.pos..) {
+            self.pos += skip_ignored(input, self.pos, *self.context)?;
         }
         Ok(())
     }
 
     #[inline]
-    fn parse_keyword_name(&mut self) -> Result<Cow<'de, str>, ParseError> {
+    fn parse_keyword_name(&mut self) -> Result<&'de str, ParseError> {
         debug_assert_eq!(self.input.as_bytes()[self.pos], b':');
         let offset = self.pos + 1;
         let name = scan_identifier(&self.input[offset..], offset, IdentifierKind::Keyword)?;
         self.pos = offset + name.len();
-        Ok(Cow::Borrowed(name))
+        Ok(name)
     }
 
     fn parse_string(&mut self) -> Result<Cow<'de, str>, ParseError> {
@@ -86,13 +78,61 @@ impl<'de> EdnStreamDeserializer<'de> {
         Ok(value)
     }
 
-    fn parse_value(&mut self, context: ParseContext<'_>) -> Result<Edn<'de>, ParseError> {
-        if !self.input.is_char_boundary(self.pos) {
-            return Err(ParseError::InvalidUtf8 { offset: self.pos });
+    pub(crate) fn try_consume_nil(&mut self) -> Result<bool, ParseError> {
+        if self.peek_byte()? == Some(b'n')
+            && self.input[self.pos..]
+                .strip_prefix("nil")
+                .is_some_and(is_token_boundary)
+        {
+            self.pos += 3;
+            return Ok(true);
         }
-        parse_next(self.input, &mut self.pos, context)?.ok_or(ParseError::UnexpectedEof {
-            offset: self.input.len(),
-        })
+        Ok(false)
+    }
+
+    pub(crate) fn read_symbol(&mut self) -> Result<&'de str, ParseError> {
+        self.skip_ws()?;
+        let rest = self
+            .input
+            .get(self.pos..)
+            .ok_or(ParseError::InvalidUtf8 { offset: self.pos })?;
+        let name = scan_identifier(rest, self.pos, IdentifierKind::Symbol)?;
+        self.pos += name.len();
+        Ok(name)
+    }
+
+    pub(crate) fn read_char(&mut self) -> Result<char, ParseError> {
+        if self.peek_byte()? != Some(b'\\') {
+            return Err(unexpected_or_eof(self.input, self.pos));
+        }
+        let (value, len) = scan_char(&self.input[self.pos..], self.pos)?;
+        self.pos += len;
+        Ok(value)
+    }
+
+    pub(crate) fn read_f64(&mut self) -> Result<f64, ParseError> {
+        self.skip_ws()?;
+        let offset = self.pos;
+        let rest = self
+            .input
+            .get(offset..)
+            .ok_or(ParseError::InvalidUtf8 { offset })?;
+        let token = scan_number(rest, offset)?;
+        if memchr::memchr3(b'.', b'e', b'E', token.as_bytes()).is_none() {
+            return Err(ParseError::InvalidNumber { offset });
+        }
+        let value = parse_float(token, offset)?;
+        self.pos += token.len();
+        Ok(value)
+    }
+
+    pub(crate) fn read_sequence_start(&mut self) -> Result<u8, ParseError> {
+        if self.try_consume_byte(b'[')? {
+            Ok(b']')
+        } else {
+            self.consume_byte(b'(')?;
+            Ok(b')')
+        }
     }
 }
 
@@ -141,9 +181,13 @@ impl<'de> EdnStreamDeserializer<'de> {
         Ok(true)
     }
 
-    /// Read a keyword (`:foo`) at the current position; returns its name without `:`.
+    /// Borrow the full keyword name, including any namespace, without `:`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a parse error for a missing or malformed keyword or invalid discard.
     #[inline]
-    pub fn read_keyword_name(&mut self) -> Result<Cow<'de, str>, ParseError> {
+    pub fn read_keyword_name(&mut self) -> Result<&'de str, ParseError> {
         if self.peek() != Some(b':') && self.peek_byte()? != Some(b':') {
             return Err(unexpected_or_eof(self.input, self.pos));
         }
@@ -160,7 +204,7 @@ impl<'de> EdnStreamDeserializer<'de> {
     /// Read either a string literal or a keyword name (DSL convention for atom names).
     pub fn read_string_or_keyword(&mut self) -> Result<Cow<'de, str>, ParseError> {
         if self.peek_byte()? == Some(b':') {
-            self.parse_keyword_name()
+            self.parse_keyword_name().map(Cow::Borrowed)
         } else {
             self.parse_string()
         }
@@ -188,21 +232,30 @@ impl<'de> EdnStreamDeserializer<'de> {
     /// the depth limit and errors use byte offsets in the original input.
     /// Returns [`ParseError::UnexpectedEof`] if no value remains.
     pub fn read_value(&mut self) -> Result<Edn<'de>, ParseError> {
-        self.parse_value(*self.context)
+        if !self.input.is_char_boundary(self.pos) {
+            return Err(ParseError::InvalidUtf8 { offset: self.pos });
+        }
+        parse_next(self.input, &mut self.pos, *self.context)?.ok_or(ParseError::UnexpectedEof {
+            offset: self.input.len(),
+        })
     }
 
-    /// Skip an arbitrary EDN value at the current position.
+    /// Skip one readable form without constructing a value. Checks syntax
+    /// and nesting, but skips conversions, tag resolution and duplicate checks.
     pub fn read_skip_value(&mut self) -> Result<(), ParseError> {
-        self.read_value().map(drop)
+        self.read_value_slice().map(|_| ())
     }
 
-    /// Return the source slice spanning one EDN value at the current position.
-    /// Whitespace is skipped before measuring; the returned slice contains the
-    /// raw EDN form of one value (atom, list, vector, map, set, or tagged).
+    /// Borrow the source of one readable form after leading separators,
+    /// comments and discards. Applies the same checks as [`Self::read_skip_value`].
     pub fn read_value_slice(&mut self) -> Result<&'de str, ParseError> {
         self.skip_ws()?;
         let start = self.pos;
-        self.read_skip_value()?;
+        let input = self
+            .input
+            .get(start..)
+            .ok_or(ParseError::InvalidUtf8 { offset: start })?;
+        self.pos += skip_form(input, start, *self.context)?;
         Ok(&self.input[start..self.pos])
     }
 
@@ -235,22 +288,19 @@ impl<'de> EdnStreamDeserializer<'de> {
         })
     }
 
-    /// Like [`read_subgrammar`], but requires the string to be the only
-    /// value in the input. EDN syntax errors take precedence over
-    /// conversion errors. Use this to implement
-    /// `FromEdn::from_edn_str` on a wrapper type whose EDN form is a single
-    /// string literal handed to another grammar.
+    /// Parse one EDN string with [`Self::read_subgrammar`] and check for EOF.
     ///
-    /// [`read_subgrammar`]: Self::read_subgrammar
+    /// # Errors
+    ///
+    /// Returns the first reading or conversion error. After successful
+    /// conversion, trailing forms and malformed discards are errors.
     pub fn read_subgrammar_all<T: FromStr>(&mut self, grammar: &'static str) -> Result<T, EdnError>
     where
         T::Err: fmt::Display,
     {
-        let result = self.read_subgrammar::<T>(grammar);
-        if !matches!(result, Err(EdnError::Parse(_))) {
-            self.expect_eof()?;
-        }
-        result
+        let value = self.read_subgrammar(grammar)?;
+        self.expect_eof()?;
+        Ok(value)
     }
 }
 
@@ -359,7 +409,7 @@ mod tests {
     #[case::namespaced_digit_suffix(":ns0/name1", "ns0/name1")]
     fn test_edn_stream_deserializer_read_keyword_name(#[case] input: &str, #[case] expected: &str) {
         let mut d = EdnStreamDeserializer::new(input);
-        assert_eq!(d.read_keyword_name().unwrap().as_ref(), expected);
+        assert_eq!(d.read_keyword_name().unwrap(), expected);
     }
 
     #[rstest]
@@ -537,13 +587,7 @@ mod tests {
             found: ')'
         }
     )]
-    #[case::unknown_tag(
-        "#tag value",
-        ParseError::InvalidTag {
-            offset: 1,
-            tag: "tag".to_string()
-        }
-    )]
+    #[case::missing_payload("#tag", ParseError::UnexpectedEof { offset: 4 })]
     fn test_edn_stream_deserializer_read_skip_value_error(
         #[case] input: &str,
         #[case] expected: ParseError,
@@ -591,6 +635,8 @@ mod tests {
 
     #[rstest]
     #[case::bare(r#""not_a_number""#, "@0")]
+    #[case::trailing(r#""oops" extra"#, "@0")]
+    #[case::discard_tail(r#""oops" #_ ["#, "@0")]
     #[case::spaces(r#"   "oops""#, "@3")]
     #[case::unicode("\u{2003},\u{a0}\"nope\"", "@6")]
     #[case::comment(";é\r\n \"oops\"", "@6")]
@@ -678,12 +724,25 @@ mod tests {
     }
 
     #[rstest]
-    #[case::integer("7 8", ParseError::TrailingContent { offset: 2 })]
+    #[case::integer("7 8")]
+    #[case::discard("7 #_ [")]
+    fn test_edn_stream_deserializer_read_subgrammar_all_type(#[case] input: &str) {
+        let mut d = EdnStreamDeserializer::new(input);
+        assert_eq!(
+            d.read_subgrammar_all::<i64>("quantity"),
+            Err(EdnError::De(DeError::TypeMismatch {
+                expected: "string",
+                got: "int",
+                path: vec![]
+            }))
+        );
+        assert_eq!(d.position(), 1);
+    }
+
+    #[rstest]
     #[case::invalid_number("07", ParseError::InvalidNumber { offset: 0 })]
     #[case::invalid_map("{:x}", ParseError::UnexpectedToken { offset: 3, found: '}' })]
     #[case::trailing(r#""5" extra"#, ParseError::TrailingContent { offset: 4 })]
-    #[case::conversion(r#""oops" extra"#, ParseError::TrailingContent { offset: 7 })]
-    #[case::conversion_discard(r#""oops" #_ ["#, ParseError::UnexpectedEof { offset: 11 })]
     #[case::escape(r#""\q" extra"#, ParseError::InvalidEscape { offset: 1 })]
     #[case::discarded_string(r#""5" #_ "é" extra"#, ParseError::TrailingContent { offset: 12 })]
     #[case::dangling_discard(r#""5" #_"#, ParseError::UnexpectedEof { offset: 6 })]
@@ -739,9 +798,9 @@ mod tests {
     fn test_edn_stream_deserializer_sequential_reads() {
         let mut d = EdnStreamDeserializer::new("{:name \"water\" :charge -1}");
         d.consume_byte(b'{').unwrap();
-        assert_eq!(d.read_keyword_name().unwrap().as_ref(), "name");
+        assert_eq!(d.read_keyword_name().unwrap(), "name");
         assert_eq!(d.read_string().unwrap().as_ref(), "water");
-        assert_eq!(d.read_keyword_name().unwrap().as_ref(), "charge");
+        assert_eq!(d.read_keyword_name().unwrap(), "charge");
         assert_eq!(d.read_i64().unwrap(), -1);
         d.consume_byte(b'}').unwrap();
         d.expect_eof().unwrap();
