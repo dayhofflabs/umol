@@ -455,6 +455,13 @@ fn bench_display(c: &mut Criterion) {
         group.bench_function(format!("string_layout/{label}"), |b| {
             b.iter(|| black_box(&vector).to_string_with(&layout))
         });
+
+        let strings = [input.as_str(); 32];
+        let expected = format!("[{}]", [quoted.as_str(); 32].join(" "));
+        assert_eq!(to_string(&strings).unwrap(), expected);
+        group.bench_function(format!("string_serde_32/{label}"), |b| {
+            b.iter(|| to_string(black_box(&strings)).unwrap())
+        });
     }
 
     let escape_heavy =

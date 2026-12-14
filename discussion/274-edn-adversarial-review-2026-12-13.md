@@ -1432,13 +1432,35 @@ The only dependency on work in 271 is the cursor method used in S1b.
   (4% slower). The default, Serde-only and all-feature EDN suites passed,
   along with Clippy, rustdoc and the parsing benchmark in test mode.
 
-- **S1g · Additive** [dep: S0c, S1e] **Copy plain strings directly in
-  compact Serde output.** In [ser.rs](../umol-edn/src/ser.rs), use the
-  two searches to recognize plain strings. Reserve space and append
-  the quoted text directly to the existing buffer. Keep the simple
-  escape loop for other strings. Check exact bytes and reparse strings
-  next to other values in collections. Measure short and escape-heavy
-  inputs as well as long plain strings in a reused buffer.
+- **S1g · Additive** [dep: S0c, S1e] **Completed.** The [compact Serde
+  writer](../umol-edn/src/ser.rs) uses `memchr3` and `memchr2` to check
+  for the five escape bytes. For plain text it reserves space for the
+  quoted string and copies the contents in one write. Other strings
+  still use the character loop. Tests check exact output and reparse
+  mixed vectors and a map with plain and escaped strings.
+
+  The [Criterion benchmark](../umol-edn/benches/parsing.rs) times
+  `serde::to_string` on 32 copies of each S1e input in one vector,
+  including buffer growth. Runs used the S1e settings and baseline
+  `42bfecc47`. A separate `rustc -O` probe timed `ser::write_escaped_str`
+  on one string at a time, clearing a preallocated buffer between
+  writes. The last two columns give medians over 16 interleaved batches.
+
+  | Input | Vector before | Vector after | Reused buffer before | Reused buffer after |
+  | --- | ---: | ---: | ---: | ---: |
+  | `phenol` | 628 ns | 712 ns | 12.4 ns | 11.2 ns |
+  | Backslash and double quote | 401 ns | 465 ns | 4.67 ns | 7.19 ns |
+  | 64 ASCII letters | 3.37 µs | 0.719 µs | 122 ns | 8.60 ns |
+  | 4,096 ASCII letters | 174 µs | 15.8 µs | 7.42 µs | 0.287 µs |
+  | 2,048 lambdas | 154 µs | 17.8 µs | 4.50 µs | 0.280 µs |
+  | 4,096 bytes with one tab in the middle | 178 µs | 187 µs | 7.35 µs | 7.41 µs |
+  | `abc` and LF repeated 1,024 times | 184 µs | 167 µs | 6.59 µs | 6.61 µs |
+
+  The two short vectors cost 2–3 ns more per string. The single tab
+  required a search up to the middle followed by a full character
+  pass and cost about 5% more per vector. The default, Serde-only
+  and all-feature EDN suites passed, along with Clippy, rustdoc and
+  the parsing benchmark in test mode.
 
 - **S1h · Additive** [dep: S1d.1] **Write integers with `itoa`.** In
   `format.rs`, write the decimal digits and sign from `itoa::Buffer`

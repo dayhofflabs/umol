@@ -12,6 +12,7 @@ use ::serde::ser::{
 use ::serde::{Serialize, Serializer};
 #[cfg(feature = "bignum")]
 use bigdecimal::BigDecimal;
+use memchr::{memchr2, memchr3};
 
 use crate::collections::{EdnMap, EdnSeq};
 #[cfg(feature = "bignum")]
@@ -158,6 +159,14 @@ impl Default for EdnSerializer {
 }
 
 fn write_escaped_str(out: &mut String, s: &str) {
+    let bytes = s.as_bytes();
+    if memchr3(b'\n', b'\r', b'\t', bytes).is_none() && memchr2(b'"', b'\\', bytes).is_none() {
+        out.reserve(s.len() + 2);
+        out.push('"');
+        out.push_str(s);
+        out.push('"');
+        return;
+    }
     out.push('"');
     for c in s.chars() {
         match c {
@@ -1202,6 +1211,10 @@ mod tests {
 
     #[rstest]
     #[case::tuple(('[', 1, '(', Color::Red, '{', 3), r"[\[ 1 \( :red \{ 3]")]
+    #[case::strings((1, "", "phenol", "λ🙂", false), r#"[1 "" "phenol" "λ🙂" false]"#)]
+    #[case::escapes(("a", "é\t\r\n\\\"例", "b"), r#"["a" "é\t\r\n\\\"例" "b"]"#)]
+    #[case::controls((true, "a\0\x08\x0cb", 2), "[true \"a\0\x08\x0cb\" 2]")]
+    #[case::string_map(BTreeMap::from([("λ", "a\nb")]), r#"{"λ" "a\nb"}"#)]
     #[case::tuple_struct(CharCount('(', 2), r"[\( 2]")]
     #[case::tuple_variant(Token::Pair('[', 3), r"{:Pair [\[ 3]}")]
     #[case::map(BTreeMap::from([(1, '{'), (2, 'x')]), r"{1 \{ 2 \x}")]
