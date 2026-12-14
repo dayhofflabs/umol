@@ -16,6 +16,8 @@
 mod cursor;
 #[path = "property/edn.rs"]
 mod edn;
+#[path = "property/format.rs"]
+mod format;
 #[path = "property/native.rs"]
 mod native;
 #[path = "property/strategy.rs"]
@@ -127,15 +129,6 @@ proptest! {
     }
 
     #[test]
-    fn test_edn_fmt_roundtrip(edn in edn_strategy()) {
-        let displayed = edn.to_string();
-        let reparsed = read_string(&displayed)
-            .map(|v| v.into_owned())
-            .map_err(|e| TestCaseError::fail(format!("{}: {}", e, displayed)))?;
-        prop_assert_eq!(edn, reparsed);
-    }
-
-    #[test]
     fn test_read_string_duplicates(value in edn_strategy(), sep in WHITESPACE) {
         let text = value.to_string();
         let set = format!("#{{{text}{sep}{text}}}");
@@ -148,26 +141,5 @@ proptest! {
             read_string(&map),
             Err(EdnError::Parse(ParseError::DuplicateKey { offset: 3 + text.len() + sep.len() }))
         );
-    }
-
-    #[test]
-    fn test_edn_fmt_readability(edn in edn_strategy()) {
-        let displayed = edn.to_string();
-        read_string(&displayed)
-            .map_err(|e| TestCaseError::fail(format!("{}: {}", e, displayed)))?;
-    }
-
-    #[test]
-    fn test_edn_fmt_stability(edn in edn_strategy()) {
-        let d1 = edn.to_string();
-        let p1 = read_string(&d1)
-            .map(|v| v.into_owned())
-            .map_err(|e| TestCaseError::fail(format!("{}: {}", e, d1)))?;
-        let d2 = p1.to_string();
-        let p2 = read_string(&d2)
-            .map(|v| v.into_owned())
-            .map_err(|e| TestCaseError::fail(format!("{}: {}", e, d2)))?;
-        prop_assert_eq!(p1, p2);
-        prop_assert_eq!(d1, d2);
     }
 }

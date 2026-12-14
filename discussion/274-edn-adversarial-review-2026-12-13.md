@@ -1605,15 +1605,20 @@ to distinguish a law from the inputs sampled to exercise it.
   `jiff` and `uuid` alone, and all features. Clippy passed for the
   property target with defaults and all features.
 
-- **S1n · Additive** [dep: S1m] **Check writer agreement.** Consolidate
-  the [display properties](../umol-edn/tests/property.rs) so the same
-  round trip checks readability, value recovery and stable redisplay. Include
-  strings mixing escapes and Unicode. Vary width, indentation, line
-  endings, commas, sorting and collection expansion within the documented
-  separator requirements. Reparse configured output. With `serde`, check
-  `DynEdn` through compact text and tree serialization. Check nested list
-  and vector shape separately from equality. Allow differences in map
-  and set order.
+- **S1n · Additive** [dep: S1m] **Completed.** One [display property](../umol-edn/tests/property/format.rs)
+  checks readability, value recovery and stable redisplay on the same
+  tree. A second reparses configured output with varying widths, indentation,
+  CR, LF or CRLF, commas, sorting and collection expansion. With `serde`,
+  a third checks `DynEdn` through compact text and tree serialization.
+  All three check list and vector variants recursively after value equality.
+  Matching map keys and set members by value permits different iteration
+  orders while checking sequence shape inside the keys and members.
+
+  The [all-feature sample](#laws-and-samples) of 10,000 trees contained
+  239 strings mixing non-ASCII text and escapes across 235 trees.
+  Display and both Serde writers preserved values and sequence shapes.
+  The property suite passed with defaults, `serde` alone and all features.
+  Clippy passed for the property target with defaults and all features.
 
 - **S1o · Additive** [dep: none] **Run grammar conformance with defaults.**
   Remove the target-wide `serde` requirement for [conformance](../umol-edn/Cargo.toml).

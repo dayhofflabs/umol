@@ -62,7 +62,7 @@ fn string_strategy() -> impl Strategy<Value = String> {
     prop_oneof![
         // Printable ASCII.
         "[ -~]{0,20}",
-        // Strings containing characters that require escaping.
+        // Mix escape characters with printable ASCII and arbitrary Unicode.
         prop::collection::vec(
             prop_oneof![
                 Just('"'),
@@ -71,6 +71,7 @@ fn string_strategy() -> impl Strategy<Value = String> {
                 Just('\r'),
                 Just('\t'),
                 (0x20u32..0x7Fu32).prop_filter_map("printable", char::from_u32),
+                any::<char>(),
             ],
             1..15,
         )
