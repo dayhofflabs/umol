@@ -1197,16 +1197,15 @@ The only dependency on work in 271 is the cursor method used in S1b.
   conformance and property suites passed, as did the decimal cases with
   `bignum` alone and the new property with default features.
 
-- **S0b · Additive** [dep: none] **Report unprintable keys** (S5, T9).
-  On formatting failure use a fallback description in
-  `EdnMapHelper::finalize` and return a `DeError` in Serde identifier
-  conversion [before field selection](#caller-obligations-and-guarantees).
-  Specify that outcome for unprintable keys in [§13](../umol-edn/spec/edn-spec.md#13-maps).
-  Keep the ordinary spelling on success. Test a renamed field, a
-  nonfinite number alone and nested in a key, and a malformed tag name.
-  Exercise the existing `EdnError::shift_offset` directly on
-  EOF, escape and duplicate errors with a multibyte prefix. No additional
-  parsing or comparison of diagnostics between readers is needed.
+- **S0b · Additive** [dep: none] **Completed.** If a key fails to format,
+  `EdnMapHelper::finalize` reports `<unprintable>` in `UnknownField` and
+  Serde returns `DeError::Unsupported` [before field selection](#caller-obligations-and-guarantees)
+  (S5, T9). [§13](../umol-edn/spec/edn-spec.md#13-maps) records both
+  outcomes. Tests cover renamed fields, a nonfinite float alone and inside
+  a vector, and a malformed tag name. Direct `EdnError::shift_offset`
+  cases use a multibyte prefix for EOF, invalid escapes and duplicate
+  keys and members. The library tests passed with default and all features,
+  and the derive tests passed with all features.
 
 - **S0c · Additive** [dep: none] **Separate compact output tokens**
   (S1, V11). In [ser.rs](../umol-edn/src/ser.rs), use container state

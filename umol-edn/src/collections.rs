@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::convert::identity;
+use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Deref;
 use std::slice::Iter as SliceIter;
@@ -442,17 +443,21 @@ impl<'m, 'de: 'm> EdnMapHelper<'m, 'de> {
     /// # Errors
     ///
     /// Returns [`DeError::UnknownField`] for any unread key. Keywords use
-    /// their names and other keys use their EDN display.
+    /// their names. Other keys use their EDN display or `<unprintable>`
+    /// if formatting fails.
     pub fn finalize(self) -> Result<(), DeError> {
         if self.consumed.len() == self.map.len() {
             return Ok(());
         }
         if let Some(key) = self.map.keys().find(|key| !self.consumed.contains(key)) {
+            let mut name = String::new();
+            if let Edn::Keyword(keyword) = key {
+                name.push_str(keyword.as_str());
+            } else if write!(name, "{key}").is_err() {
+                name = "<unprintable>".into();
+            }
             return Err(DeError::UnknownField {
-                key: match key {
-                    Edn::Keyword(name) => name.as_str().to_owned(),
-                    other => other.to_string(),
-                },
+                key: name,
                 path: self.path,
             });
         }
@@ -1143,6 +1148,12 @@ mod tests {
     #[case::symbol(Edn::symbol("name"), "name")]
     #[case::integer(Edn::Int(5), "5")]
     #[case::vector(Edn::Vector(EdnSeq::from(vec![Edn::Int(2)])), "[2]")]
+    #[case::nan(Edn::Float(f64::NAN), "<unprintable>")]
+    #[case::nested(
+        Edn::Vector(vec![Edn::Int(2), Edn::Float(f64::INFINITY)].into()),
+        "<unprintable>"
+    )]
+    #[case::tag(Edn::Tagged("ex/ab'".into(), Box::new(Edn::Nil)), "<unprintable>")]
     fn test_edn_map_helper_finalize_error(#[case] key: Edn<'_>, #[case] expected: &str) {
         let mut m = EdnMap::new();
         m.insert(Edn::keyword("name"), Edn::string("water"));

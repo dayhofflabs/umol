@@ -358,7 +358,9 @@ On structs, `#[edn(deny_unknown_fields)]` rejects every unrecognized key,
 including non-keywords and keys matching only skipped fields. Both readers
 can report any unrecognized key through `UnknownField`. It gives the
 keyword name without `:`. For other keys the cursor uses the source
-spelling and the tree uses EDN display.
+spelling and the tree uses EDN display. If display fails, for example
+on a key containing a nonfinite float, `EdnMapHelper::finalize` reports
+`<unprintable>` as the key in `UnknownField`.
 
 **Native Rust enums.** For a variant carrying data, the derives read and
 write a single-entry map keyed by the variant keyword. A newtype carries
@@ -375,9 +377,12 @@ field skipped writes `nil` and ignores the input form. On an enum,
 `#[edn(default)]` supplies defaults for missing fields of named variants.
 
 **Serde structs.** The deserializer passes keyword and symbol names and
-string contents to serde as field names. It uses the `Display` representation
-for other keys. Serde ignores unknown fields by default and rejects them
-with `#[serde(deny_unknown_fields)]`.
+string contents to Serde as field names. It uses the `Display` representation
+for other keys. For example, the integer key in `{12 9}` matches a field
+with `#[serde(rename = "12")]`. Serde ignores unknown fields by default
+and rejects them with `#[serde(deny_unknown_fields)]`. In either case, if
+display fails, the deserializer returns
+`DeError::Unsupported("unprintable map key")` before field selection.
 
 ### Serde enum mapping
 

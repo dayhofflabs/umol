@@ -252,9 +252,25 @@ mod tests {
     use super::{unwrap_err, DeError, EdnError, ParseError, SerError};
 
     #[rstest]
+    #[case::eof(
+        EdnError::Parse(ParseError::UnexpectedEof { offset: 0 }),
+        EdnError::Parse(ParseError::UnexpectedEof { offset: 6 }),
+    )]
     #[case::token(
         EdnError::Parse(ParseError::UnexpectedToken { offset: 2, found: 'λ' }),
         EdnError::Parse(ParseError::UnexpectedToken { offset: 8, found: 'λ' }),
+    )]
+    #[case::escape(
+        EdnError::Parse(ParseError::InvalidEscape { offset: 1 }),
+        EdnError::Parse(ParseError::InvalidEscape { offset: 7 }),
+    )]
+    #[case::duplicate_key(
+        EdnError::Parse(ParseError::DuplicateKey { offset: 6 }),
+        EdnError::Parse(ParseError::DuplicateKey { offset: 12 }),
+    )]
+    #[case::duplicate_member(
+        EdnError::Parse(ParseError::DuplicateSetMember { offset: 5 }),
+        EdnError::Parse(ParseError::DuplicateSetMember { offset: 11 }),
     )]
     #[case::subgrammar(
         EdnError::De(DeError::Subgrammar {
@@ -267,7 +283,8 @@ mod tests {
         }),
     )]
     fn test_edn_error_shift_offset(#[case] error: EdnError, #[case] expected: EdnError) {
-        assert_eq!(error.clone().shift_offset(6), expected);
+        let prefix = "[:λ, ";
+        assert_eq!(error.clone().shift_offset(prefix.len()), expected);
         assert_eq!(error.shift_offset(2).shift_offset(4), expected);
     }
 

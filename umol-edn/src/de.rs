@@ -1,6 +1,7 @@
 //! Serde `Deserializer` for `Edn` values.
 
 use std::borrow::Cow;
+use std::fmt::Write;
 use std::marker::PhantomData;
 
 use ::serde::de::{
@@ -103,6 +104,10 @@ impl<'a, T: Deserialize<'a>> Iterator for StreamDeserializer<'a, T> {
 }
 
 /// Deserializer wrapping an `Edn` value.
+///
+/// For struct fields, keywords and symbols supply their names and strings
+/// supply their contents. Other keys use their EDN display. If formatting
+/// fails, deserialization returns [`DeError::Unsupported`] before field selection.
 pub struct EdnDeserializer<'de>(pub Edn<'de>);
 
 impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
@@ -559,9 +564,11 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
             Edn::Keyword(k) => visit_cow_str(visitor, k.into_cow()),
             Edn::Symbol(s) => visit_cow_str(visitor, s.into_cow()),
             Edn::Str(s) => visit_cow_str(visitor, s),
-            // Non-string keys: convert to string so serde handles them as
-            // unknown field names, consistent with the streaming path.
-            other => visitor.visit_string(other.to_string()),
+            other => {
+                let mut name = String::new();
+                write!(name, "{other}").map_err(|_| DeError::Unsupported("unprintable map key"))?;
+                visitor.visit_string(name)
+            }
         }
     }
 
@@ -1015,16 +1022,38 @@ mod tests {
         assert_eq!(from_str::<Wrapper>("12").unwrap(), Wrapper(12));
     }
 
-    #[test]
-    fn test_deserialize_struct_non_string_key() {
-        // Non-string keys are stringified and treated as unknown fields by serde.
-        let expected = Point { x: 1.0, y: 2.0 };
+    #[rstest]
+    #[case::integer("{:x 1.0 12 99 :y 2.0}")]
+    #[case::string(r#"{:x 1.0 "12" 99 :y 2.0}"#)]
+    fn test_from_str_identifier(#[case] input: &str) {
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct Reading {
+            #[serde(rename = "12")]
+            value: i64,
+        }
 
-        let val = read_string("{:x 1.0 12 99 :y 2.0}").unwrap();
+        let expected = Point { x: 1.0, y: 2.0 };
+        let val = read_string(input).unwrap();
         assert_eq!(Point::deserialize(EdnDeserializer(val)).unwrap(), expected);
+        assert_eq!(from_str::<Point>(input).unwrap(), expected);
+        assert_eq!(from_str::<Reading>(input), Ok(Reading { value: 99 }));
+    }
+
+    #[rstest]
+    #[case::nan(Edn::Float(f64::NAN))]
+    #[case::nested(Edn::Vector(vec![Edn::Int(2), Edn::Float(f64::INFINITY)].into()))]
+    #[case::tag(Edn::Tagged("ex/ab'".into(), Box::new(Edn::Nil)))]
+    fn test_from_value_identifier_error(#[case] key: Edn<'_>) {
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct Record {
+            #[serde(rename = "<unprintable>")]
+            value: i64,
+        }
+
+        let map = Edn::Map(EdnMap::from_iter([(key, Edn::Int(9))]));
         assert_eq!(
-            from_str::<Point>("{:x 1.0 12 99 :y 2.0}").unwrap(),
-            expected
+            from_value::<Record>(map),
+            Err(EdnError::De(DeError::Unsupported("unprintable map key")))
         );
     }
 
