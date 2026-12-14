@@ -12,24 +12,32 @@ use super::DynEdn;
 #[cfg(feature = "serde")]
 use super::ValueVisitor;
 #[cfg(feature = "serde")]
-use crate::serde::{from_str, to_string};
+use crate::serde::{from_str, to_string, to_value};
 use crate::{read_string, Edn, EdnStreamDeserializer, FromEdn, ParseConfig, ToEdn};
 #[cfg(feature = "serde")]
 use crate::{EdnKeyword, EdnSeq};
 
-#[test]
-fn test_value_parse() {
-    assert_eq!(DynEdn::parse("nil").unwrap().as_edn(), &Edn::Nil);
-    assert_eq!(DynEdn::parse("true").unwrap().as_edn(), &Edn::Bool(true));
-    assert_eq!(DynEdn::parse("7").unwrap().as_edn(), &Edn::Int(7));
+#[rstest]
+#[case::nil("nil", Edn::Nil)]
+#[case::boolean("true", Edn::Bool(true))]
+#[case::integer("7", Edn::Int(7))]
+fn test_dyn_edn_parse(#[case] input: &str, #[case] expected: Edn<'_>) {
+    assert_eq!(DynEdn::parse(input).unwrap().as_edn(), &expected);
 }
 
-#[test]
-fn test_value_parse_roundtrip() {
+#[rstest]
+fn test_dyn_edn_parse_roundtrip() {
     let input = "{:name \"salt\" :atoms [:Na :Cl]}";
     let v = DynEdn::parse(input).unwrap();
     let s = v.to_string();
     let v2 = DynEdn::parse(&s).unwrap();
+    let atoms = v2
+        .as_edn()
+        .get_keyword("atoms")
+        .unwrap()
+        .as_vector()
+        .unwrap();
+    assert_eq!(atoms, &[Edn::keyword("Na"), Edn::keyword("Cl")]);
     assert_eq!(v, v2);
 }
 
@@ -84,16 +92,19 @@ fn test_dyn_edn_from_edn_stream() {
     assert_eq!(stream.read_keyword_name(), Ok("end"));
 }
 
-#[test]
-fn test_value_display() {
+#[rstest]
+fn test_dyn_edn_fmt() {
     let v = DynEdn::parse(":foo").unwrap();
     assert_eq!(v.to_string(), ":foo");
 }
 
-#[test]
-fn test_value_from_str() {
+#[rstest]
+fn test_dyn_edn_from_str() {
     let v: DynEdn = "(1 2 3)".parse().unwrap();
-    assert!(matches!(v.as_edn(), Edn::List(_)));
+    assert_eq!(
+        v.as_edn().as_list().unwrap(),
+        &[Edn::Int(1), Edn::Int(2), Edn::Int(3)]
+    );
 }
 
 #[cfg(feature = "serde")]
@@ -106,7 +117,7 @@ fn test_value_from_str() {
 #[case::float("2.5", Edn::Float(2.5))]
 #[case::string(r#""hi""#, Edn::Str(Cow::Borrowed("hi")))]
 #[case::char(r#"\a"#, Edn::Char('a'))]
-fn test_value_roundtrip_primitives(#[case] input: &str, #[case] expected: Edn<'static>) {
+fn test_dyn_edn_deserialize_primitives(#[case] input: &str, #[case] expected: Edn<'static>) {
     let v: DynEdn = from_str(input).unwrap();
     assert_eq!(v.as_edn(), &expected);
     let s = to_string(&v).unwrap();
@@ -115,45 +126,31 @@ fn test_value_roundtrip_primitives(#[case] input: &str, #[case] expected: Edn<'s
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_roundtrip_keyword() {
-    let v: DynEdn = from_str(":name/foo").unwrap();
-    assert!(matches!(v.as_edn(), Edn::Keyword(_)));
-    let s = to_string(&v).unwrap();
-    assert_eq!(s, ":name/foo");
-    let v2: DynEdn = from_str(&s).unwrap();
-    assert_eq!(v, v2);
+#[rstest]
+#[case::keyword(":name/foo", Edn::keyword("name/foo"))]
+#[case::symbol("sym", Edn::symbol("sym"))]
+#[case::hyphen("my-sym", Edn::symbol("my-sym"))]
+fn test_dyn_edn_deserialize_identifier(#[case] input: &str, #[case] expected: Edn<'_>) {
+    let value = from_str::<DynEdn>(input).unwrap();
+    assert_eq!(value.as_edn(), &expected);
+    let text = to_string(&value).unwrap();
+    assert_eq!(text, input);
+    assert_eq!(from_str::<DynEdn>(&text).unwrap(), value);
 }
 
 #[cfg(feature = "serde")]
 #[rstest]
-#[case::symbol("sym", "sym", |e: &Edn<'_>| matches!(e, Edn::Symbol(_)))]
-#[case::vector("[1 2 3]", "[1 2 3]", |e: &Edn<'_>| matches!(e, Edn::Vector(_)))]
-fn test_value_roundtrip_shape(
-    #[case] input: &str,
-    #[case] expected: &str,
-    #[case] kind: fn(&Edn<'_>) -> bool,
-) {
-    let v: DynEdn = from_str(input).unwrap();
-    assert!(kind(v.as_edn()));
-    let s = to_string(&v).unwrap();
-    assert_eq!(s, expected);
+fn test_dyn_edn_serialize_sequence() {
+    let items = [Edn::Int(1), Edn::Int(2), Edn::Int(3)];
+    let list = DynEdn::new(Edn::List(items.clone().into_iter().collect()));
+    let vector = DynEdn::new(Edn::Vector(items.clone().into_iter().collect()));
+    assert_eq!(to_value(&list).unwrap().as_list().unwrap(), items);
+    assert_eq!(to_value(&vector).unwrap().as_vector().unwrap(), items);
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_roundtrip_list() {
-    let v: DynEdn = from_str("(1 2 3)").unwrap();
-    assert!(matches!(v.as_edn(), Edn::List(_)));
-    let s = to_string(&v).unwrap();
-    assert_eq!(s, "(1 2 3)");
-    let v2: DynEdn = from_str(&s).unwrap();
-    assert!(matches!(v2.as_edn(), Edn::List(_)));
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn test_value_roundtrip_set() {
+#[rstest]
+fn test_dyn_edn_serialize_set() {
     let v: DynEdn = from_str("#{1 2 3}").unwrap();
     assert!(matches!(v.as_edn(), Edn::Set(_)));
     let s = to_string(&v).unwrap();
@@ -173,8 +170,8 @@ fn test_dyn_edn_deserialize_set(#[case] input: &str) {
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_roundtrip_map() {
+#[rstest]
+fn test_dyn_edn_serialize_map() {
     let v: DynEdn = from_str("{:a 1 :b 2}").unwrap();
     assert!(matches!(v.as_edn(), Edn::Map(_)));
     let s = to_string(&v).unwrap();
@@ -200,8 +197,8 @@ fn test_from_str_tagged() {
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_roundtrip_nested() {
+#[rstest]
+fn test_dyn_edn_serialize_nested() {
     let input = r#"{:name "salt" :atoms [:Na :Cl] :count 2}"#;
     let v: DynEdn = from_str(input).unwrap();
     let s = to_string(&v).unwrap();
@@ -210,8 +207,8 @@ fn test_value_roundtrip_nested() {
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_serialize_in_struct() {
+#[rstest]
+fn test_dyn_edn_serialize_in_struct() {
     #[derive(Serialize, Deserialize, PartialEq, Debug)]
     struct Wrapper {
         name: String,
@@ -220,15 +217,19 @@ fn test_value_serialize_in_struct() {
     let input = r#"{:name "thing" :data (1 :two 3)}"#;
     let w: Wrapper = from_str(input).unwrap();
     assert_eq!(w.name, "thing");
-    assert!(matches!(w.data.as_edn(), Edn::List(_)));
+    assert_eq!(
+        w.data.as_edn().as_list().unwrap(),
+        &[Edn::Int(1), Edn::keyword("two"), Edn::Int(3)]
+    );
     let s = to_string(&w).unwrap();
+    assert_eq!(s, input);
     let w2: Wrapper = from_str(&s).unwrap();
     assert_eq!(w, w2);
 }
 
 #[cfg(all(feature = "serde", feature = "bignum"))]
-#[test]
-fn test_value_roundtrip_bigint() {
+#[rstest]
+fn test_dyn_edn_serialize_big_int() {
     let v: DynEdn = from_str("123456789012345678901234567890N").unwrap();
     assert!(matches!(v.as_edn(), Edn::BigInt(_)));
     let s = to_string(&v).unwrap();
@@ -238,8 +239,8 @@ fn test_value_roundtrip_bigint() {
 }
 
 #[cfg(all(feature = "serde", feature = "bignum"))]
-#[test]
-fn test_value_roundtrip_bigdecimal() {
+#[rstest]
+fn test_dyn_edn_serialize_big_decimal() {
     let v: DynEdn = from_str("3.14159265358979323846M").unwrap();
     assert!(matches!(v.as_edn(), Edn::BigDecimal(_)));
     let s = to_string(&v).unwrap();
@@ -248,8 +249,8 @@ fn test_value_roundtrip_bigdecimal() {
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_serialize_json() {
+#[rstest]
+fn test_dyn_edn_serialize_json() {
     let v = DynEdn(Edn::Int(17));
     let json = serde_json::to_string(&v).unwrap();
     assert_eq!(json, "17");
@@ -258,8 +259,8 @@ fn test_value_serialize_json() {
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_serialize_json_keyword() {
+#[rstest]
+fn test_dyn_edn_serialize_json_keyword() {
     let v = DynEdn(Edn::Keyword(EdnKeyword::owned("foo".to_string())));
     let json = serde_json::to_string(&v).unwrap();
     assert_eq!(json, "\"foo\"");
@@ -268,18 +269,21 @@ fn test_value_serialize_json_keyword() {
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_serialize_json_list() {
+#[rstest]
+fn test_dyn_edn_serialize_json_list() {
     let v = DynEdn(Edn::List(EdnSeq::from(vec![Edn::Int(1), Edn::Int(2)])));
     let json = serde_json::to_string(&v).unwrap();
     assert_eq!(json, "[1,2]");
     let back: DynEdn = serde_json::from_str(&json).unwrap();
-    assert!(matches!(back.as_edn(), Edn::Vector(_)));
+    assert_eq!(
+        back.as_edn().as_vector().unwrap(),
+        &[Edn::Int(1), Edn::Int(2)]
+    );
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_value_serialize_json_map() {
+#[rstest]
+fn test_dyn_edn_serialize_json_map() {
     let v: DynEdn = from_str(r#"{"a" 1 "b" 2}"#).unwrap();
     let json = serde_json::to_string(&v).unwrap();
     let back: DynEdn = serde_json::from_str(&json).unwrap();
@@ -385,23 +389,14 @@ fn test_dyn_edn_json_nested() {
 }
 
 #[cfg(feature = "serde")]
-#[test]
-fn test_dyn_edn_roundtrip_symbol() {
-    let v: DynEdn = from_str("my-sym").unwrap();
-    assert!(matches!(v.as_edn(), Edn::Symbol(_)));
-    let s = to_string(&v).unwrap();
-    assert_eq!(s, "my-sym");
-    let v2: DynEdn = from_str(&s).unwrap();
-    assert_eq!(v, v2);
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn test_dyn_edn_json_set_degrades_to_vector() {
+#[rstest]
+fn test_dyn_edn_serialize_json_set() {
     let v: DynEdn = from_str("#{1 2 3}").unwrap();
     let json = serde_json::to_string(&v).unwrap();
     let back: DynEdn = serde_json::from_str(&json).unwrap();
-    assert!(matches!(back.as_edn(), Edn::Vector(_)));
+    let mut items = back.as_edn().as_vector().unwrap().to_vec();
+    items.sort();
+    assert_eq!(items, [Edn::Int(1), Edn::Int(2), Edn::Int(3)]);
 }
 
 #[cfg(feature = "serde")]

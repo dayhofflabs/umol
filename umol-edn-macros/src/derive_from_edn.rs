@@ -137,12 +137,12 @@ fn expand_struct(
     })
 }
 
-fn expand_tree_fields(fields: &[FieldInfo], strict: bool, edn: &syn::Ident) -> TokenStream2 {
-    let bindings = fields.iter().map(|FieldInfo { ident, key, kind }| {
-        let ty = match kind {
-            FieldKind::Skip => return quote! { #ident: ::std::default::Default::default() },
-            FieldKind::Option(ty) | FieldKind::Defaulted(ty) | FieldKind::Required(ty) => ty,
-        };
+fn expand_tree_fields(fields: &[FieldInfo<'_>], strict: bool, edn: &syn::Ident) -> TokenStream2 {
+    let bindings = fields.iter().map(|field| {
+        let (ident, key, ty) = (field.ident, &field.key, field.ty);
+        if let FieldKind::Skip = field.kind {
+            return quote! { #ident: ::std::default::Default::default() };
+        }
         let value = if strict {
             quote! { __helper.optional::<#ty>(#key)? }
         } else {
@@ -152,7 +152,7 @@ fn expand_tree_fields(fields: &[FieldInfo], strict: bool, edn: &syn::Ident) -> T
                     .transpose()?
             }
         };
-        let binding = field_value(kind, key, value, edn);
+        let binding = field_value(&field.kind, key, value, edn);
         quote! { #ident: #binding }
     });
     quote! { #(#bindings),* }
@@ -160,9 +160,9 @@ fn expand_tree_fields(fields: &[FieldInfo], strict: bool, edn: &syn::Ident) -> T
 
 fn field_value(kind: &FieldKind, key: &str, value: TokenStream2, edn: &syn::Ident) -> TokenStream2 {
     match kind {
-        FieldKind::Option(_) => value,
-        FieldKind::Defaulted(_) => quote! { #value.unwrap_or_default() },
-        FieldKind::Required(_) => quote! {
+        FieldKind::Option => value,
+        FieldKind::Defaulted => quote! { #value.unwrap_or_default() },
+        FieldKind::Required => quote! {
             #value.ok_or_else(|| ::#edn::DeError::MissingField {
                 key: #key.to_string(),
                 path: ::std::vec::Vec::new(),
@@ -173,7 +173,7 @@ fn field_value(kind: &FieldKind, key: &str, value: TokenStream2, edn: &syn::Iden
 }
 
 fn expand_stream_fields(
-    fields: &[FieldInfo],
+    fields: &[FieldInfo<'_>],
     strict: bool,
     constructor: TokenStream2,
     edn: &syn::Ident,
@@ -181,14 +181,12 @@ fn expand_stream_fields(
     let mut declarations = Vec::new();
     let mut arms = Vec::new();
     let mut bindings = Vec::new();
-    for (index, FieldInfo { ident, key, kind }) in fields.iter().enumerate() {
-        let ty = match kind {
-            FieldKind::Skip => {
-                bindings.push(quote! { #ident: ::std::default::Default::default() });
-                continue;
-            }
-            FieldKind::Option(ty) | FieldKind::Defaulted(ty) | FieldKind::Required(ty) => ty,
-        };
+    for (index, field) in fields.iter().enumerate() {
+        let (ident, key, ty) = (field.ident, &field.key, field.ty);
+        if let FieldKind::Skip = field.kind {
+            bindings.push(quote! { #ident: ::std::default::Default::default() });
+            continue;
+        }
         let slot = format_ident!("__field_{}", index);
         declarations.push(quote! { let mut #slot = ::std::option::Option::None; });
         arms.push(quote! {
@@ -203,7 +201,7 @@ fn expand_stream_fields(
                 );
             }
         });
-        let value = field_value(kind, key, quote!(#slot), edn);
+        let value = field_value(&field.kind, key, quote!(#slot), edn);
         bindings.push(quote! { #ident: #value });
     }
     let (non_keyword, unknown) = if strict {
@@ -591,25 +589,26 @@ impl ContainerAttrs {
 // Field parsing helpers
 // ---------------------------------------------------------------------------
 
-struct FieldInfo {
-    ident: syn::Ident,
+struct FieldInfo<'a> {
+    ident: &'a syn::Ident,
     key: String,
     kind: FieldKind,
+    ty: &'a Type,
 }
 
 enum FieldKind {
     Skip,
-    Option(Type),
-    Defaulted(Type),
-    Required(Type),
+    Option,
+    Defaulted,
+    Required,
 }
 
-fn parse_fields(fields: &FieldsNamed, container_default: bool) -> syn::Result<Vec<FieldInfo>> {
+fn parse_fields(fields: &FieldsNamed, container_default: bool) -> syn::Result<Vec<FieldInfo<'_>>> {
     let mut parsed = Vec::with_capacity(fields.named.len());
     for field in &fields.named {
         let ident = field
             .ident
-            .clone()
+            .as_ref()
             .ok_or_else(|| syn::Error::new_spanned(field, "field must be named"))?;
 
         let attrs = FieldAttrs::parse(&field.attrs)?;
@@ -617,24 +616,29 @@ fn parse_fields(fields: &FieldsNamed, container_default: bool) -> syn::Result<Ve
             .rename
             .unwrap_or_else(|| ident.to_string().to_kebab_case());
 
-        let kind = if attrs.skip {
-            FieldKind::Skip
+        let (kind, ty) = if attrs.skip {
+            (FieldKind::Skip, &field.ty)
         } else if let Some(inner) = inner_of(&field.ty, "Option") {
-            FieldKind::Option(inner.clone())
+            (FieldKind::Option, inner)
         } else if attrs.default || container_default {
-            FieldKind::Defaulted(field.ty.clone())
+            (FieldKind::Defaulted, &field.ty)
         } else {
-            FieldKind::Required(field.ty.clone())
+            (FieldKind::Required, &field.ty)
         };
 
-        parsed.push(FieldInfo { ident, key, kind });
+        parsed.push(FieldInfo {
+            ident,
+            key,
+            kind,
+            ty,
+        });
     }
     check_keys(
         "fields",
         parsed
             .iter()
             .filter(|field| !matches!(field.kind, FieldKind::Skip))
-            .map(|field| (&field.ident, field.key.as_str())),
+            .map(|field| (field.ident, field.key.as_str())),
     )?;
     Ok(parsed)
 }

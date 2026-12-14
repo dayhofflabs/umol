@@ -271,13 +271,13 @@ fn test_deserialize_f32() {
 #[case::extra_whitespace("  1  2  3  ", vec![1, 2, 3])]
 #[case::empty("", vec![])]
 #[case::single("7", vec![7])]
-fn test_stream_deserializer_i64(#[case] input: &str, #[case] expected: Vec<i64>) {
+fn test_stream_deserializer_next_integer(#[case] input: &str, #[case] expected: Vec<i64>) {
     let results: Result<Vec<i64>, _> = StreamDeserializer::new(input).collect();
     assert_eq!(results.unwrap(), expected);
 }
 
-#[test]
-fn test_stream_deserializer_mixed_types() {
+#[rstest]
+fn test_stream_deserializer_next_record() {
     #[derive(Debug, Deserialize, PartialEq)]
     struct Record {
         name: String,
@@ -302,14 +302,20 @@ fn test_stream_deserializer_mixed_types() {
     );
 }
 
-#[test]
-fn test_stream_deserializer_error_propagation() {
+#[rstest]
+fn test_stream_deserializer_collect_error() {
     let input = "1 2 [invalid";
-    let results: Vec<Result<i64, _>> = StreamDeserializer::new(input).collect();
-    assert_eq!(results.len(), 3);
-    assert_eq!(results[0].as_ref().unwrap(), &1);
-    assert_eq!(results[1].as_ref().unwrap(), &2);
-    assert!(results[2].is_err());
+    let results: Vec<_> = StreamDeserializer::<i64>::new(input).collect();
+    assert_eq!(
+        results,
+        vec![
+            Ok(1),
+            Ok(2),
+            Err(EdnError::Parse(ParseError::UnexpectedEof {
+                offset: input.len()
+            })),
+        ]
+    );
 }
 
 #[rstest]

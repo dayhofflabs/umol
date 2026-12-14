@@ -1,9 +1,17 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+#[cfg(feature = "bignum")]
+use bigdecimal::BigDecimal;
+#[cfg(feature = "indexmap")]
+use indexmap::IndexMap;
+#[cfg(feature = "bignum")]
+use num_bigint::BigInt;
 use rstest::rstest;
 
 use super::{FromEdn, ToEdn};
+#[cfg(feature = "bignum")]
+use crate::serde::EdnBigDecimal;
 use crate::{
     read_all, read_string, DeError, Edn, EdnError, EdnKeyword, EdnMap, EdnSeq, EdnSet,
     EdnStreamDeserializer, EdnSymbol, ParseError,
@@ -78,19 +86,20 @@ fn test_i32_from_edn_error_out_of_range() {
     assert!(matches!(err, DeError::OutOfRange { target: "i32", .. }));
 }
 
-#[test]
-fn test_vec_roundtrip() {
-    let v = vec![1i32, 2, 3];
-    let e = v.to_edn();
-    assert_eq!(Vec::<i32>::from_edn(&e).unwrap(), v);
+#[rstest]
+#[case::empty(vec![], &[])]
+#[case::integers(vec![1, 2, 3], &[Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
+fn test_vec_to_edn(#[case] values: Vec<i32>, #[case] expected: &[Edn<'_>]) {
+    let edn = values.to_edn();
+    assert_eq!(edn.as_vector().unwrap(), expected);
+    assert_eq!(Vec::<i32>::from_edn(&edn).unwrap(), values);
 }
 
-#[test]
-fn test_vec_accepts_list_and_vector() {
-    let vector = Edn::Vector(EdnSeq::from(vec![Edn::Int(1), Edn::Int(2)]));
-    let list = Edn::List(EdnSeq::from(vec![Edn::Int(1), Edn::Int(2)]));
-    assert_eq!(Vec::<i32>::from_edn(&vector).unwrap(), vec![1, 2]);
-    assert_eq!(Vec::<i32>::from_edn(&list).unwrap(), vec![1, 2]);
+#[rstest]
+#[case::vector(Edn::Vector(vec![Edn::Int(1), Edn::Int(2)].into()))]
+#[case::list(Edn::List(vec![Edn::Int(1), Edn::Int(2)].into()))]
+fn test_vec_from_edn(#[case] edn: Edn<'_>) {
+    assert_eq!(Vec::<i32>::from_edn(&edn).unwrap(), vec![1, 2]);
 }
 
 #[rstest]
@@ -407,6 +416,38 @@ fn test_hashset_roundtrip() {
     assert_eq!(HashSet::<i32>::from_edn(&e).unwrap(), s);
 }
 
+#[cfg(feature = "indexmap")]
+#[rstest]
+#[case::empty("{}", IndexMap::new())]
+#[case::entries("{3 false 1 true}", IndexMap::from([(1, true), (3, false)]))]
+fn test_index_map_from_edn(#[case] input: &str, #[case] entries: IndexMap<i64, bool>) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(IndexMap::<i64, bool>::from_edn(&tree).unwrap(), entries);
+    assert_eq!(IndexMap::<i64, bool>::from_edn_str(input).unwrap(), entries);
+    assert_eq!(entries.to_edn(), tree);
+}
+
+#[cfg(feature = "indexmap")]
+#[rstest]
+#[case::container("[]", "map", "vector")]
+#[case::key("{:x true}", "int", "keyword")]
+#[case::value("{1 7}", "bool", "int")]
+fn test_index_map_from_edn_error(
+    #[case] input: &str,
+    #[case] expected: &'static str,
+    #[case] got: &'static str,
+) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(
+        IndexMap::<i64, bool>::from_edn(&tree),
+        Err(DeError::TypeMismatch {
+            expected,
+            got,
+            path: vec![]
+        })
+    );
+}
+
 #[rstest]
 #[case::list(r#"("λ" "a\nb"):end"#)]
 #[case::vector(r#"["λ" "a\nb"]:end"#)]
@@ -507,18 +548,11 @@ fn test_tuple4_roundtrip() {
     assert_eq!(<(i32, i32, i32, i32)>::from_edn(&e).unwrap(), t);
 }
 
-#[test]
+#[rstest]
 fn test_array_to_edn() {
-    let arr = [10i32, 20];
-    let e = arr.to_edn();
-    assert_eq!(Vec::<i32>::from_edn(&e).unwrap(), vec![10, 20]);
-}
-
-#[test]
-fn test_vec_to_edn_empty() {
-    let v: Vec<i32> = vec![];
-    let e = v.to_edn();
-    assert!(matches!(e, Edn::Vector(s) if s.is_empty()));
+    let edn = [10i32, 20].to_edn();
+    assert_eq!(edn.as_vector().unwrap(), &[Edn::Int(10), Edn::Int(20)]);
+    assert_eq!(Vec::<i32>::from_edn(&edn).unwrap(), vec![10, 20]);
 }
 
 #[test]
@@ -616,4 +650,62 @@ fn test_tuple_from_edn_stream_nested() {
     );
     assert!(matches!(value.7, Cow::Borrowed("é")));
     de.expect_eof().unwrap();
+}
+
+#[cfg(feature = "bignum")]
+#[rstest]
+#[case::integer("-17", -17)]
+#[case::suffix("17N", 17)]
+#[case::large("9223372036854775808N", 9223372036854775808)]
+#[case::promoted("-9223372036854775809", -9223372036854775809)]
+fn test_big_int_from_edn(#[case] input: &str, #[case] expected: i128) {
+    let integer = BigInt::from(expected);
+    let tree = read_string(input).unwrap();
+    assert_eq!(BigInt::from_edn(&tree).unwrap(), integer);
+    assert_eq!(BigInt::from_edn_str(input).unwrap(), integer);
+    assert_eq!(integer.to_edn(), Edn::BigInt(integer));
+}
+
+#[cfg(feature = "bignum")]
+#[rstest]
+fn test_big_int_from_edn_error() {
+    assert_eq!(
+        BigInt::from_edn(&Edn::Float(1.0)),
+        Err(DeError::TypeMismatch {
+            expected: "bigint",
+            got: "float",
+            path: vec![]
+        })
+    );
+}
+
+#[cfg(feature = "bignum")]
+#[rstest]
+#[case::integer("17M", 17, 0)]
+#[case::fraction("-3.125M", -3125, 3)]
+#[case::exponent("125e-7M", 125, 7)]
+fn test_big_decimal_from_edn(#[case] input: &str, #[case] coefficient: i64, #[case] scale: i64) {
+    let decimal = BigDecimal::new(coefficient.into(), scale);
+    let wrapped = EdnBigDecimal::new(decimal.clone());
+    let tree = Edn::BigDecimal(wrapped.clone());
+    assert_eq!(BigDecimal::from_edn(&tree).unwrap(), decimal);
+    assert_eq!(BigDecimal::from_edn_str(input).unwrap(), decimal);
+    assert_eq!(decimal.to_edn(), tree);
+    assert_eq!(EdnBigDecimal::from_edn(&tree).unwrap(), wrapped);
+    assert_eq!(EdnBigDecimal::from_edn_str(input).unwrap(), wrapped);
+    assert_eq!(wrapped.to_edn(), tree);
+}
+
+#[cfg(feature = "bignum")]
+#[rstest]
+#[case::float(Edn::Float(3.125), "float")]
+#[case::integer(Edn::Int(17), "int")]
+fn test_big_decimal_from_edn_error(#[case] value: Edn<'_>, #[case] got: &'static str) {
+    let error = DeError::TypeMismatch {
+        expected: "bigdecimal",
+        got,
+        path: vec![],
+    };
+    assert_eq!(BigDecimal::from_edn(&value), Err(error.clone()));
+    assert_eq!(EdnBigDecimal::from_edn(&value), Err(error));
 }

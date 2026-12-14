@@ -70,15 +70,20 @@ impl fmt::Display for EdnBigDecimal {
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     #[cfg(feature = "serde")]
     use std::str::FromStr;
 
+    #[cfg(feature = "serde")]
+    use bigdecimal::BigDecimal;
     use rstest::rstest;
 
-    use super::*;
+    use super::EdnBigDecimal;
     #[cfg(feature = "serde")]
     use crate::serde::{from_str, to_string};
+    #[cfg(feature = "serde")]
+    use crate::{DeError, EdnError};
 
     #[rstest]
     #[case::fraction("1.0", "1.00")]
@@ -114,36 +119,42 @@ mod tests {
     #[rstest]
     #[case::pi("3.14159265358979323846", "3.14159265358979323846M")]
     #[case::negative("-1.5", "-1.5M")]
-    fn test_edn_bigdecimal_serialize(#[case] input: &str, #[case] expected: &str) {
+    fn test_edn_big_decimal_serialize(#[case] input: &str, #[case] expected: &str) {
         let d = EdnBigDecimal::new(BigDecimal::from_str(input).unwrap());
         assert_eq!(to_string(&d).unwrap(), expected);
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigdecimal_serialize_json() {
+    #[rstest]
+    fn test_edn_big_decimal_serialize_json() {
         let d = EdnBigDecimal::new(BigDecimal::from_str("1.5").unwrap());
         let json = serde_json::to_string(&d).unwrap();
         assert_eq!(json, "\"1.5\"");
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigdecimal_deserialize() {
+    #[rstest]
+    fn test_edn_big_decimal_deserialize() {
         let d: EdnBigDecimal = from_str("3.14M").unwrap();
         assert_eq!(*d.as_inner(), BigDecimal::from_str("3.14").unwrap());
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigdecimal_deserialize_error() {
-        let result: Result<EdnBigDecimal, _> = from_str("3.14");
-        assert!(result.is_err(), "expected error, got {:?}", result);
+    #[rstest]
+    fn test_edn_big_decimal_deserialize_error() {
+        assert_eq!(
+            from_str::<EdnBigDecimal>("3.14"),
+            Err(EdnError::De(DeError::TypeMismatch {
+                expected: "bigdecimal",
+                got: "float",
+                path: vec![]
+            }))
+        );
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigdecimal_roundtrip() {
+    #[rstest]
+    fn test_edn_big_decimal_serialize_roundtrip() {
         let d = EdnBigDecimal::new(BigDecimal::from_str("999999.999999").unwrap());
         let edn = to_string(&d).unwrap();
         let parsed: EdnBigDecimal = from_str(&edn).unwrap();
@@ -151,8 +162,8 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigdecimal_serialize_in_struct() {
+    #[rstest]
+    fn test_edn_big_decimal_serialize_in_struct() {
         #[derive(::serde::Serialize, ::serde::Deserialize, Debug, PartialEq)]
         struct Wrapper {
             ratio: EdnBigDecimal,

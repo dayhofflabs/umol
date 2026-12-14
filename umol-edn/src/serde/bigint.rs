@@ -132,32 +132,57 @@ impl<'de> Deserialize<'de> for EdnBigInt {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "serde")]
+    use std::str::FromStr;
+
+    use num_bigint::BigInt;
     use rstest::rstest;
 
-    use super::*;
-    use crate::read_string;
+    use super::EdnBigInt;
     #[cfg(feature = "serde")]
     use crate::serde::{from_str, to_string};
+    use crate::{read_string, DeError, Edn, EdnError, FromEdn, ToEdn};
 
-    #[test]
-    fn test_edn_bigint_from_edn() {
-        let edn = read_string("123456789012345678901234567890N").unwrap();
-        let n: EdnBigInt = EdnBigInt::from_edn(&edn).unwrap();
-        assert_eq!(
-            n.0,
-            BigInt::from_str("123456789012345678901234567890").unwrap()
-        );
+    #[rstest]
+    #[case::negative("-17", -17)]
+    #[case::large("123456789012345678901234567890", 123456789012345678901234567890)]
+    fn test_edn_big_int_from_str(#[case] input: &str, #[case] expected: i128) {
+        let mut integer = input.parse::<EdnBigInt>().unwrap();
+        assert_eq!(*integer, BigInt::from(expected));
+        *integer += 1;
+        assert_eq!(integer.into_inner(), BigInt::from(expected + 1));
     }
 
-    #[test]
-    fn test_edn_bigint_from_edn_error() {
-        let edn = read_string("17").unwrap();
-        let result: Result<EdnBigInt, _> = EdnBigInt::from_edn(&edn);
-        assert!(result.is_err());
+    #[rstest]
+    #[case::empty("")]
+    #[case::suffix("17N")]
+    #[case::fraction("1.5")]
+    fn test_edn_big_int_from_str_error(#[case] input: &str) {
+        let error = input.parse::<BigInt>().unwrap_err();
+        assert_eq!(input.parse::<EdnBigInt>(), Err(error));
     }
 
-    #[test]
-    fn test_edn_bigint_to_edn() {
+    #[rstest]
+    fn test_edn_big_int_from_edn() {
+        let input = "123456789012345678901234567890N";
+        let edn = read_string(input).unwrap();
+        let integer = EdnBigInt::from(BigInt::from(123456789012345678901234567890i128));
+        assert_eq!(EdnBigInt::from_edn(&edn).unwrap(), integer);
+        assert_eq!(EdnBigInt::from_edn_str(input).unwrap(), integer);
+    }
+
+    #[rstest]
+    fn test_edn_big_int_from_edn_error() {
+        let error = DeError::TypeMismatch {
+            expected: "bigint",
+            got: "int",
+            path: vec![],
+        };
+        assert_eq!(EdnBigInt::from_edn(&Edn::Int(17)), Err(error.clone()));
+        assert_eq!(EdnBigInt::from_edn_str("17"), Err(EdnError::De(error)));
+    }
+
+    #[rstest]
+    fn test_edn_big_int_to_edn() {
         let n = EdnBigInt::new(BigInt::from(17));
         assert_eq!(n.to_edn(), Edn::BigInt(BigInt::from(17)));
     }
@@ -167,22 +192,22 @@ mod tests {
     #[case::large_positive("123456789012345678901234567890", "123456789012345678901234567890N")]
     #[case::negative("-17", "-17N")]
     #[case::zero("0", "0N")]
-    fn test_edn_bigint_serialize(#[case] input: &str, #[case] expected: &str) {
+    fn test_edn_big_int_serialize(#[case] input: &str, #[case] expected: &str) {
         let n = EdnBigInt::new(BigInt::from_str(input).unwrap());
         assert_eq!(to_string(&n).unwrap(), expected);
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigint_serialize_json() {
+    #[rstest]
+    fn test_edn_big_int_serialize_json() {
         let n = EdnBigInt::new(BigInt::from(17));
         let json = serde_json::to_string(&n).unwrap();
         assert_eq!(json, "\"17\"");
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigint_deserialize() {
+    #[rstest]
+    fn test_edn_big_int_deserialize() {
         let n: EdnBigInt = from_str("123456789012345678901234567890N").unwrap();
         assert_eq!(
             n.0,
@@ -191,15 +216,21 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigint_deserialize_error() {
-        let result: Result<EdnBigInt, _> = from_str("17");
-        assert!(result.is_err(), "expected error, got {:?}", result);
+    #[rstest]
+    fn test_edn_big_int_deserialize_error() {
+        assert_eq!(
+            from_str::<EdnBigInt>("17"),
+            Err(EdnError::De(DeError::TypeMismatch {
+                expected: "bigint",
+                got: "int",
+                path: vec![]
+            }))
+        );
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigint_roundtrip() {
+    #[rstest]
+    fn test_edn_big_int_serialize_roundtrip() {
         let n = EdnBigInt::new(BigInt::from_str("999999999999999999999").unwrap());
         let edn = to_string(&n).unwrap();
         let parsed: EdnBigInt = from_str(&edn).unwrap();
@@ -207,8 +238,8 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_bigint_serialize_in_struct() {
+    #[rstest]
+    fn test_edn_big_int_serialize_in_struct() {
         #[derive(::serde::Serialize, ::serde::Deserialize, Debug, PartialEq)]
         struct Wrapper {
             count: EdnBigInt,

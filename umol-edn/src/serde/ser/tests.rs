@@ -540,18 +540,18 @@ fn test_to_value_f32() {
     assert!(matches!(edn, Edn::Float(_)));
 }
 
-#[test]
+#[rstest]
 fn test_to_value_tuple() {
     let edn = to_value(&(1i64, 2i64)).unwrap();
-    assert!(edn.is_vector());
+    assert_eq!(edn.as_vector().unwrap(), &[Edn::Int(1), Edn::Int(2)]);
 }
 
-#[test]
+#[rstest]
 fn test_to_value_tuple_struct() {
     #[derive(Serialize)]
     struct Pair(i64, i64);
     let edn = to_value(&Pair(3, 4)).unwrap();
-    assert!(edn.is_vector());
+    assert_eq!(edn.as_vector().unwrap(), &[Edn::Int(3), Edn::Int(4)]);
 }
 
 #[test]
@@ -568,11 +568,12 @@ fn test_to_value_some() {
     assert_eq!(edn, Edn::Int(5));
 }
 
-#[test]
-fn test_to_value_seq() {
-    let edn = to_value(&vec![1i64, 2, 3]).unwrap();
-    assert!(edn.is_vector());
-    assert_eq!(edn.as_vector().unwrap().len(), 3);
+#[rstest]
+#[case::empty(vec![], &[])]
+#[case::integers(vec![1, 2, 3], &[Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
+fn test_to_value_vector(#[case] values: Vec<i64>, #[case] expected: &[Edn<'_>]) {
+    let edn = to_value(&values).unwrap();
+    assert_eq!(edn.as_vector().unwrap(), expected);
 }
 
 #[rstest]
@@ -623,9 +624,11 @@ fn test_to_value_set() {
 }
 
 #[rstest]
-fn test_to_value_list() {
-    let edn = to_value(&EdnList(vec![1i64, 2])).unwrap();
-    assert_eq!(edn.as_list().unwrap(), [Edn::Int(1), Edn::Int(2)]);
+#[case::empty(vec![], &[])]
+#[case::integers(vec![1, 2], &[Edn::Int(1), Edn::Int(2)])]
+fn test_to_value_list(#[case] values: Vec<i64>, #[case] expected: &[Edn<'_>]) {
+    let edn = to_value(&EdnList(values)).unwrap();
+    assert_eq!(edn.as_list().unwrap(), expected);
 }
 
 #[rstest]

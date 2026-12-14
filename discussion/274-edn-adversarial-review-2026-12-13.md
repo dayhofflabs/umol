@@ -1539,14 +1539,29 @@ The only dependency on work in 271 is the cursor method used in S1b.
   all-feature rustdoc, both benchmark smoke tests and the graph IR
   library check passed.
 
-- **S2b · Additive** [dep: S0a, S0d.1, S1b, S1h, S2a] **Check names and
-  observable behavior** (N8–N10, T2–T5, T8). Apply the
-  [nomenclature review](#nomenclature) across both crates, including
-  private helpers, errors and test names. Distinguish Serde cases from
-  direct cursor tests. Check actual list and vector variants, malformed
-  discards, native big-number conversions and `IndexMap` entries.
-  Keep property laws intact. The [coverage evidence](#measured-module-coverage)
-  supplies cases, without prescribing a `Debug` spelling for T12.
+- **S2b · Additive** [dep: S0a, S0d.1, S1b, S1h, S2a] **Completed.** The
+  [naming review](#nomenclature) covered both crates. Public names and
+  errors are unchanged. In the [reader derive](../umol-edn-macros/src/derive_from_edn.rs),
+  `FieldKind` has unit variants and `FieldInfo` borrows the identifier
+  and type. The affected tests name the operations, including `cmp`
+  and `fmt` (N8–N10). The [property tests](../umol-edn/tests/property.rs)
+  name recursive and sequence comparison explicitly. Their generators
+  and laws are unchanged.
+
+  The [conformance cases](../umol-edn/tests/conformance.rs) call Serde
+  explicitly (T3). Four tables with 40 cases also call the native cursor
+  directly. Both malformed discards must fail in `serde::from_str` and
+  `read_all`, which would accept a complete discard alone (T4). Tree,
+  macro and [Serde tests](../umol-edn/tests/parity.rs) distinguish list
+  and vector variants, including empty and nested sequences (T2).
+
+  [Native conversions](../umol-edn/src/traits/tests.rs) cover `IndexMap`
+  entries independently of iteration order, both big-number types and
+  the decimal wrapper (T5). [Integer wrapper tests](../umol-edn/src/serde/bigint.rs)
+  cover parsing, mutation and extraction (T8). The full default,
+  Serde-only and all-feature suites passed, as did library and macro
+  tests with `macros,indexmap,bignum` alone, the macro crate suite,
+  the renamed consumer and Clippy.
 
 - **S2c · Additive** [dep: S0b, S2b] **Publish accurate contracts**
   (D3, D5–D10, D12–D13). Apply the [documentation corrections](#documentation)

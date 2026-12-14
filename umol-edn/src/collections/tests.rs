@@ -282,7 +282,7 @@ fn test_edn_map_from_iter() {
     "{(:k) [(1 2 3) [4 5 6]]}",
     Ordering::Equal
 )]
-fn test_edn_map_ord(#[case] left: &str, #[case] right: &str, #[case] expected: Ordering) {
+fn test_edn_map_cmp(#[case] left: &str, #[case] right: &str, #[case] expected: Ordering) {
     let Edn::Map(left) = read_string(left).unwrap() else {
         unreachable!()
     };
@@ -341,7 +341,7 @@ fn test_edn_set_from_iter() {
 #[case::nested_map("#{{1 2}}", "#{{1 3}}", Ordering::Less)]
 #[case::nested_set("#{#{1}}", "#{#{2}}", Ordering::Less)]
 #[case::sequence_kind("#{(1)}", "#{[1]}", Ordering::Equal)]
-fn test_edn_set_ord(#[case] left: &str, #[case] right: &str, #[case] expected: Ordering) {
+fn test_edn_set_cmp(#[case] left: &str, #[case] right: &str, #[case] expected: Ordering) {
     let Edn::Set(left) = read_string(left).unwrap() else {
         unreachable!()
     };
@@ -383,8 +383,8 @@ fn test_edn_seq_ref_into_iter() {
     assert_eq!(count, 1);
 }
 
-#[test]
-fn test_edn_seq_partial_ord() {
+#[rstest]
+fn test_edn_seq_partial_cmp() {
     let a: EdnSeq<'_> = vec![Edn::Int(1)].into();
     let b: EdnSeq<'_> = vec![Edn::Int(2)].into();
     assert_eq!(a.partial_cmp(&b), Some(Ordering::Less));

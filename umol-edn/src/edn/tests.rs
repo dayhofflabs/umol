@@ -76,11 +76,11 @@ fn test_symbol_into_owned() {
     assert_eq!(owned.as_str(), "hello");
 }
 
-#[test]
-fn test_symbol_ord() {
+#[rstest]
+fn test_edn_symbol_cmp() {
     let a = EdnSymbol::new("alpha");
     let b = EdnSymbol::new("beta");
-    assert!(a < b);
+    assert_eq!(a.cmp(&b), Ordering::Less);
     assert_eq!(a.partial_cmp(&b), Some(Ordering::Less));
 }
 
@@ -91,11 +91,11 @@ fn test_keyword_into_owned() {
     assert_eq!(owned.as_str(), "key");
 }
 
-#[test]
-fn test_keyword_ord() {
+#[rstest]
+fn test_edn_keyword_cmp() {
     let a = EdnKeyword::new("alpha");
     let b = EdnKeyword::new("beta");
-    assert!(a < b);
+    assert_eq!(a.cmp(&b), Ordering::Less);
     assert_eq!(a.partial_cmp(&b), Some(Ordering::Less));
 }
 
@@ -249,48 +249,31 @@ fn test_edn_into_owned() {
     }
 }
 
-#[test]
-fn test_edn_ord_cross_variant() {
-    assert!(Edn::Nil < Edn::Bool(false));
-    assert!(Edn::Bool(true) < Edn::Int(0));
-    assert!(Edn::Int(0) < Edn::Float(0.0));
-}
-
-#[test]
-fn test_edn_ord_same_variant() {
-    assert!(Edn::Bool(false) < Edn::Bool(true));
-    assert!(Edn::Int(1) < Edn::Int(2));
-    assert!(Edn::Float(1.0) < Edn::Float(2.0));
-    assert!(Edn::Char('a') < Edn::Char('b'));
-    assert!(Edn::Str(Cow::Borrowed("a")) < Edn::Str(Cow::Borrowed("b")));
-    assert!(Edn::Keyword(EdnKeyword::new("a")) < Edn::Keyword(EdnKeyword::new("b")));
-    assert!(Edn::Symbol(EdnSymbol::new("a")) < Edn::Symbol(EdnSymbol::new("b")));
-}
-
-#[test]
-fn test_edn_partial_ord() {
-    assert_eq!(Edn::Int(1).partial_cmp(&Edn::Int(2)), Some(Ordering::Less));
-}
-
-#[test]
-fn test_edn_ord_list_vector() {
-    let l1 = Edn::List(vec![Edn::Int(1)].into());
-    let l2 = Edn::List(vec![Edn::Int(2)].into());
-    assert!(l1 < l2);
-
-    let v1 = Edn::Vector(vec![Edn::Int(1)].into());
-    let v2 = Edn::Vector(vec![Edn::Int(2)].into());
-    assert!(v1 < v2);
-}
-
-#[test]
-fn test_edn_ord_tagged() {
-    let t1 = Edn::Tagged(Cow::Borrowed("a"), Box::new(Edn::Int(1)));
-    let t2 = Edn::Tagged(Cow::Borrowed("b"), Box::new(Edn::Int(1)));
-    assert!(t1 < t2);
-
-    let t3 = Edn::Tagged(Cow::Borrowed("a"), Box::new(Edn::Int(2)));
-    assert!(t1 < t3);
+#[rstest]
+#[case::nil_bool(Edn::Nil, Edn::Bool(false))]
+#[case::bool_int(Edn::Bool(true), Edn::Int(0))]
+#[case::int_float(Edn::Int(0), Edn::Float(0.0))]
+#[case::bool(Edn::Bool(false), Edn::Bool(true))]
+#[case::int(Edn::Int(1), Edn::Int(2))]
+#[case::float(Edn::Float(1.0), Edn::Float(2.0))]
+#[case::char(Edn::Char('a'), Edn::Char('b'))]
+#[case::string(Edn::string("a"), Edn::string("b"))]
+#[case::keyword(Edn::keyword("a"), Edn::keyword("b"))]
+#[case::symbol(Edn::symbol("a"), Edn::symbol("b"))]
+#[case::list(Edn::List(vec![Edn::Int(1)].into()), Edn::List(vec![Edn::Int(2)].into()))]
+#[case::vector(Edn::Vector(vec![Edn::Int(1)].into()), Edn::Vector(vec![Edn::Int(2)].into()))]
+#[case::tag(
+    Edn::Tagged("a".into(), Box::new(Edn::Int(1))),
+    Edn::Tagged("b".into(), Box::new(Edn::Int(1))),
+)]
+#[case::payload(
+    Edn::Tagged("a".into(), Box::new(Edn::Int(1))),
+    Edn::Tagged("a".into(), Box::new(Edn::Int(2))),
+)]
+fn test_edn_cmp(#[case] left: Edn<'_>, #[case] right: Edn<'_>) {
+    assert_eq!(left.cmp(&right), Ordering::Less);
+    assert_eq!(left.partial_cmp(&right), Some(Ordering::Less));
+    assert_eq!(right.cmp(&left), Ordering::Greater);
 }
 
 #[test]

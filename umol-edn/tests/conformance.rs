@@ -1,30 +1,21 @@
-//! EDN conformance tests — parser and streaming paths.
+//! EDN conformance for the tree reader and Serde. The whitespace and
+//! character cases also exercise the native cursor directly.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-#[cfg(feature = "bignum")]
-use std::str::FromStr;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::Arc;
 
+#[cfg(feature = "bignum")]
+use bigdecimal::BigDecimal;
+#[cfg(feature = "bignum")]
+use num_bigint::BigInt;
 use rstest::{fixture, rstest};
-use serde::Deserialize;
-use umol_edn::serde::{from_str, from_str_with, DynEdn};
+use umol_edn::serde::{self, DynEdn};
 use umol_edn::{
-    read_all_with, read_string_with, DuplicateKeyPolicy, Edn, EdnError, EdnMap, EdnSet,
-    EdnStreamDeserializer, EdnSymbol, ParseConfig, ParseError,
+    read_all, read_string, read_string_with, DuplicateKeyPolicy, Edn, EdnError, EdnMap, EdnSet,
+    EdnStreamDeserializer, ParseConfig, ParseError,
 };
-
-fn cfg() -> ParseConfig {
-    ParseConfig::default()
-}
-
-fn parse(input: &str) -> Result<Edn<'_>, EdnError> {
-    read_string_with(input, &cfg())
-}
-
-fn stream<'a, T: Deserialize<'a>>(input: &'a str) -> Result<T, EdnError> {
-    from_str_with(input, &cfg())
-}
 
 #[rstest]
 #[case::space(" ")]
@@ -54,13 +45,11 @@ fn stream<'a, T: Deserialize<'a>>(input: &'a str) -> Result<T, EdnError> {
 #[case::medium_mathematical_space("\u{205F}")]
 #[case::ideographic_space("\u{3000}")]
 #[case::mixed(" \t\n\r,\u{000C}\u{2009}")]
-fn test_read_string_with_whitespace(#[case] whitespace: &str) {
+fn test_read_string_whitespace(#[case] whitespace: &str) {
     let input = format!("{whitespace}[1{whitespace}2]{whitespace}");
-    assert_eq!(
-        parse(&input).unwrap(),
-        Edn::Vector(vec![Edn::Int(1), Edn::Int(2)].into())
-    );
-    assert_eq!(stream::<Vec<i64>>(&input).unwrap(), vec![1, 2]);
+    let tree = read_string(&input).unwrap();
+    assert_eq!(tree.as_vector().unwrap(), &[Edn::Int(1), Edn::Int(2)]);
+    assert_eq!(serde::from_str::<Vec<i64>>(&input).unwrap(), vec![1, 2]);
 
     let mut reader = EdnStreamDeserializer::new(&input);
     reader.consume_byte(b'[').unwrap();
@@ -74,81 +63,63 @@ fn test_read_string_with_whitespace(#[case] whitespace: &str) {
 #[case::zero_width_space('\u{200B}')]
 #[case::bom('\u{FEFF}')]
 #[case::file_separator('\u{001C}')]
-fn test_read_string_with_whitespace_error(#[case] c: char) {
+fn test_read_string_whitespace_error(#[case] c: char) {
     let input = format!("1{c}");
     let expected = ParseError::InvalidNumber { offset: 0 };
     assert_eq!(
-        parse(&input).unwrap_err(),
+        read_string(&input).unwrap_err(),
         EdnError::Parse(expected.clone())
     );
     let mut reader = EdnStreamDeserializer::new(&input);
     assert_eq!(reader.read_i64(), Err(expected));
 }
 
-#[test]
-fn test_comma_in_collections() {
-    assert_eq!(
-        parse("[1, 2, 3]").unwrap(),
-        Edn::Vector(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)].into())
-    );
-}
-
-#[test]
-fn test_comma_in_collections_streaming() {
-    assert_eq!(stream::<Vec<i64>>("[1, 2, 3]").unwrap(), vec![1, 2, 3]);
-}
-
-#[test]
-fn test_delimiters_no_whitespace() {
-    assert_eq!(
-        parse("[1[2]]").unwrap(),
-        Edn::Vector(vec![Edn::Int(1), Edn::Vector(vec![Edn::Int(2)].into())].into())
-    );
-    assert_eq!(read_all_with("[1]2", &cfg()).unwrap().len(), 2);
-}
-
-#[test]
-fn test_hash_is_not_delimiter() {
-    assert_eq!(
-        parse("foo#bar").unwrap(),
-        Edn::Symbol(EdnSymbol::new("foo#bar"))
-    );
-    assert_eq!(
-        parse("[a#b]").unwrap(),
-        Edn::Vector(vec![Edn::Symbol(EdnSymbol::new("a#b"))].into())
-    );
-}
-
-#[test]
-fn test_nil() {
-    assert_eq!(parse("nil").unwrap(), Edn::Nil);
-}
-
-#[test]
-fn test_nil_streaming() {
-    assert_eq!(stream::<Option<i64>>("nil").unwrap(), None);
+#[rstest]
+#[case::commas("[1, 2, 3]", &[Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
+#[case::hash("[a#b]", &[Edn::symbol("a#b")])]
+#[case::character(r"[\a 1]", &[Edn::Char('a'), Edn::Int(1)])]
+#[case::comment("[1 ; comment\n 2]", &[Edn::Int(1), Edn::Int(2)])]
+fn test_read_string_vector(#[case] input: &str, #[case] expected: &[Edn<'_>]) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(tree.as_vector().unwrap(), expected);
 }
 
 #[rstest]
+fn test_read_string_delimiters() {
+    let tree = read_string("[1[2]]").unwrap();
+    let [Edn::Int(1), Edn::Vector(inner)] = tree.as_vector().unwrap() else {
+        panic!("expected an integer and a vector");
+    };
+    assert_eq!(inner.as_ref(), &[Edn::Int(2)]);
+}
+
+#[rstest]
+fn test_read_all_delimiters() {
+    let forms = read_all("[1]2").unwrap();
+    let [Edn::Vector(inner), Edn::Int(2)] = forms.as_slice() else {
+        panic!("expected a vector and an integer");
+    };
+    assert_eq!(inner.as_ref(), &[Edn::Int(1)]);
+}
+
+#[rstest]
+#[case::nil("nil", Edn::Nil)]
 #[case::true_val("true", Edn::Bool(true))]
 #[case::false_val("false", Edn::Bool(false))]
-fn test_booleans(#[case] input: &str, #[case] expected: Edn<'_>) {
-    assert_eq!(parse(input).unwrap(), expected);
+fn test_read_string_literals(#[case] input: &str, #[case] expected: Edn<'_>) {
+    assert_eq!(read_string(input).unwrap(), expected);
+}
+
+#[rstest]
+fn test_serde_from_str_option() {
+    assert_eq!(serde::from_str::<Option<i64>>("nil").unwrap(), None);
 }
 
 #[rstest]
 #[case::true_val("true", true)]
 #[case::false_val("false", false)]
-fn test_booleans_streaming(#[case] input: &str, #[case] expected: bool) {
-    assert_eq!(stream::<bool>(input).unwrap(), expected);
-}
-
-#[rstest]
-#[case::nil_capitalized("Nil")]
-#[case::true_upper("TRUE")]
-#[case::false_capitalized("False")]
-fn test_case_sensitive(#[case] input: &str) {
-    assert!(matches!(parse(input).unwrap(), Edn::Symbol(_)));
+fn test_serde_from_str_bool(#[case] input: &str, #[case] expected: bool) {
+    assert_eq!(serde::from_str::<bool>(input).unwrap(), expected);
 }
 
 #[rstest]
@@ -161,19 +132,22 @@ fn test_case_sensitive(#[case] input: &str) {
 #[case::quote(r#""quote\"here""#, "quote\"here")]
 #[case::literal_backslash(r#""\\u00e9""#, r"\u00e9")]
 #[case::accent(r#""é""#, "é")]
-fn test_read_string_with_escapes(#[case] input: &str, #[case] expected: &str) {
-    assert_eq!(parse(input).unwrap(), Edn::string(expected));
-    assert_eq!(stream::<String>(input).unwrap(), expected);
+fn test_read_string_escapes(#[case] input: &str, #[case] expected: &str) {
+    assert_eq!(read_string(input).unwrap(), Edn::string(expected));
+    assert_eq!(serde::from_str::<String>(input).unwrap(), expected);
 }
 
 #[rstest]
 #[case::formfeed("\u{000C}")]
 #[case::unicode_whitespace("\u{0085}\u{00A0}\u{2009}\u{2028}\u{3000}")]
 #[case::comma(",")]
-fn test_read_string_with_string_whitespace(#[case] contents: &str) {
+fn test_read_string_quoted_whitespace(#[case] contents: &str) {
     let input = format!("\"{contents}\"");
-    assert_eq!(parse(&input).unwrap(), Edn::Str(Cow::Borrowed(contents)));
-    assert_eq!(stream::<String>(&input).unwrap(), contents);
+    assert_eq!(
+        read_string(&input).unwrap(),
+        Edn::Str(Cow::Borrowed(contents))
+    );
+    assert_eq!(serde::from_str::<String>(&input).unwrap(), contents);
     let mut reader = EdnStreamDeserializer::new(&input);
     assert_eq!(reader.read_string().unwrap(), contents);
     reader.expect_eof().unwrap();
@@ -194,21 +168,21 @@ fn test_read_string_with_string_whitespace(#[case] contents: &str) {
 #[case::invalid_hex(r#""\u00GG""#)]
 #[case::too_short(r#""\u41""#)]
 #[case::multibyte("\"\\u2\0`\u{07a0}")]
-fn test_read_string_with_escape_error(#[case] input: &str) {
+fn test_read_string_escape_error(#[case] input: &str) {
     let error = EdnError::Parse(ParseError::InvalidEscape { offset: 1 });
-    assert_eq!(parse(input), Err(error.clone()));
-    assert_eq!(stream::<String>(input), Err(error));
+    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(serde::from_str::<String>(input), Err(error));
 }
 
 #[rstest]
 #[case::unterminated(r#""hello"#)]
 #[case::escape_at_eof(r#""é\"#)]
-fn test_read_string_with_string_eof(#[case] input: &str) {
+fn test_read_string_quoted_eof(#[case] input: &str) {
     let error = EdnError::Parse(ParseError::UnexpectedEof {
         offset: input.len(),
     });
-    assert_eq!(parse(input), Err(error.clone()));
-    assert_eq!(stream::<String>(input), Err(error));
+    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(serde::from_str::<String>(input), Err(error));
 }
 
 #[rstest]
@@ -224,24 +198,24 @@ fn test_read_string_with_string_eof(#[case] input: &str) {
 #[case::unicode_formfeed(r"\u000C", '\u{000C}')]
 #[case::unicode_comma(r"\u002C", ',')]
 #[case::unicode_thin_space(r"\u2009", '\u{2009}')]
-fn test_characters(#[case] input: &str, #[case] expected: char) {
-    assert_eq!(parse(input).unwrap(), Edn::Char(expected));
+fn test_read_string_char(#[case] input: &str, #[case] expected: char) {
+    assert_eq!(read_string(input).unwrap(), Edn::Char(expected));
 }
 
 #[rstest]
 #[case::formfeed(r"\formfeed")]
 #[case::backspace(r"\backspace")]
-fn test_formfeed_backspace_rejected(#[case] input: &str) {
-    assert!(parse(input).is_err(), "Edn should reject {input}");
-}
-
-#[rstest]
 #[case::backslash_space(r"\ ")]
 #[case::multi_char(r"\abc")]
 #[case::invalid_hex(r"\u00GG")]
 #[case::surrogate(r"\uD800")]
-fn test_characters_error(#[case] input: &str) {
-    assert!(parse(input).is_err());
+fn test_read_string_char_error(#[case] input: &str) {
+    assert_eq!(
+        read_string(input),
+        Err(EdnError::Parse(ParseError::InvalidCharLiteral {
+            offset: 1
+        }))
+    );
 }
 
 #[rstest]
@@ -252,23 +226,18 @@ fn test_characters_error(#[case] input: &str) {
 #[case::nonbreaking_space("\\\u{00A0}")]
 #[case::thin_space("\\\u{2009}")]
 #[case::line_separator("\\\u{2028}")]
-fn test_read_string_with_character_whitespace_error(#[case] input: &str) {
+fn test_read_string_character_whitespace_error(#[case] input: &str) {
     let expected = ParseError::InvalidCharLiteral { offset: 1 };
-    assert_eq!(parse(input).unwrap_err(), EdnError::Parse(expected.clone()));
     assert_eq!(
-        stream::<char>(input).unwrap_err(),
+        read_string(input).unwrap_err(),
+        EdnError::Parse(expected.clone())
+    );
+    assert_eq!(
+        serde::from_str::<char>(input).unwrap_err(),
         EdnError::Parse(expected.clone())
     );
     let mut reader = EdnStreamDeserializer::new(input);
     assert_eq!(reader.read_value_slice().unwrap_err(), expected);
-}
-
-#[test]
-fn test_termination() {
-    assert_eq!(
-        parse(r"[\a 1]").unwrap(),
-        Edn::Vector(vec![Edn::Char('a'), Edn::Int(1)].into())
-    );
 }
 
 #[rstest]
@@ -276,61 +245,43 @@ fn test_termination() {
 #[case::namespaced("ns/name")]
 #[case::dotted_ns("my.ns/sym")]
 #[case::interior("foo+bar-baz#qux:quux")]
-fn test_read_string_with_symbol(#[case] input: &str) {
-    assert_eq!(parse(input).unwrap(), Edn::symbol(input));
-}
-
-#[test]
-fn test_slash_alone() {
-    assert_eq!(parse("/").unwrap(), Edn::Symbol(EdnSymbol::new("/")));
-}
-
-#[rstest]
-#[case::dot(".", ".")]
-#[case::star("*", "*")]
-#[case::bang("!", "!")]
-#[case::underscore("_", "_")]
-#[case::question("?", "?")]
-#[case::dollar("$", "$")]
-#[case::percent("%", "%")]
-#[case::ampersand("&", "&")]
-#[case::equals("=", "=")]
-#[case::less_than("<", "<")]
-#[case::greater_than(">", ">")]
-fn test_start_chars(#[case] input: &str, #[case] name: &str) {
-    assert_eq!(parse(input).unwrap(), Edn::Symbol(EdnSymbol::new(name)));
-}
-
-#[test]
-fn test_sign_dot_first_char() {
-    assert!(matches!(parse("+a").unwrap(), Edn::Symbol(_)));
-    assert!(matches!(parse("-a").unwrap(), Edn::Symbol(_)));
-    assert!(matches!(parse(".a").unwrap(), Edn::Symbol(_)));
-    assert_eq!(parse("+1").unwrap(), Edn::Int(1));
-    assert_eq!(parse("-1").unwrap(), Edn::Int(-1));
+#[case::hash("foo#bar")]
+#[case::nil_capitalized("Nil")]
+#[case::true_upper("TRUE")]
+#[case::false_capitalized("False")]
+#[case::slash("/")]
+#[case::dot(".")]
+#[case::star("*")]
+#[case::bang("!")]
+#[case::underscore("_")]
+#[case::question("?")]
+#[case::dollar("$")]
+#[case::percent("%")]
+#[case::ampersand("&")]
+#[case::equals("=")]
+#[case::less_than("<")]
+#[case::greater_than(">")]
+#[case::plus("+a")]
+#[case::minus("-a")]
+#[case::dot_prefix(".a")]
+#[case::qualified_underscore("foo/_bar")]
+#[case::qualified("foo/bar")]
+fn test_read_string_symbol(#[case] input: &str) {
+    assert_eq!(read_string(input).unwrap(), Edn::symbol(input));
 }
 
 #[rstest]
 #[case::empty_name("ns/")]
 #[case::empty_prefix("/name")]
-fn test_empty_prefix_or_name(#[case] input: &str) {
-    assert!(parse(input).is_err());
-}
-
-#[rstest]
 #[case::double_slash("a/b/c")]
 #[case::digit_after_slash("foo/1bar")]
 #[case::hash_after_slash("foo/#bar")]
 #[case::colon_after_slash("foo/:bar")]
-fn test_symbol_slash_rejected(#[case] input: &str) {
-    assert!(parse(input).is_err(), "Edn should reject {input}");
-}
-
-#[rstest]
-#[case::underscore("foo/_bar")]
-#[case::simple("foo/bar")]
-fn test_post_slash_valid(#[case] input: &str) {
-    assert!(parse(input).is_ok());
+fn test_read_string_symbol_error(#[case] input: &str) {
+    assert_eq!(
+        read_string(input),
+        Err(EdnError::Parse(ParseError::InvalidSymbol { offset: 0 }))
+    );
 }
 
 #[rstest]
@@ -338,81 +289,66 @@ fn test_post_slash_valid(#[case] input: &str) {
 #[case::single_char(":a", "a")]
 #[case::namespaced(":ns/name", "ns/name")]
 #[case::dotted_ns(":my.ns/foo", "my.ns/foo")]
-fn test_keywords(#[case] input: &str, #[case] name: &str) {
-    assert_eq!(parse(input).unwrap(), Edn::keyword(name));
+#[case::dot(":.foo", ".foo")]
+#[case::plus(":+foo", "+foo")]
+#[case::minus(":-foo", "-foo")]
+#[case::hash(":foo/bar#baz", "foo/bar#baz")]
+#[case::colon(":foo/bar:baz", "foo/bar:baz")]
+#[case::qualified_dot(":foo/.bar", "foo/.bar")]
+#[case::qualified_plus(":foo/+bar", "foo/+bar")]
+#[case::qualified_minus(":foo/-bar", "foo/-bar")]
+fn test_read_string_keyword(#[case] input: &str, #[case] name: &str) {
+    assert_eq!(read_string(input).unwrap(), Edn::keyword(name));
 }
 
 #[rstest]
 #[case::bare(":foo", "foo")]
 #[case::namespaced(":ns/name", "ns/name")]
-fn test_keywords_streaming(#[case] input: &str, #[case] expected: &str) {
-    assert_eq!(stream::<String>(input).unwrap(), expected);
+fn test_serde_from_str_keyword(#[case] input: &str, #[case] expected: &str) {
+    assert_eq!(serde::from_str::<String>(input).unwrap(), expected);
 }
 
 #[rstest]
-#[case::single_digit(":0")]
-#[case::digit_prefix(":0foo")]
-fn test_digit_start_rejected(#[case] input: &str) {
-    assert!(parse(input).is_err(), "Edn should reject {input}");
-}
-
-#[test]
-fn test_hash_start_rejected() {
-    assert!(parse(":#foo").is_err());
-}
-
-#[rstest]
-#[case::dot(":.foo")]
-#[case::plus(":+foo")]
-#[case::minus(":-foo")]
-fn test_special_start_chars(#[case] input: &str) {
-    assert!(parse(input).is_ok());
-}
-
-#[test]
-fn test_namespace_must_be_symbol() {
-    assert!(parse(":0/foo").is_err(), "Edn should reject :0/foo");
-}
-
-#[test]
-fn test_post_slash_symbol_start() {
-    assert!(parse(":foo/0bar").is_err());
-    assert!(parse(":foo/#bar").is_err(), "Edn should reject :foo/#bar");
-    assert!(parse(":foo/:bar").is_err(), "Edn should reject :foo/:bar");
-    assert!(parse(":foo/bar#baz").is_ok());
-    assert!(parse(":foo/bar:baz").is_ok());
-    // Valid start chars after slash:
-    assert!(parse(":foo/.bar").is_ok());
-    assert!(parse(":foo/+bar").is_ok());
-    assert!(parse(":foo/-bar").is_ok());
-}
-
-#[test]
-fn test_double_colon_rejected() {
-    assert!(parse("::foo").is_err(), "Edn should reject ::foo");
+#[case::single_digit(":0", '0')]
+#[case::digit_prefix(":0foo", '0')]
+#[case::hash(":#foo", '#')]
+#[case::namespace(":0/foo", '0')]
+#[case::double_colon("::foo", ':')]
+#[case::bare_slash(":/", '/')]
+#[case::slash_prefix(":/foo", '/')]
+#[case::bare_colon(": ", ' ')]
+fn test_read_string_keyword_start_error(#[case] input: &str, #[case] found: char) {
+    assert_eq!(
+        read_string(input),
+        Err(EdnError::Parse(ParseError::UnexpectedToken {
+            offset: 1,
+            found
+        }))
+    );
 }
 
 #[rstest]
-#[case::bare_slash(":/")]
-#[case::slash_prefix(":/foo")]
-fn test_invalid_slash(#[case] input: &str) {
-    assert!(parse(input).is_err());
-}
-
-#[test]
-fn test_bare_colon_error() {
-    assert!(parse(": ").is_err());
+#[case::digit(":foo/0bar")]
+#[case::hash(":foo/#bar")]
+#[case::colon(":foo/:bar")]
+fn test_read_string_keyword_name_error(#[case] input: &str) {
+    assert_eq!(
+        read_string(input),
+        Err(EdnError::Parse(ParseError::InvalidSymbol { offset: 1 }))
+    );
 }
 
 #[rstest]
 #[case::zero("0", 0)]
+#[case::negative_zero("-0", 0)]
+#[case::positive_zero("+0", 0)]
 #[case::positive("1", 1)]
 #[case::negative("-1", -1)]
 #[case::plus_sign("+1", 1)]
 #[case::max("9223372036854775807", i64::MAX)]
 #[case::min("-9223372036854775808", i64::MIN)]
-fn test_integers(#[case] input: &str, #[case] expected: i64) {
-    assert_eq!(parse(input).unwrap(), Edn::Int(expected));
+fn test_read_string_integer(#[case] input: &str, #[case] expected: i64) {
+    assert_eq!(read_string(input).unwrap(), Edn::Int(expected));
 }
 
 #[rstest]
@@ -420,40 +356,38 @@ fn test_integers(#[case] input: &str, #[case] expected: i64) {
 #[case::positive("1", 1)]
 #[case::negative("-1", -1)]
 #[case::plus_sign("+5", 5)]
-fn test_integers_streaming(#[case] input: &str, #[case] expected: i64) {
-    assert_eq!(stream::<i64>(input).unwrap(), expected);
+fn test_serde_from_str_integer(#[case] input: &str, #[case] expected: i64) {
+    assert_eq!(serde::from_str::<i64>(input).unwrap(), expected);
 }
 
 #[rstest]
-#[case::triple_zero("007")]
+#[case::leading_zeros("007")]
 #[case::double_zero("00")]
-fn test_leading_zeros_rejected(#[case] input: &str) {
-    assert!(parse(input).is_err(), "Edn should reject {input}");
-}
-
-#[test]
-fn test_negative_zero() {
-    assert_eq!(parse("-0").unwrap(), Edn::Int(0));
-}
-
-#[test]
-fn test_positive_zero() {
-    assert_eq!(parse("+0").unwrap(), Edn::Int(0));
-}
-
-#[cfg(not(feature = "bignum"))]
-#[test]
-fn test_overflow() {
-    assert!(parse("9223372036854775808").is_err());
+#[case::integer_suffix_on_float("3.14N")]
+#[case::huge_exponent("8E1313")]
+#[case::overflow("1e999")]
+#[case::negative_overflow("-1e999")]
+#[cfg_attr(not(feature = "bignum"), case::integer_overflow("9223372036854775808"))]
+fn test_read_string_number_error(#[case] input: &str) {
+    assert_eq!(
+        read_string(input),
+        Err(EdnError::Parse(ParseError::InvalidNumber { offset: 0 }))
+    );
 }
 
 #[cfg(not(feature = "bignum"))]
 #[rstest]
-#[case::positive("42N")]
+#[case::positive("17N")]
 #[case::zero("0N")]
-#[case::float("3.14N")]
-fn test_bigint_suffix_error(#[case] input: &str) {
-    assert!(parse(input).is_err());
+#[case::decimal("3.14M")]
+fn test_read_string_bignum_error(#[case] input: &str) {
+    assert_eq!(
+        read_string(input),
+        Err(EdnError::Parse(ParseError::UnsupportedFeature {
+            feature: "bignum",
+            offset: 0
+        }))
+    );
 }
 
 #[rstest]
@@ -466,160 +400,123 @@ fn test_bigint_suffix_error(#[case] input: &str) {
 #[case::fractional_exp("1.5e3", 1.5e3)]
 #[case::fractional_neg_exp("1.5E-3", 1.5e-3)]
 #[case::plus_sign("+1.0", 1.0)]
-fn test_floats(#[case] input: &str, #[case] expected: f64) {
-    match parse(input).unwrap() {
-        Edn::Float(v) => assert!((v - expected).abs() < f64::EPSILON),
-        other => panic!("expected Float, got {other:?}"),
-    }
+#[case::negative_zero("-0.0", -0.0)]
+fn test_read_string_float(#[case] input: &str, #[case] expected: f64) {
+    let Edn::Float(value) = read_string(input).unwrap() else {
+        panic!("expected float");
+    };
+    assert_eq!(value.to_bits(), expected.to_bits());
 }
 
 #[rstest]
-#[case::one("1.0", 1.0f64)]
+#[case::one("1.0", 1.0)]
 #[case::negative("-2.5", -2.5)]
 #[case::exponent("1e10", 1e10)]
-fn test_floats_streaming(#[case] input: &str, #[case] expected: f64) {
-    let val: f64 = stream(input).unwrap();
-    assert!((val - expected).abs() < 1e-10);
-}
-
-#[test]
-fn test_negative_zero_float() {
-    match parse("-0.0").unwrap() {
-        Edn::Float(v) => {
-            assert!(v == 0.0);
-            assert!(v.is_sign_negative());
-        }
-        other => panic!("expected Float, got {other:?}"),
-    }
+fn test_serde_from_str_float(#[case] input: &str, #[case] expected: f64) {
+    assert_eq!(serde::from_str::<f64>(input).unwrap(), expected);
 }
 
 #[rstest]
 #[case::nan("##NaN")]
 #[case::inf("##Inf")]
-#[case::neg_inf("##-Inf")]
-#[case::huge_exponent("8E1313")]
-#[case::overflow("1e999")]
-#[case::neg_overflow("-1e999")]
-fn test_special_floats_rejected(#[case] input: &str) {
-    assert!(parse(input).is_err());
-}
-
-#[rstest]
-#[case::nan("##NaN")]
-#[case::inf("##Inf")]
-fn test_special_floats_rejected_streaming(#[case] input: &str) {
-    assert!(stream::<f64>(input).is_err());
-}
-
-#[cfg(not(feature = "bignum"))]
-#[rstest]
-#[case::decimal("3.14M")]
-fn test_bigdec_suffix_error(#[case] input: &str) {
-    assert!(parse(input).is_err());
+#[case::negative_inf("##-Inf")]
+fn test_serde_from_str_float_error(#[case] input: &str) {
+    let error = EdnError::Parse(ParseError::UnexpectedToken {
+        offset: 1,
+        found: '#',
+    });
+    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(serde::from_str::<f64>(input), Err(error));
 }
 
 #[cfg(feature = "bignum")]
 #[rstest]
-#[case::positive("42N", num_bigint::BigInt::from(42))]
-#[case::zero("0N", num_bigint::BigInt::from(0))]
-#[case::negative("-1N", num_bigint::BigInt::from(-1))]
-#[case::plus_sign("+7N", num_bigint::BigInt::from(7))]
-fn test_bigint_parse(#[case] input: &str, #[case] expected: num_bigint::BigInt) {
-    assert_eq!(parse(input).unwrap(), Edn::BigInt(expected));
-}
-
-#[cfg(feature = "bignum")]
-#[test]
-fn test_bigint_parse_large() {
-    let input = "99999999999999999999999999999N";
-    let expected = num_bigint::BigInt::from_str("99999999999999999999999999999").unwrap();
-    assert_eq!(parse(input).unwrap(), Edn::BigInt(expected));
-}
-
-#[cfg(feature = "bignum")]
-#[rstest]
-#[case::pi("3.14M")]
-#[case::zero("0.0M")]
-#[case::negative("-1.5M")]
-#[case::integer("42M")]
-fn test_bigdecimal_parse(#[case] input: &str) {
-    assert!(matches!(parse(input).unwrap(), Edn::BigDecimal(_)));
-}
-
-#[cfg(feature = "bignum")]
-#[rstest]
-#[case::positive_overflow("9223372036854775808")] // i64::MAX + 1
-#[case::negative_overflow("-9223372036854775809")] // i64::MIN - 1
-fn test_bigint_overflow_promotes(#[case] input: &str) {
-    assert!(matches!(parse(input).unwrap(), Edn::BigInt(_)));
-}
-
-#[cfg(feature = "bignum")]
-#[test]
-fn test_bigint_n_suffix_on_float_rejected() {
-    assert!(parse("3.14N").is_err());
-}
-
-#[cfg(feature = "bignum")]
-#[rstest]
-#[case::bigint("42N")]
-#[case::bigdecimal("3.14M")]
-#[case::large_bigint("99999999999999999999N")]
-#[case::small_bigdecimal("-0.001M")]
-fn test_bignum_roundtrip(#[case] input: &str) {
-    let parsed = parse(input).unwrap();
-    let rendered = parsed.to_string();
-    let reparsed = parse(&rendered).unwrap();
-    assert_eq!(parsed, reparsed);
-}
-
-#[rstest]
-#[case::empty_list("()", Edn::List(vec![].into()))]
-#[case::list("(1 2 3)", Edn::List(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)].into()))]
-#[case::empty_vector("[]", Edn::Vector(vec![].into()))]
-#[case::vector("[1 2 3]", Edn::Vector(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)].into()))]
-fn test_seqs(#[case] input: &str, #[case] expected: Edn<'_>) {
-    assert_eq!(parse(input).unwrap(), expected);
-}
-
-#[test]
-fn test_vector_streaming() {
-    assert_eq!(stream::<Vec<i64>>("[1 2 3]").unwrap(), vec![1, 2, 3]);
-}
-
-#[test]
-fn test_nested() {
+#[case::positive("17N", 17)]
+#[case::zero("0N", 0)]
+#[case::negative("-1N", -1)]
+#[case::plus_sign("+7N", 7)]
+#[case::large("99999999999999999999999999999N", 99999999999999999999999999999)]
+#[case::positive_overflow("9223372036854775808", 9223372036854775808)]
+#[case::negative_overflow("-9223372036854775809", -9223372036854775809)]
+fn test_read_string_big_int(#[case] input: &str, #[case] expected: i128) {
     assert_eq!(
-        parse("[[1 2] (3 4)]").unwrap(),
-        Edn::Vector(
-            vec![
-                Edn::Vector(vec![Edn::Int(1), Edn::Int(2)].into()),
-                Edn::List(vec![Edn::Int(3), Edn::Int(4)].into()),
-            ]
-            .into()
-        )
+        read_string(input).unwrap(),
+        Edn::BigInt(BigInt::from(expected))
     );
 }
 
-#[test]
-fn test_map() {
-    let mut expected = EdnMap::new();
-    expected.insert(Edn::keyword("a"), Edn::Int(1));
-    expected.insert(Edn::keyword("b"), Edn::Int(2));
-    assert_eq!(parse("{:a 1 :b 2}").unwrap(), Edn::Map(expected));
+#[cfg(feature = "bignum")]
+#[rstest]
+#[case::fraction("3.14M", 314, 2)]
+#[case::zero("0.0M", 0, 1)]
+#[case::negative("-1.5M", -15, 1)]
+#[case::integer("17M", 17, 0)]
+fn test_read_string_big_decimal(#[case] input: &str, #[case] coefficient: i64, #[case] scale: i64) {
+    let Edn::BigDecimal(decimal) = read_string(input).unwrap() else {
+        panic!("expected decimal");
+    };
+    assert_eq!(
+        decimal.into_inner(),
+        BigDecimal::new(coefficient.into(), scale)
+    );
 }
 
-#[test]
-fn test_map_streaming() {
-    let m: HashMap<String, i64> = stream("{:a 1 :b 2}").unwrap();
-    assert_eq!(m.len(), 2);
-    assert_eq!(m["a"], 1);
-    assert_eq!(m["b"], 2);
+#[rstest]
+#[case::empty("()", "[]", &[])]
+#[case::integers("(1 2 3)", "[1 2 3]", &[Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
+fn test_read_string_sequence(
+    #[case] list: &str,
+    #[case] vector: &str,
+    #[case] expected: &[Edn<'_>],
+) {
+    let list = read_string(list).unwrap();
+    let vector = read_string(vector).unwrap();
+    assert_eq!(list.as_list().unwrap(), expected);
+    assert_eq!(vector.as_vector().unwrap(), expected);
+    assert_eq!(list, vector);
 }
 
-#[test]
-fn test_map_odd_elements_error() {
-    assert!(parse("{:a 1 :b}").is_err());
+#[rstest]
+#[case::integers("[1 2 3]", vec![1, 2, 3])]
+#[case::commas("[1, 2, 3]", vec![1, 2, 3])]
+#[case::tagged("#my/tag [1 2 3]", vec![1, 2, 3])]
+#[case::skip_middle("[1 #_ 2 3]", vec![1, 3])]
+#[case::nested_discard("[#_ #_ 1 2 3]", vec![3])]
+fn test_serde_from_str_vector(#[case] input: &str, #[case] expected: Vec<i64>) {
+    assert_eq!(serde::from_str::<Vec<i64>>(input).unwrap(), expected);
+}
+
+#[rstest]
+fn test_read_string_nested() {
+    let tree = read_string("[[1 2] (3 4)]").unwrap();
+    let [Edn::Vector(vector), Edn::List(list)] = tree.as_vector().unwrap() else {
+        panic!("expected a vector and a list");
+    };
+    assert_eq!(vector.as_ref(), &[Edn::Int(1), Edn::Int(2)]);
+    assert_eq!(list.as_ref(), &[Edn::Int(3), Edn::Int(4)]);
+}
+
+#[rstest]
+fn test_serde_from_str_map() {
+    let input = "{:a 1 :b 2}";
+    let expected = EdnMap::from_iter([
+        (Edn::keyword("a"), Edn::Int(1)),
+        (Edn::keyword("b"), Edn::Int(2)),
+    ]);
+    assert_eq!(read_string(input).unwrap(), Edn::Map(expected));
+    let map = serde::from_str::<HashMap<String, i64>>(input).unwrap();
+    assert_eq!(map, HashMap::from([("a".into(), 1), ("b".into(), 2)]));
+}
+
+#[rstest]
+fn test_read_string_map_error() {
+    assert!(matches!(
+        read_string("{:a 1 :b}"),
+        Err(EdnError::Parse(ParseError::UnexpectedToken {
+            found: '}',
+            ..
+        }))
+    ));
 }
 
 #[fixture]
@@ -640,37 +537,31 @@ fn test_read_string_with_duplicate_key(
     last_wins: ParseConfig,
 ) {
     let error = EdnError::Parse(ParseError::DuplicateKey { offset });
-    assert_eq!(parse(input), Err(error.clone()));
-    assert_eq!(stream::<DynEdn>(input), Err(error));
+    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(serde::from_str::<DynEdn>(input), Err(error));
     let map = read_string_with(input, &last_wins).unwrap();
     assert_eq!(map.to_string(), expected);
-    let value = from_str_with::<DynEdn>(input, &last_wins).unwrap();
+    let value = serde::from_str_with::<DynEdn>(input, &last_wins).unwrap();
     assert_eq!(value.to_string(), expected);
 }
 
-#[test]
-fn test_map_complex_keys() {
-    let result = parse("{[1 2] :pair \"key\" :str}").unwrap();
-    let mut expected = EdnMap::new();
-    expected.insert(
-        Edn::Vector(vec![Edn::Int(1), Edn::Int(2)].into()),
-        Edn::keyword("pair"),
-    );
-    expected.insert(Edn::Str(Cow::Owned("key".to_string())), Edn::keyword("str"));
-    assert_eq!(result, Edn::Map(expected));
+#[rstest]
+fn test_read_string_map_keys() {
+    let tree = read_string(r#"{[1 2] :pair "key" :str}"#).unwrap();
+    let map = tree.as_map().unwrap();
+    assert_eq!(map.len(), 2);
+    assert_eq!(map.get_str("key"), Some(&Edn::keyword("str")));
+    let key = map.keys().find_map(Edn::as_vector).unwrap();
+    assert_eq!(key, &[Edn::Int(1), Edn::Int(2)]);
+    let query = Edn::Vector(vec![Edn::Int(1), Edn::Int(2)].into());
+    assert_eq!(map.get(&query), Some(&Edn::keyword("pair")));
 }
 
-#[test]
-fn test_set() {
-    let result = parse("#{1 2 3}").unwrap();
-    if let Edn::Set(s) = result {
-        assert_eq!(s.len(), 3);
-        assert!(s.contains(&Edn::Int(1)));
-        assert!(s.contains(&Edn::Int(2)));
-        assert!(s.contains(&Edn::Int(3)));
-    } else {
-        panic!("expected Set");
-    }
+#[rstest]
+#[case::empty("#{}", EdnSet::new())]
+#[case::integers("#{1 2 3}", EdnSet::from_iter([Edn::Int(1), Edn::Int(2), Edn::Int(3)]))]
+fn test_read_string_set(#[case] input: &str, #[case] expected: EdnSet<'_>) {
+    assert_eq!(read_string(input).unwrap(), Edn::Set(expected));
 }
 
 #[rstest]
@@ -682,82 +573,74 @@ fn test_read_string_duplicate_set_member(
     last_wins: ParseConfig,
 ) {
     let expected = EdnError::Parse(ParseError::DuplicateSetMember { offset });
-    let error = parse(input).unwrap_err();
+    let error = read_string(input).unwrap_err();
     assert_eq!(error, expected);
     assert_eq!(
         error.to_string(),
         format!("duplicate set member at byte {offset}")
     );
-    assert_eq!(stream::<DynEdn>(input), Err(expected.clone()));
+    assert_eq!(serde::from_str::<DynEdn>(input), Err(expected.clone()));
     assert_eq!(read_string_with(input, &last_wins), Err(expected.clone()));
-    assert_eq!(from_str_with::<DynEdn>(input, &last_wins), Err(expected));
-}
-
-#[test]
-fn test_set_empty() {
-    assert_eq!(parse("#{}").unwrap(), Edn::Set(EdnSet::new()));
-}
-
-#[test]
-fn test_qualified_tag() {
-    let result = parse("#myapp/Person {:name \"Alice\"}").unwrap();
-    let mut inner = EdnMap::new();
-    inner.insert(
-        Edn::keyword("name"),
-        Edn::Str(Cow::Owned("Alice".to_string())),
+    assert_eq!(
+        serde::from_str_with::<DynEdn>(input, &last_wins),
+        Err(expected)
     );
+}
+
+#[rstest]
+fn test_read_string_tag() {
+    let result = read_string(r#"#myapp/Person {:name "Alice"}"#).unwrap();
+    let inner = EdnMap::from_iter([(Edn::keyword("name"), Edn::string("Alice"))]);
     assert_eq!(
         result,
         Edn::Tagged("myapp/Person".into(), Box::new(Edn::Map(inner)))
     );
 }
 
-#[test]
-fn test_qualified_tag_streaming() {
+#[rstest]
+#[case::scalar("#foo 1", "foo")]
+#[case::collection("#bar [1 2]", "bar")]
+fn test_serde_from_str_tag_error(#[case] input: &str, #[case] tag: &str) {
+    let error = EdnError::Parse(ParseError::InvalidTag {
+        offset: 1,
+        tag: tag.into(),
+    });
+    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(serde::from_str::<i64>(input), Err(error));
+}
+
+#[fixture]
+fn unqualified_tags() -> ParseConfig {
+    ParseConfig {
+        allow_unqualified_user_tags: true,
+        ..Default::default()
+    }
+}
+
+#[rstest]
+fn test_serde_from_str_with_unqualified_tag(unqualified_tags: ParseConfig) {
     assert_eq!(
-        stream::<Vec<i64>>("#my/tag [1 2 3]").unwrap(),
-        vec![1, 2, 3]
+        serde::from_str_with::<i64>("#foo 1", &unqualified_tags).unwrap(),
+        1
     );
 }
 
 #[rstest]
-#[case::scalar("#foo 1")]
-#[case::collection("#bar [1 2]")]
-fn test_bare_tag_rejected(#[case] input: &str) {
-    assert!(
-        parse(input).is_err(),
-        "Edn should reject bare tag in: {input}"
-    );
-}
-
-#[test]
-fn test_bare_tag_rejected_by_serde_default() {
+#[case::unqualified("#tag")]
+#[case::qualified("#myapp/Person")]
+fn test_read_string_with_tag_payload_error(#[case] input: &str, unqualified_tags: ParseConfig) {
+    assert!(matches!(read_string(input), Err(EdnError::Parse(_))));
     assert!(matches!(
-        stream::<i64>("#foo 1"),
-        Err(EdnError::Parse(ParseError::InvalidTag { .. }))
+        read_string_with(input, &unqualified_tags),
+        Err(EdnError::Parse(ParseError::UnexpectedEof { .. }))
     ));
-}
-
-#[test]
-fn test_bare_tag_passes_through_serde_with_permissive_config() {
-    let config = ParseConfig {
-        allow_unqualified_user_tags: true,
-        ..Default::default()
-    };
-    assert_eq!(from_str_with::<i64>("#foo 1", &config).unwrap(), 1);
-}
-
-#[test]
-fn test_tag_without_value_error() {
-    assert!(parse("#tag").is_err());
-    assert!(parse("#myapp/Person").is_err());
 }
 
 #[rstest]
 #[case::one(r#"#app/lookup "one""#, 1)]
 #[case::two(r#"#app/lookup "two""#, 2)]
 #[case::other(r#"#app/lookup "other""#, -1)]
-fn test_from_str_with_registry(#[case] input: &str, #[case] expected: i64) {
+fn test_serde_from_str_with_registry(#[case] input: &str, #[case] expected: i64) {
     let registry: HashMap<_, _> = [("one", 1), ("two", 2)].into_iter().collect();
     let mut config = ParseConfig::default();
     config.tag_readers.insert(
@@ -771,140 +654,78 @@ fn test_from_str_with_registry(#[case] input: &str, #[case] expected: i64) {
         }),
     );
     assert_eq!(read_string_with(input, &config), Ok(Edn::Int(expected)));
-    assert_eq!(from_str_with::<i64>(input, &config), Ok(expected));
+    assert_eq!(serde::from_str_with::<i64>(input, &config), Ok(expected));
 }
 
 #[rstest]
-#[case::leading("; comment\n1", Edn::Int(1))]
-#[case::trailing("1 ; trailing", Edn::Int(1))]
-#[case::multiple("; full line comment\n; another\n1", Edn::Int(1))]
-fn test_comments(#[case] input: &str, #[case] expected: Edn<'_>) {
-    assert_eq!(parse(input).unwrap(), expected);
-}
-
-#[test]
-fn test_comments_streaming() {
-    assert_eq!(stream::<i64>("; comment\n1").unwrap(), 1);
-}
-
-#[test]
-fn test_comment_inside_vector() {
-    assert_eq!(
-        parse("[1 ; comment\n 2]").unwrap(),
-        Edn::Vector(vec![Edn::Int(1), Edn::Int(2)].into())
-    );
+#[case::leading("; comment\n1")]
+#[case::trailing("1 ; trailing")]
+#[case::multiple("; full line comment\n; another\n1")]
+fn test_serde_from_str_comments(#[case] input: &str) {
+    assert_eq!(read_string(input).unwrap(), Edn::Int(1));
+    assert_eq!(serde::from_str::<i64>(input).unwrap(), 1);
 }
 
 #[rstest]
-#[case::skip_middle("[1 #_ 2 3]", vec![1, 3])]
-#[case::nested_discard("[#_ #_ 1 2 3]", vec![3])]
-#[case::discard_tagged("[#_ #my/tag \"2024\" 1]", vec![1])]
-#[case::equal_members("[#_ #{(1) [1]} 7]", vec![7])]
-fn test_discard(#[case] input: &str, #[case] expected: Vec<i64>) {
-    let parsed = parse(input).unwrap();
-    let items: Vec<i64> = match parsed {
-        Edn::Vector(v) => v
-            .iter()
-            .map(|e| match e {
-                Edn::Int(n) => *n,
-                _ => panic!("expected int, got {e:?}"),
-            })
-            .collect(),
-        other => panic!("expected vector, got {other:?}"),
-    };
-    assert_eq!(items, expected);
+#[case::skip_middle("[1 #_ 2 3]", &[Edn::Int(1), Edn::Int(3)])]
+#[case::nested_discard("[#_ #_ 1 2 3]", &[Edn::Int(3)])]
+#[case::discard_tagged("[#_ #my/tag \"2024\" 1]", &[Edn::Int(1)])]
+#[case::equal_members("[#_ #{(1) [1]} 7]", &[Edn::Int(7)])]
+fn test_read_string_discard(#[case] input: &str, #[case] expected: &[Edn<'_>]) {
+    let tree = read_string(input).unwrap();
+    assert_eq!(tree.as_vector().unwrap(), expected);
 }
 
 #[rstest]
-#[case::skip_middle("[1 #_ 2 3]", vec![1, 3])]
-#[case::nested_discard("[#_ #_ 1 2 3]", vec![3])]
-fn test_discard_streaming(#[case] input: &str, #[case] expected: Vec<i64>) {
-    assert_eq!(stream::<Vec<i64>>(input).unwrap(), expected);
-}
-
-#[test]
-fn test_discard_in_map() {
-    let result = parse("{:a #_ :skip 1}").unwrap();
-    let mut expected = EdnMap::new();
-    expected.insert(Edn::keyword("a"), Edn::Int(1));
-    assert_eq!(result, Edn::Map(expected));
-}
-
-#[test]
-fn test_discard_map_key() {
-    let result = parse("{#_ :skip :a 1}").unwrap();
-    let mut expected = EdnMap::new();
-    expected.insert(Edn::keyword("a"), Edn::Int(1));
-    assert_eq!(result, Edn::Map(expected));
+#[case::value("{:a #_ :skip 1}")]
+#[case::key("{#_ :skip :a 1}")]
+fn test_read_string_map_discard(#[case] input: &str) {
+    let expected = EdnMap::from_iter([(Edn::keyword("a"), Edn::Int(1))]);
+    assert_eq!(read_string(input).unwrap(), Edn::Map(expected));
 }
 
 #[rstest]
 #[case::bare_discard("#_")]
 #[case::discard_only("#_ 1")]
-fn test_discard_error(#[case] input: &str) {
-    assert!(parse(input).is_err());
-}
-
-#[test]
-fn test_int_not_equal_to_float() {
-    assert_ne!(Edn::Int(1), Edn::Float(1.0));
+fn test_read_string_discard_error(#[case] input: &str) {
+    assert!(matches!(
+        read_string(input),
+        Err(EdnError::Parse(ParseError::UnexpectedEof { .. }))
+    ));
 }
 
 #[rstest]
 #[case::empty(vec![])]
+#[case::one(vec![Edn::Int(1)])]
 #[case::three_ints(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
-fn test_list_equals_vector(#[case] items: Vec<Edn<'static>>) {
+fn test_edn_hash_sequence(#[case] items: Vec<Edn<'static>>) {
     let list = Edn::List(items.clone().into());
     let vector = Edn::Vector(items.into());
     assert_eq!(list, vector);
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    assert_eq!(hasher.hash_one(&list), hasher.hash_one(&vector));
 }
 
-#[test]
-fn test_list_vector_hash_equal() {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    fn hash_of(v: &Edn<'_>) -> u64 {
-        let mut h = DefaultHasher::new();
-        v.hash(&mut h);
-        h.finish()
-    }
-    let list = Edn::List(vec![Edn::Int(1)].into());
-    let vector = Edn::Vector(vec![Edn::Int(1)].into());
-    assert_eq!(hash_of(&list), hash_of(&vector));
-}
-
-#[test]
-fn test_list_not_equal_to_vector_different_elements() {
-    let list = Edn::List(vec![Edn::Int(1)].into());
-    let vector = Edn::Vector(vec![Edn::Int(2)].into());
-    assert_ne!(list, vector);
-}
-
-#[test]
-fn test_parsed_list_equals_parsed_vector() {
-    let list = parse("(1 2 3)").unwrap();
-    let vector = parse("[1 2 3]").unwrap();
-    assert_eq!(list, vector);
-}
-
-#[test]
-fn test_tagged_equality() {
-    let a = Edn::Tagged("my/tag".into(), Box::new(Edn::Int(1)));
-    let b = Edn::Tagged("my/tag".into(), Box::new(Edn::Int(1)));
-    assert_eq!(a, b);
-}
-
-#[test]
-fn test_tagged_inequality_tag() {
-    let a = Edn::Tagged("my/tag".into(), Box::new(Edn::Int(1)));
-    let b = Edn::Tagged("my/other".into(), Box::new(Edn::Int(1)));
-    assert_ne!(a, b);
-}
-
-#[test]
-fn test_tagged_inequality_value() {
-    let a = Edn::Tagged("my/tag".into(), Box::new(Edn::Int(1)));
-    let b = Edn::Tagged("my/tag".into(), Box::new(Edn::Int(2)));
-    assert_ne!(a, b);
+#[rstest]
+#[case::numbers(Edn::Int(1), Edn::Float(1.0), false)]
+#[case::elements(Edn::List(vec![Edn::Int(1)].into()), Edn::Vector(vec![Edn::Int(2)].into()), false)]
+#[case::tagged(
+    Edn::Tagged("my/tag".into(), Box::new(Edn::Int(1))),
+    Edn::Tagged("my/tag".into(), Box::new(Edn::Int(1))),
+    true,
+)]
+#[case::tag(
+    Edn::Tagged("my/tag".into(), Box::new(Edn::Int(1))),
+    Edn::Tagged("my/other".into(), Box::new(Edn::Int(1))),
+    false,
+)]
+#[case::payload(
+    Edn::Tagged("my/tag".into(), Box::new(Edn::Int(1))),
+    Edn::Tagged("my/tag".into(), Box::new(Edn::Int(2))),
+    false,
+)]
+fn test_edn_eq(#[case] left: Edn<'_>, #[case] right: Edn<'_>, #[case] expected: bool) {
+    assert_eq!(left == right, expected);
 }
 
 #[rstest]
@@ -938,75 +759,71 @@ fn test_tagged_inequality_value() {
 #[case::accent("\"é\"")]
 #[case::greek("\"α\"")]
 #[case::cjk("\"世界\"")]
-fn test_roundtrip(#[case] input: &str) {
-    let parsed = parse(input).unwrap();
+#[cfg_attr(feature = "bignum", case::bigint("17N"))]
+#[cfg_attr(feature = "bignum", case::bigdecimal("3.14M"))]
+#[cfg_attr(feature = "bignum", case::large_bigint("99999999999999999999N"))]
+#[cfg_attr(feature = "bignum", case::small_bigdecimal("-0.001M"))]
+fn test_read_string_roundtrip(#[case] input: &str) {
+    let parsed = read_string(input).unwrap();
     let rendered = parsed.to_string();
-    let reparsed = parse(&rendered).unwrap();
+    let reparsed = read_string(&rendered).unwrap();
     assert_eq!(parsed, reparsed);
 }
 
 #[rstest]
 #[case::set_with_nil(Edn::Set(EdnSet::from_iter([Edn::Nil, Edn::Str(Cow::Owned("wbgpo?j".into()))])))]
 #[case::list_with_accent(Edn::List(vec![Edn::Str(Cow::Owned("é".into()))].into()))]
-fn test_roundtrip_regression(#[case] edn: Edn<'static>) {
+fn test_edn_fmt_roundtrip(#[case] edn: Edn<'static>) {
     let rendered = edn.to_string();
-    let reparsed = parse(&rendered).unwrap();
+    let reparsed = read_string(&rendered).unwrap();
     assert_eq!(edn, reparsed);
 }
 
-#[test]
-fn test_error_trailing_content() {
-    let err = parse("1 2").unwrap_err();
-    assert!(matches!(
-        err,
-        EdnError::Parse(ParseError::TrailingContent { .. })
-    ));
-}
-
-#[test]
-fn test_error_trailing_content_streaming() {
-    let err = stream::<i64>("1 2").unwrap_err();
-    assert!(matches!(
-        err,
-        EdnError::Parse(ParseError::TrailingContent { .. })
-    ));
-}
-
-#[test]
-fn test_error_empty_input() {
-    assert!(matches!(
-        parse("").unwrap_err(),
-        EdnError::Parse(ParseError::UnexpectedEof { .. })
-    ));
-}
-
-#[test]
-fn test_error_whitespace_only() {
-    assert!(matches!(
-        parse("   ").unwrap_err(),
-        EdnError::Parse(ParseError::UnexpectedEof { .. })
-    ));
+#[rstest]
+fn test_serde_from_str_trailing_content() {
+    let error = EdnError::Parse(ParseError::TrailingContent { offset: 2 });
+    assert_eq!(read_string("1 2"), Err(error.clone()));
+    assert_eq!(serde::from_str::<i64>("1 2"), Err(error));
 }
 
 #[rstest]
+#[case::empty("")]
+#[case::whitespace("   ")]
 #[case::vector("[1 2")]
 #[case::map("{:a 1")]
 #[case::list("(1 2")]
 #[case::set("#{1 2")]
-fn test_error_unclosed(#[case] input: &str) {
-    assert!(parse(input).is_err());
+fn test_read_string_eof(#[case] input: &str) {
+    assert_eq!(
+        read_string(input),
+        Err(EdnError::Parse(ParseError::UnexpectedEof {
+            offset: input.len(),
+        }))
+    );
 }
 
-#[test]
-fn test_error_deep_nesting() {
+#[rstest]
+fn test_read_string_depth() {
     let depth = 100;
     let input = "[".repeat(depth) + &"]".repeat(depth);
-    assert!(parse(&input).is_ok());
+    let tree = read_string(&input).unwrap();
+    let mut current = &tree;
+    for _ in 1..depth {
+        let [child] = current.as_vector().unwrap() else {
+            panic!("expected one nested vector");
+        };
+        current = child;
+    }
+    assert_eq!(current.as_vector().unwrap(), &[]);
 }
 
 #[rstest]
 #[case::malformed_discard("#_(#!V(\0\0\0\0\u{00ff}##")]
 #[case::unterminated_string("#_\"\\")]
-fn test_error_deser_regression_vec(#[case] input: &str) {
-    let _ = from_str::<Vec<i64>>(input);
+fn test_serde_from_str_discard_error(#[case] input: &str) {
+    assert!(matches!(
+        serde::from_str::<Vec<i64>>(input),
+        Err(EdnError::Parse(_))
+    ));
+    assert!(matches!(read_all(input), Err(EdnError::Parse(_))));
 }

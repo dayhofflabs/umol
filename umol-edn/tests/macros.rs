@@ -3,43 +3,31 @@
 use std::borrow::Cow;
 
 use rstest::rstest;
-use umol_edn::{edn, Edn, EdnMap, EdnSymbol};
-
-#[test]
-fn test_nil() {
-    assert_eq!(edn!(nil), Edn::Nil);
-}
+use umol_edn::{edn, Edn, EdnMap, EdnSet};
 
 #[rstest]
+#[case::nil(edn!(nil), Edn::Nil)]
 #[case::true_val(edn!(true), Edn::Bool(true))]
 #[case::false_val(edn!(false), Edn::Bool(false))]
-fn test_booleans(#[case] actual: Edn<'static>, #[case] expected: Edn<'static>) {
-    assert_eq!(actual, expected);
-}
-
-#[rstest]
 #[case::zero(edn!(0), Edn::Int(0))]
 #[case::positive(edn!(1), Edn::Int(1))]
 #[case::negative(edn!(-1), Edn::Int(-1))]
 #[case::plus_sign(edn!(+5), Edn::Int(5))]
-fn test_integers(#[case] actual: Edn<'static>, #[case] expected: Edn<'static>) {
+#[case::float(edn!(2.5), Edn::Float(2.5))]
+#[case::negative_float(edn!(-2.5), Edn::Float(-2.5))]
+#[case::keyword(edn!(:foo), Edn::keyword("foo"))]
+#[case::qualified_keyword(edn!(:ns/name), Edn::keyword("ns/name"))]
+#[case::symbol(edn!(foo), Edn::symbol("foo"))]
+#[case::qualified_symbol(edn!(ns / name), Edn::symbol("ns/name"))]
+#[case::slash(edn!(/), Edn::symbol("/"))]
+#[case::empty_map(edn!({}), Edn::Map(EdnMap::new()))]
+#[case::map(edn!({:a 1 :b 2}), Edn::Map(EdnMap::from_iter([
+    (Edn::keyword("a"), Edn::Int(1)), (Edn::keyword("b"), Edn::Int(2))
+])))]
+#[case::empty_set(edn!(#{}), Edn::Set(EdnSet::new()))]
+#[case::set(edn!(#{1 2 3}), Edn::Set(EdnSet::from_iter([Edn::Int(1), Edn::Int(2), Edn::Int(3)])))]
+fn test_edn_macro(#[case] actual: Edn<'static>, #[case] expected: Edn<'static>) {
     assert_eq!(actual, expected);
-}
-
-#[test]
-fn test_float() {
-    match edn!(2.5) {
-        Edn::Float(v) => assert!((v - 2.5).abs() < f64::EPSILON),
-        other => panic!("expected Float, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_negative_float() {
-    match edn!(-2.5) {
-        Edn::Float(v) => assert!((v - (-2.5)).abs() < f64::EPSILON),
-        other => panic!("expected Float, got {other:?}"),
-    }
 }
 
 #[rstest]
@@ -53,79 +41,15 @@ fn test_edn_string(#[case] value: Edn<'static>, #[case] expected: &str) {
     assert_eq!(text, expected);
 }
 
-#[test]
-fn test_keyword() {
-    assert_eq!(edn!(:foo), Edn::keyword("foo"));
-}
-
-#[test]
-fn test_keyword_namespaced() {
-    assert_eq!(edn!(:ns/name), Edn::keyword("ns/name"));
-}
-
-#[test]
-fn test_symbol() {
-    assert_eq!(edn!(foo), Edn::Symbol(EdnSymbol::new("foo")));
-}
-
-#[test]
-fn test_symbol_namespaced() {
-    assert_eq!(edn!(ns / name), Edn::Symbol(EdnSymbol::new("ns/name")));
-}
-
-#[test]
-fn test_slash_symbol() {
-    assert_eq!(edn!(/), Edn::Symbol(EdnSymbol::new("/")));
-}
-
-#[test]
-fn test_vector() {
-    assert_eq!(
-        edn!([1 2 3]),
-        Edn::Vector(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)].into())
-    );
-}
-
-#[test]
-fn test_list() {
-    assert_eq!(
-        edn!((1 2 3)),
-        Edn::List(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)].into())
-    );
-}
-
-#[test]
-fn test_map() {
-    let result = edn!({:a 1 :b 2});
-    let mut expected = EdnMap::new();
-    expected.insert(Edn::keyword("a"), Edn::Int(1));
-    expected.insert(Edn::keyword("b"), Edn::Int(2));
-    assert_eq!(result, Edn::Map(expected));
-}
-
-#[test]
-fn test_set() {
-    let result = edn!(#{1 2 3});
-    if let Edn::Set(s) = result {
-        assert_eq!(s.len(), 3);
-    } else {
-        panic!("expected Set");
-    }
-}
-
-#[test]
-fn test_nested() {
-    let result = edn!({:items [1 2 3] :meta {:ok true}});
-    assert!(result.is_map());
-    assert_eq!(
-        result
-            .get_keyword("items")
-            .unwrap()
-            .as_vector()
-            .unwrap()
-            .len(),
-        3
-    );
+#[rstest]
+fn test_edn_nested() {
+    let value = edn!({:items [1 2 3] :meta {:ok true}});
+    let map = value.as_map().unwrap();
+    assert_eq!(map.len(), 2);
+    let items = map.get_keyword("items").unwrap().as_vector().unwrap();
+    assert_eq!(items, &[Edn::Int(1), Edn::Int(2), Edn::Int(3)]);
+    let meta = EdnMap::from_iter([(Edn::keyword("ok"), Edn::Bool(true))]);
+    assert_eq!(map.get_keyword("meta"), Some(&Edn::Map(meta)));
 }
 
 #[rstest]
@@ -140,23 +64,11 @@ fn test_edn_tagged() {
     assert_eq!(*value, Edn::Map(fields));
 }
 
-#[test]
-fn test_discard() {
-    assert_eq!(
-        edn!([1 #_ 2 3]),
-        Edn::Vector(vec![Edn::Int(1), Edn::Int(3)].into())
-    );
-}
-
-#[test]
-fn test_empty_collections() {
-    assert_eq!(edn!([]), Edn::Vector(vec![].into()));
-    assert_eq!(edn!(()), Edn::List(vec![].into()));
-    assert_eq!(edn!({}), Edn::Map(EdnMap::new()));
-}
-
 #[rustfmt::skip]
 #[rstest]
+#[case::empty(edn!([]), vec![])]
+#[case::integers(edn!([1 2 3]), vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
+#[case::discard(edn!([1 #_ 2 3]), vec![Edn::Int(1), Edn::Int(3)])]
 #[case::ellipsis(edn!([?id ...]), vec![Edn::symbol("?id"), Edn::symbol("...")])]
 #[case::dots(edn!([. . .]), vec![Edn::symbol("."); 3])]
 #[case::operators(edn!([>= > =]), vec![Edn::symbol(">="), Edn::symbol(">"), Edn::symbol("=")])]
@@ -180,7 +92,17 @@ fn test_edn_vector(#[case] actual: Edn<'static>, #[case] expected: Vec<Edn<'stat
 }
 
 #[rstest]
-fn test_edn_list() {
+#[case::empty(edn!(()), vec![])]
+#[case::integers(edn!((1 2 3)), vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
+fn test_edn_list(#[case] actual: Edn<'static>, #[case] expected: Vec<Edn<'static>>) {
+    let Edn::List(items) = actual else {
+        panic!("expected list");
+    };
+    assert_eq!(items.as_ref(), expected.as_slice());
+}
+
+#[rstest]
+fn test_edn_vector_list() {
     let Edn::Vector(forms) = edn!([(>= ?a 18 #_ false)]) else {
         panic!("expected vector");
     };

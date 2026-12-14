@@ -119,18 +119,24 @@ fn test_read_string_symbol(#[case] input: &str, #[case] expected_name: &str) {
 }
 
 #[rstest]
-#[case::empty("()", Edn::List(vec![].into()))]
-#[case::three_ints("(1 2 3)", Edn::List(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)].into()))]
-#[case::mixed("(nil true)", Edn::List(vec![Edn::Nil, Edn::Bool(true)].into()))]
-fn test_read_string_list(#[case] input: &str, #[case] expected: Edn<'_>) {
-    assert_eq!(read_string(input).unwrap(), expected);
+#[case::empty("()", &[])]
+#[case::three_ints("(1 2 3)", &[Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
+#[case::mixed("(nil true)", &[Edn::Nil, Edn::Bool(true)])]
+fn test_read_string_list(#[case] input: &str, #[case] expected: &[Edn<'_>]) {
+    let Edn::List(items) = read_string(input).unwrap() else {
+        panic!("expected list");
+    };
+    assert_eq!(items.as_ref(), expected);
 }
 
 #[rstest]
-#[case::empty("[]", Edn::Vector(vec![].into()))]
-#[case::three_ints("[1 2 3]", Edn::Vector(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)].into()))]
-fn test_read_string_vector(#[case] input: &str, #[case] expected: Edn<'_>) {
-    assert_eq!(read_string(input).unwrap(), expected);
+#[case::empty("[]", &[])]
+#[case::three_ints("[1 2 3]", &[Edn::Int(1), Edn::Int(2), Edn::Int(3)])]
+fn test_read_string_vector(#[case] input: &str, #[case] expected: &[Edn<'_>]) {
+    let Edn::Vector(items) = read_string(input).unwrap() else {
+        panic!("expected vector");
+    };
+    assert_eq!(items.as_ref(), expected);
 }
 
 #[test]
@@ -162,22 +168,17 @@ fn test_read_string_empty_set() {
     assert_eq!(read_string("#{}").unwrap(), Edn::Set(EdnSet::new()));
 }
 
-#[test]
+#[rstest]
 fn test_read_string_nested() {
-    let val = read_string("{:items [1 (2 3)] :flag true}").unwrap();
-    let mut expected = EdnMap::new();
-    expected.insert(
-        Edn::Keyword(EdnKeyword::new("items")),
-        Edn::Vector(
-            vec![
-                Edn::Int(1),
-                Edn::List(vec![Edn::Int(2), Edn::Int(3)].into()),
-            ]
-            .into(),
-        ),
-    );
-    expected.insert(Edn::Keyword(EdnKeyword::new("flag")), Edn::Bool(true));
-    assert_eq!(val, Edn::Map(expected));
+    let value = read_string("{:items [1 (2 3)] :flag true}").unwrap();
+    let map = value.as_map().unwrap();
+    assert_eq!(map.len(), 2);
+    assert_eq!(map.get_keyword("flag"), Some(&Edn::Bool(true)));
+    let items = map.get_keyword("items").unwrap().as_vector().unwrap();
+    let [Edn::Int(1), Edn::List(pair)] = items else {
+        panic!("expected an integer and a list");
+    };
+    assert_eq!(pair.as_ref(), &[Edn::Int(2), Edn::Int(3)]);
 }
 
 #[test]

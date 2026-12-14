@@ -27,7 +27,7 @@ fn test_edn_fmt_scalar(#[case] edn: Edn<'_>, #[case] expected: &str) {
 #[case::one(1.0, "1.0")]
 #[case::whole(12.0, "12.0")]
 #[case::negative(-0.5, "-0.5")]
-fn test_display_float(#[case] v: f64, #[case] expected: &str) {
+fn test_edn_fmt_float(#[case] v: f64, #[case] expected: &str) {
     assert_eq!(Edn::Float(v).to_string(), expected);
 }
 
@@ -47,7 +47,7 @@ fn test_display_float(#[case] v: f64, #[case] expected: &str) {
 #[case::line_separator('\u{2028}', "\\u2028")]
 #[case::paragraph_separator('\u{2029}', "\\u2029")]
 #[case::ideographic_space('\u{3000}', "\\u3000")]
-fn test_display_char(#[case] c: char, #[case] expected: &str) {
+fn test_edn_fmt_char(#[case] c: char, #[case] expected: &str) {
     assert_eq!(Edn::Char(c).to_string(), expected);
     assert_eq!(read_string(expected).unwrap(), Edn::Char(c));
 }
@@ -71,14 +71,14 @@ fn test_edn_fmt_string(#[case] s: &str, #[case] expected: &str) {
 #[rstest]
 #[case::bare(EdnKeyword::new("foo"), ":foo")]
 #[case::namespaced(EdnKeyword::namespaced("ns", "bar"), ":ns/bar")]
-fn test_display_keyword(#[case] k: EdnKeyword<'_>, #[case] expected: &str) {
+fn test_edn_fmt_keyword(#[case] k: EdnKeyword<'_>, #[case] expected: &str) {
     assert_eq!(Edn::Keyword(k).to_string(), expected);
 }
 
 #[rstest]
 #[case::bare(EdnSymbol::new("foo"), "foo")]
 #[case::namespaced(EdnSymbol::namespaced("ns", "bar"), "ns/bar")]
-fn test_display_symbol(#[case] s: EdnSymbol<'_>, #[case] expected: &str) {
+fn test_edn_fmt_symbol(#[case] s: EdnSymbol<'_>, #[case] expected: &str) {
     assert_eq!(Edn::Symbol(s).to_string(), expected);
 }
 
@@ -122,7 +122,7 @@ fn test_edn_fmt_collections(#[case] input: &str, #[case] compact: &str, #[case] 
 #[rstest]
 #[case::map_keys(24, false)]
 #[case::set_elements(24, true)]
-fn test_display_nested_collections(#[case] depth: usize, #[case] in_set: bool) {
+fn test_edn_fmt_nested_collections(#[case] depth: usize, #[case] in_set: bool) {
     let mut input = String::from("{0 1}");
     let mut expected = input.clone();
     for _ in 0..depth {
@@ -139,8 +139,8 @@ fn test_display_nested_collections(#[case] depth: usize, #[case] in_set: bool) {
     assert_eq!(read_string(&expected).unwrap(), value);
 }
 
-#[test]
-fn test_display_tagged() {
+#[rstest]
+fn test_edn_fmt_tagged() {
     let tagged = Edn::Tagged(
         Cow::Borrowed("inst"),
         Box::new(Edn::Str(Cow::Borrowed("2023-01-01"))),
@@ -148,8 +148,8 @@ fn test_display_tagged() {
     assert_eq!(tagged.to_string(), r#"#inst "2023-01-01""#);
 }
 
-#[test]
-fn test_display_nested() {
+#[rstest]
+fn test_edn_fmt_nested() {
     let inner = Edn::Vector(vec![Edn::Int(1), Edn::Int(2)].into());
     let outer = Edn::List(vec![Edn::Keyword(EdnKeyword::new("data")), inner].into());
     assert_eq!(outer.to_string(), "(:data [1 2])");
@@ -563,7 +563,7 @@ fn test_formatter_long_list_multiline() {
 #[case::nonbreaking_space('\u{00A0}', 6)]
 #[case::thin_space('\u{2009}', 6)]
 #[case::ideographic_space('\u{3000}', 6)]
-fn test_formatter_display_char_len(#[case] c: char, #[case] expected: usize) {
+fn test_display_char_len(#[case] c: char, #[case] expected: usize) {
     assert_eq!(display_char_len(c), expected);
 }
 

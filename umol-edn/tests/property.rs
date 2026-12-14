@@ -175,21 +175,21 @@ fn hash_of(v: &Edn<'_>) -> u64 {
     h.finish()
 }
 
-// Definition-level ordering reference: sort unordered collections recursively.
-fn reference_cmp(left: &Edn<'_>, right: &Edn<'_>) -> Ordering {
+// Compare collections recursively. Scalar and cross-kind comparisons delegate to Edn.
+fn recursive_cmp(left: &Edn<'_>, right: &Edn<'_>) -> Ordering {
     match (left, right) {
         (Edn::List(a) | Edn::Vector(a), Edn::List(b) | Edn::Vector(b)) => {
-            reference_sequence_cmp(a.iter(), b.iter())
+            sequence_cmp(a.iter(), b.iter())
         }
         (Edn::Map(a), Edn::Map(b)) => {
             let mut a: Vec<_> = a.iter().collect();
             let mut b: Vec<_> = b.iter().collect();
             let compare = |a: &(&Edn<'_>, &Edn<'_>), b: &(&Edn<'_>, &Edn<'_>)| {
-                reference_cmp(a.0, b.0).then_with(|| reference_cmp(a.1, b.1))
+                recursive_cmp(a.0, b.0).then_with(|| recursive_cmp(a.1, b.1))
             };
             a.sort_by(compare);
             b.sort_by(compare);
-            reference_sequence_cmp(
+            sequence_cmp(
                 a.into_iter().flat_map(|(key, value)| [key, value]),
                 b.into_iter().flat_map(|(key, value)| [key, value]),
             )
@@ -197,18 +197,18 @@ fn reference_cmp(left: &Edn<'_>, right: &Edn<'_>) -> Ordering {
         (Edn::Set(a), Edn::Set(b)) => {
             let mut a: Vec<_> = a.iter().collect();
             let mut b: Vec<_> = b.iter().collect();
-            a.sort_by(|a, b| reference_cmp(a, b));
-            b.sort_by(|a, b| reference_cmp(a, b));
-            reference_sequence_cmp(a, b)
+            a.sort_by(|a, b| recursive_cmp(a, b));
+            b.sort_by(|a, b| recursive_cmp(a, b));
+            sequence_cmp(a, b)
         }
         (Edn::Tagged(a_tag, a), Edn::Tagged(b_tag, b)) => {
-            a_tag.cmp(b_tag).then_with(|| reference_cmp(a, b))
+            a_tag.cmp(b_tag).then_with(|| recursive_cmp(a, b))
         }
         _ => left.cmp(right),
     }
 }
 
-fn reference_sequence_cmp<'a>(
+fn sequence_cmp<'a>(
     left: impl IntoIterator<Item = &'a Edn<'a>>,
     right: impl IntoIterator<Item = &'a Edn<'a>>,
 ) -> Ordering {
@@ -216,7 +216,7 @@ fn reference_sequence_cmp<'a>(
     let mut right = right.into_iter();
     loop {
         match (left.next(), right.next()) {
-            (Some(a), Some(b)) => match reference_cmp(a, b) {
+            (Some(a), Some(b)) => match recursive_cmp(a, b) {
                 Ordering::Equal => {}
                 order => return order,
             },
@@ -320,7 +320,7 @@ proptest! {
     }
 
     #[test]
-    fn test_display_parse_roundtrip(edn in edn_strategy()) {
+    fn test_edn_fmt_roundtrip(edn in edn_strategy()) {
         let displayed = edn.to_string();
         let reparsed = read_string(&displayed)
             .map(|v| v.into_owned())
@@ -344,7 +344,7 @@ proptest! {
     }
 
     #[test]
-    fn test_eq_implies_hash(a in edn_strategy(), b in edn_strategy()) {
+    fn test_edn_hash(a in edn_strategy(), b in edn_strategy()) {
         if a == b {
             prop_assert_eq!(hash_of(&a), hash_of(&b));
         }
@@ -376,14 +376,14 @@ proptest! {
     }
 
     #[test]
-    fn test_eq_reflexive(edn in edn_strategy()) {
+    fn test_edn_eq_reflexivity(edn in edn_strategy()) {
         prop_assert!(edn == edn);
     }
 
     #[test]
     fn test_edn_cmp(a in edn_strategy(), b in edn_strategy()) {
         let order = a.cmp(&b);
-        prop_assert_eq!(order, reference_cmp(&a, &b));
+        prop_assert_eq!(order, recursive_cmp(&a, &b));
         prop_assert_eq!(order, b.cmp(&a).reverse());
         prop_assert_eq!(order == Ordering::Equal, a == b);
     }
@@ -412,14 +412,14 @@ proptest! {
     }
 
     #[test]
-    fn test_display_is_valid_edn(edn in edn_strategy()) {
+    fn test_edn_fmt_readability(edn in edn_strategy()) {
         let displayed = edn.to_string();
         read_string(&displayed)
             .map_err(|e| TestCaseError::fail(format!("{}: {}", e, displayed)))?;
     }
 
     #[test]
-    fn test_double_roundtrip(edn in edn_strategy()) {
+    fn test_edn_fmt_stability(edn in edn_strategy()) {
         let d1 = edn.to_string();
         let p1 = read_string(&d1)
             .map(|v| v.into_owned())

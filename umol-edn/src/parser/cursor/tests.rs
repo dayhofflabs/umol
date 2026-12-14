@@ -185,6 +185,9 @@ fn test_edn_stream_deserializer_read_string_or_keyword_error(
 #[case::negative("-7", -7)]
 #[case::plus_sign("+5", 5)]
 #[case::with_ws("  99", 99)]
+#[case::comment("; comment\n123", 123)]
+#[case::discard("#_ [ignored] 7", 7)]
+#[case::nested_discard("#_ #_ a b 9", 9)]
 fn test_edn_stream_deserializer_read_i64(#[case] input: &str, #[case] expected: i64) {
     let mut d = EdnStreamDeserializer::new(input);
     assert_eq!(d.read_i64().unwrap(), expected);
@@ -193,7 +196,8 @@ fn test_edn_stream_deserializer_read_i64(#[case] input: &str, #[case] expected: 
 #[rstest]
 #[case::positive("\u{2002}+")]
 #[case::negative(";c\r-")]
-fn test_edn_stream_deserializer_read_i64_error(#[case] input: &str) {
+#[case::bare_sign("+")]
+fn test_edn_stream_deserializer_read_i64_eof(#[case] input: &str) {
     let mut d = EdnStreamDeserializer::new(input);
     assert_eq!(
         d.read_i64(),
@@ -201,6 +205,16 @@ fn test_edn_stream_deserializer_read_i64_error(#[case] input: &str) {
             offset: input.len()
         })
     );
+}
+
+#[rstest]
+#[case::decimal("3.14")]
+#[case::exponent("1e2")]
+#[case::letters("abc")]
+#[case::leading_zeros("00123")]
+fn test_edn_stream_deserializer_read_i64_error(#[case] input: &str) {
+    let mut d = EdnStreamDeserializer::new(input);
+    assert_eq!(d.read_i64(), Err(ParseError::InvalidNumber { offset: 0 }));
 }
 
 #[rstest]
@@ -435,24 +449,6 @@ fn test_edn_stream_deserializer_read_subgrammar_all_error(
     );
 }
 
-#[test]
-fn test_edn_stream_deserializer_skip_comment() {
-    let mut d = EdnStreamDeserializer::new("; comment\n123");
-    assert_eq!(d.read_i64().unwrap(), 123);
-}
-
-#[test]
-fn test_edn_stream_deserializer_skip_discard() {
-    let mut d = EdnStreamDeserializer::new("#_ [ignored] 7");
-    assert_eq!(d.read_i64().unwrap(), 7);
-}
-
-#[test]
-fn test_edn_stream_deserializer_skip_nested_discard() {
-    let mut d = EdnStreamDeserializer::new("#_ #_ a b 9");
-    assert_eq!(d.read_i64().unwrap(), 9);
-}
-
 #[rstest]
 #[case::escapes(r#""a\"b\\u0041c" 5"#)]
 fn test_edn_stream_deserializer_read_skip_value_string(#[case] input: &str) {
@@ -462,18 +458,7 @@ fn test_edn_stream_deserializer_read_skip_value_string(#[case] input: &str) {
 }
 
 #[rstest]
-#[case::decimal("3.14")]
-#[case::exponent("1e2")]
-#[case::letters("abc")]
-#[case::bare_sign("+")]
-#[case::leading_zeros("00123")]
-fn test_edn_stream_deserializer_read_i64_not_i64(#[case] input: &str) {
-    let mut d = EdnStreamDeserializer::new(input);
-    assert!(d.read_i64().is_err());
-}
-
-#[test]
-fn test_edn_stream_deserializer_sequential_reads() {
+fn test_edn_stream_deserializer_consume_byte_map() {
     let mut d = EdnStreamDeserializer::new("{:name \"water\" :charge -1}");
     d.consume_byte(b'{').unwrap();
     assert_eq!(d.read_keyword_name().unwrap(), "name");
