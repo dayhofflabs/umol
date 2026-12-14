@@ -1,8 +1,9 @@
 # 274 — Adversarial review of umol-edn
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-13
-Relates: [271](271-edn-conformance-2026-12-12.md),
+Relates: [164](164-dsl-edn-worklist-2026-07-27.md),
+[271](271-edn-conformance-2026-12-12.md),
 [EDN specification](../umol-edn/spec/edn-spec.md),
 [code reviews](../docs/development/code-reviews.md),
 [review cycle](../.agents/skills/review-cycle/SKILL.md)
@@ -927,10 +928,8 @@ measured the two changes separately.
 
 **Deferred (S1j).** The measured gain from `smallvec` is too small to
 justify another Cargo feature and a second build configuration to test
-and maintain. Revisit inline storage if profiling a consumer after S1i
-shows that allocating sorting buffers remains a significant cost.
-Compare time, allocations and output bytes against S1i on that workload,
-including collections that exceed the inline capacity.
+and maintain. [164](164-dsl-edn-worklist-2026-07-27.md#edn-formatting)
+records when to revisit inline storage.
 
 `hashbrown` already uses `foldhash` for table lookups. The separate
 [map and set hashes](../umol-edn/src/collections.rs) run when hashing
@@ -1605,30 +1604,20 @@ The only dependency on work in 271 is the cursor method used in S1b.
   rustdoc, and default and all-feature doctests, imports, tags, token and
   whitespace tests passed for the affected crates.
 
-- **S2e · Additive** [dep: S0d.1, S2d] **Verify standalone EDN builds**.
-  Add `.github/workflows/edn.yml` with `workflow_dispatch` and
-  `pull_request` filtered to `umol-edn/**`, `umol-edn-macros/**` and the
-  workflow itself. Follow the [documentation workflow](../.github/workflows/docs.yml)
-  for triggers. Keep publication in the [workspace release workflow](../.github/workflows/release.yml).
-  Benchmarks and fuzz campaigns stay separate.
-  - Extend the [S6b matrix](271-edn-conformance-2026-12-12.md#s6b-verification).
-    Run `cargo test --locked -p umol-edn` including doctests separately
-    for defaults, `macros,indexmap`, `serde`, `jiff`, `uuid`, `serde,jiff`,
-    `serde,uuid`, `bignum`, `serde,bignum` and all features. Include both
-    EDN crates in the last run.
-  - Repeat the four S2c rustdoc checks with warnings denied. Run Clippy
-    with defaults and all features, check the default library on the
-    [workspace minimum Rust version](../Cargo.toml) and run the S0d.1
-    consumer project independently of workspace features.
-  - Verify the workflow syntax and run its commands locally. Check that
-    the path filters cover both crates and exclude unrelated changes.
+- **S2e · Additive** [dep: S0d.1, S2d] **Completed.** The [EDN workflow](../.github/workflows/edn.yml)
+  runs on manual dispatch and on pull requests that touch either EDN
+  crate or the workflow itself. One runner reuses compiled dependencies
+  across separate Cargo invocations. Publication stays in the
+  [workspace release workflow](../.github/workflows/release.yml).
 
-**Verification.** Run focused checks with each item and the affected
-crate suites at each stage boundary. The longest local chains start with
-S1d → S1d.1 → S1e, pass through S1f or S1g, and end with
-S2a → S2b → S2c → S2d → S2e. Check the standalone default build separately
-from the all-feature build. Use the
-[timing](../umol-edn/benches/parsing.rs)
-and [allocation](../umol-edn/benches/memory.rs) benchmarks for the
-comparisons above. Reuse matching runs from [271](271-edn-conformance-2026-12-12.md#s6b-verification).
-Record results and any remaining limitations here.
+  The workflow adds `serde,bignum` to the [S6b matrix](271-edn-conformance-2026-12-12.md#s6b-verification).
+  All ten configurations passed locally, including doctests. The default
+  run passed 1,094 tests in `umol-edn` and the all-feature run passed
+  2,228 across both crates. The default library passed on Rust 1.87.
+  The [renamed consumer](../umol-edn/tests/renamed/Cargo.toml), both
+  Clippy runs and the four S2c rustdoc checks also passed.
+
+  The workflow passed GitHub Actions schema validation and shell syntax
+  checks. Applied locally to the tracked paths and the new workflow, the
+  filters selected all 65 files in the two crates and only the workflow
+  outside them. Verification did not include a hosted run.
