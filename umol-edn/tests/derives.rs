@@ -88,6 +88,28 @@ fn test_bond_from_edn_str(#[case] input: &str, #[case] expected: Bond, #[case] k
     assert_eq!(expected.to_edn(), Edn::keyword(key));
 }
 
+#[derive(Debug, PartialEq, FromEdn, ToEdn)]
+enum Qualified {
+    #[edn(rename = "app/é")]
+    Entry {
+        #[edn(rename = "id/α2")]
+        id: i64,
+        #[edn(skip, rename = "bad key")]
+        cached: i64,
+    },
+}
+
+#[rstest]
+fn test_qualified_from_edn_str_roundtrip() {
+    let text = "{:app/é {:id/α2 7}}";
+    let value = Qualified::Entry { id: 7, cached: 0 };
+    let tree = value.to_edn();
+    assert_eq!(tree.to_string(), text);
+    assert_eq!(read_string(text).unwrap(), tree);
+    assert_eq!(Qualified::from_edn(&tree).unwrap(), value);
+    assert_eq!(Qualified::from_edn_str(text).unwrap(), value);
+}
+
 #[derive(Debug, Clone, PartialEq, FromEdn, ToEdn)]
 enum Value {
     Nil,

@@ -408,6 +408,7 @@ fn test_read_string_identifier_start_error(#[case] name: &str, #[case] found: ch
 #[case::after_slash("ns/+9")]
 #[case::name_dot("n/.4")]
 #[case::name_number("ns/Ⅳx")]
+#[case::decimal_local("id/1")]
 #[case::name_signed("ns/-٢")]
 #[case::name_nonspacing("ns/\u{301}a")]
 #[case::name_spacing("ns/\u{93f}")]

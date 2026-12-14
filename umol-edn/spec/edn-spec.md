@@ -213,10 +213,9 @@ value. The derived `ToEdn` always writes `:dark-blue`. These rules apply
 whether or not the enum also has data-carrying variants.
 
 Both derives use the variant's kebab-case name unless
-`#[edn(rename = "...")]` supplies the name. Two variants in one enum
-that resolve to the same name are a compile-time error. The derives
-use renames verbatim. Supply a valid keyword name without the leading
-`:` so the text reader can read the output.
+`#[edn(rename = "...")]` supplies the name verbatim. At compile time
+they require valid, distinct keyword names within the enum. Renames omit
+the leading `:`. For example, `app/é` is valid and `id/1` is invalid.
 
 ## 10. Symbols
 
@@ -280,10 +279,11 @@ by default. For a required field `n`, `{:n 3 "n" 8}` supplies `3` and
 The text reader checks for duplicate keys before converting fields, even
 for ignored entries and fields with default values.
 
-Within a struct or named variant, `FromEdn` and `ToEdn` reject duplicate
-field keywords at compile time, after applying renames or the default
-kebab-case conversion. A field with `#[edn(skip)]` claims no key. Optional
-fields and fields with `skip_if` still require distinct keys.
+Within a struct or named variant, `FromEdn` and `ToEdn` require valid,
+distinct [keyword names](#9-keywords) at compile time, after applying
+renames or the default kebab-case conversion. A field with `#[edn(skip)]`
+claims no key. Optional fields and fields with `skip_if` still require
+valid, distinct keys.
 
 On structs, `#[edn(deny_unknown_fields)]` rejects every unrecognized key,
 including non-keywords and keys matching only skipped fields. Both readers

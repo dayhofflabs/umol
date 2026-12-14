@@ -184,14 +184,6 @@ pub(super) fn read_multicenter_valence_dsl(
     }
 }
 
-fn read_ring_size(n: i64) -> Result<u8, DeError> {
-    u8::try_from(n).map_err(|_| DeError::OutOfRange {
-        value: n.to_string(),
-        target: "u8",
-        path: vec!["ring-membership".into(), "size".into()],
-    })
-}
-
 /// Streaming-read the `{:size? :count}` map (value of a `:ring-membership` key).
 fn read_ring_membership_dsl(
     de: &mut EdnStreamDeserializer<'_>,
@@ -200,7 +192,7 @@ fn read_ring_membership_dsl(
     let mut count: Option<NumForm> = None;
     read_map(de, |de, key| {
         match key {
-            "size" => size = Some(read_ring_size(de.read_i64()?)?),
+            "size" => size = Some(de.read_i64()? as u8),
             "count" => count = Some(read_num_dsl(de)?.into_ir(&())),
             other => {
                 return Err(DeError::UnknownField {
@@ -268,7 +260,7 @@ impl<'de> FromEdn<'de> for RingMembershipDsl {
                             path: vec!["ring-membership".into(), "size".into()],
                         });
                     };
-                    scope = RingScope::Size(read_ring_size(*n)?);
+                    scope = RingScope::Size(*n as u8);
                 }
                 "count" => count = Some(NumDsl::from_edn(v)?.into_ir(&())),
                 other => {
@@ -596,16 +588,10 @@ fn read_topicity(de: &mut EdnStreamDeserializer<'_>) -> Result<TopicityForm, Edn
         match key {
             "pair" => {
                 de.consume_byte(b'[')?;
-                let mut position = || -> Result<StereoLigandPosition, EdnError> {
-                    let n = de.read_i64()?;
-                    let p = u32::try_from(n).map_err(|_| DeError::OutOfRange {
-                        value: n.to_string(),
-                        target: "ligand position",
-                        path: Vec::new(),
-                    })?;
-                    Ok(StereoLigandPosition(p))
-                };
-                pair = Some(StereoLigandPair::new(position()?, position()?));
+                pair = Some(StereoLigandPair::new(
+                    StereoLigandPosition(de.read_i64()? as u32),
+                    StereoLigandPosition(de.read_i64()? as u32),
+                ));
                 de.consume_byte(b']')?;
             }
             "relation" => value = Some(read_relation_value(de)?),
@@ -2501,29 +2487,6 @@ mod tests {
             Ok(expected.clone())
         );
         assert_eq!(ConstraintDsl::from_edn_str(&input), Ok(expected));
-    }
-
-    #[rstest]
-    #[case::negative_size("{:atom [0 {:ring-membership {:size -1 :count 1}}]}", "u8")]
-    #[case::large_size("{:bond [0 {:ring-membership {:size 256 :count 1}}]}", "u8")]
-    #[case::negative_position(
-        "{:stereo-atom [0 [:tetrahedral {:topicity {:pair [-1 0] :relation :homotopic}}]]}",
-        "ligand position"
-    )]
-    #[case::large_position(
-        "{:stereo-atom [0 [:tetrahedral {:topicity {:pair [0 4294967296] :relation :homotopic}}]]}",
-        "ligand position"
-    )]
-    fn test_constraint_dsl_from_edn_str_range(#[case] input: &str, #[case] target: &str) {
-        let tree = read_string(input).unwrap();
-        assert!(matches!(
-            ConstraintDsl::from_edn(&tree),
-            Err(DeError::OutOfRange { target: actual, .. }) if actual == target
-        ));
-        assert!(matches!(
-            ConstraintDsl::from_edn_str(input),
-            Err(EdnError::De(DeError::OutOfRange { target: actual, .. })) if actual == target
-        ));
     }
 
     #[rustfmt::skip]

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use proc_macro2::{Delimiter, TokenStream as TokenStream2, TokenTree};
 use quote::quote;
 use syn::{parse_macro_input, DeriveInput};
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 #[proc_macro]
 pub fn edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -39,12 +40,51 @@ pub fn derive_to_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
         .into()
 }
 
+fn is_keyword_name(name: &str) -> bool {
+    let component = |s: &str| {
+        let mut number_allowed = false;
+        for (i, c) in s.char_indices() {
+            let valid = match c {
+                '.' | '*' | '+' | '!' | '-' | '_' | '?' | '$' | '%' | '&' | '=' | '<' | '>' => true,
+                ':' | '#' => i != 0,
+                _ => match c.general_category() {
+                    GeneralCategory::UppercaseLetter
+                    | GeneralCategory::LowercaseLetter
+                    | GeneralCategory::TitlecaseLetter
+                    | GeneralCategory::ModifierLetter
+                    | GeneralCategory::OtherLetter => true,
+                    GeneralCategory::DecimalNumber
+                    | GeneralCategory::LetterNumber
+                    | GeneralCategory::OtherNumber => number_allowed,
+                    GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark => i != 0,
+                    _ => false,
+                },
+            };
+            if !valid {
+                return false;
+            }
+            number_allowed = i != 0 || !matches!(c, '+' | '-' | '.');
+        }
+        !s.is_empty()
+    };
+    match name.split_once('/') {
+        Some((namespace, local)) => component(namespace) && component(local),
+        None => component(name),
+    }
+}
+
 fn check_keys<'a>(
     kind: &str,
     keys: impl Iterator<Item = (&'a syn::Ident, &'a str)>,
 ) -> syn::Result<()> {
     let mut seen = HashMap::new();
     for (ident, key) in keys {
+        if !is_keyword_name(key) {
+            return Err(syn::Error::new(
+                ident.span(),
+                format!("invalid EDN keyword name {key:?} for `{ident}`"),
+            ));
+        }
         if let Some(first) = seen.insert(key, ident) {
             return Err(syn::Error::new(
                 ident.span(),
@@ -351,9 +391,45 @@ mod tests {
     use rstest::rstest;
     use syn::DeriveInput;
 
-    use super::{derive_from_edn, derive_to_edn};
+    use super::{derive_from_edn, derive_to_edn, is_keyword_name};
 
     #[rstest]
+    #[case::qualified("app/é", true)]
+    #[case::marks("कि/e\u{301}", true)]
+    #[case::numbers("H₂O/αⅣ", true)]
+    #[case::punctuation(".*+!-_?$%&=<>:#", true)]
+    #[case::empty("", false)]
+    #[case::prefix(":x", false)]
+    #[case::slash("/", false)]
+    #[case::empty_namespace("/y", false)]
+    #[case::empty_local("x/", false)]
+    #[case::two_slashes("x/y/z", false)]
+    #[case::numeric_local("id/1", false)]
+    #[case::signed_number("id/+Ⅳ", false)]
+    #[case::dot_number(".₂", false)]
+    #[case::initial_mark("id/\u{301}a", false)]
+    #[case::enclosing_mark("x\u{20dd}", false)]
+    #[case::comment("x;ignored", false)]
+    #[case::separator("x,", false)]
+    fn test_is_keyword_name(#[case] name: &str, #[case] expected: bool) {
+        assert_eq!(is_keyword_name(name), expected);
+    }
+
+    #[rstest]
+    #[case::field_name("struct Row { _1: i64 }", r#"invalid EDN keyword name "1" for `_1`"#)]
+    #[case::variant_name("enum Data { _1 }", r#"invalid EDN keyword name "1" for `_1`"#)]
+    #[case::field_rename(
+        r#"struct Row { #[edn(rename = "bad key")] count: Option<i64> }"#,
+        r#"invalid EDN keyword name "bad key" for `count`"#
+    )]
+    #[case::variant_rename(
+        r#"enum Data { #[edn(rename = "id/1")] Item(i64) }"#,
+        r#"invalid EDN keyword name "id/1" for `Item`"#
+    )]
+    #[case::variant_field_rename(
+        r#"enum Data { Row { #[edn(rename = ":n", skip_if = "is_zero")] count: i64 } }"#,
+        r#"invalid EDN keyword name ":n" for `count`"#
+    )]
     #[case::rename(
         r#"struct Row { n: i64, #[edn(rename = "n")] count: i64 }"#,
         "fields `n` and `count` both map to `:n`"

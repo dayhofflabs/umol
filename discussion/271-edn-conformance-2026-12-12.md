@@ -5,6 +5,7 @@ Date: 2026-12-12
 Relates: [066](066-edn-spec-conformance-2026-04-01.md),
 [068](068-umol-edn-code-review-2026-04-02.md),
 [164](164-dsl-edn-worklist-2026-07-27.md),
+[273](273-molecular-dsl-parsing-2026-12-13.md),
 [umol-edn specification](../umol-edn/spec/edn-spec.md)
 
 ## Scope
@@ -14,6 +15,8 @@ possible. Clarify only what it leaves undefined. Reconcile the crate specificati
 the readers, writers, value semantics and tests. Check the literal and derive macros where
 they produce different values or accept different input. Use Datalog data as evidence of
 interoperability. Query evaluation and changes to the molecular DSL are outside this review.
+[273](273-molecular-dsl-parsing-2026-12-13.md) owns the remaining molecular DSL
+work. Completed consumer checks below record the evidence available at each stage.
 
 [edn-format.dev](https://edn-format.dev/) identifies itself as part of the `edn.c` project
 and links to the upstream README. The [upstream history](https://github.com/edn-format/edn/commits/master/)
@@ -330,9 +333,9 @@ For a struct with one field `n`, `{:n 3 "n" 8}` yields `n = 3` by default.
 With `deny_unknown_fields`, the string key is an error. In `{"n" 3}` the required
 keyword `:n` is missing.
 
-For both `FromEdn` and `ToEdn`, reject two fields that map to the same
-keyword within a struct or named variant at compile time. Compare the final
-names after renaming or kebab-case conversion. Exclude `#[edn(skip)]`
+For both `FromEdn` and `ToEdn`, require valid, distinct keyword names within
+a struct or named variant at compile time. Check the final names after
+renaming or kebab-case conversion. Exclude `#[edn(skip)]`
 fields. A field with `skip_if` can still be written and must have its own key.
 
 **Decision 24. Native unit variants.** Both native readers accept `:empty`,
@@ -340,7 +343,7 @@ fields. A field with `skip_if` can still be written and must have its own key.
 non-nil payload in the map form. Always write `:empty`. The rule applies
 whether or not the enum also contains data-carrying variants.
 
-Both native derives reject conflicting variant names at compile time.
+Both native derives reject invalid or conflicting keyword names at compile time.
 Check each enum after renaming or kebab-case conversion. A unit variant
 and a data-carrying variant also need separate names because both accept
 single-entry maps.
@@ -1101,9 +1104,9 @@ for internal helpers and track open findings in this worklist.
   produced `{:red 3}` and both readers returned `Red`. Both derives now
   [check variant names](../umol-edn-macros/src/lib.rs) at compile time.
   A downstream build verified six diagnostics at the second variant.
-  The derives still accept arbitrary rename strings. For example,
-  `#[edn(rename = "bad key")]` writes `:bad key`, which the text reader
-  rejects with `TrailingContent` at byte 5.
+  S4c still allowed arbitrary rename strings. For example,
+  `#[edn(rename = "bad key")]` wrote `:bad key`, which the text reader
+  rejected with `TrailingContent` at byte 5. S4g covers these names.
 
   The [derive tests](../umol-edn/tests/derives.rs) cover renames, map size,
   payload types, output and nested conversions. Across all 26 separators,
@@ -1167,7 +1170,8 @@ for internal helpers and track open findings in this worklist.
   51.6 ns for `BondDsl::from_edn_str` on `"1"` and 49.4 ns for
   `read_subgrammar_all` on the same input. For `:single`, the text reader
   took 56.4 ns and tree construction and conversion took 65.1 ns.
-  S7c tracks the variation between builds and measurement methods.
+  [273](273-molecular-dsl-parsing-2026-12-13.md#bond-reader-cost) tracks the
+  variation between builds and measurement methods.
 
   A release probe compared reading span entry slices twice with using
   each parsed entry once. With 128 copies of `{:modify ["C" "N"]}` in
@@ -1197,43 +1201,26 @@ for internal helpers and track open findings in this worklist.
   The [structural reference property](../umol-graph-ir/tests/property/molecule/serialization.rs)
   still covers non-keyword keys in either position.
 
-  In [constraints](../umol-graph-ir/src/dsl/constraint.rs), both readers
-  narrowed ring sizes to `u8`, so `256` became `0`. The stream also narrowed
-  ligand positions to `u32`, accepting `-1` where the tree rejected it.
-  Both conversions now check the range. The stream reads a pair of positions
-  directly and [borrows single-key map names](../umol-graph-ir/src/dsl/edn_utils.rs)
-  for constraints and reaction deltas. All 3,264 graph IR DSL tests passed.
-  S7b covers the extra work in earlier readers to select a diagnostic.
+  The [constraint reader](../umol-graph-ir/src/dsl/constraint.rs) reads a
+  pair of positions directly and [borrows single-key map names](../umol-graph-ir/src/dsl/edn_utils.rs)
+  for constraints and reaction deltas. The range checks introduced during
+  S4e were removed. [273](273-molecular-dsl-parsing-2026-12-13.md) covers
+  the consequences of narrowing and the proposed alternatives.
 
-#### Open issues in S4
+#### S4 follow-ups
 
-- **S4f · Breaking** [dep: S4e] **Open. Locate embedded grammar errors.**
-  [Reaction spans](../umol-graph-ir/src/dsl/reaction_span.rs) use the tree
-  conversion for each of nine entry kinds. In
-  `{:atoms [{:modify ["C" "C#z"]}]}`, both paths report an empty
-  `Subgrammar` path. The text reader has the source and should report
-  `@23` (Decision 21). It already reports `@19` for the alias in
-  `{:atom-aliases [:c "C#z"] :atoms [:c]}`.
-
-  Give the stream its own entry readers. Cover both sides of `:modify`,
-  unchanged entries, additions, removals, aliases, escaped strings,
-  repeated text, multibyte comments and discards. Include numeric and
-  boolean grammar strings inside constraints. Require exact quote offsets
-  on text input and preserve position-free tree conversion. Repeat the
-  depth, allowed-key and span cost checks from S4d.
-- **S4g · Additive** [dep: S4c] **Open. Check derived keyword names.**
-  The [native derives](../umol-edn-macros/src/lib.rs) turn the Rust field
-  `_1` into `{:1 1}` for the value 1 and the unit variant `_1` into `:1`.
-  Both trees convert back, but reading their text fails at bytes 2 and 1
-  respectively. The explicit rename `"bad key"` also produces unreadable
-  text. The [keyword rules](../umol-edn/spec/edn-spec.md#9-keywords)
-  require valid renames.
-
-  Check final names after kebab-case conversion and renaming on struct
-  fields, enum variants and their named fields. Include `app/é` as a valid name
-  and `id/1` as an invalid one. Establish how to diagnose invalid names
-  before changing the derives. Verify both derives against the keyword
-  reader and check the emitted text through both conversion paths.
+- **S4f · Moved to [273](273-molecular-dsl-parsing-2026-12-13.md#embedded-grammar-locations).**
+  Embedded grammar locations in molecular DSL readers.
+- **S4g · Breaking** [dep: S4c] **Completed.** Both
+  [native derives](../umol-edn-macros/src/lib.rs) check the final keyword
+  name at expansion, alongside the collision check. The field or variant
+  `_1` would produce `:1`. It now gets a compile error at the Rust identifier,
+  as do renames such as `"bad key"` and `"id/1"`. Skipped fields claim no key.
+  The macro crate uses the same Unicode categories as the
+  [keyword reader](../umol-edn/src/parser.rs). The
+  [derive tests](../umol-edn/tests/derives.rs) check `app/é` through writing
+  and both reading paths. A downstream compile check verified ten diagnostic
+  locations across the two derives.
 
 ### S5 — Serde and the literal macro
 
@@ -1263,7 +1250,7 @@ for internal helpers and track open findings in this worklist.
 
 ### S6 — Specification and verification
 
-- **S6a · Additive** [dep: S4f, S4g, S5b, S5c] Cross-check all 24 decisions against
+- **S6a · Additive** [dep: S4g, S5b, S5c] Cross-check all 24 decisions against
   the updated crate specification, especially sections 13–17 and the round-trip
   claims. Reconcile the README, crate and macro rustdoc, import tests and
   examples. Explain feature-dependent equality and duplicate detection,
@@ -1271,11 +1258,11 @@ for internal helpers and track open findings in this worklist.
   actual `macros` feature. Compile the examples in their advertised builds.
   Check default-feature rustdoc separately. At `69dc5a912` it reports 17
   unresolved links to optional serde and bignum exports with warnings denied.
-- **S6b · Additive** [dep: S6a] Run the verification below. Repeat S0c on
-  identical inputs and feature sets, substituting `jiff` for `chrono` in
-  timestamp builds. Record acceptance and value agreement, allocations, timing ranges
-  and any remaining limitations here. Review the full diff and check the
-  status index.
+- **S6b · Additive** [dep: S6a] Run the verification below. Repeat the
+  `umol-edn` benchmarks from S0c on identical inputs and feature sets,
+  substituting `jiff` for `chrono` in timestamp builds. Record acceptance
+  and value agreement, allocations, timing ranges and any remaining
+  limitations here. Review the full diff and check the status index.
 
 At each stage run focused tests followed by the affected crate suites.
 For S6 run the default build separately from the feature builds. Include
@@ -1293,7 +1280,6 @@ cargo test -p umol-edn --features serde,jiff
 cargo test -p umol-edn --features serde,uuid
 cargo test -p umol-edn --features bignum
 cargo test -p umol-edn -p umol-edn-macros --all-features
-cargo test -p umol-graph-ir --features proptest
 cargo test --workspace
 cargo clippy -p umol-edn -p umol-edn-macros --all-features --all-targets -- -D warnings
 cargo clippy --workspace --all-targets -- -D warnings
@@ -1305,8 +1291,11 @@ git diff --check
 Run the five existing targets in `umol-edn/fuzz` on the boundary cases relevant
 to each, including strict and permissive round trips. Check the expected
 acceptance or failure of each example in ordinary tests as well. The separate
-fuzz manifest currently enables only `serde`. Verify the graph-IR consumers
-with the corresponding molecule, reaction and reaction-span examples.
+fuzz manifest currently enables only `serde`. The graph-IR property suite,
+molecule, reaction and span examples and `edn_defaults` measurements moved to
+[273](273-molecular-dsl-parsing-2026-12-13.md#dsl-verification). Workspace
+tests and lint remain integration checks. Record any molecular DSL findings
+in 273.
 
 ### S7 — Deferrable optimizations
 
@@ -1322,17 +1311,15 @@ to decide which remaining costs justify further work.
   [Derived readers](../umol-edn-macros/src/derive_from_edn.rs) validate
   slices before decoding fields (S4a), select the least unknown key in EDN order for strict
   records (S4b) and can reparse a rejected enum map through the tree (S4c).
-  The [entity reader](../umol-graph-ir/src/dsl/edn_utils.rs) also scans
-  trailing input after conversion fails (S4d). Remove work done solely to
-  match diagnostics. Preserve accepted values, rejection, borrowing, depth,
-  duplicate checks and the source positions of reported errors. Compare the
-  small configuration and large vector with the default reader after S7a.
-  Check that an invalid first field can fail without reading a large tail.
-- **S7c · Additive** [dep: S6b] **Open.** Measure the cost of reading
-  quoted bonds and keyword shorthands in isolation and inside molecules.
-  Recheck the S4d increase on `"1"` against the string-only operation
-  on the same build. Keep keyword support, accepted values and
-  byte locations. Verify any improvement across sample sizes and inputs.
+  Remove work done solely to match diagnostics. Preserve accepted values,
+  rejection, borrowing, depth, duplicate checks and the source positions
+  of reported errors. Compare `{:n 3}` and the `:rows` vector from the
+  [EDN benchmarks](../umol-edn/benches/parsing.rs) with the default reader
+  after S7a. Check that an invalid first field can fail without reading a
+  large tail. The entity reader portion moved to
+  [273](273-molecular-dsl-parsing-2026-12-13.md#trailing-input-after-conversion-failure).
+- **S7c · Moved to [273](273-molecular-dsl-parsing-2026-12-13.md#bond-reader-cost).**
+  Quoted bonds and keyword shorthands.
 
 **Critical path.** Establish the S0 baselines, then form boundaries, lexical
 rules, built-in validation, equality and uniqueness. Native derives, serde

@@ -320,5 +320,6 @@ the statuses recorded here remain authoritative.
 | [268-stereo-model-perception-2026-12-10.md](268-stereo-model-perception-2026-12-10.md)                           | Completed     | 2026-12-11   | |
 | [269-stabilized-target-symmetry-2026-12-11.md](269-stabilized-target-symmetry-2026-12-11.md)                     | Completed     | 2026-12-11   | |
 | [270-stereo-wedge-joins-2026-12-12.md](270-stereo-wedge-joins-2026-12-12.md)                                     | Completed     | 2026-12-12   | |
-| [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | In Progress   | 2026-12-13   | S4e complete. [S4f–S4g](271-edn-conformance-2026-12-12.md#open-issues-in-s4) cover embedded locations and derived keywords. S7b tracks redundant parsing and error selection. S7c tracks bond reader cost. |
+| [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | In Progress   | 2026-12-13   | Next is S5a, serde data variants. [273](273-molecular-dsl-parsing-2026-12-13.md) owns the molecular DSL follow-ups. |
 | [272-aromaticity-kekule-fixes-2026-12-13.md](272-aromaticity-kekule-fixes-2026-12-13.md)                         | Proposed      | 2026-12-13   | |
+| [273-molecular-dsl-parsing-2026-12-13.md](273-molecular-dsl-parsing-2026-12-13.md)                               | Proposed      | 2026-12-13   | Review integer representation, embedded grammar locations, reader costs and graph-IR verification. |

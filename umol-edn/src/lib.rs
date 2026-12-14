@@ -119,8 +119,10 @@
 //!
 //! ## Field attributes (`#[edn(...)]` on a field)
 //!
-//! Within each struct or named variant, both derives require distinct keywords
-//! after renaming or kebab-case conversion. Only `skip` exempts a field.
+//! Both derives check field and variant names at compile time. Use a valid
+//! keyword name without the leading colon, such as `#[edn(rename = "app/é")]`.
+//! Within a struct or named variant, keys must be distinct after renaming or
+//! kebab-case conversion. Only `skip` exempts a field.
 //!
 //! | Attribute | Derives | Effect |
 //! |---|---|---|
