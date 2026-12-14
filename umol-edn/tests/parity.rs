@@ -22,12 +22,12 @@ use std::collections::HashMap;
 use rstest::rstest;
 use serde::{Deserialize, Serialize};
 use umol_edn::serde::{
-    from_str, from_str_with, from_value, to_string, to_string_pretty, to_value, DynEdn, EdnList,
-    EdnSerializer, EdnSet, EdnTagged,
+    from_str, from_str_with, from_value, to_string, to_string_pretty, to_string_with, to_value,
+    DynEdn, EdnList, EdnSerializer, EdnSet, EdnTagged,
 };
 use umol_edn::{
-    read_string, DeError, Edn, EdnError, EdnKeyword, EdnSymbol, FromEdn, ParseConfig, SerError,
-    ToEdn,
+    read_string, DeError, Edn, EdnError, EdnKeyword, EdnSymbol, FormatConfig, FromEdn, ParseConfig,
+    SerError, ToEdn,
 };
 
 /// Permit unqualified user tags in `EdnTagged<T>` and `DynEdn`.
@@ -287,6 +287,14 @@ fn test_to_string_tagged_variant() {
     let expected = "#app/event {:Click 17}";
     assert_eq!(to_string(&value).unwrap(), expected);
     assert_eq!(to_string_pretty(&value).unwrap(), expected);
+    let fmt = FormatConfig {
+        line_width: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        to_string_with(&value, &fmt).unwrap(),
+        "#app/event {\n  :Click 17}"
+    );
     assert_eq!(to_value(&value).unwrap(), read_string(expected).unwrap());
     assert_eq!(from_str::<EdnTagged<Event>>(expected).unwrap(), value);
     let dynamic = from_str::<DynEdn>(expected).unwrap();

@@ -36,11 +36,9 @@ pub use crate::de::{
     StreamDeserializer as EdnStreamDeserializer,
 };
 pub use crate::dyn_edn::DynEdn;
-#[cfg(feature = "serde")]
-pub use crate::formatter::{to_string_pretty, to_string_with};
 pub use crate::list::EdnList;
 #[cfg(feature = "serde")]
-pub use crate::ser::{to_string, to_value, EdnSerializer};
+pub use crate::ser::{to_string, to_string_pretty, to_string_with, to_value, EdnSerializer};
 pub use crate::set::EdnHashSet as EdnSet;
 pub use crate::tagged::EdnTagged;
 

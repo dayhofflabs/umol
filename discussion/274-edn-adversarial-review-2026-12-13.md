@@ -370,7 +370,7 @@ covers conversion from either a tree or a cursor. For example,
 | [Map fields](../umol-edn/src/collections.rs) | Looking up a present field marks it read before converting it. For `{:n false}`, `optional::<i64>("n")` fails but `finalize` succeeds. Propagate field errors separately. Finalization checks only for unread keys. |
 | [Serde iteration](../umol-edn/src/de.rs) | On `true 2 [`, the iterator for `i64` gives a conversion error, then `2`, then one parse error and stops. Conversion has already consumed a complete form. Parsing can fail inside one. |
 | [Compact serializer](../umol-edn/src/ser.rs) | Use one successful top-level serialization per buffer for a single value. Two calls writing `1` and `2` produce `12`. `into_string` returns the buffer as written, including partial output after failure. |
-| [Configured output](../umol-edn/src/formatter.rs) | The writer copies `newline` and `indent` verbatim. For readable output use EDN whitespace that separates adjacent tokens. With both strings empty and `line_width = None`, native and Serde writers turn `[1 2]` into `[12]`. |
+| [Configured output](../umol-edn/src/format.rs) | The writer copies `newline` and `indent` verbatim. For readable output use EDN whitespace that separates adjacent tokens. With both strings empty and `line_width = None`, native and Serde writers turn `[1 2]` into `[12]`. |
 
 **Open values.** Callers who need a round trip supply names and payloads
 that the intended reader accepts with the same meaning. For example,
@@ -628,8 +628,7 @@ serializers private in `ser`.
 
 ### Native formatting
 
-**Decision.** Merge [display.rs](../umol-edn/src/display.rs) and
-[formatter.rs](../umol-edn/src/formatter.rs) into `format.rs`. Keep
+**Decision.** Group both writers in [format.rs](../umol-edn/src/format.rs). Keep
 `Display` and `Edn::to_string_with` as separate entry points. Both use
 the same scalar spelling and can share private sorting buffers. Collection
 comparison also uses the cached keys, so `collections` owns the ordering
@@ -1340,13 +1339,13 @@ The only dependency on work in 271 is the cursor method used in S1b.
   duplicate JSON array elements read into a set (T11). Clippy, rustdoc
   and both benchmarks in test mode passed.
 
-- **S1d · Additive** [dep: none] **Completed.** The [configured writer](../umol-edn/src/formatter.rs)
+- **S1d · Additive** [dep: none] **Completed.** The [configured writer](../umol-edn/src/format.rs)
   preserves commas, sorting and per-kind expansion through nested maps,
   sequences, sets and tags (S10). A nonempty child that requires expansion
   also expands its parent. A parent that fits on one line lets its children
   skip a second width check. Width counts UTF-8 bytes already on the line,
   including indentation, tag prefixes and map keys. Measurement iterates
-  sets directly. The `formatter::compact_len` documentation now explains
+  sets directly. The `format::compact_len` documentation now explains
   that measurement may stop early and callers still check the result
   against the limit (X3).
 
@@ -1362,12 +1361,19 @@ The only dependency on work in 271 is the cursor method used in S1b.
   EDN suites passed, along with Clippy, rustdoc and both benchmarks in
   test mode.
 
-- **S1d.1 · Breaking** [dep: S1d] **Group native formatting in
-  `format.rs`** (V8). Apply the [module decision](#native-formatting).
-  Update the crate root and the Serde imports, remove both forwarding
-  functions and move their tests to `ser`. Check both native writers with
-  and without Serde. With Serde enabled, exercise both public formatting
-  functions through their existing imports.
+- **S1d.1 · Breaking** [dep: S1d] **Completed.** The private
+  [format module](../umol-edn/src/format.rs) owns both native writers
+  and their sorting buffers. The crate root still exports `FormatConfig`.
+  [Serde](../umol-edn/src/serde.rs) re-exports `to_string_pretty` and
+  `to_string_with` directly from [ser](../umol-edn/src/ser.rs) (V8).
+  Their tests moved there, with one copy of the identical `Point` test.
+  Public paths and signatures are unchanged.
+
+  Both native writers passed the default, Serde-only and all-feature EDN
+  suites. The [tagged variant test](../umol-edn/tests/parity.rs) checks
+  both public Serde formatting functions. The standalone default and
+  `bignum` library checks, Clippy, rustdoc and the parsing benchmark in
+  test mode passed.
 
 - **S1e · Additive** [dep: S1d.1] **Write unchanged string spans in
   `Display`** (L9). In `format.rs`, use `memchr2` and `memchr3` to

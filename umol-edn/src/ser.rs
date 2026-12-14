@@ -14,12 +14,11 @@ use ::serde::{Serialize, Serializer};
 use bigdecimal::BigDecimal;
 
 use crate::collections::{EdnMap, EdnSeq};
-use crate::display::format_char;
 #[cfg(feature = "bignum")]
 use crate::edn::EdnBigDecimal;
 use crate::edn::{Edn, EdnKeyword};
 use crate::error::{EdnError, SerError};
-use crate::formatter::FormatConfig;
+use crate::format::{format_char, FormatConfig};
 #[cfg(feature = "bignum")]
 use crate::serde::{BIGDECIMAL_TOKEN, BIGINT_TOKEN};
 use crate::serde::{KEYWORD_TOKEN, LIST_TOKEN, SET_TOKEN, SYMBOL_TOKEN, TAGGED_TOKEN};
@@ -1092,7 +1091,7 @@ mod tests {
     use crate::ser::{
         to_string, to_string_pretty, to_string_with, to_value, EdnSerializer, EdnTreeSerializer,
     };
-    use crate::serde::DynEdn;
+    use crate::serde::{DynEdn, EdnTagged};
     use crate::{read_string, FormatConfig};
 
     #[rstest]
@@ -1434,10 +1433,21 @@ mod tests {
         assert_eq!(edn.as_keyword().unwrap().as_str(), "red");
     }
 
-    #[test]
-    fn test_to_string_pretty_short_struct_inline() {
+    #[rstest]
+    fn test_to_string_pretty_struct() {
         let p = Point { x: 1.0, y: 2.0 };
         assert_eq!(to_string_pretty(&p).unwrap(), "{:x 1.0 :y 2.0}");
+    }
+
+    #[rstest]
+    fn test_to_string_pretty_tag() {
+        let values = [EdnTagged::new("ex/ab'", 1)];
+        assert_eq!(to_string_pretty(&values).unwrap(), "[#ex/ab' 1]");
+        let fmt = FormatConfig {
+            line_width: None,
+            ..Default::default()
+        };
+        assert_eq!(to_string_with(&values, &fmt).unwrap(), "[\n  #ex/ab' 1]");
     }
 
     #[test]
@@ -1463,6 +1473,42 @@ mod tests {
         let v: Vec<i64> = (0..50).collect();
         let s = to_string_pretty(&v).unwrap();
         assert!(s.contains('\n'));
+    }
+
+    #[rstest]
+    fn test_to_string_with_nested() {
+        let values = [Point { x: 1.0, y: 2.0 }];
+        let fmt = FormatConfig {
+            commas: true,
+            compact_maps: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            to_string_with(&values, &fmt).unwrap(),
+            "[\n  {\n    :x 1.0,\n    :y 2.0}]"
+        );
+    }
+
+    #[rstest]
+    fn test_to_string_with_narrow() {
+        #[derive(Serialize)]
+        struct Molecule {
+            atoms: Vec<String>,
+            bonds: Vec<(String, String, String)>,
+        }
+
+        let mol = Molecule {
+            atoms: vec!["C".into(), "O".into(), "H".into()],
+            bonds: vec![("0".into(), "1".into(), "single".into())],
+        };
+        let fmt = FormatConfig {
+            line_width: Some(30),
+            ..Default::default()
+        };
+        assert_eq!(
+            to_string_with(&mol, &fmt).unwrap(),
+            "{\n  :atoms [\"C\" \"O\" \"H\"]\n  :bonds [[\"0\" \"1\" \"single\"]]}"
+        );
     }
 
     /// Pretty-printing serde values must converge with parsing the compact form
@@ -1644,15 +1690,10 @@ mod tests {
         assert!(out.ends_with(')'));
     }
 
-    #[test]
-    fn test_serialize_compact_tagged() {
-        use crate::tagged::EdnTagged;
-        let tagged = EdnTagged {
-            tag: "myns/thing".to_string(),
-            value: vec![1i64, 2],
-        };
-        let out = to_string(&tagged).unwrap();
-        assert!(out.starts_with("#myns/thing "));
+    #[rstest]
+    fn test_to_string_tagged() {
+        let tagged = EdnTagged::new("myns/thing", vec![1i64, 2]);
+        assert_eq!(to_string(&tagged).unwrap(), "#myns/thing [1 2]");
     }
 
     #[test]
@@ -1671,14 +1712,12 @@ mod tests {
         assert!(matches!(edn, Edn::List(_)));
     }
 
-    #[test]
+    #[rstest]
     fn test_to_value_tagged() {
-        use crate::tagged::EdnTagged;
-        let tagged = EdnTagged {
-            tag: "myns/thing".to_string(),
-            value: 7i64,
-        };
-        let edn = to_value(&tagged).unwrap();
-        assert!(edn.is_tagged());
+        let tagged = EdnTagged::new("myns/thing", 7i64);
+        assert_eq!(
+            to_value(&tagged).unwrap(),
+            Edn::Tagged("myns/thing".into(), Box::new(Edn::Int(7)))
+        );
     }
 }
