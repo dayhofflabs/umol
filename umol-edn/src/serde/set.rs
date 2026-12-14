@@ -23,10 +23,10 @@ use ::serde::de::{Deserialize, Deserializer, SeqAccess, Visitor};
 #[cfg(feature = "serde")]
 use ::serde::ser::{Serialize, SerializeSeq, Serializer};
 
+#[cfg(feature = "serde")]
+use super::SET_TOKEN;
 use crate::edn::Edn;
 use crate::error::DeError;
-#[cfg(feature = "serde")]
-use crate::serde::SET_TOKEN;
 use crate::traits::{FromEdn, ToEdn};
 
 /// An owned EDN set. Always serializes as `#{...}` in EDN.

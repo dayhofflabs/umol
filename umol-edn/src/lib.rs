@@ -175,26 +175,15 @@
 //! ```
 
 #[cfg(feature = "bignum")]
-pub(crate) mod bigdecimal;
-#[cfg(feature = "bignum")]
-pub(crate) mod bigint;
-pub(crate) mod collections;
-pub(crate) mod config;
-pub(crate) mod dyn_edn;
-pub(crate) mod edn;
-pub(crate) mod error;
+mod bigdecimal;
+mod collections;
+mod config;
+mod edn;
+mod error;
 mod format;
-pub(crate) mod list;
 mod parser;
-pub(crate) mod set;
-pub(crate) mod tagged;
-pub(crate) mod tags;
-pub(crate) mod traits;
-
-#[cfg(feature = "serde")]
-pub(crate) mod de;
-#[cfg(feature = "serde")]
-pub(crate) mod ser;
+mod tags;
+mod traits;
 
 pub use collections::{EdnKeyRef, EdnMap, EdnMapHelper, EdnSeq, EdnSet};
 pub use config::{DuplicateKeyPolicy, ParseConfig, TagFn, TagReaders};

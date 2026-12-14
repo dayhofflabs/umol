@@ -17,10 +17,10 @@ use ::serde::de::{Deserialize, Deserializer, Error as SerdeDeError, Visitor};
 use ::serde::ser::{Serialize, Serializer};
 use num_bigint::BigInt;
 
+#[cfg(feature = "serde")]
+use super::BIGINT_TOKEN;
 use crate::edn::Edn;
 use crate::error::DeError;
-#[cfg(feature = "serde")]
-use crate::serde::BIGINT_TOKEN;
 use crate::traits::{FromEdn, ToEdn};
 
 /// An owned EDN arbitrary-precision integer.

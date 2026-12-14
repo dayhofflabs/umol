@@ -12,10 +12,10 @@ use super::{
     default_config, parse_float, scan_char, scan_identifier, scan_number, scan_string,
     skip_ignored, EdnStreamDeserializer, IdentifierKind, ParseContext,
 };
+#[cfg(feature = "bignum")]
+use crate::bigdecimal::EdnBigDecimal;
 use crate::collections::{EdnMap, EdnSeq, EdnSet};
 use crate::config::{DuplicateKeyPolicy, ParseConfig};
-#[cfg(feature = "bignum")]
-use crate::edn::EdnBigDecimal;
 use crate::edn::{Edn, EdnKeyword, EdnSymbol};
 use crate::error::{EdnError, ParseError};
 #[cfg(feature = "jiff")]

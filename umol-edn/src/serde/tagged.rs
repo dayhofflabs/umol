@@ -17,10 +17,10 @@ use ::serde::de::{Deserialize, Deserializer, Error as SerdeDeError, SeqAccess, V
 #[cfg(feature = "serde")]
 use ::serde::ser::{Serialize, SerializeTupleStruct, Serializer};
 
+#[cfg(feature = "serde")]
+use super::TAGGED_TOKEN;
 use crate::edn::Edn;
 use crate::error::DeError;
-#[cfg(feature = "serde")]
-use crate::serde::TAGGED_TOKEN;
 use crate::traits::{FromEdn, ToEdn};
 
 /// An owned EDN tagged literal `#tag value`.

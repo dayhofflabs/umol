@@ -368,8 +368,8 @@ covers conversion from either a tree or a cursor. For example,
 | [Native cursor](../umol-edn/src/parser/cursor.rs) | The cursor counts depth. The caller pairs delimiters when assembling a form byte by byte. Consuming `[` and `)` from `[)` succeeds and `expect_eof` finds no remaining input. Both `peek_byte` and a nonmatching `try_consume_byte` advance past separators, comments and discards. Either can fail on a malformed discard. |
 | [Native conversion](../umol-edn/src/traits.rs) | A successful `FromEdn::from_edn_stream` consumes exactly one value. Sequence loops rely on progress and the enclosing reader needs the next form or delimiter intact. An error can leave the cursor inside the value. A successful `read_value_slice` establishes only [readability](../umol-edn/spec/edn-spec.md#3-discard). |
 | [Map fields](../umol-edn/src/collections.rs) | Looking up a present field marks it read before converting it. For `{:n false}`, `optional::<i64>("n")` fails but `finalize` succeeds. Propagate field errors separately. Finalization checks only for unread keys. |
-| [Serde iteration](../umol-edn/src/de.rs) | On `true 2 [`, the iterator for `i64` gives a conversion error, then `2`, then one parse error and stops. Conversion has already consumed a complete form. Parsing can fail inside one. |
-| [Compact serializer](../umol-edn/src/ser.rs) | Use one successful top-level serialization per buffer for a single value. Two calls writing `1` and `2` produce `12`. `into_string` returns the buffer as written, including partial output after failure. |
+| [Serde iteration](../umol-edn/src/serde/de.rs) | On `true 2 [`, the iterator for `i64` gives a conversion error, then `2`, then one parse error and stops. Conversion has already consumed a complete form. Parsing can fail inside one. |
+| [Compact serializer](../umol-edn/src/serde/ser.rs) | Use one successful top-level serialization per buffer for a single value. Two calls writing `1` and `2` produce `12`. `into_string` returns the buffer as written, including partial output after failure. |
 | [Configured output](../umol-edn/src/format.rs) | The writer copies `newline` and `indent` verbatim. For readable output use EDN whitespace that separates adjacent tokens. With both strings empty and `line_width = None`, native and Serde writers turn `[1 2]` into `[12]`. |
 
 **Open values.** Callers who need a round trip supply names and payloads
@@ -383,7 +383,7 @@ also panic on nonfinite floats. Serde serialization reports
 These contracts affect two planned fixes.
 
 - **S0b.** A fallback description is safe inside `UnknownField`.
-  [Serde identifier conversion](../umol-edn/src/de.rs) passes the
+  [Serde identifier conversion](../umol-edn/src/serde/de.rs) passes the
   spelling to a visitor that can select a real field. With
   `#[serde(rename = "12")]`, the key in `{12 9}` selects that field.
   Even `"<unprintable>"` can be a field name. If formatting fails,
@@ -823,11 +823,10 @@ implementation is optional.
   implements EDN equality. Preserve hash lookup and borrowed queries.
   S6a.6 covers singleton comparisons. The [formatting trials](#sorting-and-hashing-after-s6a)
   change only the temporary references used for sorting.
-- **Build cost.** [The manifest](../umol-edn/Cargo.toml) enables Serde
-  derive on the optional normal dependency and in development. With
-  `serde` alone, `cargo tree` shows `serde_derive` in the normal dependency
-  graph. The Serde derives found in the crate are in tests. S2a checks
-  whether development dependencies suffice. `thiserror` already brings
+- **Build cost.** Before S2a the [manifest](../umol-edn/Cargo.toml)
+  enabled Serde derive on both the normal and development dependencies.
+  Only tests use these derives. S2a removed `serde_derive` from the
+  normal dependency graph with `serde` alone. `thiserror` still brings
   in procedural macro infrastructure. The effect on compile time and
   binary size is unknown.
 
@@ -1206,7 +1205,7 @@ The only dependency on work in 271 is the cursor method used in S1b.
   keys and members. The library tests passed with default and all features,
   and the derive tests passed with all features.
 
-- **S0c · Additive** [dep: none] **Completed.** The [compact writer](../umol-edn/src/ser.rs)
+- **S0c · Additive** [dep: none] **Completed.** The [compact writer](../umol-edn/src/serde/ser.rs)
   records the output position after opening a container (S1). Closing a
   nested container advances past that position even when the child is
   empty. Tests reparse sequences, tags, maps, structs and variants with
@@ -1283,7 +1282,7 @@ The only dependency on work in 271 is the cursor method used in S1b.
 
 - **S1b · Additive** [dep: 271 S6a.3] **Completed.** The [native readers](../umol-edn/src/traits.rs)
   for `EdnMap`, `EdnSet` and `EdnSeq` move the container out of the value
-  returned by `read_value` (V6). [DynEdn](../umol-edn/src/dyn_edn.rs)
+  returned by `read_value` (V6). [DynEdn](../umol-edn/src/serde/dyn_edn.rs)
   takes ownership of that value once. The reader still checks EDN
   uniqueness. Generic map and set conversions are unchanged.
   `Edn::to_edn` copies a borrowed tree in one traversal, preserving nested
@@ -1312,16 +1311,16 @@ The only dependency on work in 271 is the cursor method used in S1b.
   of value and printed form after copying. Clippy, rustdoc and the
   graph-IR library check passed.
 
-- **S1c · Additive** [dep: none] **Completed.** The [Serde deserializer](../umol-edn/src/de.rs)
+- **S1c · Additive** [dep: none] **Completed.** The [Serde deserializer](../umol-edn/src/serde/de.rs)
   uses one map adapter for maps, structs and struct variants (V9).
   The field seed requests an identifier when reading a struct. Vectors,
   lists and sets share one sequence adapter. Both adapters report the
   remaining iterator length (L11). The sequence adapter takes the
   iterator directly, so [collections](../umol-edn/src/collections.rs)
-  no longer exposes the `EdnSeqIntoIter` alias. The [list](../umol-edn/src/list.rs)
-  and [set](../umol-edn/src/set.rs) wrappers use `next_element` (V10).
+  no longer exposes the `EdnSeqIntoIter` alias. The [list](../umol-edn/src/serde/list.rs)
+  and [set](../umol-edn/src/serde/set.rs) wrappers use `next_element` (V10).
 
-  For a set, [DynEdn](../umol-edn/src/dyn_edn.rs) passes the parsed set
+  For a set, [DynEdn](../umol-edn/src/serde/dyn_edn.rs) passes the parsed set
   directly to the `Vec<DynEdn>` visitor, eliminating the extra `Vec<Edn>`
   (X2). Collecting the owned members into the final set lets it reserve
   space from their known count. The all-feature [memory benchmark](../umol-edn/benches/memory.rs)
@@ -1365,7 +1364,7 @@ The only dependency on work in 271 is the cursor method used in S1b.
   [format module](../umol-edn/src/format.rs) owns both native writers
   and their sorting buffers. The crate root still exports `FormatConfig`.
   [Serde](../umol-edn/src/serde.rs) re-exports `to_string_pretty` and
-  `to_string_with` directly from [ser](../umol-edn/src/ser.rs) (V8).
+  `to_string_with` directly from [ser](../umol-edn/src/serde/ser.rs) (V8).
   Their tests moved there, with one copy of the identical `Point` test.
   Public paths and signatures are unchanged.
 
@@ -1433,7 +1432,7 @@ The only dependency on work in 271 is the cursor method used in S1b.
   along with Clippy, rustdoc and the parsing benchmark in test mode.
 
 - **S1g · Additive** [dep: S0c, S1e] **Completed.** The [compact Serde
-  writer](../umol-edn/src/ser.rs) uses `memchr3` and `memchr2` to check
+  writer](../umol-edn/src/serde/ser.rs) uses `memchr3` and `memchr2` to check
   for the five escape bytes. For plain text it reserves space for the
   quoted string and copies the contents in one write. Other strings
   still use the character loop. Tests check exact output and reparse
@@ -1516,21 +1515,29 @@ The only dependency on work in 271 is the cursor method used in S1b.
 
 ### S2 — Interfaces, tests and documentation
 
-- **S2a · Breaking** [dep: S1a, S1c, S1f, S1g, S1i] **Narrow module
-  boundaries**. Apply the [visibility map](#visibility-map).
-  Group the [Serde module](#serde-module) and its private children.
-  Keep one public path per symbol. Check
-  [import paths](../umol-edn/tests/import_paths.rs) with default features,
-  `bignum` alone, `serde` alone and both together. Gate the individual
-  imports so the test can run without `serde` or `macros`. Check wrapper
-  conversions, Serde round trips and private module access. Run the
-  [tag tests](../umol-edn/tests/tags.rs) with and without the built-ins
-  to check comparison, hashing, borrowed lookup and sorted output.
-  In the [manifest](../umol-edn/Cargo.toml), try enabling Serde's `derive`
-  feature only under dev-dependencies. Check the library with `serde`
-  alone and inspect `cargo tree -p umol-edn --features serde --edges normal,build`
-  for `serde_derive`. Keep the change if the library works without it
-  and the tests and examples still pass.
+- **S2a · Breaking** [dep: S1a, S1c, S1f, S1g, S1i] **Completed.** The
+  [Serde module](#serde-module) owns seven private children. Public
+  imports and signatures are unchanged. The [visibility map](#visibility-map)
+  reduced `pub(crate)` declarations from 39 to 11. Seven long test
+  suites now live in private test modules alongside their owners.
+
+  The [manifest](../umol-edn/Cargo.toml) enables Serde's `derive` only
+  for development. With `serde` alone, `cargo tree -p umol-edn --features serde --edges normal,build`
+  showed no `serde_derive`. Consumers using derives enable them on their
+  own Serde dependency. The [README](../umol-edn/README.md) corrections
+  for imports, tree construction and pretty output moved here from S2c
+  (D1, D2, D4). All four examples ran in a separate crate with warnings
+  denied.
+
+  The [import tests](../umol-edn/tests/import_paths.rs) gate individual
+  imports and round-trip tagged lists through native and enabled Serde
+  conversions. Library builds, import tests and [tag tests](../umol-edn/tests/tags.rs)
+  passed with defaults, `serde`, `bignum`, both together and all features.
+  An external compile check rejected 44 private or absent paths and
+  access to the inner field of `DynEdn`. The full default, Serde-only
+  and all-feature suites, macro tests, renamed consumer, Clippy,
+  all-feature rustdoc, both benchmark smoke tests and the graph IR
+  library check passed.
 
 - **S2b · Additive** [dep: S0a, S0d.1, S1b, S1h, S2a] **Check names and
   observable behavior** (N8–N10, T2–T5, T8). Apply the
@@ -1542,7 +1549,7 @@ The only dependency on work in 271 is the cursor method used in S1b.
   supplies cases, without prescribing a `Debug` spelling for T12.
 
 - **S2c · Additive** [dep: S0b, S2b] **Publish accurate contracts**
-  (D1–D10, D12–D13). Apply the [documentation corrections](#documentation)
+  (D3, D5–D10, D12–D13). Apply the [documentation corrections](#documentation)
   to the specification, README, both derives and exported Rust items.
   Correct the scope of `ParseError` and `DeError` and state the
   [caller obligations and guarantees](#caller-obligations-and-guarantees).

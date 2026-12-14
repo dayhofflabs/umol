@@ -1,9 +1,9 @@
-//! Serde integration for EDN.
+//! EDN wrappers and Serde adapters.
 //!
-//! This module contains everything that requires the `serde` feature:
-//! serialization/deserialization functions, the EDN serde adapters, and
-//! wrapper types that carry EDN-only constructs (keyword, symbol, list,
-//! set, tagged literal, bignum) through any serialization format.
+//! [`DynEdn`], [`EdnList`], [`EdnSet`] and [`EdnTagged`] support native EDN
+//! conversions in every build. The `bignum` feature adds `EdnBigInt` and
+//! `EdnBigDecimal`. Enable `serde` for Serde trait implementations, adapters
+//! and conversion functions.
 //!
 //! # Collection conversion
 //!
@@ -23,38 +23,47 @@
 //! `EdnKeyword` accepts EDN keywords and strings. Callers supplying strings
 //! are responsible for valid keyword spelling.
 
-// -- Wrapper types (available even without the `serde` feature) -----------
+#[cfg(feature = "bignum")]
+mod bigint;
+#[cfg(feature = "serde")]
+mod de;
+mod dyn_edn;
+mod list;
+#[cfg(feature = "serde")]
+mod ser;
+mod set;
+mod tagged;
 
 #[cfg(feature = "bignum")]
-pub use crate::bigdecimal::EdnBigDecimal;
-#[cfg(feature = "bignum")]
-pub use crate::bigint::EdnBigInt;
-// -- Functions and adapters (require the `serde` feature) -----------------
+pub use bigint::EdnBigInt;
 #[cfg(feature = "serde")]
-pub use crate::de::{
+pub use de::{
     from_str, from_str_with, from_value, from_value_ref, EdnDeserializer,
     StreamDeserializer as EdnStreamDeserializer,
 };
-pub use crate::dyn_edn::DynEdn;
-pub use crate::list::EdnList;
+pub use dyn_edn::DynEdn;
+pub use list::EdnList;
 #[cfg(feature = "serde")]
-pub use crate::ser::{to_string, to_string_pretty, to_string_with, to_value, EdnSerializer};
-pub use crate::set::EdnHashSet as EdnSet;
-pub use crate::tagged::EdnTagged;
+pub use ser::{to_string, to_string_pretty, to_string_with, to_value, EdnSerializer};
+pub use set::EdnHashSet as EdnSet;
+pub use tagged::EdnTagged;
+
+#[cfg(feature = "bignum")]
+pub use crate::bigdecimal::EdnBigDecimal;
 
 #[cfg(feature = "serde")]
-pub(crate) const KEYWORD_TOKEN: &str = "$edn::keyword";
+const KEYWORD_TOKEN: &str = "$edn::keyword";
 #[cfg(feature = "serde")]
-pub(crate) const SYMBOL_TOKEN: &str = "$edn::symbol";
+const SYMBOL_TOKEN: &str = "$edn::symbol";
 #[cfg(feature = "serde")]
-pub(crate) const LIST_TOKEN: &str = "$edn::list";
+const LIST_TOKEN: &str = "$edn::list";
 #[cfg(feature = "serde")]
-pub(crate) const SET_TOKEN: &str = "$edn::set";
+const SET_TOKEN: &str = "$edn::set";
 #[cfg(feature = "serde")]
-pub(crate) const TAGGED_TOKEN: &str = "$edn::tagged";
+const TAGGED_TOKEN: &str = "$edn::tagged";
 #[cfg(feature = "serde")]
-pub(crate) const VALUE_TOKEN: &str = "$edn::value";
+const VALUE_TOKEN: &str = "$edn::value";
 #[cfg(all(feature = "serde", feature = "bignum"))]
-pub(crate) const BIGINT_TOKEN: &str = "$edn::bigint";
+const BIGINT_TOKEN: &str = "$edn::bigint";
 #[cfg(all(feature = "serde", feature = "bignum"))]
-pub(crate) const BIGDECIMAL_TOKEN: &str = "$edn::bigdecimal";
+const BIGDECIMAL_TOKEN: &str = "$edn::bigdecimal";

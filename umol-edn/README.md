@@ -26,6 +26,7 @@ let val = edn!({:name "Alice" :age 30});
 assert_eq!(val.get_keyword("name").unwrap().as_str(), Some("Alice"));
 
 let query = edn!([:find [?id ...] :where [?id :artist/first-name "Ada"]]);
+assert_eq!(query.to_string(), r#"[:find [?id ...] :where [?id :artist/first-name "Ada"]]"#);
 ```
 
 `edn!("[1 2]")` constructs a string. For EDN text, use `read_string` with
@@ -43,20 +44,21 @@ See the [Rust token conventions](spec/edn-spec.md#rust-literal-macro).
 Parse EDN into an `Edn` value tree, then inspect or traverse it:
 
 ```rust
-use umol_edn::{read_string, Edn};
+use umol_edn::read_string;
 
 let val = read_string("{:name \"Alice\" :age 30}").unwrap();
 assert_eq!(val.get_keyword("name").unwrap().as_str(), Some("Alice"));
 ```
 
-### Streaming serde deserialization
+### Serde deserialization
 
-Deserialize EDN directly into Rust types without an intermediate value tree.
-Requires the `serde` feature.
+With the `serde` feature, `serde::from_str` parses one EDN value into a
+tree and deserializes it into a Rust type. To derive `Deserialize`, enable
+the `derive` feature on your own `serde` dependency.
 
 ```rust
 use serde::Deserialize;
-use umol_edn::from_str;
+use umol_edn::serde::from_str;
 
 #[derive(Deserialize)]
 struct Person {
@@ -65,22 +67,27 @@ struct Person {
 }
 
 let p: Person = from_str("{:name \"Alice\" :age 30}").unwrap();
+assert_eq!(p.name, "Alice");
+assert_eq!(p.age, 30);
 ```
 
-### Serialization
+### Serde serialization
+
+With the `serde` feature, compact output writes directly to a string.
+Pretty output builds a tree and keeps short collections on one line.
 
 ```rust
-use umol_edn::{to_string, to_string_pretty};
+use umol_edn::serde::{to_string, to_string_pretty};
 
-let edn = to_string(&vec![1, 2, 3]).unwrap();       // "[1 2 3]"
-let edn = to_string_pretty(&vec![1, 2, 3]).unwrap(); // formatted with newlines
+assert_eq!(to_string(&[1, 2, 3]).unwrap(), "[1 2 3]");
+assert_eq!(to_string_pretty(&[1, 2, 3]).unwrap(), "[1 2 3]");
 ```
 
 ## Features
 
 | Feature  | Description                                               |
 | -------- | --------------------------------------------------------- |
-| `serde`  | Serde `Serialize`/`Deserialize` support, streaming parser |
+| `serde`  | Serde traits, adapters and conversion functions |
 | `jiff`   | Read `#inst`, compare by timestamp and convert `jiff::Timestamp` to EDN |
 | `uuid`   | Read `#uuid`, compare by UUID and convert `uuid::Uuid` to EDN |
 | `macros` | Proc-macro `edn!` with bare EDN syntax                    |

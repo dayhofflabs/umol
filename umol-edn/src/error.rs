@@ -18,10 +18,6 @@
 
 use std::fmt;
 
-#[cfg(feature = "serde")]
-use ::serde::de::Error as SerdeDeError;
-#[cfg(feature = "serde")]
-use ::serde::ser::Error as SerdeSerError;
 use thiserror::Error;
 
 /// EDN error. Dispatches to one of [`ParseError`], [`DeError`], or
@@ -200,20 +196,6 @@ fn fmt_path(path: &[String]) -> String {
         "<root>".to_string()
     } else {
         path.join("")
-    }
-}
-
-#[cfg(feature = "serde")]
-impl SerdeDeError for EdnError {
-    fn custom<T: fmt::Display>(msg: T) -> Self {
-        EdnError::De(DeError::Custom(msg.to_string()))
-    }
-}
-
-#[cfg(feature = "serde")]
-impl SerdeSerError for EdnError {
-    fn custom<T: fmt::Display>(msg: T) -> Self {
-        EdnError::Ser(SerError::Custom(msg.to_string()))
     }
 }
 

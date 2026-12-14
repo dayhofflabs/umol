@@ -8,18 +8,9 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-#[cfg(feature = "serde")]
-use std::str::FromStr;
 
-#[cfg(feature = "serde")]
-use ::serde::de::{Deserialize, Deserializer, Error as DeError, Visitor};
-#[cfg(feature = "serde")]
-use ::serde::ser::{Serialize, Serializer};
 use bigdecimal::BigDecimal;
 use num_bigint::Sign;
-
-#[cfg(feature = "serde")]
-use crate::serde::BIGDECIMAL_TOKEN;
 
 /// An EDN number with an `M` suffix, backed by a [`BigDecimal`].
 ///
@@ -74,53 +65,6 @@ impl Ord for EdnBigDecimal {
 impl fmt::Display for EdnBigDecimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl Serialize for EdnBigDecimal {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_newtype_struct(BIGDECIMAL_TOKEN, &self.as_inner().to_string())
-    }
-}
-
-#[cfg(feature = "serde")]
-struct BigDecimalVisitor;
-
-#[cfg(feature = "serde")]
-impl<'de> Visitor<'de> for BigDecimalVisitor {
-    type Value = EdnBigDecimal;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an EDN bigdecimal (decimal string)")
-    }
-
-    fn visit_str<E: DeError>(self, v: &str) -> Result<EdnBigDecimal, E> {
-        BigDecimal::from_str(v)
-            .map(EdnBigDecimal::new)
-            .map_err(|e| E::custom(format!("invalid bigdecimal {v:?}: {e}")))
-    }
-
-    fn visit_string<E: DeError>(self, v: String) -> Result<EdnBigDecimal, E> {
-        self.visit_str(&v)
-    }
-
-    fn visit_borrowed_str<E: DeError>(self, v: &'de str) -> Result<EdnBigDecimal, E> {
-        self.visit_str(v)
-    }
-
-    fn visit_newtype_struct<D: Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> Result<EdnBigDecimal, D::Error> {
-        String::deserialize(deserializer).and_then(|s| self.visit_string(s))
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> Deserialize<'de> for EdnBigDecimal {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_newtype_struct(BIGDECIMAL_TOKEN, BigDecimalVisitor)
     }
 }
 

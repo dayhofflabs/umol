@@ -21,11 +21,11 @@ use ::serde::de::{Deserialize, Deserializer, SeqAccess, Visitor};
 #[cfg(feature = "serde")]
 use ::serde::ser::{Serialize, SerializeSeq, Serializer};
 
+#[cfg(feature = "serde")]
+use super::LIST_TOKEN;
 use crate::collections::EdnSeq;
 use crate::edn::Edn;
 use crate::error::DeError;
-#[cfg(feature = "serde")]
-use crate::serde::LIST_TOKEN;
 use crate::traits::{FromEdn, ToEdn};
 
 /// An owned EDN list. Always serializes as `(...)` in EDN.
