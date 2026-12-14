@@ -29,17 +29,10 @@ impl Display for Edn<'_> {
             Edn::Symbol(s) => write!(f, "{s}"),
             Edn::List(items) => format_seq(f, "(", ")", items.iter()),
             Edn::Vector(items) => format_seq(f, "[", "]", items.iter()),
-            Edn::Map(m) => {
-                write!(f, "{{")?;
-                for (i, (k, v)) in sorted_entries(m).enumerate() {
-                    if i > 0 {
-                        write!(f, " ")?;
-                    }
-                    write!(f, "{k} {v}")?;
-                }
-                write!(f, "}}")
-            }
-            Edn::Set(s) => format_seq(f, "#{", "}", sorted_members(s)),
+            Edn::Map(m) if m.len() > 1 => format_map(f, sorted_entries(m)),
+            Edn::Map(m) => format_map(f, m.iter()),
+            Edn::Set(s) if s.len() > 1 => format_seq(f, "#{", "}", sorted_members(s)),
+            Edn::Set(s) => format_seq(f, "#{", "}", s.iter()),
             Edn::Tagged(tag, inner) => {
                 if !is_valid_tag(tag) {
                     return Err(fmt::Error);
@@ -123,6 +116,20 @@ fn format_seq<'a>(
     write!(f, "{close}")
 }
 
+fn format_map<'a>(
+    f: &mut fmt::Formatter<'_>,
+    entries: impl Iterator<Item = (&'a Edn<'a>, &'a Edn<'a>)>,
+) -> fmt::Result {
+    f.write_str("{")?;
+    for (i, (key, value)) in entries.enumerate() {
+        if i > 0 {
+            f.write_str(" ")?;
+        }
+        write!(f, "{key} {value}")?;
+    }
+    f.write_str("}")
+}
+
 fn sorted_entries<'a>(map: &'a EdnMap<'a>) -> impl Iterator<Item = (&'a Edn<'a>, &'a Edn<'a>)> {
     let mut entries: Vec<_> = map.iter().collect();
     sort_by_edn(&mut entries, |(key, _)| *key);
@@ -202,11 +209,11 @@ impl Formatter<'_> {
         match edn {
             Edn::List(items) => self.write_seq("(", ")", items.iter(), depth, compact()),
             Edn::Vector(items) => self.write_seq("[", "]", items.iter(), depth, compact()),
-            Edn::Map(m) if self.config.sort_maps => {
+            Edn::Map(m) if self.config.sort_maps && m.len() > 1 => {
                 self.write_map(sorted_entries(m), depth, compact())
             }
             Edn::Map(m) => self.write_map(m.iter(), depth, compact()),
-            Edn::Set(s) if self.config.sort_sets => {
+            Edn::Set(s) if self.config.sort_sets && s.len() > 1 => {
                 self.write_seq("#{", "}", sorted_members(s), depth, compact())
             }
             Edn::Set(s) => self.write_seq("#{", "}", s.iter(), depth, compact()),
@@ -495,25 +502,31 @@ mod tests {
         assert_eq!(edn.to_string_with(&FormatConfig::default()), expected);
     }
 
-    #[test]
-    fn test_display_map() {
-        let mut m = EdnMap::new();
-        m.insert(Edn::Keyword(EdnKeyword::new("a")), Edn::Int(1));
-        assert_eq!(Edn::Map(m).to_string(), "{:a 1}");
-    }
-
-    #[test]
-    fn test_display_map_multi() {
-        let mut m = EdnMap::new();
-        m.insert(Edn::Keyword(EdnKeyword::new("a")), Edn::Int(1));
-        m.insert(Edn::Keyword(EdnKeyword::new("b")), Edn::Int(2));
-        let s = Edn::Map(m).to_string();
-        assert!(s == "{:a 1 :b 2}" || s == "{:b 2 :a 1}");
-    }
-
-    #[test]
-    fn test_display_map_empty() {
-        assert_eq!(Edn::Map(EdnMap::new()).to_string(), "{}");
+    #[rstest]
+    #[case::empty_map("{}", "{}", "{}")]
+    #[case::singleton_map("{:a 1}", "{:a 1}", "{\n  :a 1}")]
+    #[case::map("{:b 2 :a 1}", "{:a 1 :b 2}", "{\n  :a 1\n  :b 2}")]
+    #[case::empty_set("#{}", "#{}", "#{}")]
+    #[case::singleton_set("#{1}", "#{1}", "#{\n  1}")]
+    #[case::set("#{2 1}", "#{1 2}", "#{\n  1\n  2}")]
+    #[case::nested(
+        "{:k #{{:b 2 :a 1}}}",
+        "{:k #{{:a 1 :b 2}}}",
+        "{\n  :k #{\n    {\n      :a 1\n      :b 2}}}"
+    )]
+    fn test_edn_fmt_collections(
+        #[case] input: &str,
+        #[case] compact: &str,
+        #[case] expanded: &str,
+    ) {
+        let value = read_string(input).unwrap();
+        assert_eq!(value.to_string(), compact);
+        assert_eq!(value.to_string_with(&FormatConfig::default()), compact);
+        let fmt = FormatConfig {
+            line_width: None,
+            ..Default::default()
+        };
+        assert_eq!(value.to_string_with(&fmt), expanded);
     }
 
     #[rstest]
@@ -534,20 +547,6 @@ mod tests {
         let value = read_string(&input).unwrap();
         assert_eq!(value.to_string(), expected);
         assert_eq!(read_string(&expected).unwrap(), value);
-    }
-
-    #[test]
-    fn test_display_set() {
-        let mut s = EdnSet::new();
-        s.insert(Edn::Int(1));
-        s.insert(Edn::Int(2));
-        let result = Edn::Set(s).to_string();
-        assert!(result == "#{1 2}" || result == "#{2 1}");
-    }
-
-    #[test]
-    fn test_display_set_empty() {
-        assert_eq!(Edn::Set(EdnSet::new()).to_string(), "#{}");
     }
 
     #[test]

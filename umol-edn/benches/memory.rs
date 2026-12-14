@@ -230,6 +230,14 @@ fn run_conformance() {
     assert_eq!(vector.to_string_with(&wide), vector.to_string());
     measure("flat/Display", || vector.to_string());
     measure("flat/to_string_with", || vector.to_string_with(&wide));
+    let fmt = FormatConfig::default();
+    for (label, input) in fixtures::SORTED_COLLECTIONS {
+        let value = read_string(input).unwrap();
+        measure(&format!("{label}/Display"), || value.to_string());
+        measure(&format!("{label}/to_string_with"), || {
+            value.to_string_with(&fmt)
+        });
+    }
     let mut integers = String::from("#{");
     for i in 0..1024 {
         integers.push_str(&format!(" {i}"));

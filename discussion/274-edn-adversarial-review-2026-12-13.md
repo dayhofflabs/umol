@@ -1481,13 +1481,38 @@ The only dependency on work in 271 is the cursor method used in S1b.
   The default, Serde-only and all-feature EDN suites passed, along
   with Clippy, rustdoc and the parsing benchmark in test mode.
 
-- **S1i · Additive** [dep: S1d.1] **Skip sorting for empty and singleton
-  collections.** In both writers in `format.rs`, iterate maps and sets
-  of length zero or one directly without collecting references. Keep
-  the configured layout for nested values and direct iteration when
-  sorting is off. Check empty, singleton and two-entry cases in compact
-  and expanded output. Measure time and allocations for singletons
-  separately from the [molecular inputs](#sorting-and-hashing-after-s6a).
+- **S1i · Additive** [dep: S1d.1] **Completed.** Both [native writers](../umol-edn/src/format.rs)
+  iterate empty and singleton maps and sets directly. Larger collections
+  use the existing sorting buffers when sorting is enabled. Tests check
+  exact compact and expanded output at sizes zero, one and two, including
+  a two-entry map nested inside a singleton set and a singleton map.
+
+  The [timing](../umol-edn/benches/parsing.rs) and [allocation](../umol-edn/benches/memory.rs)
+  benchmarks use the same [inputs](../umol-edn/benches/fixtures.rs) for
+  both writers. Runs used the S1e settings with `8c01d749f` as the baseline.
+  Times are in ns. Requested bytes were the same for both writers.
+
+  | Input | `Display` before → after | Default layout before → after | Bytes before → after |
+  | --- | ---: | ---: | ---: |
+  | `{}` | 26.0 → 25.3 | 26.5 → 24.0 | 8 → 8 |
+  | `{:a 1}` | 77.7 → 57.1 | 86.4 → 64.0 | 72 → 8 |
+  | `{:a 1 :b 2}` | 137.5 → 141.5 | 158.3 → 152.0 | 88 → 88 |
+  | `#{}` | 36.5 → 34.0 | 26.2 → 23.6 | 8 → 8 |
+  | `#{1}` | 65.1 → 45.3 | 55.9 → 38.5 | 40 → 8 |
+  | `#{1 2}` | 82.5 → 84.0 | 77.5 → 77.1 | 40 → 40 |
+
+  Each singleton saved one allocation. Two-entry maps and sets took
+  3% and 2% longer respectively with `Display`.
+
+  A separate local probe formatted the 4,219 resolution `:input` values
+  and 61 complete kekulization forms from the [molecular batch](#sorting-and-hashing-after-s6a).
+  Only 287 of 11,827 maps were singletons. Each writer saved 287 requests
+  and 18,368 bytes across the batch. Output bytes matched the baseline.
+  Median batch times over 21 samples of three passes each rose from
+  6.75 to 6.91 ms for `Display` and 8.29 to 8.39 ms for default layout.
+
+  The default, Serde-only and all-feature EDN suites, macro tests,
+  Clippy, rustdoc and both benchmarks passed.
 
 ### S2 — Interfaces, tests and documentation
 

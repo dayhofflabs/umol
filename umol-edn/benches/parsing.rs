@@ -428,6 +428,18 @@ fn bench_display(c: &mut Criterion) {
         b.iter(|| black_box(&edn_large).to_string_with(&fmt))
     });
 
+    for (label, input) in fixtures::SORTED_COLLECTIONS {
+        let value = read_string(input).unwrap();
+        assert_eq!(value.to_string(), input);
+        assert_eq!(value.to_string_with(&fmt), input);
+        group.bench_function(format!("{label}/to_string"), |b| {
+            b.iter(|| black_box(&value).to_string())
+        });
+        group.bench_function(format!("{label}/to_string_with"), |b| {
+            b.iter(|| black_box(&value).to_string_with(&fmt))
+        });
+    }
+
     let short: Vec<i64> = (-512..512).collect();
     let long = [
         12_345_678_901_234,
