@@ -1,6 +1,6 @@
 # 274 — Adversarial review of umol-edn
 
-Status: Proposed
+Status: In Progress
 Date: 2026-12-13
 Relates: [271](271-edn-conformance-2026-12-12.md),
 [EDN specification](../umol-edn/spec/edn-spec.md),
@@ -12,8 +12,10 @@ Relates: [271](271-edn-conformance-2026-12-12.md),
 Review `umol-edn` and `umol-edn-macros` at
 `87a3aa99d7387ce5e45717ce2c00622805c4bf52`, before
 [S6a](271-edn-conformance-2026-12-12.md#s6a-simplifications).
-The [implementation plan](#implementation-plan) tracks fixes identified by
-this review. [Work already in 271](#work-already-in-271) stays there.
+The [implementation plan](#implementation-plan) tracks the review fixes
+and checks that a Rust project outside the workspace can use `umol-edn`
+independently. Both EDN crates share the umol release process.
+[Work already in 271](#work-already-in-271) stays there.
 Decisions in 271 cover the
 [native reader interface](271-edn-conformance-2026-12-12.md#native-reading-from-a-shared-cursor),
 [skipping](271-edn-conformance-2026-12-12.md#skipping-readable-forms),
@@ -69,10 +71,14 @@ agreement on which of several faults to report justifies extra parsing.
 4. **Treat [decimal hashing](#decimal-keys) as a correctness issue.**
    A short accepted decimal can panic when hashed with overflow checks.
    Less extreme exponents already allocate in proportion to the exponent.
-5. **Take the cheap wins before adding dependencies.** Avoid tree clones,
-   per-element temporary strings and redundant buffers. Copy unescaped
-   spans in `Display`. The [timings](#algorithms-and-dependencies)
-   give little reason to change float conversion or adopt an arena yet.
+5. **Reuse the existing `memchr` dependency for string output.** Avoid
+   tree clones, per-element temporary strings and redundant buffers.
+   The [string measurements](#string-output-after-s6a) support three
+   changes in S1e–S1g. S1h reuses `itoa` for [integer output](#integer-output-after-s6a).
+   S1i skips [sorting buffers](#sorting-and-hashing-after-s6a) for
+   empty and singleton collections. Inline storage is deferred.
+   The [reader measurements](#number-conversion-after-s6a) leave the
+   benefit of `fast-float2` inconclusive.
 
 The [disposition of the findings](#disposition-of-the-findings) covers
 the implications for 271. The detailed review also covers
@@ -145,7 +151,7 @@ omissions in the upstream prose.
 | Encoding, boundaries and `#_` (§§0–3) | UTF-8 positions, comma, the 25 Unicode whitespace characters, CR/LF/CRLF, quote and backslash boundaries, nesting and dangling discards have coverage in [whitespace](../umol-edn/tests/whitespace.rs) and [depth tests](../umol-edn/tests/depth.rs). Upstream [requires a readable discard and suppresses callbacks](https://github.com/edn-format/edn#discard). Keeping those rules does not require retaining each discarded sequence. |
 | Literals and names (§§4–10) | [Token tests](../umol-edn/tests/tokens.rs) and `parser.rs:200–510` distinguish ASCII numeric grammar from Unicode letters, numbers and two continuing mark categories. Keep the explicit mark extension, no normalization, the single slash symbol and the five string escapes. Raw Rust identifier spelling in `edn!` cannot restore distinctions lost before expansion. |
 | Collections (§§11–14) | [Upstream equality](https://github.com/edn-format/edn#equality) equates equal lists and vectors. A shape test must still distinguish them. Map input keeps the first key and last value only under the chosen replacement policy. Set membership has no such policy. The loss after typed key conversion below happens after EDN uniqueness has been established. |
-| Tags (§15) | [Tag tests](../umol-edn/tests/tags.rs) cover namespace policy, discarded handlers, payload types, feature-dependent comparison and borrowed lookup. Preserve spelling. Validation of string contents and comparison by interpreted value depend on Jiff and UUID support. These are documented limitations relative to the [built-ins](https://github.com/edn-format/edn#built-in-tagged-elements), including Jiff’s range, precision and leap-second interpretation. No second timestamp implementation is warranted. |
+| Tags (§15) | [Tag tests](../umol-edn/tests/tags.rs) cover namespace policy, discarded handlers, payload types, feature-dependent comparison and borrowed lookup. Require the [corresponding feature](#reading-built-in-tags) to interpret each built-in. Preserve spelling and retain Jiff’s range, precision and leap-second interpretation. |
 | Equality, output and macros (§§16–17 and following) | `edn.rs:620–714`, `collections.rs:85–159`, `tags.rs:15–74` and `M/lib.rs:103–395` give separate value, borrowed-query and compile-time paths. Preserve total float ordering including signed zero (068 §1.2), numeric type distinctions, exact identifier spelling and feature-aware tag equality. The macro’s duplicate implementation is already due for removal in S6a.5. |
 | Datalog input | [Datomic, DataScript and XTDB fixtures](../umol-edn/tests/datalog.rs) include relations, scalar, tuple and collection queries, pull, rules, transactions and results. They check the EDN envelope. Query interpretation and Clojure extensions remain outside the contract. |
 
@@ -167,6 +173,34 @@ Additional all-feature probes over the pinned crate gave the following results.
   `from_edn_str` and a parsed tree. The same 156 separator combinations
   worked between an integer, a Unicode keyword and an escaped string
   read directly from a cursor.
+
+### Reading built-in tags
+
+**Decision for S0e.** Reading `#inst` as a value requires `jiff`. Reading
+`#uuid` as a value requires `uuid`. Without the corresponding feature,
+return `ParseError::UnsupportedFeature` before dispatching a custom reader,
+as for [numbers requiring `bignum`](../umol-edn/spec/edn-spec.md#5-integers).
+Neither registration nor allowing unqualified user tags bypasses this
+rule. With the feature, keep validation, original spelling and callback
+behavior. This replaces the feature-off reading policy in
+[271, Decisions 12–16](271-edn-conformance-2026-12-12.md#built-in-tagged-elements).
+
+The [EDN tag rules](https://github.com/edn-format/edn#tagged-elements)
+permit rejection of unhandled tags. Currently a reader without `jiff`
+can forward an instant as text, but accepts two spellings of the
+[same instant](#values-collections-and-tags) as distinct map keys.
+[Cargo feature unification](https://doc.rust-lang.org/cargo/reference/features.html#feature-unification)
+can then turn that input into a duplicate-key error. Requiring the feature
+gives up transparent forwarding in exchange for one
+[equality rule](https://github.com/edn-format/edn#equality) for each
+built-in the reader supports. Both dependencies stay optional.
+
+[Skipping](../umol-edn/spec/edn-spec.md#3-discard) still checks only
+readability, including discards, slices and ignored fields. Direct
+construction through `Edn::Tagged` or `edn!` and writing remain open.
+For directly constructed values, equality, hashing, ordering and duplicate
+detection still depend on the enabled features. Without the corresponding
+feature the payloads compare structurally.
 
 ## Which readers actually stream?
 
@@ -234,11 +268,19 @@ cursor interface is avoiding the large intermediate allocation. The
 compounds the work at each enclosing derive. These probes do not predict
 the speed of a general derive implementation.
 
-### Proposal for the reader boundary
+### Reader boundary
 
-Use a shared parser module for the token scanners, separators, depth,
-source positions and the rules for form boundaries. Have separate tree
-and cursor implementations import them.
+**Decision.** Put token scanners, separators, depth, source positions
+and form boundaries in the shared parser module. The tree reader and
+the native cursor import them from their parent.
+
+Keep [traits.rs](../umol-edn/src/traits.rs) separate from
+both readers. Group each native type's tree conversion, direct cursor
+conversion and `ToEdn` implementation together. Accepting a list or
+vector for a Rust sequence is a conversion rule. A private
+`traits::read_sequence_start` can select the closing delimiter using
+only `try_consume_byte` and `consume_byte`. The cursor still owns position
+and depth.
 
 **Agreed in [Decision 26](271-edn-conformance-2026-12-12.md#skipping-readable-forms).**
 Use the [crate definition of readability](../umol-edn/spec/edn-spec.md#3-discard)
@@ -300,6 +342,57 @@ exception below matter at `formatter.rs:305` and `traits.rs:169`.
 No independent construction check without a consumer or needless
 fallibility inherited from a callee was found. No general constructor
 validation or overflow policy follows from this audit.
+
+### Caller obligations and guarantees
+
+The [fallibility review in 157](157-umol-perm-fallibility-and-arguments-2026-07-20.md#redundant-validation-and-retained-assertions)
+distinguishes bad input from a caller breaking an operation's contract.
+[206](206-umol-perm-review-2026-08-21.md#contract-sections-for-umol-perm)
+also identifies which later operation relies on each guarantee. EDN has
+few such dependencies. Keep construction open. State these contracts
+where callers need them, without additional scans or checks.
+
+Small probes used the all-feature debug build at `6e3835457`, after S6a.
+They also expose a gap in the [error descriptions](../umol-edn/src/error.rs).
+`ParseError` covers the requested reading operation. For example, `true`
+is valid EDN but `read_i64` returns `InvalidNumber`. Consuming only the
+first byte of `é` leaves the cursor between UTF-8 boundaries, so
+`read_value` returns `InvalidUtf8` despite the valid source. `DeError`
+covers conversion from either a tree or a cursor. For example,
+`u8::from_edn_str("256")` returns `EdnError::De` wrapping
+`DeError::OutOfRange` without building a tree. Keep the
+[existing error types](#error-integration).
+
+| Operation | What the caller supplies or can rely on |
+| --- | --- |
+| [Native cursor](../umol-edn/src/streaming.rs) | The cursor counts depth. The caller pairs delimiters when assembling a form byte by byte. Consuming `[` and `)` from `[)` succeeds and `expect_eof` finds no remaining input. Both `peek_byte` and a nonmatching `try_consume_byte` advance past separators, comments and discards. Either can fail on a malformed discard. |
+| [Native conversion](../umol-edn/src/traits.rs) | A successful `FromEdn::from_edn_stream` consumes exactly one value. Sequence loops rely on progress and the enclosing reader needs the next form or delimiter intact. An error can leave the cursor inside the value. A successful `read_value_slice` establishes only [readability](../umol-edn/spec/edn-spec.md#3-discard). |
+| [Map fields](../umol-edn/src/collections.rs) | Looking up a present field marks it read before converting it. For `{:n false}`, `optional::<i64>("n")` fails but `finalize` succeeds. Propagate field errors separately. Finalization checks only for unread keys. |
+| [Serde iteration](../umol-edn/src/de.rs) | On `true 2 [`, the iterator for `i64` gives a conversion error, then `2`, then one parse error and stops. Conversion has already consumed a complete form. Parsing can fail inside one. |
+| [Compact serializer](../umol-edn/src/ser.rs) | Use one successful top-level serialization per buffer for a single value. Two calls writing `1` and `2` produce `12`. `into_string` returns the buffer as written, including partial output after failure. |
+| [Configured output](../umol-edn/src/formatter.rs) | The writer copies `newline` and `indent` verbatim. For readable output use EDN whitespace that separates adjacent tokens. With both strings empty and `line_width = None`, native and Serde writers turn `[1 2]` into `[12]`. |
+
+**Open values.** Callers who need a round trip supply names and payloads
+that the intended reader accepts with the same meaning. For example,
+`Edn::symbol("true")` prints as the boolean `true`. For `Edn` and
+`DynEdn`, `Display` returns `fmt::Error` for a nonfinite float or a
+malformed tag name, so `to_string` panics. Native configured output can
+also panic on nonfinite floats. Serde serialization reports
+`SerError::UnsupportedFloat` for them.
+
+These contracts affect two planned fixes.
+
+- **S0b.** A fallback description is safe inside `UnknownField`.
+  [Serde identifier conversion](../umol-edn/src/de.rs) passes the
+  spelling to a visitor that can select a real field. With
+  `#[serde(rename = "12")]`, the key in `{12 9}` selects that field.
+  Even `"<unprintable>"` can be a field name. If formatting fails,
+  return a conversion error before calling the visitor.
+- **S1d.** A tag named `ex/ab'` in a vector makes
+  `serde::to_string_pretty` panic when compact layout delegates to
+  `Display`. Expanded layout writes the name verbatim. Using the
+  configured writer for nested values makes both layouts follow its
+  existing top-level rule. Keep tag spelling the caller's responsibility.
 
 ### Readable output and lost values
 
@@ -451,20 +544,34 @@ examples are reserved.
 | V9 · Confirmed | `de.rs:303–332,633–713,790` keeps two copies of the pending key/value protocol for maps and structs. | Struct identifiers differ, but the requesting seed selects `deserialize_identifier`. Reuse map access and preserve outer shape checks. Exercise mixed key types and struct variants. |
 | V10 · Confirmed | `list.rs:136–173` and `set.rs:151–188` each implement a stateless seed to call `T::deserialize`. | Stateful seeds are useful. These carry no data. Use `next_element::<T>()` as in `tagged.rs:102–108` and check nested conversion errors. |
 
-### Proposed visibility map
+### Visibility map
 
-These are related migrations under the [module guide](../docs/development/code-reviews.md#review-areas).
-The source contains 51 `pub(crate)` declarations, including 18 modules,
-17 functions, eight constants, three structs, three enums, one alias and one
-tuple field. No `pub(in ...)` or `pub(super)` was found. Several early
-layouts predate the guide. A hidden module can still expose more to sibling code than necessary.
+**Decision.** Adopt the module boundaries and visibility below under the
+[module guide](../docs/development/code-reviews.md#review-areas).
+
+The reviewed revision contained 51 `pub(crate)` declarations, including
+18 modules, 17 functions, eight constants, three structs, three enums,
+one alias and one tuple field. No `pub(in ...)` or `pub(super)` was found.
+After S6a, `6e3835457` has 60. The net increase comes from four shared
+parser functions and five cursor methods.
 
 | Owner | Private within the group | Exposed across the boundary |
 | --- | --- | --- |
-| Crate root | The 18 internal modules at `lib.rs:163–185` can be plain `mod`. | Root imports for native symbols and macros. One `serde` namespace for adapters and wrappers, including those available without the feature. Keep [import tests](../umol-edn/tests/import_paths.rs) aligned. |
-| Parser | Shared grammar and context in the parent. Tree reading and the native cursor in separate children. Keep depth, default configuration, token scanning, byte positions and Winnow error conversion private to the family. | Re-export the public readers and cursor once. Keep the few lexical operations needed by writers accessible within the crate. Place the operation requesting an explicit tree at the tree boundary. |
-| Values and formatting | Import `EdnBigDecimal` from its defining module instead of through `edn.rs:24`. Move long inline suites to private test children, particularly in `de` and `ser`. | Keep the common sort, character formatting and tag operations shared where the callers require them. Use `pub(super)` for tests only if needed. |
-| Serde | Keep `visit_cow_str`, the `DynEdn` field and `ValueVisitor` local. Put `ValuePayload` and `ValueCarrier` with their producer in `de`. Make `EdnTreeSerializer` and its five associated serializers private together. Refer to the sequence’s associated iterator where that removes an exposed alias. | Keep the token names shared by the wrappers and adapters. Retain only the adapter surface selected under V5. Test the feature combinations including `bignum` without Serde. |
+| Crate root | Declare internal modules with plain `mod`. | Root imports for native symbols and macros. One `serde` namespace for adapters and wrappers, including those available without the feature. Keep [import tests](../umol-edn/tests/import_paths.rs) aligned. |
+| [Parser](#reader-boundary) | Shared grammar and context in the parent. Tree reading and the native cursor in separate children. Keep depth, default configuration, token scanning, byte positions and Winnow error conversion private to the family. | Re-export the public readers and cursor once. Formatting needs only the whitespace and tag name predicates, `is_ws` and `is_valid_tag`. |
+| Native conversions | Keep `FromEdn` and `ToEdn` together in `traits.rs`, with `traits::read_sequence_start` private to that module. | Keep `try_consume_nil`, `read_symbol`, `read_char` and `read_f64` as `pub(crate)` cursor methods. They need direct access to the input and byte position. |
+| [Values and collections](#values-collections-and-tags) | Import `EdnBigDecimal` from its defining module instead of through `edn.rs:24`. Keep cached sort keys private in `collections`. | Keep `collections::sort_by_edn` available to `format`. |
+| [Built-in tags](#values-collections-and-tags) | Keep the timestamp spelling check private in `tags`. | Share `TagKey` and `TagKey::new` with `edn` and `collections`, and `tags::parse_inst` with the tree reader under `jiff`. |
+| [Native formatting](#native-formatting) | Keep width calculation, layout and sorting buffers private in `format.rs`. | Export `FormatConfig` at the crate root. Keep `format::format_char` available to the compact Serde writer. |
+| Serde | Keep all eight token constants private in the [Serde module](#serde-module). Keep the visitors, the `DynEdn` field and the value carrier with their owners. | Preserve the public imports under `umol_edn::serde` and the feature requirements of each item. |
+
+Across all features this design leaves 11 `pub(crate)` declarations in
+`umol-edn`. The count includes two lexical predicates, four cursor
+methods, three declarations in `tags`, `collections::sort_by_edn` and
+`format::format_char`.
+
+Move long inline suites to private test children, particularly in `de`,
+`ser` and `format`. Use `pub(super)` for tests only if needed.
 
 The chosen lifetime on `TagFn` permits borrowing from one payload per call.
 Replacing it with owned strings would change that ability. The native
@@ -473,6 +580,78 @@ keyword reader always borrows its result.
 exposes that guarantee as `&'de str`. The mixed reader can decode string
 escapes and keeps `Cow`. No evidence here justifies replacing
 `Edn::iter`’s boxed heterogeneous iterator or introducing more wrapper types.
+
+### Values, collections and tags
+
+**Decision.** Keep three separate modules. [edn.rs](../umol-edn/src/edn.rs)
+owns `Edn`, `EdnKeyword`, `EdnSymbol` and their value operations.
+[collections.rs](../umol-edn/src/collections.rs) owns the containers,
+borrowed lookup through `EdnKeyRef` and collection ordering.
+[tags.rs](../umol-edn/src/tags.rs) owns built-in tag interpretation
+and conversion.
+
+With `jiff` enabled, `#inst "2026-02-01T00:00:00Z"` and
+`#inst "2026-02-01T01:00:00+01:00"` denote the same instant. A map
+must find the stored key through either spelling. `TagKey` gives value
+comparison, hashing, borrowed lookup and cached sorting the same
+interpretation while the tree retains the original text. The tree
+reader uses `tags::parse_inst` to report invalid timestamps. Both
+operations use the private `tags::is_inst_format` check.
+
+### Serde module
+
+**Decision.** Keep [serde.rs](../umol-edn/src/serde.rs) available in every
+build. It owns the public exports and the eight private token constants.
+Each private child retains the feature requirements of its contents.
+
+| Required feature | Children of `serde` | Contents |
+| --- | --- | --- |
+| None | `dyn_edn`, `list`, `set`, `tagged` | `DynEdn`, `EdnList`, `EdnSet` and `EdnTagged` with their native conversions |
+| `bignum` | `bigint` | `EdnBigInt`, the wrapper for `BigInt` |
+| `serde` | `de`, `ser` | Deserialization and serialization functions and adapters |
+
+Keep `EdnKeyword`, `EdnSymbol` and `EdnBigDecimal` with the native values.
+The tree stores `EdnBigDecimal` directly. Preserve its public export as
+`serde::EdnBigDecimal` whenever `bignum` is enabled. Move the Serde trait
+implementations and visitors for all three types under `serde`. Gate all
+Serde trait implementations on the `serde` feature.
+
+Keep `ValueVisitor` and the inner field of `DynEdn` private in `dyn_edn`.
+Move `ValuePayload`, `ValueCarrier` and its access implementations into
+`de`, where the carrier is constructed. Keep the constructor and
+`de::visit_cow_str` private. Together with the tokens, this removes all
+14 `pub(crate)` declarations in `serde`, `dyn_edn` and `de` at `6e3835457`.
+
+Use the associated iterator of `EdnSeq` in `de` and remove the exposed
+`EdnSeqIntoIter` alias. Keep `EdnTreeSerializer` and its five associated
+serializers private in `ser`.
+
+### Native formatting
+
+**Decision.** Merge [display.rs](../umol-edn/src/display.rs) and
+[formatter.rs](../umol-edn/src/formatter.rs) into `format.rs`. Keep
+`Display` and `Edn::to_string_with` as separate entry points. Both use
+the same scalar spelling and can share private sorting buffers. Collection
+comparison also uses the cached keys, so `collections` owns the ordering
+and exposes only `collections::sort_by_edn` to the writers.
+
+Re-export `serde::to_string_pretty` and `serde::to_string_with` directly
+from `ser`. Both build a tree for configured layout. Compact Serde output
+writes directly into its own buffer and uses `format::format_char` for
+characters. Native formatting has no dependency on Serde.
+
+### Renamed dependencies
+
+All three macros generate paths through `::umol_edn`. With the dependency
+renamed, `edn!` and both derives failed to compile with E0433 unless the
+caller restored the original name with `extern crate`.
+
+**Decision.** Resolve the caller's Cargo dependency name automatically
+with [proc-macro-crate](https://docs.rs/proc-macro-crate/). A probe
+resolved `edn` for both direct and workspace-inherited aliases and
+`umol_edn` for the existing graph-IR dependency. This costs five or six
+additional build-time packages in the two dependency graphs checked.
+The default build is unchanged. The lookup runs during macro expansion.
 
 ### Signature limits to discuss separately
 
@@ -486,8 +665,6 @@ escapes and keeps `Cow`. No evidence here justifies replacing
   with E0726 and E0261. Manual implementations can borrow. Both derives
   emit bare names without generics or where clauses
   (`M/derive_from_edn.rs:56–75,126,523,619`, `M/derive_to_edn.rs:50–60,111,250,298`).
-  Generated paths assume the dependency name `umol_edn`. Support for
-  renamed dependencies remains a separate question.
 
 **Generic derive trial under [Decision 33](271-edn-conformance-2026-12-12.md#generic-derives).**
 With bounds on type parameters, the trial passed the borrowed record,
@@ -630,8 +807,8 @@ implementation is optional.
   inputs the figures were 114.79, 116.18 and 338.60 ns. The two converters
   returned identical bits for these 16 spellings. These are separate
   timings, with 50,000 groups per conversion batch and 20,000 for the
-  reader. Retain standard conversion for now. Any replacement would still
-  need EDN lexical checks, whole-token consumption and finite results.
+  reader. The [follow-up](#number-conversion-after-s6a) measures both
+  converters inside the readers.
 - **Allocation.** An arena can suit a caller retaining many nodes until
   a single reset. It changes lifetime and ownership constraints for
   `Edn`, `into_owned`, tags and `DynEdn`. Escaped strings and hash tables
@@ -645,15 +822,124 @@ implementation is optional.
   requires linear equality scans for uniqueness and lookup. `IndexMap`
   maintains insertion order, which neither determines sorted output nor
   implements EDN equality. Preserve hash lookup and borrowed queries.
-  Measure singleton costs under S6a.6 before introducing hybrid storage.
+  S6a.6 covers singleton comparisons. The [formatting trials](#sorting-and-hashing-after-s6a)
+  change only the temporary references used for sorting.
 - **Build cost.** [The manifest](../umol-edn/Cargo.toml) enables Serde
-  derive on the optional normal dependency and in development. Check
-  whether derive can be confined to development. `serde_derive` appeared
-  in the normal feature graph. `thiserror` already brings in procedural
-  macro infrastructure. Neither compile time nor binary savings are established.
+  derive on the optional normal dependency and in development. With
+  `serde` alone, `cargo tree` shows `serde_derive` in the normal dependency
+  graph. The Serde derives found in the crate are in tests. S2a checks
+  whether development dependencies suffice. `thiserror` already brings
+  in procedural macro infrastructure. The effect on compile time and
+  binary size is unknown.
 
 The short float group was `3.14 -1.25 0.1 0.035 +2.0 42.007 1000.8 -0.1e3`.
 The other was `-8.567302343334e-12 6.67430100102930e-11 3.141592653589793 5e-324 1.7976931348623157e308 1.32e69 0.1234567890123456789 1.0000000000000001`.
+
+### String output after S6a
+
+At `6e3835457`, two searches cover every byte that needs escaping on
+output. Use `memchr2` for double quote and backslash and `memchr3` for
+LF, CR and tab. The readers already use `memchr2` for CR/LF in comments
+and quote/backslash in strings.
+
+These are isolated string operations on 4,096 bytes of ASCII, in µs.
+The first alternative visits each match with the two search iterators.
+The second copies or measures plain strings directly and falls back to
+the existing writers or a byte count for escaped strings. The compact
+writer also reserves space for the quoted string on the plain path.
+Ranges span two runs of 16 interleaved batches each, using the median
+per run with `rustc -O` on Apple silicon.
+
+| Operation | Input | Current | Visit matches | Check for plain text |
+| --- | --- | ---: | ---: | ---: |
+| `Display` | Plain | 23.47–23.70 | 0.50–0.52 | 0.47–0.48 |
+| `Display` | One tab in the middle | 23.40–23.45 | 0.55 | 22.19–22.53 |
+| `Display` | Every fourth byte LF | 19.86–20.21 | 10.25–10.31 | 18.08–18.14 |
+| Compact Serde | Plain | 5.62–5.63 | 0.46–0.52 | 0.31 |
+| Compact Serde | One tab in the middle | 5.60–5.62 | 0.48–0.56 | 5.69–5.70 |
+| Compact Serde | Every fourth byte LF | 5.28–5.36 | 10.07–10.21 | 5.35 |
+| Width | Plain | 4.77–4.84 | 0.23 | 0.23 |
+| Width | Every fourth byte LF | 4.13–4.26 | 7.80–7.99 | 1.93–1.99 |
+
+Visiting matches works well for `Display` on long strings. For compact
+Serde and width, the plain string check gives up speed on sparse escapes
+to keep dense escapes cheap. Both approaches can cost more on short
+strings. Visiting matches raised `Display` time for a backslash and a
+quote from 22 to 36 ns. The plain string check raised compact output
+time for `phenol` from 26 to 29–32 ns.
+All variants agreed on output bytes and widths for 4,096 cases varying
+the UTF-8 prefix and the sequence of escaped and unescaped characters.
+
+### Number conversion after S6a
+
+**Decision.** Keep standard `f64` conversion in both readers. Omit
+`fast-float2`, including as an optional feature. Its effect on complete
+reads varied with the input and build.
+
+At `6e3835457`, substituting `fast-float2` 0.2.3 in `parser::parse_float`
+kept the EDN scanner, whole-token conversion and finite check. Of 100,000
+sampled bit patterns, 99,957 represented finite values. After `zmij`
+printed these, both readers recovered every bit with either converter.
+
+Using the same timing method, vectors of 1,024 long or extreme numbers
+took about 6% less time with either one or 16 codegen units. For
+`Vec<f64>` read directly from 1,024 varied signed decimals with four
+fractional digits, the change saved 10–11% with one codegen unit and
+cost 10% with 16. Reading 128 maps containing names, coordinates and
+integer IDs into a tree changed by less than 2% in both builds.
+
+Separately, carrying the number kind out of the scanner eliminated the
+`memchr3` rescan. With standard conversion this saved 5–10% on the tree
+reader's integer vector. The direct integer reader already skips the
+rescan. This change can be evaluated independently of float conversion.
+
+### Integer output after S6a
+
+**Decision.** Use `itoa` for `Edn::Int` in `Display`. Compact Serde output
+and width calculation already use it. In two runs each with one and
+16 codegen units, formatting 1,024 integers took 37–39% less time for
+short integers and 27–28% less for 14–19 digit magnitudes. Output
+matched byte for byte, including both `i64` limits.
+
+### Sorting and hashing after S6a
+
+**Decision.** Skip the sorting buffer for empty and singleton maps
+and sets in both `Display` and configured output. Keep `Vec` for larger
+sorted collections. The tree representation, ordering and output bytes
+stay the same.
+
+The `SmallVec` trial kept up to four key–value reference pairs per map
+or four member references per set inline during sorted output. Larger
+collections used the heap.
+
+The `:input` values in 4,219 [resolution fixtures](../umol-graph/tests/resolution/data)
+and 61 [kekulization files](../umol-graph/tests/kekulization/data)
+contained 11,827 maps and no sets. Of these maps, 287 had one entry,
+3,021 had two, 8,480 had three and 39 had four. A capacity of three
+covered 99.7%. Four covered every map. The [Datalog file](../umol-edn/benches/datalog.edn)
+had just one set, with two members. It gives little guidance on set capacity.
+
+Formatting the 4,280 pre-parsed values with `Display` and `itoa` took
+2–6% less time with four slots than with `Vec`. Three slots came within
+1% of four. Bypassing the buffer only for singletons saved 29–41% on
+batches of singleton maps or sets but changed the molecular batch by
+less than 2% either way. All five variants (`Vec`, singleton bypass and
+capacities two, three and four) produced identical bytes. The trials
+measured the two changes separately.
+
+**Deferred (S1j).** The measured gain from `smallvec` is too small to
+justify another Cargo feature and a second build configuration to test
+and maintain. Revisit inline storage if profiling a consumer after S1i
+shows that allocating sorting buffers remains a significant cost.
+Compare time, allocations and output bytes against S1i on that workload,
+including collections that exceed the inline capacity.
+
+`hashbrown` already uses `foldhash` for table lookups. The separate
+[map and set hashes](../umol-edn/src/collections.rs) run when hashing
+a whole collection, including as part of a key or set member. Changing
+the inner hasher saved 14–23% when reading synthetic sets of 256 maps
+or sets. Across all 4,281 `.edn` files, no map or set occurred anywhere
+inside a key or set member. No change to hashing is planned.
 
 ### Cost of validating Serde names
 
@@ -707,7 +993,7 @@ justify repeating type-wide conditions at every method.
 | D11 · Confirmed | `traits.rs:656–675` promises list to `EdnSeq` to vector. Tests at lines 1101–1112 would accept list output. | Sequence equality is intentional. The shape claim requires matching the vector and contents after converting `(1)`. |
 | D12 · Confirmed | `streaming.rs:186–191` describes EOF on `read_value` but lacks the required `Errors` section. | The specification and tests at lines 493–504 cover more failures. Link the shared syntax and depth rules and state EOF. The method (`4ab4bc8e4`) postdates the rule (`cf52236ae`). |
 | D13 · Confirmed | §17 groups the ban on leading zeros and key uniqueness with choices about integer storage and Rust field names. | A summary can help. Label upstream requirements, clarifications, extensions and Rust conventions, or remove the repetition. Check against §§5, 13 and 271:1049–1051. |
-| D14 · Confirmed | README lines 11–13 claim strict conformance. Without `uuid`, `#uuid "bad"` survives per `parser.rs:630–650` and §15. | The feature table suggests optional checks. State this limit in the claim. Retain the feature-off behavior chosen in 271. |
+| D14 · Confirmed | README lines 11–13 claim strict conformance. Without `uuid`, `#uuid "bad"` survives per `parser.rs:630–650` and §15. | State which [built-in tags](#reading-built-in-tags) each build can read and document Jiff’s limits. |
 | D15 · Confirmed | `traits.rs:139–143` lists `u64`, absent from the native implementations at line 177. | Serde has its own support. Remove the list from the internal comment. |
 | D16 · Confirmed | That comment also implies `isize` rejects negatives. Lines 150,177 accept `-1`. | The warning fits unsigned targets. Describe the target range and distinguish S6 on output. |
 | X3 · Confirmed | `formatter.rs:95–111` promises `None` beyond the limit. `compact_len(Nil, 0)` returns `Some(3)`. | Callers recheck totals at lines 172–229. Describe early exit as opportunistic. Leave the scalar path alone. |
@@ -716,9 +1002,12 @@ justify repeating type-wide conditions at every method.
 
 Native public interfaces from April precede August’s contract sections.
 Document each exported item’s purpose and the properties its operation
-first requires. Give fallible methods `Errors`, potentially panicking
-methods `Panics`, and optional methods the meaning of absence. Link common
-conditions once. Include nonfinite manual values in `Display` and
+first requires. Give fallible methods `# Errors`, potentially panicking
+methods `# Panics`, and optional methods the meaning of absence. Use
+`# Assumes` for unchecked caller obligations and `# Establishes` for
+guarantees a later operation uses, as in the
+[cursor and output contracts](#caller-obligations-and-guarantees).
+Link common conditions once. Include nonfinite manual values in `Display` and
 `to_string_with`, list/vector equality, signed float zero and the
 difference between casting via `as_f64` and converting via `FromEdn`.
 
@@ -844,9 +1133,9 @@ covers the remaining work from this review.
 | S6a.13 | N2, S9 | Rename the namespace option. Document that callback errors pass through unchanged. |
 
 The [generic derive trial](271-edn-conformance-2026-12-12.md#generic-derives)
-keeps its existing limit. The [algorithm comparisons](#algorithms-and-dependencies)
-give no reason to replace float parsing, introduce an arena or change
-collection storage. Those experiments have no implementation items here.
+ended at its agreed limit. S1e–S1g cover [string output](#string-output-after-s6a).
+The [sorting trials](#sorting-and-hashing-after-s6a) leave arena allocation
+and alternative storage for the tree itself unmeasured.
 
 ## Verification and limits
 
@@ -889,20 +1178,33 @@ The only dependency on work in 271 is the cursor method used in S1b.
 
 ### S0 — Local fixes
 
-- **S0a · Additive** [dep: none] **Hash decimal keys without expanding
-  the exponent** (L5, L5a, L6, T1, T7). Use one hash implementation for
-  `EdnBigDecimal` and both key paths as described under
-  [decimal keys](#decimal-keys). Keep the stored value and equality.
-  Check zero, equal spellings, ordering, lookup and the minimum scale.
-  Compare allocation on both exponent families. Supplement the existing
-  [hash property](#test-findings) with related equal pairs, including
-  permuted maps and sets and list/vector substitutions.
+- **S0a · Additive** [dep: none] **Completed.** Owned and borrowed
+  [decimal keys](#decimal-keys) share `EdnBigDecimal::hash` (L5, L5a,
+  L6, T1, T7). It hashes the sign, significant coefficient digits and
+  adjusted scale in `i128`. Zero uses only the sign. The stored value,
+  equality and ordering are unchanged. Tests cover equivalent spellings,
+  ordering, lookup and `i64::MIN`, including a trailing zero at that scale.
+  The [property suite](../umol-edn/tests/property.rs) also checks equal
+  hashes and lookup after reversing map and set insertion order and
+  substituting vectors for lists.
+
+  With all features, the [allocation benchmark](../umol-edn/benches/memory.rs)
+  now requests 222 bytes for each of four singleton sets. Previously
+  `#{1e100000M}` requested 200,223 bytes, `#{1e10M}` requested 243 bytes
+  and both `#{1e-10M}` and `#{1e-100000M}` requested 223 bytes. Temporary
+  storage still depends on coefficient size. The 128 values in L6 produced 128 distinct
+  `DefaultHasher` digests in this run. The all-feature library, token,
+  conformance and property suites passed, as did the decimal cases with
+  `bignum` alone and the new property with default features.
 
 - **S0b · Additive** [dep: none] **Report unprintable keys** (S5, T9).
-  In `EdnMapHelper::finalize` and Serde identifier conversion, handle
-  formatting failure when describing a key. Keep the ordinary spelling
-  when formatting succeeds. Test a nonfinite number alone and nested
-  in a key. Exercise the existing `EdnError::shift_offset` directly on
+  On formatting failure use a fallback description in
+  `EdnMapHelper::finalize` and return a `DeError` in Serde identifier
+  conversion [before field selection](#caller-obligations-and-guarantees).
+  Specify that outcome for unprintable keys in [§13](../umol-edn/spec/edn-spec.md#13-maps).
+  Keep the ordinary spelling on success. Test a renamed field, a
+  nonfinite number alone and nested in a key, and a malformed tag name.
+  Exercise the existing `EdnError::shift_offset` directly on
   EOF, escape and duplicate errors with a multibyte prefix. No additional
   parsing or comparison of diagnostics between readers is needed.
 
@@ -920,19 +1222,57 @@ The only dependency on work in 271 is the cursor method used in S1b.
   the exported derive. Check the emitted maps with optional fields
   present and absent and with both predicate outcomes.
 
+- **S0d.1 · Additive** [dep: S0d] **Support renamed dependencies**.
+  Add `proc-macro-crate` to [umol-edn-macros](../umol-edn-macros/Cargo.toml)
+  and use the [resolved crate name](#renamed-dependencies) throughout
+  `edn!`, `FromEdn` and `ToEdn`. Test a small independent Cargo project
+  depending on the local `umol-edn` as `edn` with only `macros` enabled.
+  Construct a map with `edn!`, read it into a derived record and convert
+  it back. Check the field values and emitted map without an `extern crate`
+  alias. Keep the ordinary imports working in integration tests and doctests.
+
+- **S0e · Breaking** [dep: none] **Require the feature for each built-in
+  tag** (D14). Apply the [reading rule](#reading-built-in-tags) in
+  [tag dispatch](../umol-edn/src/parser.rs) before reading the payload.
+  Update [§§15–17](../umol-edn/spec/edn-spec.md#15-tagged-literals), the
+  README and rustdoc together. Check each tag with neither feature,
+  each alone and both. Cover `UnsupportedFeature` with and without a
+  registered reader, enabled validation and duplicate detection, and
+  feature-independent skipping. Keep direct construction tests in all
+  applicable builds. Use qualified user tags for generic wrapper and
+  formatting cases that need no built-in semantics.
+  In the [Datalog tests](../umol-edn/tests/datalog.rs), read all twelve
+  forms with `jiff`. Without it, check rejection of the instant query,
+  read the other eleven and slice all twelve. Keep the [timing](../umol-edn/benches/parsing.rs)
+  and [allocation](../umol-edn/benches/memory.rs) benchmarks runnable
+  with `serde` alone. Select supported inputs for the Datalog, tagged
+  key and wrapper cases and retain the all-feature inputs for comparison.
+
 ### S1 — Readers and formatting
 
-- **S1a · Breaking** [dep: none] **Separate the two readers** (S11,
+- **S1a · Breaking** [dep: S0e] **Separate the two readers** (S11,
   N3). Put the shared grammar, context and form boundaries in the parser
-  parent. Have the tree and cursor modules import from it. Keep
-  `read_value` as the explicit request for a tree. Name the cursor's
-  separator operation `skip_ws_and_discards`. Consume delimiters directly
-  where dispatch already established the byte. Check token boundaries,
+  parent. Have the tree and cursor modules import from it. Declare
+  `EdnStreamDeserializer` in the parent so both children can access its
+  private fields. Implement `read_value` beside the private `parse_next`
+  in the tree reader and the direct operations in the cursor module.
+  Move the existing tag name predicate into the parent so `Display`
+  need not import the identifier scanner or `IdentifierKind`. Use
+  `from_value(read_string(s)?)` in `serde::from_str` to keep the default
+  configuration private to the readers. Move `read_sequence_start`
+  to [traits.rs](../umol-edn/src/traits.rs) as a private function for
+  vector, array and tuple conversions. Check list and vector inputs
+  followed by another form. Name the cursor's separator operation
+  `skip_ws_and_discards`. Consume delimiters directly
+  where dispatch already established the byte. State that the shared
+  string and character scanners start at the opening quote and backslash
+  respectively, as established by dispatch. Check token boundaries,
   comments, discards, nesting and the next cursor position against the
-  [separator examples](#edn-semantics).
+  [separator examples](#edn-semantics). Include a failed byte match
+  after a discard and a successful nested read followed by its closer.
 
 - **S1b · Additive** [dep: 271 S6a.3] **Move already parsed values**
-  (V6, V7, S12, D11). Use the [cursor method](#proposal-for-the-reader-boundary)
+  (V6, V7, S12, D11). Use the [cursor method](#reader-boundary)
   to move native EDN containers out of an owned tree and to take ownership
   once for `DynEdn`. Keep lookup and uniqueness rules for generic maps
   and sets. Copy borrowed trees to owned output in one traversal where
@@ -951,24 +1291,79 @@ The only dependency on work in 271 is the cursor method used in S1b.
   the 1,024-element sequence and set.
 
 - **S1d · Additive** [dep: none] **Preserve nested format settings**
-  (S10, L8, L9, X3). Apply the same layout options to [width estimation
+  (S10, L8, X3). Apply the same layout options to [width estimation
   and writing](#formatting), including commas and per-kind expansion.
-  Iterate sets directly for width. Describe the actual early exit of
-  `compact_len`. Write scalars directly to the destination and copy
-  unescaped string spans in `Display`. Check nested tags and collections,
-  a comma at the width boundary and all five escapes. Compare the flat
-  vector and the ASCII, Unicode and escape-heavy string inputs.
+  Keep direct set iteration for width. Describe the actual early exit
+  of `compact_len`. Write scalars directly to the destination. Check
+  nested tags and collections, a comma at the width boundary and
+  [tag spelling](#caller-obligations-and-guarantees) in both layouts.
+  Compare allocations for the flat vector.
+
+- **S1d.1 · Breaking** [dep: S1d] **Group native formatting in
+  `format.rs`** (V8). Apply the [module decision](#native-formatting).
+  Update the crate root and the Serde imports, remove both forwarding
+  functions and move their tests to `ser`. Check both native writers with
+  and without Serde. With Serde enabled, exercise both public formatting
+  functions through their existing imports.
+
+- **S1e · Additive** [dep: S1d.1] **Write unchanged string spans in
+  `Display`** (L9). In `format.rs`, use `memchr2` and `memchr3` to
+  locate the five [escape bytes](#string-output-after-s6a)
+  in order. Advance both searches without rescanning suffixes. Write
+  intact UTF-8 slices straight to the formatter. Check exact output for
+  empty strings, all five escapes separately and together, multibyte
+  text and literal controls. Time short strings, 64-byte and 4 KiB plain
+  text, a single tab and an LF every fourth byte. Time the same inputs
+  in S1f and S1g.
+
+- **S1f · Additive** [dep: S1e] **Measure quoted strings in bytes.**
+  In `format.rs`, use the two searches to recognize plain strings
+  and return the input byte length plus two quotes.
+  For escaped strings count one extra byte per escape with a simple
+  byte loop. Compare with the actual `Display` length for the S1e inputs
+  and check nested layout at the exact width and one byte below it.
+
+- **S1g · Additive** [dep: S0c, S1e] **Copy plain strings directly in
+  compact Serde output.** In [ser.rs](../umol-edn/src/ser.rs), use the
+  two searches to recognize plain strings. Reserve space and append
+  the quoted text directly to the existing buffer. Keep the simple
+  escape loop for other strings. Check exact bytes and reparse strings
+  next to other values in collections. Measure short and escape-heavy
+  inputs as well as long plain strings in a reused buffer.
+
+- **S1h · Additive** [dep: S1d.1] **Write integers with `itoa`.** In
+  `format.rs`, write the decimal digits and sign from `itoa::Buffer`
+  directly to the formatter for `Edn::Int`.
+  Check zero, both signs and both `i64` limits alone and in collections.
+  Compare short and long [integer vectors](#integer-output-after-s6a).
+
+- **S1i · Additive** [dep: S1d.1] **Skip sorting for empty and singleton
+  collections.** In both writers in `format.rs`, iterate maps and sets
+  of length zero or one directly without collecting references. Keep
+  the configured layout for nested values and direct iteration when
+  sorting is off. Check empty, singleton and two-entry cases in compact
+  and expanded output. Measure time and allocations for singletons
+  separately from the [molecular inputs](#sorting-and-hashing-after-s6a).
 
 ### S2 — Interfaces, tests and documentation
 
-- **S2a · Breaking** [dep: S0c, S1a, S1c, S1d] **Narrow module
-  boundaries** (V8). Apply the [visibility map](#proposed-visibility-map).
-  Import Serde formatting functions directly from `ser`, remove the
-  forwarding functions and keep one public path per symbol. Check
-  [import paths](../umol-edn/tests/import_paths.rs), private module
-  access and feature combinations, including `bignum` without Serde.
+- **S2a · Breaking** [dep: S1a, S1c, S1f, S1g, S1i] **Narrow module
+  boundaries**. Apply the [visibility map](#visibility-map).
+  Group the [Serde module](#serde-module) and its private children.
+  Keep one public path per symbol. Check
+  [import paths](../umol-edn/tests/import_paths.rs) with default features,
+  `bignum` alone, `serde` alone and both together. Gate the individual
+  imports so the test can run without `serde` or `macros`. Check wrapper
+  conversions, Serde round trips and private module access. Run the
+  [tag tests](../umol-edn/tests/tags.rs) with and without the built-ins
+  to check comparison, hashing, borrowed lookup and sorted output.
+  In the [manifest](../umol-edn/Cargo.toml), try enabling Serde's `derive`
+  feature only under dev-dependencies. Check the library with `serde`
+  alone and inspect `cargo tree -p umol-edn --features serde --edges normal,build`
+  for `serde_derive`. Keep the change if the library works without it
+  and the tests and examples still pass.
 
-- **S2b · Additive** [dep: S0a, S0d, S1b, S2a] **Check names and
+- **S2b · Additive** [dep: S0a, S0d.1, S1b, S1h, S2a] **Check names and
   observable behavior** (N8–N10, T2–T5, T8). Apply the
   [nomenclature review](#nomenclature) across both crates, including
   private helpers, errors and test names. Distinguish Serde cases from
@@ -978,16 +1373,68 @@ The only dependency on work in 271 is the cursor method used in S1b.
   supplies cases, without prescribing a `Debug` spelling for T12.
 
 - **S2c · Additive** [dep: S0b, S2b] **Publish accurate contracts**
-  (D1–D10, D12–D14). Apply the [documentation corrections](#documentation)
+  (D1–D10, D12–D13). Apply the [documentation corrections](#documentation)
   to the specification, README, both derives and exported Rust items.
+  Correct the scope of `ParseError` and `DeError` and state the
+  [caller obligations and guarantees](#caller-obligations-and-guarantees).
+  Check field error propagation separately from unknown keys. Test Serde
+  iteration across a conversion error, a valid form and a parse error.
   Distinguish reader costs, borrowing, conversion, feature limits,
-  errors and panics. Compile the README examples and check rustdoc
-  with warnings denied for defaults, Serde, big numbers and all features.
+  errors and panics. Start the README with installation, feature selection
+  and a short guide to choosing the tree reader, native conversion,
+  the cursor or Serde. Keep Rust usage in rustdoc and the supported EDN
+  grammar, extensions and limits in the specification. Include runnable
+  examples of native derives, a custom tag reader, multiple forms and
+  a Datalog query. Compile the README examples with their stated features
+  and run the doctests. Check rustdoc with warnings denied for defaults,
+  `serde` alone, `bignum` alone and all features.
+
+- **S2d · Additive** [dep: S2c] **Prepare both crates for docs.rs**.
+  Set `all-features = true` under `[package.metadata.docs.rs]` in
+  [umol-edn](../umol-edn/Cargo.toml) and enable feature badges with
+  `#![cfg_attr(docsrs, feature(doc_cfg))]` in the
+  [crate root](../umol-edn/src/lib.rs). Keep the default feature set
+  empty. Make the [feature requirements for reading tags](#reading-built-in-tags)
+  visible alongside the equality rules for directly constructed values.
+  Link the crate introduction and [README](../umol-edn/README.md) to
+  the release's EDN specification, including the README link to the
+  [Rust literal macro](../umol-edn/spec/edn-spec.md#rust-literal-macro).
+  Give [umol-edn-macros](../umol-edn-macros/Cargo.toml) its own short
+  README directing users to the `macros` feature of `umol-edn`.
+  Inspect both packaged READMEs and the locally rendered nightly rustdoc
+  with `--cfg docsrs`. Check the specification links and feature badges
+  on optional items and re-exports, including the derives alongside
+  their always-available traits. [202](202-release-followups-2026-08-19.md#published-rust-documentation)
+  covers the published pages. Include EDN behavior changes in the
+  [workspace release review](../docs/development/releases.md#scope-and-documentation).
+  Compare accepted syntax, equality and feature requirements with the
+  preceding release. Identify migration guidance for the release notes,
+  including when callers need to enable `jiff` or `uuid` after S0e.
+
+- **S2e · Additive** [dep: S0d.1, S2d] **Verify standalone EDN builds**.
+  Add `.github/workflows/edn.yml` with `workflow_dispatch` and
+  `pull_request` filtered to `umol-edn/**`, `umol-edn-macros/**` and the
+  workflow itself. Follow the [documentation workflow](../.github/workflows/docs.yml)
+  for triggers. Keep publication in the [workspace release workflow](../.github/workflows/release.yml).
+  Benchmarks and fuzz campaigns stay separate.
+  - Extend the [S6b matrix](271-edn-conformance-2026-12-12.md#s6b-verification).
+    Run `cargo test --locked -p umol-edn` including doctests separately
+    for defaults, `macros,indexmap`, `serde`, `jiff`, `uuid`, `serde,jiff`,
+    `serde,uuid`, `bignum`, `serde,bignum` and all features. Include both
+    EDN crates in the last run.
+  - Repeat the four S2c rustdoc checks with warnings denied. Run Clippy
+    with defaults and all features, check the default library on the
+    [workspace minimum Rust version](../Cargo.toml) and run the S0d.1
+    consumer project independently of workspace features.
+  - Verify the workflow syntax and run its commands locally. Check that
+    the path filters cover both crates and exclude unrelated changes.
 
 **Verification.** Run focused checks with each item and the affected
-crate suites at each stage boundary. The longest local dependency chains
-run through S2a → S2b → S2c. S0 and the independent S1 items can proceed
-before the cursor method lands. Use the [timing](../umol-edn/benches/parsing.rs)
+crate suites at each stage boundary. The longest local chains start with
+S1d → S1d.1 → S1e, pass through S1f or S1g, and end with
+S2a → S2b → S2c → S2d → S2e. Check the standalone default build separately
+from the all-feature build. Use the
+[timing](../umol-edn/benches/parsing.rs)
 and [allocation](../umol-edn/benches/memory.rs) benchmarks for the
 comparisons above. Reuse matching runs from [271](271-edn-conformance-2026-12-12.md#s6b-verification).
 Record results and any remaining limitations here.

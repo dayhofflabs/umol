@@ -522,6 +522,8 @@ Per the EDN spec, equality is defined per type:
   as map keys and set members.
 - Integers and floats: equal only when same magnitude, type, and precision.
   `Int(1)` is never equal to `Float(1.0)`.
+- With `bignum`, decimals compare by numeric value regardless of scale.
+  `1M`, `1.00M` and `100e-2M` denote the same map key or set member.
 - **Sequences:** Lists and vectors are equal to other sequences with the same
   elements in the same order, regardless of container type. `(1 2 3)` equals
   `[1 2 3]`. Both use `EdnSeq` internally and share the same `Hash`

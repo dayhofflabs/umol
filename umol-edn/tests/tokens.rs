@@ -13,6 +13,8 @@ use umol_edn::{
     read_all, read_string, read_string_with, Edn, EdnError, EdnKeyRef, EdnStreamDeserializer,
     FormatConfig, ParseConfig, ParseError, Reader,
 };
+#[cfg(feature = "bignum")]
+use umol_edn::{EdnMap, EdnSet};
 
 fn assert_value_error(input: &str, error: ParseError) {
     let expected = EdnError::Parse(error.clone());
@@ -145,6 +147,31 @@ fn test_read_string_bignum(#[case] token: &str, #[case] expected: Edn<'_>) {
         EdnStreamDeserializer::new(&input).read_i64(),
         Err(ParseError::InvalidNumber { offset: 0 })
     );
+}
+
+#[cfg(feature = "bignum")]
+#[rstest]
+#[case::integer("1M", "1.00M", 0)]
+#[case::exponent("100e-2M", "1M", 2)]
+#[case::zero("0e9223372036854775808M", "0.0M", i64::MIN)]
+#[case::minimum_scale("1e9223372036854775808M", "10e9223372036854775807M", i64::MIN)]
+#[case::trailing_zero("10e9223372036854775808M", "100e9223372036854775807M", i64::MIN)]
+fn test_edn_hash_decimal(#[case] stored: &str, #[case] query: &str, #[case] scale: i64) {
+    let key = read_string(stored).unwrap();
+    let other = read_string(query).unwrap();
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    let digest = hasher.hash_one(&key);
+    assert_eq!(key, other);
+    assert_eq!(digest, hasher.hash_one(&other));
+    assert_eq!(digest, hasher.hash_one(EdnKeyRef::from(&other)));
+    assert_eq!(key.as_bigdecimal().unwrap().fractional_digit_count(), scale);
+
+    let entries = EdnMap::from_iter([(key.clone(), Edn::Int(7))]);
+    let members = EdnSet::from_iter([key]);
+    assert_eq!(entries.get(&other), Some(&Edn::Int(7)));
+    assert_eq!(entries.get_ref(EdnKeyRef::from(&other)), Some(&Edn::Int(7)));
+    assert!(members.contains(&other));
+    assert!(members.contains_ref(EdnKeyRef::from(&other)));
 }
 
 #[rstest]

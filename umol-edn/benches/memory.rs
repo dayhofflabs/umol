@@ -230,6 +230,13 @@ fn run_conformance() {
         measure_form(&format!("map/{size}"), &keys);
         measure_form(&format!("set/{size}"), &members);
     }
+    #[cfg(feature = "bignum")]
+    for exponent in [10, 100_000, -10, -100_000] {
+        let input = format!("#{{1e{exponent}M}}");
+        measure(&format!("decimal/set/1e{exponent}M"), || {
+            read_string(&input).unwrap()
+        });
+    }
     for (label, key) in [("simple", ":k"), ("structured", "[:k]")] {
         let input = format!("{{{key} {rows}}}");
         let value = read_string(&input).unwrap();

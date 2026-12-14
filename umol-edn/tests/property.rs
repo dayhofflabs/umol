@@ -7,6 +7,8 @@
 //! qualified names. The keyword readers also receive arbitrary strings.
 //! Repeating a displayed value as a map key or set member must locate the
 //! second occurrence after any EDN separator.
+//! Alongside independent values, equal keys built by reversing insertion
+//! order or exchanging lists and vectors exercise hashing and lookup.
 //! With Jiff, timestamps across its range exercise the UTC year limit and
 //! round-trip through EDN text to the same instant. Equivalent offsets
 //! preserve the hash and the order relative to a third instant.
@@ -24,8 +26,8 @@ use umol_edn::serde::EdnTagged;
 #[cfg(feature = "jiff")]
 use umol_edn::{inst_to_edn, FromEdn};
 use umol_edn::{
-    read_string, Edn, EdnError, EdnKeyword, EdnMap, EdnSeq, EdnSet, EdnStreamDeserializer,
-    EdnSymbol, ParseError,
+    read_string, Edn, EdnError, EdnKeyRef, EdnKeyword, EdnMap, EdnSeq, EdnSet,
+    EdnStreamDeserializer, EdnSymbol, ParseError,
 };
 
 const WHITESPACE: &str =
@@ -336,6 +338,31 @@ proptest! {
     fn test_eq_implies_hash(a in edn_strategy(), b in edn_strategy()) {
         if a == b {
             prop_assert_eq!(hash_of(&a), hash_of(&b));
+        }
+    }
+
+    #[test]
+    fn test_edn_hash_collections(values in prop::collection::vec(edn_strategy(), 2..=4)) {
+        // Indices keep the keys and members distinct even when values repeat.
+        let entries = values.iter().enumerate().map(|(i, v)| (Edn::Int(i as i64), v.clone()));
+        let map = Edn::Map(entries.clone().collect());
+        let reversed_map = Edn::Map(entries.clone().rev().collect());
+        let members = entries.map(|(i, v)| EdnSeq::from(vec![i, v]));
+        let set = Edn::Set(members.clone().map(Edn::List).collect());
+        let reversed_set = Edn::Set(members.rev().map(Edn::Vector).collect());
+        let sequence = EdnSeq::from(values);
+
+        for (key, query) in [
+            (map, reversed_map),
+            (set, reversed_set),
+            (Edn::List(sequence.clone()), Edn::Vector(sequence)),
+        ] {
+            prop_assert_eq!(&key, &query);
+            prop_assert_eq!(hash_of(&key), hash_of(&query));
+            let mut index = EdnMap::new();
+            index.insert(key, Edn::Int(7));
+            prop_assert_eq!(index.get(&query), Some(&Edn::Int(7)));
+            prop_assert_eq!(index.get_ref(EdnKeyRef::from(&query)), Some(&Edn::Int(7)));
         }
     }
 

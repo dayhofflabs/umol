@@ -1,8 +1,5 @@
 //! Owned EDN arbitrary-precision decimal wrapper.
 //!
-//! `EdnBigDecimal` wraps [`bigdecimal::BigDecimal`] for EDN numbers with an
-//! `M` suffix. It derives equality and hashing from the wrapped value.
-//!
 //! Under the `serde` feature, `Serialize` emits `1.5M` syntax via the
 //! `BIGDECIMAL_TOKEN` newtype-struct trick when routed through
 //! `EdnSerializer`; non-EDN serializers see the value as a decimal string.
@@ -10,6 +7,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 #[cfg(feature = "serde")]
 use std::str::FromStr;
 
@@ -18,11 +16,18 @@ use ::serde::de::{Deserialize, Deserializer, Error as DeError, Visitor};
 #[cfg(feature = "serde")]
 use ::serde::ser::{Serialize, Serializer};
 use bigdecimal::BigDecimal;
+use num_bigint::Sign;
 
 #[cfg(feature = "serde")]
 use crate::serde::BIGDECIMAL_TOKEN;
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+/// An EDN number with an `M` suffix, backed by a [`BigDecimal`].
+///
+/// # Semantic properties
+///
+/// Equality and ordering use the numeric value. Equal values hash alike
+/// even when their stored scales differ.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdnBigDecimal(BigDecimal);
 
 impl EdnBigDecimal {
@@ -36,6 +41,21 @@ impl EdnBigDecimal {
 
     pub fn as_inner(&self) -> &BigDecimal {
         &self.0
+    }
+}
+
+impl Hash for EdnBigDecimal {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (coefficient, scale) = self.0.as_bigint_and_scale();
+        let sign = coefficient.sign();
+        sign.hash(state);
+        if sign == Sign::NoSign {
+            return;
+        }
+        let digits = coefficient.magnitude().to_radix_le(10);
+        let trailing_zeros = digits.iter().take_while(|&&digit| digit == 0).count();
+        digits[trailing_zeros..].hash(state);
+        (i128::from(scale) - trailing_zeros as i128).hash(state);
     }
 }
 
@@ -106,41 +126,44 @@ impl<'de> Deserialize<'de> for EdnBigDecimal {
 
 #[cfg(test)]
 mod tests {
-    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    #[cfg(feature = "serde")]
     use std::str::FromStr;
 
-    #[cfg(feature = "serde")]
     use rstest::rstest;
 
     use super::*;
     #[cfg(feature = "serde")]
     use crate::serde::{from_str, to_string};
 
-    /// Guards the assumption that `BigDecimal`'s `PartialEq` and `Hash` are
-    /// consistent across representations of the same value. If this breaks on
-    /// a `bigdecimal` upgrade, `EdnBigDecimal`'s `Eq` impl is unsound.
-    #[test]
-    fn test_edn_bigdecimal_eq() {
-        let a = EdnBigDecimal::new(BigDecimal::from_str("1.0").unwrap());
-        let b = EdnBigDecimal::new(BigDecimal::from_str("1.00").unwrap());
-        let c = EdnBigDecimal::new(BigDecimal::from_str("1.000").unwrap());
-        assert_eq!(a, b);
-        assert_eq!(b, c);
-        assert_eq!(a, a);
+    #[rstest]
+    #[case::fraction("1.0", "1.00")]
+    #[case::trailing_zeros("1.00", "1.000")]
+    #[case::negative("-3700", "-37e2")]
+    #[case::zero("0", "0.000")]
+    #[case::large(
+        "123456789012345678901234567890123456789000",
+        "123456789012345678901234567890123456789e3"
+    )]
+    fn test_edn_big_decimal_hash(#[case] left: &str, #[case] right: &str) {
+        let left = EdnBigDecimal::new(left.parse().unwrap());
+        let right = EdnBigDecimal::new(right.parse().unwrap());
+        let hasher = BuildHasherDefault::<DefaultHasher>::default();
+        assert_eq!(left, right);
+        assert_eq!(hasher.hash_one(&left), hasher.hash_one(&right));
     }
 
-    #[test]
-    fn test_edn_bigdecimal_hash() {
-        fn hash_bd(v: &EdnBigDecimal) -> u64 {
-            let mut h = DefaultHasher::new();
-            v.hash(&mut h);
-            h.finish()
-        }
-        let a = EdnBigDecimal::new(BigDecimal::from_str("1.0").unwrap());
-        let b = EdnBigDecimal::new(BigDecimal::from_str("1.00").unwrap());
-        let c = EdnBigDecimal::new(BigDecimal::from_str("1.000").unwrap());
-        assert_eq!(hash_bd(&a), hash_bd(&b));
-        assert_eq!(hash_bd(&b), hash_bd(&c));
+    #[rstest]
+    #[case::equal("1.0", "100e-2", Ordering::Equal)]
+    #[case::zero("0e7", "-0.0", Ordering::Equal)]
+    #[case::fraction("1e-12", "1e-11", Ordering::Less)]
+    #[case::negative("-1e-2", "-1e-1", Ordering::Greater)]
+    fn test_edn_big_decimal_cmp(#[case] left: &str, #[case] right: &str, #[case] order: Ordering) {
+        let left = EdnBigDecimal::new(left.parse().unwrap());
+        let right = EdnBigDecimal::new(right.parse().unwrap());
+        assert_eq!(left.cmp(&right), order);
+        assert_eq!(left.partial_cmp(&right), Some(order));
+        assert_eq!(left == right, order == Ordering::Equal);
     }
 
     #[cfg(feature = "serde")]
