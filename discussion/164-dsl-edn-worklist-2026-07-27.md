@@ -8,8 +8,7 @@ Relates: [105](105-dsl-fixes-2026-06-06.md),
 [169](169-dsl-metadata-context-2026-07-27.md),
 [197](197-deferred-dsl-features-2026-08-16.md),
 [271](271-edn-conformance-2026-12-12.md),
-[273](273-molecular-dsl-parsing-2026-12-13.md),
-[274](274-edn-adversarial-review-2026-12-13.md)
+[273](273-molecular-dsl-parsing-2026-12-13.md)
 
 ## Scope
 
@@ -125,14 +124,6 @@ Before implementation:
 - assess whether schema validation adds useful diagnostics beyond the typed
   `FromEdn` conversions. Malli is a design reference, not a dependency
   decision.
-
-## EDN formatting
-
-Revisit inline storage for map and set sorting buffers only if a consumer
-profile shows significant allocation cost after the singleton optimization
-in [274](274-edn-adversarial-review-2026-12-13.md#sorting-and-hashing-after-s6a).
-Compare time, allocations and output bytes on that workload, including
-collections that exceed the inline capacity.
 
 ## Module organization
 

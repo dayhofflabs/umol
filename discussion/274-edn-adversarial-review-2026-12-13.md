@@ -2,8 +2,7 @@
 
 Status: Completed
 Date: 2026-12-13
-Relates: [164](164-dsl-edn-worklist-2026-07-27.md),
-[271](271-edn-conformance-2026-12-12.md),
+Relates: [271](271-edn-conformance-2026-12-12.md),
 [EDN specification](../umol-edn/spec/edn-spec.md),
 [code reviews](../docs/development/code-reviews.md),
 [review cycle](../.agents/skills/review-cycle/SKILL.md)
@@ -77,7 +76,7 @@ agreement on which of several faults to report justifies extra parsing.
    The [string measurements](#string-output-after-s6a) support three
    changes in S1e–S1g. S1h reuses `itoa` for [integer output](#integer-output-after-s6a).
    S1i skips [sorting buffers](#sorting-and-hashing-after-s6a) for
-   empty and singleton collections. Inline storage is deferred.
+   empty and singleton collections. Larger collections still use `Vec`.
    The [reader measurements](#number-conversion-after-s6a) leave the
    benefit of `fast-float2` inconclusive.
 
@@ -926,10 +925,9 @@ less than 2% either way. All five variants (`Vec`, singleton bypass and
 capacities two, three and four) produced identical bytes. The trials
 measured the two changes separately.
 
-**Deferred (S1j).** The measured gain from `smallvec` is too small to
-justify another Cargo feature and a second build configuration to test
-and maintain. [164](164-dsl-edn-worklist-2026-07-27.md#edn-formatting)
-records when to revisit inline storage.
+**Decision (S1j).** Keep `Vec` for sorting buffers. The measured gain
+from `smallvec` is too small to justify another Cargo feature and a
+second build configuration to test and maintain.
 
 `hashbrown` already uses `foldhash` for table lookups. The separate
 [map and set hashes](../umol-edn/src/collections.rs) run when hashing
