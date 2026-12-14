@@ -15,6 +15,8 @@
 //! round-trip through EDN text to the same instant. Equivalent offsets
 //! preserve the hash and the order relative to a third instant.
 
+#[path = "property/cursor.rs"]
+mod cursor;
 #[path = "property/native.rs"]
 mod native;
 

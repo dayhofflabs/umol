@@ -1562,15 +1562,18 @@ to distinguish a law from the inputs sampled to exercise it.
   per new property. All 221 derive tests passed in both builds with
   `macros`. Clippy passed for both targets with all features.
 
-- **S1l · Additive** [dep: none] **Generate readable forms.** In the
-  [property suite](../umol-edn/tests/property.rs), construct the leading
-  ignored text, form and following value separately. Check the exact
-  text from `read_value_slice`, the position after `read_skip_value` and
-  the value left after `#_`. Include nested discards, duplicate members,
-  out-of-range numbers and tags with uninterpretable payloads. Introduce
-  one syntax fault at a time, such as a missing operand at EOF, unmatched
-  closer or broken escape. Require rejection without comparing diagnostic
-  order or locations.
+- **S1l · Additive** [dep: none] **Completed.** The [cursor properties](../umol-edn/tests/property/cursor.rs)
+  generate leading ignored text, a readable form and a following integer
+  separately. They check the exact source from `read_value_slice`, the
+  byte position after slicing or skipping and the value left after `#_`.
+  The inputs include nested discards, duplicate set members, out-of-range
+  numbers and tags with uninterpretable payloads.
+
+  A fourth property pairs each readable input with one syntax fault.
+  Slicing, skipping and discarding must reject the malformed version.
+  The checks leave diagnostic choice and location open. All four properties
+  ran 1,000 cases each with defaults and with all features. Both property
+  suites and all-feature Clippy for the target passed.
 
 - **S1m · Additive** [dep: none] **Exercise numeric and tagged values.**
   Extend the [generators](../umol-edn/tests/property.rs) to cover finite
