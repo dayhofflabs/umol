@@ -77,11 +77,8 @@ pub struct EdnSerializer {
     /// Tracks the active state of a tagged tuple-struct (`#tag value`) being
     /// serialized via `serialize_tuple_struct(TAGGED_TOKEN, 2)`.
     tagged_state: TaggedState,
-    /// Stack of close delimiters for active sequence contexts. Each
-    /// `serialize_seq`/`_tuple`/`_tuple_variant` pushes its close char and
-    /// the matching `end()` pops. This lets `#{...}` (set), `(...)` (list),
-    /// and `[...]` (vector) share a single `SerializeSeq` impl. The sentinel
-    /// `'\0'` means "no close delimiter" (used for tagged tuple structs).
+    /// Closing delimiters for sequences, tuples and tuple structs.
+    /// Tagged tuple structs use `'\0'` for no closing delimiter.
     close_stack: Vec<char>,
 }
 
@@ -108,6 +105,12 @@ impl EdnSerializer {
             tagged_state: TaggedState::None,
             close_stack: Vec::new(),
         }
+    }
+
+    fn start_variant(&mut self, name: &str) {
+        self.output += "{:";
+        self.output += name;
+        self.output.push(' ');
     }
 }
 
@@ -316,10 +319,10 @@ impl Serializer for &mut EdnSerializer {
         variant: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        self.output.push('#');
-        self.output += variant;
-        self.output.push(' ');
-        value.serialize(self)
+        self.start_variant(variant);
+        value.serialize(&mut *self)?;
+        self.output.push('}');
+        Ok(())
     }
 
     fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
@@ -366,10 +369,8 @@ impl Serializer for &mut EdnSerializer {
         variant: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
-        self.output.push('#');
-        self.output += variant;
-        self.output += " [";
-        self.close_stack.push(']');
+        self.start_variant(variant);
+        self.output.push('[');
         Ok(self)
     }
 
@@ -393,9 +394,8 @@ impl Serializer for &mut EdnSerializer {
         variant: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
-        self.output.push('#');
-        self.output += variant;
-        self.output += " {";
+        self.start_variant(variant);
+        self.output.push('{');
         Ok(self)
     }
 }
@@ -504,11 +504,7 @@ impl SerializeTupleVariant for &mut EdnSerializer {
     }
 
     fn end(self) -> Result<(), Self::Error> {
-        let close = self
-            .close_stack
-            .pop()
-            .expect("SerializeTupleVariant::end without matching open");
-        self.output.push(close);
+        self.output += "]}";
         Ok(())
     }
 }
@@ -578,7 +574,7 @@ impl SerializeStructVariant for &mut EdnSerializer {
     }
 
     fn end(self) -> Result<(), Self::Error> {
-        self.output.push('}');
+        self.output += "}}";
         Ok(())
     }
 }
@@ -611,6 +607,10 @@ enum SeqKind {
 
 fn nan_or_inf_error() -> EdnError {
     SerError::UnsupportedFloat("NaN or Infinity").into()
+}
+
+fn variant_map(variant: &'static str, value: Edn<'static>) -> Edn<'static> {
+    Edn::Map([(Edn::keyword(variant), value)].into_iter().collect())
 }
 
 impl<'a> Serializer for &'a mut EdnTreeSerializer {
@@ -726,7 +726,7 @@ impl<'a> Serializer for &'a mut EdnTreeSerializer {
         _variant_index: u32,
         variant: &'static str,
     ) -> Result<Self::Ok, Self::Error> {
-        Ok(Edn::Keyword(EdnKeyword::owned(variant.to_string())))
+        Ok(Edn::keyword(variant))
     }
 
     fn serialize_newtype_struct<T: ?Sized + Serialize>(
@@ -785,11 +785,7 @@ impl<'a> Serializer for &'a mut EdnTreeSerializer {
         variant: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
-        let inner = value.serialize(&mut *self)?;
-        Ok(Edn::Tagged(
-            Cow::Owned(variant.to_string()),
-            Box::new(inner),
-        ))
+        Ok(variant_map(variant, value.serialize(self)?))
     }
 
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
@@ -843,7 +839,7 @@ impl<'a> Serializer for &'a mut EdnTreeSerializer {
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
         Ok(TreeVariantSeqSerializer {
             ser: self,
-            tag: variant,
+            variant,
             items: Vec::with_capacity(len),
         })
     }
@@ -876,7 +872,7 @@ impl<'a> Serializer for &'a mut EdnTreeSerializer {
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
         Ok(TreeVariantStructSerializer {
             ser: self,
-            tag: variant,
+            variant,
             map: EdnMap::with_capacity(len),
         })
     }
@@ -979,7 +975,7 @@ impl SerializeTupleStruct for TreeSeqSerializer<'_> {
 
 pub struct TreeVariantSeqSerializer<'a> {
     ser: &'a mut EdnTreeSerializer,
-    tag: &'static str,
+    variant: &'static str,
     items: Vec<Edn<'static>>,
 }
 
@@ -994,10 +990,7 @@ impl SerializeTupleVariant for TreeVariantSeqSerializer<'_> {
     }
 
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        Ok(Edn::Tagged(
-            Cow::Owned(self.tag.to_string()),
-            Box::new(Edn::Vector(EdnSeq::from(self.items))),
-        ))
+        Ok(variant_map(self.variant, Edn::Vector(self.items.into())))
     }
 }
 
@@ -1058,7 +1051,7 @@ impl SerializeStruct for TreeStructSerializer<'_> {
 
 pub struct TreeVariantStructSerializer<'a> {
     ser: &'a mut EdnTreeSerializer,
-    tag: &'static str,
+    variant: &'static str,
     map: EdnMap<'static>,
 }
 
@@ -1072,16 +1065,12 @@ impl SerializeStructVariant for TreeVariantStructSerializer<'_> {
         value: &T,
     ) -> Result<(), Self::Error> {
         let v = value.serialize(&mut *self.ser)?;
-        self.map
-            .insert(Edn::Keyword(EdnKeyword::owned(key.to_string())), v);
+        self.map.insert(Edn::keyword(key), v);
         Ok(())
     }
 
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        Ok(Edn::Tagged(
-            Cow::Owned(self.tag.to_string()),
-            Box::new(Edn::Map(self.map)),
-        ))
+        Ok(variant_map(self.variant, Edn::Map(self.map)))
     }
 }
 
@@ -1089,9 +1078,10 @@ impl SerializeStructVariant for TreeVariantStructSerializer<'_> {
 mod tests {
     use std::collections::HashMap;
 
-    use ::serde::{Serialize, Serializer};
+    use ::serde::{Deserialize, Serialize, Serializer};
     use rstest::rstest;
 
+    use crate::de::{from_str, from_value};
     use crate::edn::{Edn, EdnKeyword};
     use crate::reader::read_string;
     use crate::ser::{
@@ -1206,21 +1196,47 @@ mod tests {
         assert_eq!(to_string(&input).unwrap(), expected);
     }
 
-    #[derive(Serialize)]
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
     enum Shape {
+        Empty,
         Circle(f64),
-        Rect { w: f64, h: f64 },
+        Pair(i64, i64),
+        Rect {
+            w: f64,
+            h: f64,
+        },
+        #[serde(rename = "geom/Group")]
+        Group(Vec<Shape>),
     }
 
-    #[test]
-    fn test_serialize_newtype_variant() {
-        assert_eq!(to_string(&Shape::Circle(5.0)).unwrap(), "#Circle 5.0");
-    }
-
-    #[test]
-    fn test_serialize_struct_variant() {
-        let s = Shape::Rect { w: 3.0, h: 4.0 };
-        assert_eq!(to_string(&s).unwrap(), "#Rect {:w 3.0 :h 4.0}");
+    #[rstest]
+    #[case::unit(Shape::Empty, ":Empty", ":Empty")]
+    #[case::newtype(Shape::Circle(5.0), "{:Circle 5.0}", "{:Circle 5.0}")]
+    #[case::tuple(Shape::Pair(1, 2), "{:Pair [1 2]}", "{:Pair [1 2]}")]
+    #[case::named(
+        Shape::Rect { w: 3.0, h: 4.0 },
+        "{:Rect {:w 3.0 :h 4.0}}",
+        "{:Rect {:h 4.0 :w 3.0}}"
+    )]
+    #[case::renamed(
+        Shape::Group(vec![Shape::Pair(3, 5), Shape::Circle(2.5), Shape::Empty]),
+        "{:geom/Group [{:Pair [3 5]} {:Circle 2.5} :Empty]}",
+        "{:geom/Group [{:Pair [3 5]} {:Circle 2.5} :Empty]}"
+    )]
+    fn test_to_string_variant_roundtrip(
+        #[case] value: Shape,
+        #[case] compact: &str,
+        #[case] pretty: &str,
+    ) {
+        let text = to_string(&value).unwrap();
+        let formatted = to_string_pretty(&value).unwrap();
+        let tree = to_value(&value).unwrap();
+        assert_eq!(text, compact);
+        assert_eq!(formatted, pretty);
+        assert_eq!(tree, read_string(compact).unwrap());
+        assert_eq!(from_str::<Shape>(&text).unwrap(), value);
+        assert_eq!(from_str::<Shape>(&formatted).unwrap(), value);
+        assert_eq!(from_value::<Shape>(tree).unwrap(), value);
     }
 
     #[derive(Serialize)]
@@ -1246,16 +1262,6 @@ mod tests {
         #[derive(Serialize)]
         struct Wrapper(i64);
         assert_eq!(to_string(&Wrapper(12)).unwrap(), "12");
-    }
-
-    #[derive(Serialize)]
-    enum Tagged {
-        Pair(i64, i64),
-    }
-
-    #[test]
-    fn test_serialize_tuple_variant() {
-        assert_eq!(to_string(&Tagged::Pair(1, 2)).unwrap(), "#Pair [1 2]");
     }
 
     #[test]
@@ -1375,23 +1381,6 @@ mod tests {
     }
 
     #[test]
-    fn test_to_value_newtype_variant_is_tagged() {
-        let edn = to_value(&Shape::Circle(5.0)).unwrap();
-        assert!(edn.is_tagged());
-    }
-
-    #[test]
-    fn test_to_value_tuple_variant_is_tagged_vector() {
-        let edn = to_value(&Tagged::Pair(1, 2)).unwrap();
-        let (tag, inner) = match edn {
-            Edn::Tagged(t, i) => (t, i),
-            _ => panic!("expected tagged"),
-        };
-        assert_eq!(&*tag, "Pair");
-        assert!(inner.is_vector());
-    }
-
-    #[test]
     fn test_to_string_pretty_short_struct_inline() {
         let p = Point { x: 1.0, y: 2.0 };
         assert_eq!(to_string_pretty(&p).unwrap(), "{:x 1.0 :y 2.0}");
@@ -1489,18 +1478,6 @@ mod tests {
             bigdec_mode: false,
         };
         assert!((&mut ser).serialize_bytes(b"data").is_err());
-    }
-
-    #[test]
-    fn test_to_value_struct_variant() {
-        let s = Shape::Rect { w: 3.0, h: 4.0 };
-        let edn = to_value(&s).unwrap();
-        let (tag, inner) = match edn {
-            Edn::Tagged(t, i) => (t, i),
-            _ => panic!("expected tagged"),
-        };
-        assert_eq!(&*tag, "Rect");
-        assert!(inner.is_map());
     }
 
     #[test]
@@ -1665,15 +1642,5 @@ mod tests {
         };
         let edn = to_value(&tagged).unwrap();
         assert!(edn.is_tagged());
-    }
-
-    #[test]
-    fn test_to_value_newtype_variant() {
-        let edn = to_value(&Shape::Circle(5.0)).unwrap();
-        let (tag, _) = match edn {
-            Edn::Tagged(t, i) => (t, i),
-            _ => panic!("expected tagged"),
-        };
-        assert_eq!(&*tag, "Circle");
     }
 }

@@ -304,6 +304,31 @@ string contents to serde as field names. It uses the `Display` representation
 for other keys. Serde ignores unknown fields by default and rejects them
 with `#[serde(deny_unknown_fields)]`.
 
+### Serde enum mapping
+
+For serde's default enum representation, the writer emits a keyword for
+a unit variant and a single-entry map for a variant carrying data. The
+map key is the variant keyword. Compact text, pretty text and `to_value`
+use the same representation.
+
+| Variant | Output | Payload |
+| --- | --- | --- |
+| Unit | `:Empty` | None |
+| Newtype | `{:Circle 5}` | The inner value |
+| Tuple | `{:Rect [3 5]}` | A vector of the declared length |
+| Struct | `{:Named {:width 3 :height 5}}` | A field map using the serde struct rules above |
+
+The writer uses serde's names verbatim. For example, a newtype variant
+with `#[serde(rename = "geom/Disc")]` and value 5 produces `{:geom/Disc 5}`.
+Use valid, distinct [keyword names](#9-keywords) without the leading `:`.
+The serde writer does not check these names. A rename such as `"bad key"`
+can produce unreadable text.
+
+The reader also accepts a symbol, string or single-entry map with a
+`nil` value for a unit variant. It accepts tagged variants subject to
+the [tag rules](#15-tagged-literals). Reading `#Circle 5` requires
+`allow_unknown_tags = true`. A tagged unit variant requires a `nil` payload.
+
 ## 14. Sets
 
 Introduced by `#{`, closed by `}`. Unordered collection of unique values. `#{}`
@@ -387,29 +412,11 @@ Forms without hyphens, with braces or with a `urn:uuid:` prefix are invalid.
 To obtain a native value, parse the string payload as `uuid::Uuid`.
 Conversely, `umol_edn::uuid_to_edn` writes a UUID in lowercase with hyphens.
 
-### Serde enum mapping
+### Serde tagged literals
 
-For serde's default enum representation, the reader accepts a map with
-exactly one entry. Its key must be a keyword matching the serde variant
-name, including any rename or namespace. For example, `{:geom/Disc 5}`
-matches `#[serde(rename = "geom/Disc")]`.
-
-| Variant | Map input | Payload |
-| --- | --- | --- |
-| Unit | `{:Empty nil}` | `nil` |
-| Newtype | `{:Circle 5}` | The inner value |
-| Tuple | `{:Rect [3 5]}` | A vector of the declared length |
-| Struct | `{:Named {:width 3 :height 5}}` | A field map using the [serde struct rules](#13-maps) |
-
-The writer emits keywords for unit variants (`:Empty`). The reader also
-accepts a symbol or string naming a unit variant.
-
-The writer emits tagged literals for data-carrying variants (`#Circle 5`,
-`#Rect [3 5]`, `#Named {:width 3 :height 5}`). The reader accepts tagged
-variants subject to the tag rules above. Reading `#Circle 5` requires
-`allow_unknown_tags = true`. A tagged unit variant requires a `nil` payload.
 Use `EdnTagged<T>` to retain the tag name alongside a typed payload or
-`DynEdn` to retain the whole EDN value.
+`DynEdn` to retain the whole EDN value. For example, `#geom/shape {:Circle 5}`
+combines an explicit tag with a [serde enum](#serde-enum-mapping).
 
 ## 16. Equality
 

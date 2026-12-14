@@ -111,6 +111,12 @@ fn run_sizes() {
     }
 }
 
+#[derive(Clone, Serialize)]
+enum Sample {
+    Scalar(i64),
+    Vector(Vec<i64>),
+}
+
 fn run_serde() {
     let input = r#"{:atoms [C O] :bonds [["0" "1" :single]]}"#;
     let value = from_str::<Record>(input).unwrap();
@@ -131,6 +137,21 @@ fn run_serde() {
     });
     measure("serialize/to_string", || to_string(&value).unwrap());
     measure("serialize/to_value", || to_value(&value).unwrap());
+    for (label, sample) in [
+        ("scalar", Sample::Scalar(5)),
+        ("vector", Sample::Vector(vec![1; 64])),
+    ] {
+        let values = vec![sample; 1024];
+        measure(&format!("enum_shapes/{label}/to_string"), || {
+            to_string(&values).unwrap()
+        });
+        measure(&format!("enum_shapes/{label}/to_value"), || {
+            to_value(&values).unwrap()
+        });
+        measure(&format!("enum_shapes/{label}/to_string_pretty"), || {
+            serde::to_string_pretty(&values).unwrap()
+        });
+    }
 
     let stream = format!("{input}\n").repeat(1000);
     measure("serde/iter_1k", || {

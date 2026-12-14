@@ -256,6 +256,16 @@ derives while preserving serde's variant names and renames. For example, use
 must round-trip with the default parse configuration. Use `EdnTagged<T>` for
 explicit tagged literals.
 
+**Open. Serde names outside the keyword grammar.** With
+`#[serde(rename = "bad key")]` a newtype variant carrying 3 writes
+`{:bad key 3}`. The tree converts back, but reading either text output
+fails at byte 11. Serde supplies names at serialization time, so the
+compile-time checks in S4g do not apply. The [specification](../umol-edn/spec/edn-spec.md#serde-enum-mapping)
+requires callers to supply valid keyword names. Decide whether to reject
+invalid variant and field names in the writer. Compare the cost of scanning
+names on the two S5b inputs and ordinary records. Verify both output paths
+with `bad key`, `id/1` and `geom/é`.
+
 ### Duplicate keys and set members
 
 **Decision 19. Duplicate input.** All readers reject duplicate map keys and
@@ -1236,11 +1246,37 @@ for internal helpers and track open findings in this worklist.
   variants. They check malformed keys, extra entries, payload shapes,
   `LastWins` and `#geom/shape {:Circle 5}` through `EdnTagged` and `DynEdn`.
   All 1,635 tests and the all-target Clippy check passed with `serde`.
-- **S5b · Breaking** [dep: S5a] Change compact output and tree construction
-  in `ser.rs` together. Verify compact, pretty and tree output against explicit
-  shapes, then round-trip under the default configuration. Keep serde names,
-  including renames, and keyword unit output. Migrate parity tests, examples
-  and benchmarks that assume `#Variant`. Measure small and large payloads.
+- **S5b · Breaking** [dep: S5a] **Completed.** The
+  [serde writer](../umol-edn/src/ser.rs) emits `:Empty`, `{:Circle 5}`,
+  `{:Rect [3 5]}` and `{:Named {:width 3}}` under Decision 18. Compact
+  output writes the delimiters directly. Tree output borrows the static
+  variant and field names. The [parity tests](../umol-edn/tests/parity.rs)
+  keep explicit tags beside and around variants. Compact, pretty and tree
+  output round-trip under the default configuration, including nested
+  variants and qualified renames. See the [open question on invalid
+  names](#serde-enum-representation).
+
+  The [timings](../umol-edn/benches/parsing.rs) and
+  [heap measurements](../umol-edn/benches/memory.rs) compare S5a
+  (`6ce627b3b`) with S5b for 1,024 copies of `Scalar(5)` or
+  `Vector(vec![1; 64])`. Each pair gives tagged output first and map
+  output second. Times are the central estimates from two Criterion runs
+  per build with the S0c sampling settings, `serde` only and bench debug
+  information disabled.
+
+  | Output | Scalar time | Vector time | Scalar allocation requests | Vector allocation requests |
+  | --- | ---: | ---: | ---: | ---: |
+  | Compact | 18.3–18.5 / 12.8 µs | 321 / 329 µs | 13 / 13 | 17 / 17 |
+  | Tree | 41.8–42.1 / 79.4–80.1 µs | 291–297 / 339–349 µs | 2,049 / 1,025 | 3,073 / 2,049 |
+  | Pretty | 81.8–81.9 / 159.6–159.7 µs | 2.81 / 3.22–3.25 ms | 3,087 / 2,063 | 68,628 / 69,653 |
+
+  Each map adds 342 retained bytes over the box and six-byte name in
+  these trees. The scalar batch grew from 102 to 444 KiB and the vector
+  batch from 3,174 to 3,516 KiB. Writing inline map entries directly in
+  the [formatter](../umol-edn/src/formatter.rs) removed 2,048 temporary
+  strings from the scalar batch and reduced pretty output from 186 to
+  160 µs. The crate passed 1,634 tests with `serde` and 1,897 with all
+  features, plus all-feature Clippy across all targets.
 - **S5c · Breaking** [dep: S2b, S3d] In `umol-edn-macros/src/lib.rs`,
   keep `edn!` generating constructors (Decision 22). Consume all tokens,
   distinguish complete and incomplete discards, use joint punctuation and

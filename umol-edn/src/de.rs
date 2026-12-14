@@ -803,7 +803,7 @@ impl<'de> VariantAccess<'de> for EdnVariantAccess<'de> {
 mod tests {
     use std::collections::HashMap;
 
-    use ::serde::{Deserialize, Serialize};
+    use ::serde::Deserialize;
     use rstest::rstest;
 
     use super::*;
@@ -813,7 +813,6 @@ mod tests {
     use crate::edn::{EdnKeyword, EdnSymbol};
     use crate::error::ParseError;
     use crate::read_string;
-    use crate::ser::to_string;
     use crate::serde::{DynEdn, EdnTagged};
 
     /// Permit unqualified variant tags such as `#Variant`.
@@ -1089,7 +1088,7 @@ mod tests {
         assert_eq!(iter.next(), None);
     }
 
-    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    #[derive(Debug, Deserialize, PartialEq)]
     enum Shape {
         Empty,
         Circle(f64),
@@ -1207,14 +1206,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::circle(Shape::Circle(2.5), "#Circle 2.5")]
-    #[case::rect(Shape::Rect(1.0, 2.0), "#Rect [1.0 2.0]")]
-    #[case::named(Shape::Named { width: 5.0, height: 10.0 }, "#Named {:width 5.0 :height 10.0}")]
-    fn test_enum_tagged_roundtrip(#[case] value: Shape, #[case] expected_edn: &str) {
-        let serialized = to_string(&value).unwrap();
-        assert_eq!(serialized, expected_edn);
-        let deserialized: Shape = from_str_permissive(&serialized);
-        assert_eq!(deserialized, value);
+    #[case::circle("#Circle 2.5", Shape::Circle(2.5))]
+    #[case::rect("#Rect [1.0 2.0]", Shape::Rect(1.0, 2.0))]
+    #[case::named("#Named {:width 5.0 :height 10.0}", Shape::Named { width: 5.0, height: 10.0 })]
+    fn test_from_str_with_tagged_variant(#[case] input: &str, #[case] expected: Shape) {
+        assert_eq!(from_str_permissive::<Shape>(input), expected);
     }
 
     #[derive(Debug, Deserialize, PartialEq)]

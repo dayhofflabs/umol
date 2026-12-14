@@ -11,10 +11,8 @@
 //! 4. JSON fallback shape — the wrapper must degrade predictably when
 //!    the serializer is not EDN-aware.
 //!
-//! It also covers the remaining Phase 4 spot-checks:
-//! - `EdnTagged<T>` next to an enum-variant-tagged enum in the same struct.
-//! - Wrapper composition with `#[serde(default)]`, `#[serde(rename)]`,
-//!   and `#[serde(flatten)]`.
+//! Composition cases cover `EdnTagged<T>` alongside and around enum variants,
+//! plus `#[serde(default)]`, `#[serde(rename)]` and `#[serde(flatten)]`.
 
 #![cfg(feature = "serde")]
 
@@ -23,12 +21,13 @@ use std::collections::HashMap;
 
 use rstest::rstest;
 use serde::{Deserialize, Serialize};
-use umol_edn::serde::{from_str, from_str_with, to_string, DynEdn, EdnList, EdnSet, EdnTagged};
-use umol_edn::{Edn, EdnKeyword, EdnSymbol, FromEdn, ParseConfig, ToEdn};
+use umol_edn::serde::{
+    from_str, from_str_with, from_value, to_string, to_string_pretty, to_value, DynEdn, EdnList,
+    EdnSet, EdnTagged,
+};
+use umol_edn::{read_string, Edn, EdnKeyword, EdnSymbol, FromEdn, ParseConfig, ToEdn};
 
-/// Parse with `allow_unknown_tags = true`, for tests that exercise dynamic
-/// tags (`EdnTagged<T>` with caller-chosen tag names, `#Variant` enum
-/// dispatch, or `DynEdn` containing unknown tagged literals).
+/// Permit unqualified user tags in `EdnTagged<T>` and `DynEdn`.
 fn from_str_permissive<'a, T: serde::Deserialize<'a>>(s: &'a str) -> T {
     let config = ParseConfig {
         allow_unknown_tags: true,
@@ -253,30 +252,43 @@ struct MixedTagged {
     event: Event,
 }
 
-#[test]
-fn test_parity_tagged_coexist_with_enum_variant_tagged() {
-    let v = MixedTagged {
+#[rstest]
+#[case::uuid(
+    MixedTagged {
         dynamic: EdnTagged::new("uuid", "550e8400-e29b-41d4-a716-446655440000".to_string()),
         event: Event::Click(17),
-    };
-    let s = to_string(&v).unwrap();
-    assert_eq!(
-        s,
-        "{:dynamic #uuid \"550e8400-e29b-41d4-a716-446655440000\" :event #Click 17}"
-    );
-    let back: MixedTagged = from_str_permissive(&s);
-    assert_eq!(v, back);
+    },
+    r#"{:dynamic #uuid "550e8400-e29b-41d4-a716-446655440000" :event {:Click 17}}"#
+)]
+#[case::user(
+    MixedTagged {
+        dynamic: EdnTagged::new("app/version", "v4".to_string()),
+        event: Event::Key("Enter".into()),
+    },
+    r#"{:dynamic #app/version "v4" :event {:Key "Enter"}}"#
+)]
+fn test_to_string_mixed_tagged(#[case] value: MixedTagged, #[case] expected: &str) {
+    let compact = to_string(&value).unwrap();
+    let pretty = to_string_pretty(&value).unwrap();
+    let tree = to_value(&value).unwrap();
+    assert_eq!(compact, expected);
+    assert_eq!(pretty, expected);
+    assert_eq!(tree, read_string(expected).unwrap());
+    assert_eq!(from_str::<MixedTagged>(&compact).unwrap(), value);
+    assert_eq!(from_value::<MixedTagged>(tree).unwrap(), value);
 }
 
-#[test]
-fn test_parity_tagged_coexist_nested_variant() {
-    let v = MixedTagged {
-        dynamic: EdnTagged::new("version", "v4".to_string()),
-        event: Event::Key("Enter".into()),
-    };
-    let s = to_string(&v).unwrap();
-    let back: MixedTagged = from_str_permissive(&s);
-    assert_eq!(v, back);
+#[rstest]
+fn test_to_string_tagged_variant() {
+    let value = EdnTagged::new("app/event", Event::Click(17));
+    let expected = "#app/event {:Click 17}";
+    assert_eq!(to_string(&value).unwrap(), expected);
+    assert_eq!(to_string_pretty(&value).unwrap(), expected);
+    assert_eq!(to_value(&value).unwrap(), read_string(expected).unwrap());
+    assert_eq!(from_str::<EdnTagged<Event>>(expected).unwrap(), value);
+    let dynamic = from_str::<DynEdn>(expected).unwrap();
+    assert_eq!(to_string(&dynamic).unwrap(), expected);
+    assert_eq!(to_value(&dynamic).unwrap(), read_string(expected).unwrap());
 }
 
 #[cfg(feature = "bignum")]

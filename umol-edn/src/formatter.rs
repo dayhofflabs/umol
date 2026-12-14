@@ -1,7 +1,8 @@
 //! Pretty-printer for [`Edn`] values and configuration knobs for it.
 
+use std::fmt::Write;
 #[cfg(feature = "bignum")]
-use std::fmt::{self, Display, Write};
+use std::fmt::{self, Display};
 
 #[cfg(feature = "serde")]
 use ::serde::Serialize;
@@ -301,9 +302,7 @@ fn write_map(out: &mut String, m: &EdnMap<'_>, fmt: &FormatConfig, depth: usize)
             if i > 0 {
                 out.push_str(separator);
             }
-            out.push_str(&k.to_string());
-            out.push(' ');
-            out.push_str(&v.to_string());
+            write!(out, "{k} {v}").unwrap();
         }
         out.push('}');
         return;

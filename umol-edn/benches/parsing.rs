@@ -337,6 +337,12 @@ fn bench_tagged_keys(c: &mut Criterion) {
     group.finish();
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+enum Sample {
+    Scalar(i64),
+    Vector(Vec<i64>),
+}
+
 fn bench_enum_shapes(c: &mut Criterion) {
     let mut group = c.benchmark_group("enum_shapes");
     let cfg = permissive_config();
@@ -363,6 +369,27 @@ fn bench_enum_shapes(c: &mut Criterion) {
                 b.iter(|| read_string_with(black_box(&input), &cfg).unwrap())
             });
         }
+    }
+    for (label, sample) in [
+        ("scalar", Sample::Scalar(5)),
+        ("vector", Sample::Vector(vec![1; 64])),
+    ] {
+        let values = vec![sample; 1024];
+        let compact = to_string(&values).unwrap();
+        let pretty = serde::to_string_pretty(&values).unwrap();
+        let tree = to_value(&values).unwrap();
+        assert_eq!(read_string(&compact).unwrap(), tree);
+        assert_eq!(read_string(&pretty).unwrap(), tree);
+        assert_eq!(from_value::<Vec<Sample>>(tree).unwrap(), values);
+        group.bench_function(format!("{label}/to_string"), |b| {
+            b.iter(|| to_string(black_box(&values)).unwrap())
+        });
+        group.bench_function(format!("{label}/to_value"), |b| {
+            b.iter(|| to_value(black_box(&values)).unwrap())
+        });
+        group.bench_function(format!("{label}/to_string_pretty"), |b| {
+            b.iter(|| serde::to_string_pretty(black_box(&values)).unwrap())
+        });
     }
     group.finish();
 }
