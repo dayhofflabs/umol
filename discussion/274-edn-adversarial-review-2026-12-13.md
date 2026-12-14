@@ -1575,15 +1575,35 @@ to distinguish a law from the inputs sampled to exercise it.
   ran 1,000 cases each with defaults and with all features. Both property
   suites and all-feature Clippy for the target passed.
 
-- **S1m · Additive** [dep: none] **Exercise numeric and tagged values.**
-  Extend the [generators](../umol-edn/tests/property.rs) to cover finite
-  float bit patterns, including signed zeros and subnormals. With the
-  corresponding features, include big integers, decimals, UUIDs and
-  instants in round trips. Generate related pairs by changing decimal
-  scale, UUID case or timestamp offset. Check equality, ordering, equal
-  hashes and owned and borrowed lookup. Keep the structural tag comparison
-  in `recursive_cmp` limited to user tags. Sample the revised generators
-  and report how often the new cases occur.
+- **S1m · Additive** [dep: none] **Completed.** The [tree generator](../umol-edn/tests/property/strategy.rs)
+  draws floats from Proptest's finite bit patterns and the existing
+  `-1e15..1e15` range with weights 3 to 1. Enabled features add signed
+  integers and decimal coefficients of up to 32 bytes, decimal scales
+  from −32 through 64, UUIDs from 128 bits and Jiff instants with
+  four-digit UTC years.
+
+  The [comparison properties](../umol-edn/tests/property/edn.rs) vary
+  decimal scale, UUID case and timestamp offset. Equivalent keys compare
+  equal, have equal hashes and support map and set lookup through both
+  `Edn` and `EdnKeyRef`. Only user tags take the structural branch of
+  `recursive_cmp`.
+
+  Repeating the [10,000-tree sample](#laws-and-samples) reproduced the
+  original counts. All sampled trees round-tripped with stable output.
+  Adding four leaf choices reduces the share of each existing choice
+  in the all-feature sample.
+
+  | Sample | Nodes | Floats | Magnitude below 1 | Subnormal | Positive zero | Negative zero |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Original | 52,451 | 3,072 | 0 | 0 | 0 | 0 |
+  | Defaults | 52,986 | 3,028 | 1,387 | 238 | 147 | 183 |
+  | All features | 57,700 | 2,353 | 1,120 | 180 | 133 | 136 |
+
+  The all-feature sample contained 2,364 big integers (1,739 outside
+  `i64`), 2,365 decimals (809 negative scales), 2,334 UUIDs and 2,288
+  instants. The property suite passed with defaults, each of `bignum`,
+  `jiff` and `uuid` alone, and all features. Clippy passed for the
+  property target with defaults and all features.
 
 - **S1n · Additive** [dep: S1m] **Check writer agreement.** Consolidate
   the [display properties](../umol-edn/tests/property.rs) so the same
