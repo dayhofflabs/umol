@@ -9,7 +9,7 @@ use ::serde::Serialize;
 use itoa::Buffer as ItoaBuffer;
 use zmij::Buffer as ZmijBuffer;
 
-use crate::collections::{sort_by_edn, EdnMap, EdnSet};
+use crate::collections::{sort_by_edn, EdnMap};
 use crate::edn::Edn;
 #[cfg(feature = "serde")]
 use crate::error::EdnError;
@@ -27,7 +27,7 @@ pub struct FormatConfig {
     pub indent: String,
     /// Newline string (`"\n"` or `"\r\n"`).
     pub newline: String,
-    /// Target line width before wrapping collections. `None` = always expand.
+    /// Target line width in UTF-8 bytes, including indentation. `None` always expands collections.
     pub line_width: Option<usize>,
     /// Insert commas between map entries.
     pub commas: bool,
@@ -62,43 +62,116 @@ impl Default for FormatConfig {
 impl<'a> Edn<'a> {
     /// Render this value to a string using `fmt` for layout.
     pub fn to_string_with(&self, fmt: &FormatConfig) -> String {
-        let mut out = String::new();
-        write_edn(&mut out, self, fmt, 0);
-        out
+        let mut formatter = Formatter {
+            config: fmt,
+            out: String::new(),
+            line_start: 0,
+        };
+        formatter.write_edn(self, 0, false);
+        formatter.out
     }
 }
 
-fn write_edn(out: &mut String, edn: &Edn<'_>, fmt: &FormatConfig, depth: usize) {
-    match edn {
-        Edn::List(items) => write_seq(out, "(", ")", items, fmt, depth),
-        Edn::Vector(items) => write_seq(out, "[", "]", items, fmt, depth),
-        Edn::Map(m) if fmt.sort_maps => {
-            let mut entries: Vec<_> = m.iter().collect();
-            sort_by_edn(&mut entries, |(key, _)| *key);
-            write_map(out, m, entries.into_iter(), fmt, depth);
+struct Formatter<'a> {
+    config: &'a FormatConfig,
+    out: String,
+    line_start: usize,
+}
+
+impl Formatter<'_> {
+    fn write_edn(&mut self, edn: &Edn<'_>, depth: usize, parent_compact: bool) {
+        let compact = || parent_compact || self.fits_compact(edn);
+        match edn {
+            Edn::List(items) => self.write_seq("(", ")", items.iter(), depth, compact()),
+            Edn::Vector(items) => self.write_seq("[", "]", items.iter(), depth, compact()),
+            Edn::Map(m) if self.config.sort_maps => {
+                let mut entries: Vec<_> = m.iter().collect();
+                sort_by_edn(&mut entries, |(key, _)| *key);
+                self.write_map(entries.into_iter(), depth, compact());
+            }
+            Edn::Map(m) => self.write_map(m.iter(), depth, compact()),
+            Edn::Set(s) if self.config.sort_sets => {
+                let mut items: Vec<_> = s.iter().collect();
+                sort_by_edn(&mut items, |item| *item);
+                self.write_seq("#{", "}", items.into_iter(), depth, compact());
+            }
+            Edn::Set(s) => self.write_seq("#{", "}", s.iter(), depth, compact()),
+            Edn::Tagged(tag, inner) => {
+                self.out.push('#');
+                self.out.push_str(tag);
+                self.out.push(' ');
+                self.write_edn(inner, depth, parent_compact);
+            }
+            scalar => write!(self.out, "{scalar}").unwrap(),
         }
-        Edn::Map(m) => write_map(out, m, m.iter(), fmt, depth),
-        Edn::Set(s) if fmt.sort_sets => {
-            let mut items: Vec<_> = s.iter().collect();
-            sort_by_edn(&mut items, |item| *item);
-            write_set(out, s, items.into_iter(), fmt, depth);
+    }
+
+    fn fits_compact(&self, edn: &Edn<'_>) -> bool {
+        let used = self.out.len() - self.line_start;
+        let Some(limit) = self
+            .config
+            .line_width
+            .and_then(|width| width.checked_sub(used))
+        else {
+            return false;
+        };
+        compact_len(edn, self.config, limit).is_some_and(|len| len <= limit)
+    }
+
+    fn write_separator(&mut self, index: usize, depth: usize, compact: bool) {
+        if compact {
+            if index > 0 {
+                self.out.push(' ');
+            }
+        } else {
+            self.out.push_str(&self.config.newline);
+            self.line_start = self.out.len();
+            for _ in 0..depth {
+                self.out.push_str(&self.config.indent);
+            }
         }
-        Edn::Set(s) => write_set(out, s, s.iter(), fmt, depth),
-        Edn::Tagged(tag, inner) => {
-            out.push('#');
-            out.push_str(tag);
-            out.push(' ');
-            write_edn(out, inner, fmt, depth);
+    }
+
+    fn write_seq<'a>(
+        &mut self,
+        open: &str,
+        close: &str,
+        items: impl Iterator<Item = &'a Edn<'a>>,
+        depth: usize,
+        compact: bool,
+    ) {
+        self.out.push_str(open);
+        for (i, item) in items.enumerate() {
+            self.write_separator(i, depth + 1, compact);
+            self.write_edn(item, depth + 1, compact);
         }
-        other => {
-            out.push_str(&other.to_string());
+        self.out.push_str(close);
+    }
+
+    fn write_map<'a>(
+        &mut self,
+        entries: impl Iterator<Item = (&'a Edn<'a>, &'a Edn<'a>)>,
+        depth: usize,
+        compact: bool,
+    ) {
+        self.out.push('{');
+        for (i, (key, value)) in entries.enumerate() {
+            if i > 0 && self.config.commas {
+                self.out.push(',');
+            }
+            self.write_separator(i, depth + 1, compact);
+            self.write_edn(key, depth + 1, compact);
+            self.out.push(' ');
+            self.write_edn(value, depth + 1, compact);
         }
+        self.out.push('}');
     }
 }
 
-/// Compute the compact (single-line) display length of an EDN value.
-/// Returns `None` if it exceeds `limit` (early exit to avoid full traversal).
-fn compact_len(edn: &Edn<'_>, limit: usize) -> Option<usize> {
+/// Compute the byte length of a single-line rendering. A collection that
+/// requires expansion returns `None`. Measurement may stop early above
+/// `limit`, so callers must still compare a returned length with the limit.
+fn compact_len(edn: &Edn<'_>, fmt: &FormatConfig, limit: usize) -> Option<usize> {
     match edn {
         Edn::Nil => Some(3),
         Edn::Bool(true) => Some(4),
@@ -113,13 +186,15 @@ fn compact_len(edn: &Edn<'_>, limit: usize) -> Option<usize> {
         Edn::Str(s) => Some(display_string_len(s)),
         Edn::Keyword(k) => Some(1 + k.as_str().len()), // :name
         Edn::Symbol(s) => Some(s.as_str().len()),
-        Edn::List(items) => seq_compact_len(items.iter(), 2, limit), // ()
-        Edn::Vector(items) => seq_compact_len(items.iter(), 2, limit), // []
-        Edn::Map(m) => map_compact_len(m, limit),
-        Edn::Set(s) => seq_compact_len(s.iter(), 3, limit),
+        Edn::List(items) | Edn::Vector(items) if fmt.compact_seqs || items.is_empty() => {
+            seq_compact_len(items.iter(), 2, fmt, limit)
+        }
+        Edn::Map(m) if fmt.compact_maps || m.is_empty() => map_compact_len(m, fmt, limit),
+        Edn::Set(s) if fmt.compact_sets || s.is_empty() => seq_compact_len(s.iter(), 3, fmt, limit),
+        Edn::List(_) | Edn::Vector(_) | Edn::Map(_) | Edn::Set(_) => None,
         Edn::Tagged(tag, inner) => {
             let prefix = 1 + tag.len() + 1; // # + tag + space
-            compact_len(inner, limit.checked_sub(prefix)?).map(|n| prefix + n)
+            compact_len(inner, fmt, limit.checked_sub(prefix)?).map(|n| prefix + n)
         }
     }
 }
@@ -173,6 +248,7 @@ fn display_string_len(s: &str) -> usize {
 fn seq_compact_len<'a>(
     items: impl Iterator<Item = &'a Edn<'a>>,
     overhead: usize,
+    fmt: &FormatConfig,
     limit: usize,
 ) -> Option<usize> {
     let mut total = overhead; // delimiters
@@ -180,7 +256,7 @@ fn seq_compact_len<'a>(
         if i > 0 {
             total += 1; // space
         }
-        total += compact_len(item, limit.checked_sub(total)?)?;
+        total += compact_len(item, fmt, limit.checked_sub(total)?)?;
         if total > limit {
             return None;
         }
@@ -188,146 +264,20 @@ fn seq_compact_len<'a>(
     Some(total)
 }
 
-fn map_compact_len(m: &EdnMap<'_>, limit: usize) -> Option<usize> {
-    if m.is_empty() {
-        return Some(2);
-    }
+fn map_compact_len(m: &EdnMap<'_>, fmt: &FormatConfig, limit: usize) -> Option<usize> {
     let mut total = 2usize; // { }
     for (i, (k, v)) in m.iter().enumerate() {
         if i > 0 {
-            total += 1; // space between pairs
+            total += if fmt.commas { 2 } else { 1 };
         }
-        total += compact_len(k, limit.checked_sub(total)?)?;
+        total += compact_len(k, fmt, limit.checked_sub(total)?)?;
         total += 1; // space between key and value
-        total += compact_len(v, limit.checked_sub(total)?)?;
+        total += compact_len(v, fmt, limit.checked_sub(total)?)?;
         if total > limit {
             return None;
         }
     }
     Some(total)
-}
-
-fn fits_compact(fmt: &FormatConfig, depth: usize, edn_len: Option<usize>) -> bool {
-    match (fmt.line_width, edn_len) {
-        (Some(width), Some(len)) => depth * fmt.indent.len() + len <= width,
-        _ => false,
-    }
-}
-
-fn write_newline(out: &mut String, fmt: &FormatConfig, depth: usize) {
-    out.push_str(&fmt.newline);
-    for _ in 0..depth {
-        out.push_str(&fmt.indent);
-    }
-}
-
-fn write_seq(
-    out: &mut String,
-    open: &str,
-    close: &str,
-    items: &[Edn<'_>],
-    fmt: &FormatConfig,
-    depth: usize,
-) {
-    if items.is_empty() {
-        out.push_str(open);
-        out.push_str(close);
-        return;
-    }
-
-    let limit = fmt.line_width.unwrap_or(0);
-    if fmt.compact_seqs && fits_compact(fmt, depth, seq_compact_len(items.iter(), 2, limit)) {
-        out.push_str(open);
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                out.push(' ');
-            }
-            out.push_str(&item.to_string());
-        }
-        out.push_str(close);
-        return;
-    }
-
-    out.push_str(open);
-    for item in items.iter() {
-        write_newline(out, fmt, depth + 1);
-        write_edn(out, item, fmt, depth + 1);
-    }
-    out.push_str(close);
-}
-
-fn write_map<'a>(
-    out: &mut String,
-    m: &EdnMap<'_>,
-    entries: impl Iterator<Item = (&'a Edn<'a>, &'a Edn<'a>)>,
-    fmt: &FormatConfig,
-    depth: usize,
-) {
-    let separator = if fmt.commas { ", " } else { " " };
-    let limit = fmt.line_width.unwrap_or(0);
-
-    let comma_extra = if fmt.commas {
-        m.len().saturating_sub(1)
-    } else {
-        0
-    };
-    if fmt.compact_maps
-        && fits_compact(
-            fmt,
-            depth,
-            map_compact_len(m, limit).map(|n| n + comma_extra),
-        )
-    {
-        out.push('{');
-        for (i, (k, v)) in entries.enumerate() {
-            if i > 0 {
-                out.push_str(separator);
-            }
-            write!(out, "{k} {v}").unwrap();
-        }
-        out.push('}');
-        return;
-    }
-
-    out.push('{');
-    for (i, (k, v)) in entries.enumerate() {
-        if i > 0 && fmt.commas {
-            out.push(',');
-        }
-        write_newline(out, fmt, depth + 1);
-        write_edn(out, k, fmt, depth + 1);
-        out.push(' ');
-        write_edn(out, v, fmt, depth + 1);
-    }
-    out.push('}');
-}
-
-fn write_set<'a>(
-    out: &mut String,
-    set: &EdnSet<'_>,
-    items: impl Iterator<Item = &'a Edn<'a>>,
-    fmt: &FormatConfig,
-    depth: usize,
-) {
-    let limit = fmt.line_width.unwrap_or(0);
-    if fmt.compact_sets && fits_compact(fmt, depth, seq_compact_len(set.iter(), 3, limit)) {
-        out.push_str("#{");
-        for (i, item) in items.enumerate() {
-            if i > 0 {
-                out.push(' ');
-            }
-            out.push_str(&item.to_string());
-        }
-        out.push('}');
-        return;
-    }
-
-    out.push_str("#{");
-    for item in items {
-        write_newline(out, fmt, depth + 1);
-        write_edn(out, item, fmt, depth + 1);
-    }
-    out.push('}');
 }
 
 /// Serialize a serde value to a pretty-printed EDN string with default formatting.
@@ -349,7 +299,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::collections::EdnMap;
+    use crate::collections::{EdnMap, EdnSet};
     use crate::edn::{Edn, EdnKeyword};
     use crate::{read_string, read_string_with, ParseConfig};
 
@@ -610,6 +560,89 @@ mod tests {
     }
 
     #[rstest]
+    fn test_edn_to_string_with_nested_order() {
+        let map = EdnMap::from_iter((0..8).map(|n| (Edn::Int(n), Edn::Int(-n))));
+        let set = EdnSet::from_iter((0..8).map(Edn::Int));
+        let entries = map
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>();
+        let elements = set.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let expected = format!("[{{{}}} #{{{}}}]", entries.join(", "), elements.join(" "));
+        let edn = Edn::Vector(vec![Edn::Map(map), Edn::Set(set)].into());
+        let fmt = FormatConfig {
+            sort_maps: false,
+            sort_sets: false,
+            commas: true,
+            ..Default::default()
+        };
+        assert_eq!(edn.to_string_with(&fmt), expected);
+    }
+
+    #[rstest]
+    #[case::map(
+        "[{:b 2 :a 1}]",
+        FormatConfig { commas: true, compact_maps: false, ..Default::default() },
+        "[\n  {\n    :a 1,\n    :b 2}]"
+    )]
+    #[case::tagged_set(
+        "{:k #app/set #{2 1}}",
+        FormatConfig { compact_sets: false, ..Default::default() },
+        "{\n  :k #app/set #{\n    1\n    2}}"
+    )]
+    #[case::sequences(
+        "#{([1 2])}",
+        FormatConfig { compact_seqs: false, ..Default::default() },
+        "#{\n  (\n    [\n      1\n      2])}"
+    )]
+    #[case::map_key(
+        "{[1 2] :v}",
+        FormatConfig { compact_seqs: false, newline: "\r\n".into(), indent: "\t".into(), ..Default::default() },
+        "{\r\n\t[\r\n\t\t1\r\n\t\t2] :v}"
+    )]
+    #[case::empty(
+        "[{} #{}]",
+        FormatConfig { compact_maps: false, compact_sets: false, ..Default::default() },
+        "[{} #{}]"
+    )]
+    fn test_edn_to_string_with_nested(
+        #[case] input: &str,
+        #[case] fmt: FormatConfig,
+        #[case] expected: &str,
+    ) {
+        let value = read_string(input).unwrap();
+        assert_eq!(value.to_string_with(&fmt), expected);
+    }
+
+    #[rstest]
+    #[case::spaces("[{:a 1 :b 2}]", false, 13, "[{:a 1 :b 2}]")]
+    #[case::comma("[{:a 1 :b 2}]", true, 14, "[{:a 1, :b 2}]")]
+    #[case::wrap("[{:a 1 :b 2}]", true, 13, "[\n  {\n    :a 1,\n    :b 2}]")]
+    #[case::tag("[#app/m {:a 1 :b 2}]", true, 21, "[#app/m {:a 1, :b 2}]")]
+    #[case::tag_wrap(
+        "[#app/m {:a 1 :b 2}]",
+        true,
+        20,
+        "[\n  #app/m {\n    :a 1,\n    :b 2}]"
+    )]
+    #[case::value("{:k [1 2] :z 3}", false, 10, "{\n  :k [1 2]\n  :z 3}")]
+    #[case::value_wrap("{:k [1 2] :z 3}", false, 9, "{\n  :k [\n    1\n    2]\n  :z 3}")]
+    fn test_edn_to_string_with_width(
+        #[case] input: &str,
+        #[case] commas: bool,
+        #[case] width: usize,
+        #[case] expected: &str,
+    ) {
+        let fmt = FormatConfig {
+            commas,
+            line_width: Some(width),
+            ..Default::default()
+        };
+        let value = read_string(input).unwrap();
+        assert_eq!(value.to_string_with(&fmt), expected);
+    }
+
+    #[rstest]
     fn test_edn_to_string_with_tagged() {
         let input = r#"#app/time "2026-04-08T00:00:00Z""#;
         let edn = read_string(input).unwrap();
@@ -679,47 +712,26 @@ mod tests {
     }
 
     #[rstest]
-    #[case::nil(Edn::Nil, Some(3))]
-    #[case::bool_true(Edn::Bool(true), Some(4))]
-    #[case::bool_false(Edn::Bool(false), Some(5))]
-    #[case::int(Edn::Int(123), Some(3))]
-    #[case::float(Edn::Float(1.5), Some(3))]
-    #[case::char_a(Edn::Char('a'), Some(2))]
-    #[case::string(Edn::Str(Cow::Borrowed("hi")), Some(4))]
-    fn test_formatter_compact_len_atoms(#[case] edn: Edn<'_>, #[case] expected: Option<usize>) {
-        assert_eq!(compact_len(&edn, 100), expected);
-    }
-
-    #[test]
-    fn test_formatter_compact_len_keyword() {
-        let edn = Edn::keyword("foo");
-        assert_eq!(compact_len(&edn, 100), Some(4)); // :foo
-    }
-
-    #[test]
-    fn test_formatter_compact_len_symbol() {
-        let edn = read_string("bar").unwrap();
-        assert_eq!(compact_len(&edn, 100), Some(3));
-    }
-
-    #[rstest]
-    fn test_compact_len_tagged() {
-        let input = r#"#app/time "2026-04-08T00:00:00Z""#;
+    #[case::nil("nil", 100, Some(3))]
+    #[case::nil_zero_limit("nil", 0, Some(3))]
+    #[case::bool_true("true", 100, Some(4))]
+    #[case::bool_false("false", 100, Some(5))]
+    #[case::int("123", 100, Some(3))]
+    #[case::float("1.5", 100, Some(3))]
+    #[case::char_a("\\a", 100, Some(2))]
+    #[case::string(r#""hi""#, 100, Some(4))]
+    #[case::keyword(":foo", 100, Some(4))]
+    #[case::symbol("bar", 100, Some(3))]
+    #[case::tagged(r#"#app/time "2026-04-08T00:00:00Z""#, 100, Some(32))]
+    #[case::set("#{1 2 3}", 100, Some(8))]
+    #[case::limit("[1 2 3 4 5 6 7 8 9 10]", 5, None)]
+    fn test_compact_len(
+        #[case] input: &str,
+        #[case] limit: usize,
+        #[case] expected: Option<usize>,
+    ) {
         let edn = read_string(input).unwrap();
-        assert_eq!(compact_len(&edn, 100), Some(input.len()));
-    }
-
-    #[test]
-    fn test_formatter_compact_len_set() {
-        let edn = read_string("#{1 2 3}").unwrap();
-        // #{1 2 3} = 8
-        assert_eq!(compact_len(&edn, 100), Some(8));
-    }
-
-    #[test]
-    fn test_formatter_compact_len_exceeds_limit() {
-        let edn = read_string("[1 2 3 4 5 6 7 8 9 10]").unwrap();
-        assert_eq!(compact_len(&edn, 5), None);
+        assert_eq!(compact_len(&edn, &FormatConfig::default(), limit), expected);
     }
 
     #[cfg(feature = "serde")]
@@ -727,6 +739,7 @@ mod tests {
         use ::serde::Serialize;
 
         use super::*;
+        use crate::serde::EdnTagged;
 
         #[derive(Serialize)]
         struct Point {
@@ -745,6 +758,31 @@ mod tests {
             let p = Point { x: 1.0, y: 2.0 };
             let result = to_string_pretty(&p).unwrap();
             assert_eq!(result, "{:x 1.0 :y 2.0}");
+        }
+
+        #[rstest]
+        fn test_to_string_pretty_tag() {
+            let values = [EdnTagged::new("ex/ab'", 1)];
+            assert_eq!(to_string_pretty(&values).unwrap(), "[#ex/ab' 1]");
+            let fmt = FormatConfig {
+                line_width: None,
+                ..Default::default()
+            };
+            assert_eq!(to_string_with(&values, &fmt).unwrap(), "[\n  #ex/ab' 1]");
+        }
+
+        #[rstest]
+        fn test_to_string_with_nested() {
+            let values = [Point { x: 1.0, y: 2.0 }];
+            let fmt = FormatConfig {
+                commas: true,
+                compact_maps: false,
+                ..Default::default()
+            };
+            assert_eq!(
+                to_string_with(&values, &fmt).unwrap(),
+                "[\n  {\n    :x 1.0,\n    :y 2.0}]"
+            );
         }
 
         #[test]

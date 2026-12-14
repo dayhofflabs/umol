@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use umol_edn::serde::{self, from_str, from_value, to_string, to_value, DynEdn};
 use umol_edn::{
     read_all, read_string, read_string_with, DuplicateKeyPolicy, Edn, EdnKeyRef, EdnMap, EdnSeq,
-    EdnSet, EdnStreamDeserializer, FromEdn, ParseConfig, Reader, ToEdn,
+    EdnSet, EdnStreamDeserializer, FormatConfig, FromEdn, ParseConfig, Reader, ToEdn,
 };
 
 struct TrackingAlloc;
@@ -222,6 +222,14 @@ fn run_conformance() {
     measure("flat/serde/Vec<i64>", || {
         from_str::<Vec<i64>>(&flat).unwrap()
     });
+    let vector = read_string(&flat).unwrap();
+    let wide = FormatConfig {
+        line_width: Some(4096),
+        ..Default::default()
+    };
+    assert_eq!(vector.to_string_with(&wide), vector.to_string());
+    measure("flat/Display", || vector.to_string());
+    measure("flat/to_string_with", || vector.to_string_with(&wide));
     let mut integers = String::from("#{");
     for i in 0..1024 {
         integers.push_str(&format!(" {i}"));

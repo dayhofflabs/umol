@@ -1340,14 +1340,27 @@ The only dependency on work in 271 is the cursor method used in S1b.
   duplicate JSON array elements read into a set (T11). Clippy, rustdoc
   and both benchmarks in test mode passed.
 
-- **S1d · Additive** [dep: none] **Preserve nested format settings**
-  (S10, L8, X3). Apply the same layout options to [width estimation
-  and writing](#formatting), including commas and per-kind expansion.
-  Keep direct set iteration for width. Describe the actual early exit
-  of `compact_len`. Write scalars directly to the destination. Check
-  nested tags and collections, a comma at the width boundary and
-  [tag spelling](#caller-obligations-and-guarantees) in both layouts.
-  Compare allocations for the flat vector.
+- **S1d · Additive** [dep: none] **Completed.** The [configured writer](../umol-edn/src/formatter.rs)
+  preserves commas, sorting and per-kind expansion through nested maps,
+  sequences, sets and tags (S10). A nonempty child that requires expansion
+  also expands its parent. A parent that fits on one line lets its children
+  skip a second width check. Width counts UTF-8 bytes already on the line,
+  including indentation, tag prefixes and map keys. Measurement iterates
+  sets directly. The `formatter::compact_len` documentation now explains
+  that measurement may stop early and callers still check the result
+  against the limit (X3).
+
+  Scalars write directly into the destination (L8). For 1,024 ones in
+  a vector at width 4,096, the all-feature [memory benchmark](../umol-edn/benches/memory.rs)
+  measured a drop from 1,034 requests for 16,376 bytes to 10 for 8,184
+  in the test profile. Output and allocations now match `Display` on
+  this input. Peak and retained heap use stayed at 4,096 bytes each.
+
+  Tests cover nested map keys and values, unsorted iteration, a comma at
+  the width boundary and [caller-supplied tag spelling](#caller-obligations-and-guarantees)
+  in compact and expanded layouts. The default, Serde-only and all-feature
+  EDN suites passed, along with Clippy, rustdoc and both benchmarks in
+  test mode.
 
 - **S1d.1 · Breaking** [dep: S1d] **Group native formatting in
   `format.rs`** (V8). Apply the [module decision](#native-formatting).
