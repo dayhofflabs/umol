@@ -440,9 +440,20 @@ fn bench_display(c: &mut Criterion) {
         ("lf_4096", "abc\n".repeat(1024)),
     ] {
         let value = Edn::string(&input);
-        assert_eq!(value.to_string(), to_string(&input).unwrap());
+        let quoted = value.to_string();
+        assert_eq!(quoted, to_string(&input).unwrap());
         group.bench_function(format!("string/{label}"), |b| {
             b.iter(|| black_box(&value).to_string())
+        });
+        let vector = Edn::Vector(vec![value].into());
+        let expected = format!("[{quoted}]");
+        let layout = FormatConfig {
+            line_width: Some(expected.len()),
+            ..Default::default()
+        };
+        assert_eq!(vector.to_string_with(&layout), expected);
+        group.bench_function(format!("string_layout/{label}"), |b| {
+            b.iter(|| black_box(&vector).to_string_with(&layout))
         });
     }
 

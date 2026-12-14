@@ -4,7 +4,7 @@ use std::fmt::{self, Display, Write};
 use std::iter::from_fn;
 
 use itoa::Buffer as ItoaBuffer;
-use memchr::{memchr2_iter, memchr3_iter};
+use memchr::{memchr2, memchr2_iter, memchr3, memchr3_iter};
 use zmij::Buffer as ZmijBuffer;
 
 use crate::collections::{sort_by_edn, EdnMap, EdnSet};
@@ -349,14 +349,15 @@ fn display_char_len(c: char) -> usize {
 }
 
 fn display_string_len(s: &str) -> usize {
-    let mut len = 2; // opening and closing quotes
-    for c in s.chars() {
-        len += match c {
-            '"' | '\\' | '\n' | '\r' | '\t' => 2,
-            _ => c.len_utf8(),
-        };
+    let bytes = s.as_bytes();
+    let len = bytes.len() + 2;
+    if memchr3(b'\n', b'\r', b'\t', bytes).is_none() && memchr2(b'"', b'\\', bytes).is_none() {
+        return len;
     }
-    len
+    len + s
+        .bytes()
+        .filter(|b| matches!(b, b'"' | b'\\' | b'\n' | b'\r' | b'\t'))
+        .count()
 }
 
 fn seq_compact_len<'a>(
@@ -898,6 +899,10 @@ mod tests {
     )]
     #[case::value("{:k [1 2] :z 3}", false, 10, "{\n  :k [1 2]\n  :z 3}")]
     #[case::value_wrap("{:k [1 2] :z 3}", false, 9, "{\n  :k [\n    1\n    2]\n  :z 3}")]
+    #[case::unicode(r#"[["λ"]]"#, false, 8, r#"[["λ"]]"#)]
+    #[case::unicode_wrap(r#"[["λ"]]"#, false, 7, "[\n  [\n    \"λ\"]]")]
+    #[case::escaped(r#"[["é\t例"]]"#, false, 13, r#"[["é\t例"]]"#)]
+    #[case::escaped_wrap(r#"[["é\t例"]]"#, false, 12, "[\n  [\n    \"é\\t例\"]]")]
     fn test_edn_to_string_with_width(
         #[case] input: &str,
         #[case] commas: bool,
@@ -977,6 +982,15 @@ mod tests {
     #[case::formfeed("a\x0cb", 5)]
     #[case::unicode("é\t例", 9)]
     #[case::empty("", 2)]
+    #[case::adjacent("\\\"\n\r\t", 12)]
+    #[case::interleaved("é\tλ\\例\n日\"🙂\rδ", 28)]
+    #[case::short_plain("phenol", 8)]
+    #[case::short_escaped("\\\"", 6)]
+    #[case::plain_64(&"a".repeat(64), 66)]
+    #[case::plain_4096(&"a".repeat(4096), 4098)]
+    #[case::unicode_4096(&"λ".repeat(2048), 4098)]
+    #[case::tab_4096(&format!("{}\t{}", "a".repeat(2048), "a".repeat(2047)), 4099)]
+    #[case::lf_4096(&"abc\n".repeat(1024), 5122)]
     fn test_display_string_len(#[case] s: &str, #[case] expected: usize) {
         assert_eq!(display_string_len(s), expected);
         assert_eq!(Edn::string(s).to_string().len(), expected);

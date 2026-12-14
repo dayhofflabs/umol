@@ -1403,12 +1403,34 @@ The only dependency on work in 271 is the cursor method used in S1b.
   default, Serde-only and all-feature EDN suites passed, along with
   Clippy, rustdoc and the parsing benchmark in test mode.
 
-- **S1f · Additive** [dep: S1e] **Measure quoted strings in bytes.**
-  In `format.rs`, use the two searches to recognize plain strings
-  and return the input byte length plus two quotes.
-  For escaped strings count one extra byte per escape with a simple
-  byte loop. Compare with the actual `Display` length for the S1e inputs
-  and check nested layout at the exact width and one byte below it.
+- **S1f · Additive** [dep: S1e] **Completed.** In [format.rs](../umol-edn/src/format.rs),
+  `format::display_string_len` uses `memchr3` and `memchr2` to identify
+  plain strings. Their width is the UTF-8 byte length plus two quotes.
+  When the searches find an escape, a byte loop counts one extra byte
+  per escape. Tests compare all seven S1e widths with `Display` and
+  check nested plain and escaped Unicode strings at the exact width
+  and one byte below it.
+
+  The [Criterion benchmark](../umol-edn/benches/parsing.rs) times
+  `Edn::to_string_with` on a one-element vector at its exact printed
+  width. This includes both measuring and writing the string. Runs used
+  the S1e sampling settings with `eac38941c` as the baseline.
+
+  | String in the vector | Quoted bytes | Before | After |
+  | --- | ---: | ---: | ---: |
+  | `phenol` | 8 | 74.5 ns | 77.3 ns |
+  | Backslash and double quote | 6 | 56.0 ns | 71.0 ns |
+  | 64 ASCII letters | 66 | 181 ns | 112 ns |
+  | 4,096 ASCII letters | 4,098 | 5.25 µs | 0.768 µs |
+  | 2,048 lambdas | 4,098 | 3.18 µs | 0.753 µs |
+  | 4,096 bytes with one tab in the middle | 4,099 | 5.30 µs | 2.60 µs |
+  | `abc` and LF repeated 1,024 times | 5,122 | 13.98 µs | 13.22 µs |
+
+  Criterion flagged eight high outliers for the two-byte string.
+  Repeating both short cases against the same baseline gave 74.2 ns
+  for `phenol` (no detectable change) and 58.4 ns for the two escapes
+  (4% slower). The default, Serde-only and all-feature EDN suites passed,
+  along with Clippy, rustdoc and the parsing benchmark in test mode.
 
 - **S1g · Additive** [dep: S0c, S1e] **Copy plain strings directly in
   compact Serde output.** In [ser.rs](../umol-edn/src/ser.rs), use the

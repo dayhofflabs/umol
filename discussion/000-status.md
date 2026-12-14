@@ -323,4 +323,4 @@ the statuses recorded here remain authoritative.
 | [271-edn-conformance-2026-12-12.md](271-edn-conformance-2026-12-12.md)                                           | Completed     | 2026-12-13   | |
 | [272-aromaticity-kekule-fixes-2026-12-13.md](272-aromaticity-kekule-fixes-2026-12-13.md)                         | Proposed      | 2026-12-13   | |
 | [273-molecular-dsl-parsing-2026-12-13.md](273-molecular-dsl-parsing-2026-12-13.md)                               | Proposed      | 2026-12-13   | Review integer representation, embedded grammar locations, reader costs and graph-IR verification. |
-| [274-edn-adversarial-review-2026-12-13.md](274-edn-adversarial-review-2026-12-13.md)                             | In Progress   | 2026-12-14   | Continue the [review fixes](274-edn-adversarial-review-2026-12-13.md#implementation-plan) with S1f on measuring quoted string widths. |
+| [274-edn-adversarial-review-2026-12-13.md](274-edn-adversarial-review-2026-12-13.md)                             | In Progress   | 2026-12-14   | Continue the [review fixes](274-edn-adversarial-review-2026-12-13.md#implementation-plan) with S1g on plain strings in compact Serde output. |
