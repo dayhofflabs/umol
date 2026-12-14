@@ -1,6 +1,6 @@
 # 271 — EDN conformance and interoperability
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-12
 Relates: [066](066-edn-spec-conformance-2026-04-01.md),
 [068](068-umol-edn-code-review-2026-04-02.md),
@@ -45,7 +45,8 @@ revised Decisions 16, 19 and 21–23, [Decision 25](#native-reading-from-a-share
 [tag reader errors](#tag-reader-errors) and the removal of unnecessary ordering work.
 The [generic derive trial](#generic-derives) reached its agreed limit.
 Generic types still need manual implementations.
-[S6b](#s6b-verification) remains open.
+[S6b](#s6b-verification) records the final acceptance checks and
+[release comparison](#release-comparison).
 
 ## Whitespace, comments and discard
 
@@ -1926,7 +1927,7 @@ The [allocation benchmark](../umol-edn/benches/memory.rs) and
 [Criterion benchmark](../umol-edn/benches/parsing.rs) used release builds
 with all features. `V` contains 1,024 copies of `[1 2 3]`. The tree path
 includes parsing. Times are indicative estimates from a focused
-`--quick` run. The full comparison with S0c belongs to S6b.
+`--quick` run. See the [release comparison](#release-comparison) for the S0c inputs.
 
 | Input | Tree requests | Cursor requests | Tree bytes requested | Cursor bytes requested | Tree time | Cursor time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1950,45 +1951,189 @@ with all targets and all features. Formatting and `git diff --check` passed.
 
 #### S6b verification
 
-- **S6b · Additive** [dep: S6a.1, S6a.5, S6a.6, S6a.7, S6a.8, S6a.9, S6a.10, S6a.11, S6a.13] Run the verification
-  below. Repeat the `umol-edn` benchmarks from S0c on identical inputs and feature sets,
-  substituting `jiff` for `chrono` in timestamp builds. Record acceptance
-  and value agreement, allocations, timing ranges and any remaining
-  limitations here. Review the full diff and check the status index.
+- **S6b · Additive** [dep: S6a.1, S6a.5, S6a.6, S6a.7, S6a.8, S6a.9, S6a.10, S6a.11, S6a.13] **Completed.**
+  Verified `b253aa022` on 2026-12-13 with locked workspace dependencies
+  and `CARGO_INCREMENTAL=0`. The workspace checks used Python 3.13.18.
 
-At each stage run focused tests followed by the affected crate suites.
-For S6b run the default build separately from the feature builds. Include
-`serde,jiff` and `serde,uuid` separately so the tag and conformance tests
-exercise each validator while the other is absent.
-
-```sh
+```bash
+source umol-py/.venv/bin/activate
+export CARGO_INCREMENTAL=0
 cargo +nightly fmt --all
-cargo test -p umol-edn
-cargo test -p umol-edn --features macros,indexmap
-cargo test -p umol-edn --features serde
-cargo test -p umol-edn --features jiff
-cargo test -p umol-edn --features uuid
-cargo test -p umol-edn --features serde,jiff
-cargo test -p umol-edn --features serde,uuid
-cargo test -p umol-edn --features bignum
-cargo test -p umol-edn -p umol-edn-macros --all-features
-cargo test --workspace
-cargo clippy -p umol-edn -p umol-edn-macros --all-features --all-targets -- -D warnings
-cargo clippy --workspace --all-targets -- -D warnings
-cargo bench -p umol-edn --all-features --bench parsing
-cargo bench -p umol-edn --all-features --bench memory
+cargo test --locked -p umol-edn
+cargo test --locked -p umol-edn --features macros,indexmap
+cargo test --locked -p umol-edn --features serde
+cargo test --locked -p umol-edn --features jiff
+cargo test --locked -p umol-edn --features uuid
+cargo test --locked -p umol-edn --features serde,jiff
+cargo test --locked -p umol-edn --features serde,uuid
+cargo test --locked -p umol-edn --features bignum
+cargo test --locked -p umol-edn -p umol-edn-macros --all-features
+cargo test --locked --workspace --no-fail-fast
+cargo clippy --locked -p umol-edn -p umol-edn-macros --all-features --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
+args=(--warm-up-time 0.3 --measurement-time 1 --sample-size 30 --nresamples 10000 --noplot --discard-baseline)
+cargo bench --locked -p umol-edn --all-features --bench parsing -- "${args[@]}"
+cargo bench --locked -p umol-edn --all-features --bench parsing -- \
+  '^(conformance|tagged_keys|enum_shapes|deserialize|serialize|stream_throughput)/' "${args[@]}"
+for run in 1 2; do cargo bench --locked -p umol-edn --all-features --bench memory; done
 git diff --check
 ```
 
-Run the five existing targets in `umol-edn/fuzz` on the boundary cases relevant
-to each, including strict and permissive round trips. Check the expected
-acceptance or failure of each example in ordinary tests as well. The separate
-fuzz manifest currently enables only `serde`. The graph-IR property suite,
-molecule, reaction and span examples and `edn_defaults` measurements moved to
-[273](273-molecular-dsl-parsing-2026-12-13.md#dsl-verification). Workspace
-tests and lint remain integration checks. Record any molecular DSL findings
-in 273.
+##### Acceptance and values
 
-**Remaining work.** S6b verification. The review fixes in
-[274](274-edn-adversarial-review-2026-12-13.md#implementation-plan) remain
-a separate worklist.
+The default and feature builds ran separately. The two Serde builds
+with one validator each exercised [tag handling](../umol-edn/tests/tags.rs)
+with the other validator absent. The all-feature total includes both
+EDN crates, the [properties](../umol-edn/tests/property.rs) and doctests.
+
+| Build | Tests passed |
+| --- | ---: |
+| Default | 1,062 |
+| `macros,indexmap` | 1,333 |
+| `serde` | 1,689 |
+| `jiff` | 1,072 |
+| `uuid` | 1,063 |
+| `serde,jiff` | 1,699 |
+| `serde,uuid` | 1,690 |
+| `bignum` | 1,065 |
+| Both crates, all features | 2,056 |
+| Workspace | 30,737 |
+
+The EDN runs had no ignored tests. The workspace skipped five reaction
+tests and four doctests marked ignored. Both Clippy runs passed with
+warnings denied. Formatting and `git diff --check` passed.
+
+The [twelve Datalog forms](../umol-edn/tests/datalog.rs) matched the
+expected trees, including list and vector shapes and the instant spelling.
+Compact and pretty output reparsed to the same values. Single reads,
+iteration, source slices and Serde conversion passed their checks.
+
+A temporary all-feature test repeated the
+[separator comparison](274-edn-adversarial-review-2026-12-13.md#edn-semantics).
+For each of the 26 separators it used the separator alone, a comment
+ending in CR, LF or CRLF, a nested discard or a discarded instant.
+The native tree and cursor readers produced the expected Rust value in
+all 1,404 cases. Three records varied the ignored entry. The enum cases
+covered three unit spellings and newtype, tuple and named variants.
+All 156 cursor checks read the integer, Unicode keyword and escaped
+string in order. Malformed inputs can fail at different points.
+
+Each of the [five fuzz targets](../umol-edn/fuzz/fuzz_targets) replayed
+the same 180 inputs with `serde` alone. They included the Datalog forms,
+all separators, Unicode names, escapes, numeric limits, tags, duplicates,
+discards and nesting at depths 128 and 129. Separate Rust tests checked
+the expected outcome of every input.
+
+- The default reader accepted 88 single forms. Allowing unqualified tags
+  added `#foo 1` and `#bar [1 2]`. Adding `LastWins` accepted two more
+  maps. Both kept the last value, including `{(1) 1 [1] 2}` with equal
+  sequence keys. Both round-trip configurations preserved accepted values.
+- With default settings, `read_all`, `Reader` and the Serde iterator
+  accepted 125 inputs and rejected 55. The 125 included three empty
+  streams and 34 streams with multiple forms. All three readers agreed
+  on every value.
+- Each target also completed a bounded run seeded with the same corpus
+  under AddressSanitizer (`-runs=2000 -seed=271 -max_len=1024`). These
+  runs found no crash. The feature matrix covers optional validation
+  and big numbers separately.
+
+##### Release comparison
+
+The [timing](../umol-edn/benches/parsing.rs) and
+[allocation](../umol-edn/benches/memory.rs) runs used the
+[S0c inputs and sampling settings](#s0c-release-baseline), Rust 1.99.1
+on Apple Silicon and all features, with Jiff replacing Chrono.
+The first timing run covered all 112 cases and the second repeated
+the six S0c groups. Ranges span the two rounded central estimates.
+Small differences between builds can include measurement noise.
+The first estimate for rejecting a duplicate final key had a wide
+interval of 77.2–110.8 µs.
+
+Heap columns give S6b results per operation. Both memory runs agreed
+on request counts, requested bytes and retained bytes for all 79
+measurements, including the 47 S0c cases. Peak heap varied by at most
+six bytes. A dash means the measurement was unavailable.
+
+**Reading and native conversions.** `V` holds 1,024 copies of `[1 2 3]`.
+The tree path includes `read_string` and `from_edn`. The derive path
+uses `from_edn_str`. Both produced the expected records. Reading `:rows`
+directly cut requested bytes from 671,264 to 81,824 and peak heap from
+303,104 to the 57,344 bytes retained by the result. The extra `:data`
+map required no additional allocation on this path. Skipping, slicing
+and discarding `V` each went from 294,720 requested bytes to zero.
+
+| Operation | S0c time | S6b time | Requests | Requested B | Peak B | Retained B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Datalog, `read_all` | 5.81–5.86 µs | 5.92–5.99 µs | 65 | 15,276 | 13,548 | 13,548 |
+| Datalog, `Reader` | 5.80–5.91 µs | 5.83 µs | 62 | 13,932 | 1,728 | 0 |
+| ASCII, `read_all` | 31.9 µs | 30.4–30.6 µs | 9 | 98,112 | 49,152 | 49,152 |
+| ASCII, `Reader` | 32.0–32.2 µs | 29.5–29.6 µs | 0 | 0 | 0 | 0 |
+| Map, duplicate check | 93.7–93.8 µs | 76.4–77.1 µs | 10 | 397,004 | 298,000 | 198,664 |
+| Map, `LastWins` | 86.2–87.0 µs | 75.5–77.6 µs | 10 | 397,004 | 298,000 | 198,664 |
+| Map, reject last key | 93.8–96.0 µs | 76.4–88.7 µs | 10 | 397,004 | 298,000 | 0 |
+| Vector, build tree | 124–125 µs | 111–114 µs | 1,033 | 294,720 | 245,760 | 245,760 |
+| Vector, skip | 121–123 µs | 49.3–51.4 µs | 0 | 0 | 0 | 0 |
+| Vector, take source slice | 122–125 µs | 49.4–52.2 µs | 0 | 0 | 0 | 0 |
+| Vector, discard | 122–123 µs | 49.6–50.0 µs | 0 | 0 | 0 | 0 |
+| `{:n 3}`, tree | 212 ns | 139–141 ns | 1 | 396 | 396 | 0 |
+| `{:n 3}`, derive | 84 ns | 40.7–41.1 ns | 0 | 0 | 0 | 0 |
+| 1,024 ignored fields, tree | 93.2–95.3 µs | 75.7–76.3 µs | 10 | 397,004 | 298,000 | 0 |
+| 1,024 ignored fields, derive | 48.8–49.0 µs | 37.2–37.7 µs | 0 | 0 | 0 | 0 |
+| `{:rows V}`, tree | 145–146 µs | 129–130 µs | 2,067 | 376,940 | 303,500 | 57,344 |
+| `{:rows V}`, derive | 265 µs | 84.5–87.6 µs | 1,033 | 81,824 | 57,344 | 57,344 |
+| `{:data {:rows V}}`, tree | — | 129–136 µs | 2,068 | 377,336 | 303,896 | 57,344 |
+| `{:data {:rows V}}`, derive | — | 83.5–84.2 µs | 1,033 | 81,824 | 57,344 | 57,344 |
+
+**Tagged keys and enum shapes.** Lookup visits all 1,024 keys using
+their original spellings. To give [equivalent keys](#tags-equality-and-collection-ordering)
+the same hash, the [hash implementation](../umol-edn/src/edn.rs) parses
+the timestamp or UUID on each lookup. Timestamp conversion alone took
+about 1.7 times as long as at S0c. Timestamp lookup took about 2.7 times
+as long. UUID lookup took roughly twice as long.
+Caching sort keys for display requested an extra 32 KiB for each map
+and left peak live heap at 80 KiB. The enum rows measure tree construction
+from 1,024 copies of each input shape.
+
+| Operation | S0c time | S6b time | Requests | Requested B | Peak B | Retained B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Timestamp conversion | 21.9–22.0 µs | 36.7 µs | 0 | 0 | 0 | 0 |
+| `#inst` map, parse | 191–195 µs | 294–295 µs | 1,034 | 446,156 | 341,056 | 247,816 |
+| `#inst` map, lookup | 22.6–23.2 µs | 62.5–62.9 µs | 0 | 0 | 0 | 0 |
+| `#inst` map, display | 379–381 µs | 383–398 µs | 16 | 196,600 | 81,920 | 65,536 |
+| `#uuid` map, parse | 192–194 µs | 229–234 µs | 1,034 | 446,156 | 341,056 | 247,816 |
+| `#uuid` map, lookup | 23.4–23.8 µs | 47.3–56.1 µs | 0 | 0 | 0 | 0 |
+| `#uuid` map, display | 371–376 µs | 380–391 µs | 16 | 196,600 | 81,920 | 65,536 |
+| `#Circle 5` | 74–75 µs | 62.1–66.1 µs | 1,033 | 147,264 | 98,304 | 98,304 |
+| `{:Circle 5}` | 136–138 µs | 127 µs | 1,033 | 503,616 | 454,656 | 454,656 |
+| Tag, 64 integers | 1.82–1.86 ms | 1.51 ms | 6,153 | 6,242,112 | 3,244,032 | 3,244,032 |
+| Map, 64 integers | 1.93–1.98 ms | 1.63–1.79 ms | 6,153 | 6,598,464 | 3,600,384 | 3,600,384 |
+
+**Serde.** The conversion-only timing excludes cloning the input tree.
+The iterator still builds one tree per record. Iterating over 1,000
+records kept peak heap near 1 KiB. Collecting the trees first required
+about 1 MiB at peak.
+
+| Operation | S0c time | S6b time | Requests | Requested B | Peak B | Retained B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `read_string` | 374 ns | 362–365 ns | 4 | 972 | 972 | 972 |
+| `serde::from_str` | 580–582 ns | 568–584 ns | 11 | 1,366 | 1,070 | 394 |
+| `read_string` then `serde::from_value` | 571–605 ns | 561–562 ns | 11 | 1,366 | 1,070–1,076 | 394 |
+| `serde::from_value` alone | 270–278 ns | 270–273 ns | — | — | — | — |
+| `serde::to_string` | 170–175 ns | 169–172 ns | 5 | 136 | 80 | 64 |
+| `serde::to_value` | 313–316 ns | 303–313 ns | 11 | 704 | 704 | 704 |
+| Serde iterator, 1,000 records | 564–566 µs | 563–564 µs | 11,000 | 1,366,000 | 1,076 | 0 |
+| `read_all` then `serde::from_value`, 1,000 records | 629–638 µs | 611–620 µs | 11,009 | 1,464,112 | 1,021,250–1,021,256 | 0 |
+
+For vectors of records, `serde::from_str` and `read_string` followed by
+`serde::from_value` used the same number of requests and the same total
+requested and retained bytes at all four sizes. On the 10,485,748-byte
+input each requested 355,087,230 bytes and retained 100,484,706.
+Reading only the tree requested 242,019,804 and retained 229,437,084.
+
+**Limits and follow-up.** Native maps and sets, the default cursor
+implementation and Serde still use trees. Generic types still need
+manual implementations after the [bounded trial](#generic-derives).
+The [review fixes](274-edn-adversarial-review-2026-12-13.md#implementation-plan)
+remain in 274. The graph-IR properties, molecule, reaction and span
+examples and `edn_defaults` measurements remain in
+[273](273-molecular-dsl-parsing-2026-12-13.md#dsl-verification).
