@@ -256,7 +256,7 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
 
     fn deserialize_enum<V: Visitor<'de>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         _variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
@@ -270,9 +270,32 @@ impl<'de> de::Deserializer<'de> for EdnDeserializer<'de> {
             Edn::Str(ref s) => {
                 visitor.visit_enum(de::value::StrDeserializer::<Self::Error>::new(s))
             }
-            Edn::Tagged(tag, inner) => {
-                visitor.visit_enum(EdnTaggedEnumAccess { tag, inner: *inner })
+            Edn::Map(map) => {
+                if map.len() != 1 {
+                    return Err(DeError::Custom(format!(
+                        "expected single-key map for {name} variant, got {} keys",
+                        map.len()
+                    ))
+                    .into());
+                }
+                let (key, value) = map.into_iter().next().unwrap();
+                let Edn::Keyword(key) = key else {
+                    return Err(DeError::TypeMismatch {
+                        expected: "keyword",
+                        got: key.kind(),
+                        path: Vec::new(),
+                    }
+                    .into());
+                };
+                visitor.visit_enum(EdnEnumAccess {
+                    name: key.into_cow(),
+                    variant: EdnVariantAccess::Map(value),
+                })
             }
+            Edn::Tagged(tag, inner) => visitor.visit_enum(EdnEnumAccess {
+                name: tag,
+                variant: EdnVariantAccess::Tagged(*inner),
+            }),
             other => EdnDeserializer(other).deserialize_any(visitor),
         }
     }
@@ -689,33 +712,36 @@ impl<'de> de::MapAccess<'de> for EdnStructMapAccess<'de> {
     }
 }
 
-struct EdnTaggedEnumAccess<'de> {
-    tag: Cow<'de, str>,
-    inner: Edn<'de>,
+struct EdnEnumAccess<'de> {
+    name: Cow<'de, str>,
+    variant: EdnVariantAccess<'de>,
 }
 
-impl<'de> EnumAccess<'de> for EdnTaggedEnumAccess<'de> {
+impl<'de> EnumAccess<'de> for EdnEnumAccess<'de> {
     type Error = EdnError;
-    type Variant = EdnTaggedVariantAccess<'de>;
+    type Variant = EdnVariantAccess<'de>;
 
     fn variant_seed<V: DeserializeSeed<'de>>(
         self,
         seed: V,
     ) -> Result<(V::Value, Self::Variant), Self::Error> {
-        let variant = seed.deserialize(de::value::StrDeserializer::<EdnError>::new(&self.tag))?;
-        Ok((variant, EdnTaggedVariantAccess(self.inner)))
+        let name = seed.deserialize(de::value::StrDeserializer::<EdnError>::new(&self.name))?;
+        Ok((name, self.variant))
     }
 }
 
-struct EdnTaggedVariantAccess<'de>(Edn<'de>);
+enum EdnVariantAccess<'de> {
+    Map(Edn<'de>),
+    Tagged(Edn<'de>),
+}
 
-impl<'de> VariantAccess<'de> for EdnTaggedVariantAccess<'de> {
+impl<'de> VariantAccess<'de> for EdnVariantAccess<'de> {
     type Error = EdnError;
 
     fn unit_variant(self) -> Result<(), Self::Error> {
-        match self.0 {
-            Edn::Nil => Ok(()),
-            other => Err(DeError::TypeMismatch {
+        match self {
+            Self::Map(Edn::Nil) | Self::Tagged(Edn::Nil) => Ok(()),
+            Self::Map(other) | Self::Tagged(other) => Err(DeError::TypeMismatch {
                 expected: "nil",
                 got: other.kind(),
                 path: Vec::new(),
@@ -728,15 +754,31 @@ impl<'de> VariantAccess<'de> for EdnTaggedVariantAccess<'de> {
         self,
         seed: T,
     ) -> Result<T::Value, Self::Error> {
-        seed.deserialize(EdnDeserializer(self.0))
+        match self {
+            Self::Map(value) | Self::Tagged(value) => seed.deserialize(EdnDeserializer(value)),
+        }
     }
 
     fn tuple_variant<V: Visitor<'de>>(
         self,
-        _len: usize,
+        len: usize,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        EdnDeserializer(self.0).deserialize_seq(visitor)
+        match self {
+            Self::Map(Edn::Vector(items)) => {
+                if items.len() != len {
+                    return Err(de::Error::invalid_length(items.len(), &visitor));
+                }
+                visitor.visit_seq(EdnSeqAccess::new(items))
+            }
+            Self::Map(other) => Err(DeError::TypeMismatch {
+                expected: "vector",
+                got: other.kind(),
+                path: Vec::new(),
+            }
+            .into()),
+            Self::Tagged(value) => EdnDeserializer(value).deserialize_seq(visitor),
+        }
     }
 
     fn struct_variant<V: Visitor<'de>>(
@@ -744,7 +786,16 @@ impl<'de> VariantAccess<'de> for EdnTaggedVariantAccess<'de> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        EdnDeserializer(self.0).deserialize_map(visitor)
+        match self {
+            Self::Map(Edn::Map(fields)) => visitor.visit_map(EdnStructMapAccess::new(fields)),
+            Self::Map(other) => Err(DeError::TypeMismatch {
+                expected: "map",
+                got: other.kind(),
+                path: Vec::new(),
+            }
+            .into()),
+            Self::Tagged(value) => EdnDeserializer(value).deserialize_map(visitor),
+        }
     }
 }
 
@@ -757,12 +808,13 @@ mod tests {
 
     use super::*;
     use crate::collections::{EdnMap, EdnSet};
-    use crate::config::ParseConfig;
+    use crate::config::{DuplicateKeyPolicy, ParseConfig};
     use crate::de::{from_str, from_str_with, from_value};
     use crate::edn::{EdnKeyword, EdnSymbol};
     use crate::error::ParseError;
     use crate::read_string;
     use crate::ser::to_string;
+    use crate::serde::{DynEdn, EdnTagged};
 
     /// Permit unqualified variant tags such as `#Variant`.
     fn from_str_permissive<'a, T: Deserialize<'a>>(s: &'a str) -> T {
@@ -1039,9 +1091,119 @@ mod tests {
 
     #[derive(Debug, Serialize, Deserialize, PartialEq)]
     enum Shape {
+        Empty,
         Circle(f64),
         Rect(f64, f64),
-        Named { width: f64, height: f64 },
+        Named {
+            width: f64,
+            height: f64,
+        },
+        #[serde(rename = "geom/Group")]
+        Group(Vec<Shape>),
+    }
+
+    #[rstest]
+    #[case::unit(":Empty", Shape::Empty)]
+    #[case::unit_map("{:Empty nil}", Shape::Empty)]
+    #[case::newtype("{:Circle 5}", Shape::Circle(5.0))]
+    #[case::tuple("{:Rect [3 5]}", Shape::Rect(3.0, 5.0))]
+    #[case::named("{:Named {:height 5 :width 3}}", Shape::Named { width: 3.0, height: 5.0 })]
+    #[case::renamed(
+        "{:geom/Group [:Empty {:Circle 5} {:Rect [3 5]}]}",
+        Shape::Group(vec![Shape::Empty, Shape::Circle(5.0), Shape::Rect(3.0, 5.0)])
+    )]
+    fn test_edn_deserializer_deserialize_enum(#[case] input: &str, #[case] expected: Shape) {
+        let tree = read_string(input).unwrap();
+        assert_eq!(from_str::<Shape>(input).unwrap(), expected);
+        assert_eq!(
+            from_str_with::<Shape>(input, &ParseConfig::default()).unwrap(),
+            expected
+        );
+        assert_eq!(from_value_ref::<Shape>(&tree).unwrap(), expected);
+        assert_eq!(from_value::<Shape>(tree.into_owned()).unwrap(), expected);
+        let mut iter = StreamDeserializer::<Shape>::new(input);
+        assert_eq!(iter.next(), Some(Ok(expected)));
+        assert_eq!(iter.next(), None);
+    }
+
+    #[rstest]
+    #[case::string_key(r#"{"Circle" 5}"#, "keyword", "string")]
+    #[case::symbol_key("{Circle 5}", "keyword", "symbol")]
+    #[case::integer_key("{3 5}", "keyword", "int")]
+    #[case::unit("{:Empty 5}", "nil", "int")]
+    #[case::newtype("{:Circle [5]}", "number", "vector")]
+    #[case::list("{:Rect (3 5)}", "vector", "list")]
+    #[case::set("{:Rect #{3 5}}", "vector", "set")]
+    #[case::named("{:Named [3 5]}", "map", "vector")]
+    #[case::nil("{:Named nil}", "map", "nil")]
+    fn test_edn_deserializer_deserialize_enum_type_error(
+        #[case] input: &str,
+        #[case] expected: &'static str,
+        #[case] got: &'static str,
+    ) {
+        assert_eq!(
+            from_str::<Shape>(input),
+            Err(EdnError::De(DeError::TypeMismatch {
+                expected,
+                got,
+                path: vec![]
+            }))
+        );
+    }
+
+    #[rstest]
+    #[case::empty("{}")]
+    #[case::extra_key("{:Circle 5 :Rect [3 5]}")]
+    #[case::unknown("{:Group []}")]
+    #[case::short("{:Rect [3]}")]
+    #[case::long("{:Rect [3 5 7]}")]
+    #[case::missing_field("{:Named {:width 3}}")]
+    fn test_edn_deserializer_deserialize_enum_error(#[case] input: &str) {
+        assert!(matches!(
+            from_str::<Shape>(input),
+            Err(EdnError::De(DeError::Custom(_)))
+        ));
+    }
+
+    #[rstest]
+    fn test_from_str_with_enum() {
+        let input = "{:Circle 3 :Circle 5}";
+        let config = ParseConfig {
+            duplicate_keys: DuplicateKeyPolicy::LastWins,
+            ..Default::default()
+        };
+        assert_eq!(
+            from_str::<Shape>(input),
+            Err(EdnError::Parse(ParseError::DuplicateKey { offset: 11 }))
+        );
+        assert_eq!(from_str_with(input, &config), Ok(Shape::Circle(5.0)));
+        let forms = format!("{input} :Empty {{:Rect [3 5]}}");
+        let shapes =
+            StreamDeserializer::with_config(&forms, config).collect::<Result<Vec<Shape>, _>>();
+        assert_eq!(
+            shapes,
+            Ok(vec![
+                Shape::Circle(5.0),
+                Shape::Empty,
+                Shape::Rect(3.0, 5.0)
+            ])
+        );
+    }
+
+    #[rstest]
+    fn test_from_str_tagged_enum() {
+        let input = "#geom/shape {:Circle 5}";
+        assert_eq!(
+            from_str(input),
+            Ok(EdnTagged::new("geom/shape", Shape::Circle(5.0)))
+        );
+        let map = [(Edn::keyword("Circle"), Edn::Int(5))]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            from_str::<DynEdn>(input).unwrap().into_edn(),
+            Edn::Tagged("geom/shape".into(), Box::new(Edn::Map(map)))
+        );
     }
 
     #[rstest]

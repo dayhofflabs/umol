@@ -1224,12 +1224,18 @@ for internal helpers and track open findings in this worklist.
 
 ### S5 — Serde and the literal macro
 
-- **S5a · Additive** [dep: S3d] In `de.rs`, decode single-entry keyword maps
-  for serde data variants (Decision 18). Test `from_str`, `from_str_with`,
-  `from_value`, `from_value_ref` and iteration with newtype, tuple, struct,
-  renamed and nested examples. Check malformed keys, extra entries and wrong
-  payload shapes. Keep explicit tagged data covered through `EdnTagged` and
-  `DynEdn`.
+- **S5a · Additive** [dep: S3d] **Completed.** The
+  [serde reader](../umol-edn/src/de.rs) consumes single-entry keyword maps
+  for enum variants under the default configuration (Decision 18). It moves
+  the name and payload out of the map. The [input rules](../umol-edn/spec/edn-spec.md#serde-enum-mapping)
+  require an exact-length vector for tuple variants and a field map for
+  struct variants. Tagged input keeps its existing behavior.
+
+  Tests cover `from_str`, `from_str_with`, `from_value`, `from_value_ref`
+  and iteration with unit, newtype, tuple, struct, renamed and nested
+  variants. They check malformed keys, extra entries, payload shapes,
+  `LastWins` and `#geom/shape {:Circle 5}` through `EdnTagged` and `DynEdn`.
+  All 1,635 tests and the all-target Clippy check passed with `serde`.
 - **S5b · Breaking** [dep: S5a] Change compact output and tree construction
   in `ser.rs` together. Verify compact, pretty and tree output against explicit
   shapes, then round-trip under the default configuration. Keep serde names,

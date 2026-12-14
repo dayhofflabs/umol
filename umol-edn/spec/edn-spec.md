@@ -389,12 +389,27 @@ Conversely, `umol_edn::uuid_to_edn` writes a UUID in lowercase with hyphens.
 
 ### Serde enum mapping
 
-Rust enums serialize/deserialize using tagged literals
-for data-carrying variants (`#Circle 3.14`, `#Rect [1.0 2.0]`,
-`#Named {:width 5.0 :height 10.0}`). Unit variants use keyword syntax
-(`:red`). Reading unqualified variant tags requires `allow_unknown_tags = true`.
-A tagged literal `#Tag value` deserialized as a unit variant requires a
-`nil` payload.
+For serde's default enum representation, the reader accepts a map with
+exactly one entry. Its key must be a keyword matching the serde variant
+name, including any rename or namespace. For example, `{:geom/Disc 5}`
+matches `#[serde(rename = "geom/Disc")]`.
+
+| Variant | Map input | Payload |
+| --- | --- | --- |
+| Unit | `{:Empty nil}` | `nil` |
+| Newtype | `{:Circle 5}` | The inner value |
+| Tuple | `{:Rect [3 5]}` | A vector of the declared length |
+| Struct | `{:Named {:width 3 :height 5}}` | A field map using the [serde struct rules](#13-maps) |
+
+The writer emits keywords for unit variants (`:Empty`). The reader also
+accepts a symbol or string naming a unit variant.
+
+The writer emits tagged literals for data-carrying variants (`#Circle 5`,
+`#Rect [3 5]`, `#Named {:width 3 :height 5}`). The reader accepts tagged
+variants subject to the tag rules above. Reading `#Circle 5` requires
+`allow_unknown_tags = true`. A tagged unit variant requires a `nil` payload.
+Use `EdnTagged<T>` to retain the tag name alongside a typed payload or
+`DynEdn` to retain the whole EDN value.
 
 ## 16. Equality
 
