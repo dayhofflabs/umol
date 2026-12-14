@@ -25,13 +25,16 @@ an informal specification. Treat the site's [grammar diagrams](https://edn-forma
 as a separate interpretation wherever the prose leaves a gap. The earlier
 [grammar proposal](https://github.com/edn-format/edn/issues/56) is also separate.
 
-The observations below refer to `0408bd76a`. The `umol-edn` tests passed with default
+The initial observations refer to `0408bd76a`. The `umol-edn` tests passed with default
 features, `serde` alone and all features. Clippy passed for both EDN crates with all features
 and targets. The additional examples and allocation measurements came from temporary probes.
 The [Datalog examples](#datalog-examples) and [separator cases](../umol-edn/tests/whitespace.rs)
 now have permanent tests. The review sampled consumers and feature combinations.
-The [efficiency review](#efficiency-review) covers the cost of the decisions. The
-[implementation plan](#implementation-plan) gives their build order and verification.
+The [efficiency review](#efficiency-review) compares the implementation at
+`ecc3d1fb3` with alternatives and the [original measurements](#initial-cost-estimates).
+The completed stages in the [implementation plan](#implementation-plan)
+describe the code at each stage. [S6a](#s6a-simplifications) covers the
+revised Decisions 19 and 21–23 and the removal of unnecessary ordering work.
 
 ## Whitespace, comments and discard
 
@@ -158,8 +161,8 @@ The current text reader rejects non-ASCII identifiers.
 
 Rust passes normalized identifier tokens to procedural macros. In
 `edn!({:Å 1 :Å 2})`, both keys reach the macro as U+00C5. At `0408bd76a` the
-second insertion overwrote the first, leaving `{:Å 2}`. Under Decision 22
-the macro diagnoses the duplicate at expansion.
+second insertion overwrote the first, leaving `{:Å 2}`. S5c diagnosed the
+duplicate at expansion. Decision 22 moves this check to construction.
 
 ### Apostrophes in identifiers
 
@@ -268,9 +271,11 @@ with `bad key`, `id/1` and `geom/é`.
 
 ### Duplicate keys and set members
 
-**Decision 19. Duplicate input.** All readers reject duplicate map keys and
-duplicate set members by default. Retain `DuplicateKeyPolicy::LastWins` as an
-explicit option for maps. Determine uniqueness by
+**Decision 19. Duplicate input.** The general EDN readers reject duplicate
+map keys and set members by default. Derived text readers reject repeated
+recognized fields. Decision 23 covers ignored fields. Retain
+`DuplicateKeyPolicy::LastWins` as an explicit option for maps.
+Determine uniqueness by
 [EDN equality](https://github.com/edn-format/edn#equality), including Decision 15
 for built-in tags. This rule concerns reading EDN literals. Ordinary insertion
 into an existing map or set retains its collection semantics.
@@ -323,8 +328,9 @@ must not accumulate call stack depth.
 start of the original input. Preserve that origin when iterating over forms,
 reading tags and discards, or parsing a field from a subslice. Point to the
 offending token or character and use the input length for unexpected EOF.
-For an embedded grammar, locate the opening quote of the string in the outer
-EDN text. Conversion from an already constructed tree has no source positions.
+When reading an embedded grammar directly from the stream, locate the
+opening quote. A conversion through an already parsed field has no interior
+positions. Do not parse the field again to recover them.
 
 Include `offset: usize` on parse errors where needed. `InvalidInst` and
 `InvalidUuid` carry both the reason and the offset of the offending payload.
@@ -335,9 +341,15 @@ A missing payload at end of input remains `UnexpectedEof`.
 only by keyword. Ignore unrecognized entries by default. With
 `#[edn(deny_unknown_fields)]`, reject every unrecognized key, including a key of
 another EDN type. Keep the existing attribute spelling, which matches
-[Serde](https://serde.rs/container-attrs.html#deny_unknown_fields). Apply the
-same rule to the tree and generated text readers. Decision 19 covers duplicate
-keys even among ignored entries.
+[Serde](https://serde.rs/container-attrs.html#deny_unknown_fields). An unknown
+key is sufficient to reject a strict record. There is no preferred key to
+report if several are unknown.
+
+A lenient derived text reader skips unrecognized entries without remembering
+their keys. Thus `{:n 3 :x 1 :x 2}` can yield `n = 3` through the derive while
+`read_string` rejects the duplicate. This exception concerns only fields
+the typed reader ignores. A complete EDN value read for a field still uses
+the usual map and set rules.
 
 For a struct with one field `n`, `{:n 3 "n" 8}` yields `n = 3` by default.
 With `deny_unknown_fields`, the string key is an error. In `{"n" 3}` the required
@@ -436,18 +448,299 @@ value took 147–149 µs. For `AtomDefaults` as a field the same comparison was
 1.97–1.98 µs versus 1.83–1.84 µs. This comparison isolates the cost of reading
 a field twice. It excludes parsing the enclosing map.
 
-Which generated overrides earn their cost is an implementation question. Compare
-each with the default reader after checking that both accept the same inputs
-and produce identical values. A field reader that reuses an existing tree must still account for
-Decision 21. For example, [AtomDsl](../umol-graph-ir/src/dsl/atom.rs) can report
-the source position of a malformed embedded string through `read_subgrammar_all`.
-Its tree conversion alone has no access to that position.
+Compare generated overrides with the default reader on well-formed inputs
+and check that both produce identical values. For example,
+[AtomDsl](../umol-graph-ir/src/dsl/atom.rs) can report the position of an
+embedded string through `read_subgrammar_all`. Under Decision 21 its tree
+conversion need not recover that position.
 
 ## Efficiency review
 
-The decisions stand. The largest measured cost in the current representation comes
-from single-entry maps for small enum variants. Timestamp comparison and duplicate
-checks on ignored fields depend heavily on how the reader implements the rules.
+At `ecc3d1fb3` the most useful distinction for native records is what
+the extra work buys.
+
+- **On failure**, choosing the same diagnostic as the tree reader can
+  require reading a large tail or parsing the form again. Returning the
+  first error preserves rejection.
+- **On success**, building a tree just to find the end of a field can
+  dominate the cost. Relaxing diagnostic order alone leaves that work
+  intact.
+- **For ignored fields**, enforcing uniqueness can cost almost as much
+  as building the whole map. Dropping that check changes acceptance for
+  malformed maps. It leaves values on well-formed input unchanged.
+
+The alternatives below describe the tradeoffs at the time of the review.
+[S6a](#s6a-simplifications) identifies the changes selected for implementation.
+Times come from the individual release comparisons in the implementation
+record. New allocation counts come from a temporary consumer using the
+[benchmark allocator](../umol-edn/benches/memory.rs) after warmup against
+the existing debug builds. The native reader counts were identical in
+the `macros,indexmap` and all-feature builds. The serde and formatting
+comparisons used all features. Requested bytes include reallocations and
+freed temporaries. Peak live bytes measure simultaneous use. Allocation
+counts alone give no timing.
+
+### Work after a reader can already reject the input
+
+Decisions 19, 21, 23 and 24 cover uniqueness, locations, field selection
+and enum shapes. None needs the same first error from both readers. The
+general [reader contract](../umol-edn/spec/edn-spec.md#0-encoding-and-reader-limits)
+allows early failure. The more specific [record rules](../umol-edn/spec/edn-spec.md#13-maps)
+and [derive tests](../umol-edn/tests/derives.rs) go further, fixing which
+error wins when several are possible. That extra requirement came from
+the implementation.
+
+Throughout the review `V` stands for the S0c vector of 1,024 copies of `[1 2 3]`.
+The record has one required `i64` field `n`.
+
+| Input | Current work before failure | Requested bytes | What an earlier return would give up |
+| --- | --- | ---: | --- |
+| `{:n 3 :n V}` | Build and drop `V` before testing the occupied slot | 294,720 | A syntax error inside the second value could no longer outrank the duplicate. The second key's offset is already known. |
+| `{:extra V :n 3}`, strict | Read the value and remaining fields, collect unknown keys, convert fields, choose the least unknown key | 294,929 | Reporting the first unknown key loses the fixed choice among unknown keys and errors later in the form. |
+| `{:n false :extra V}`, lenient | Finish the map before trying to convert `false` | 294,924 | Converting in input order can run a user conversion before a later syntax error. The same type error with no tail requested zero bytes. |
+| `{:unit V}` for a unit variant | Read the payload as a slice, then parse the entire rejected map again | 589,836 | Reporting the non-`nil` payload immediately gives up the tree's error precedence. Parsing the tree once requested 295,116 bytes. |
+
+The [derive](../umol-edn-macros/src/derive_from_edn.rs) could reject a
+duplicate known key before reading its value, stop on any strict unknown
+key and return directly on a wrong enum shape. A strict reader then needs
+no collection for unknown keys. On a successful read it still has to check
+the closing delimiter and end of input. These changes mainly save work on
+failures. They do little for a large valid record.
+
+For example, `test_strict_from_edn_str_error` requires `:a` to win over
+an earlier `:z`. `test_data_from_edn_str_syntax` requires a later bad
+escape to win over a field type error. Single-fault cases can check exact
+locations while cases with competing errors check rejection. This leaves
+the implementation free to stop early.
+
+The [subgrammar methods](../umol-edn/src/streaming.rs) make a similar
+trade. `read_subgrammar` consumes an entire non-string to supply its EDN
+kind. `read_subgrammar_all` can scan trailing discards after conversion
+has failed so that `7 8` reports trailing input. Returning immediately is
+simpler for a standalone conversion. Leaving an offending value unconsumed
+on a shared stream would also change the caller's next position.
+
+### Why valid records can cost more than one tree
+
+| Operation on the same rows | Allocation requests | Requested bytes | Peak live bytes |
+| --- | ---: | ---: | ---: |
+| Build `V` | 1,033 | 294,720 | 245,760 |
+| Skip `V`, take its source slice, or discard it before `nil`, each | 1,033 | 294,720 | 245,760 |
+| `{:rows V}` through one tree | 2,068 | 376,984 | 303,544 |
+| Same record through the derive | 3,099 | 671,264 | 303,104 |
+| `{:data {:rows V}}` through one tree | 2,070 | 377,424 | 303,984 |
+| Same nested record through two derives | 4,133 | 966,380 | 303,104 |
+
+The four record results retain the same 57,344 bytes for `Vec<Vec<i64>>`.
+[read_value_slice](../umol-edn/src/streaming.rs) calls `read_skip_value`,
+which builds an `Edn` and drops it. The field's
+[default text conversion](../umol-edn/src/traits.rs) builds it again.
+Each enclosing derived record repeats the work over its entire subtree.
+The temporary trees die in succession, which explains the similar peaks.
+This was already expensive at [S0c](#native-conversions). S4a added
+deferred conversion and offsets. The 1,024-row case stayed near 210 µs
+across S4a, while `{:n 3}` went from 65 to 69–70 ns.
+
+There are different tradeoffs for different workloads.
+
+- For large ordinary fields, consume `read_value` once and call `from_edn`,
+  or use one tree for the record. This preserves the outer depth check and
+  borrowing from the input. It bypasses specialized text conversions and
+  loses locations inside the converted subtree. Taking the entire record
+  through a tree gives up the small record's allocation-free path. At S4b it
+  took 69 ns directly and 162–165 ns through the tree.
+- For a known hot type, reading directly from the parent stream retains
+  positions and depth. Generic `FromEdn` accepts a tree or a complete
+  string, so a general solution of this kind would change the interface.
+  Moving the existing slice conversion earlier alone still reads twice.
+- For skips, slices and `#_`, scanning a readable form can avoid retaining
+  sequence elements or ordinary map values. Exact duplicate detection
+  still needs information about keys and set members. Simply balancing
+  brackets also accepts malformed numbers, escapes and tags in discarded
+  input. That weakens readability under Decision 16. Suppressing user
+  callbacks in discards costs no second parse and avoids side effects.
+
+### What duplicate rejection actually costs
+
+Under Decisions 19 and 23, distinguish three cases.
+
+| Operation | Cost and alternative |
+| --- | --- |
+| Building an EDN map or set | Insertion already reports a collision. S3c removed a redundant lookup and the 1,025-key map went from 78–79 to 71–72 µs. Allowing duplicates buys little here and can silently lose data. |
+| Reading recognized fields | Presence slots already distinguish a second occurrence, including optional fields. Dropping this check would permit overwrites for almost no saving. |
+| Ignoring extra fields in a lenient record | The first extra keyword requested 204 bytes. For 1,024 extras S4b went from 38–39 to 72–74 µs and from zero to 147 KiB peak heap. That buys rejection of duplicates entirely among ignored keys. |
+
+For the last case, ignoring repeated unknown keys would let a typed reader
+accept `{:n 3 :x 1 :x 2}` while the default EDN reader rejects it. The
+result for every well-formed input is unchanged. This removes the set,
+but still leaves the cost of skipping the values. Tracking borrowed keyword
+names separately used 51 KiB at S4b and took 89 µs. It saved space at a
+time cost.
+
+Even with full uniqueness, the derive currently takes a slice of every
+non-keyword key and parses it again. Using `read_value` for that key
+would give the set precisely what it needs in one pass. `{:n 3 V 0}`
+requested 589,644 bytes, including two builds of `V`. On an existing
+tree, [EdnMapHelper](../umol-edn/src/collections.rs) tracks consumed keys
+even when the lenient derive never calls `finalize`. For `{:n 3}` that
+cost one 44-byte allocation. Direct keyword lookup plus integer conversion
+allocated nothing. Neither saving requires a change to accepted inputs.
+
+### Tags, equality and collection ordering
+
+**Decisions 12–14.** A string payload check is one dispatch on the next
+token. With the relevant feature, the reader also validates the contents.
+For 1,024 timestamps, S3a changed isolated conversion from 21.9 µs with
+Chrono to 36.7–36.9 µs with Jiff. The full map went from 170 to 186–189 µs.
+The stripped executable grew by 170 KiB with timestamps enabled. Delegating
+precision, leap seconds and range to Jiff avoids a second date implementation.
+Removing the [spelling check](../umol-edn/src/tags.rs) would admit forms
+such as `2026-02-01T00:00Z` and zone annotations. It would still leave the
+timestamp conversion. The measurements do not isolate that check.
+
+**Decision 15.** The larger cost is keeping the original text while using
+the interpreted value as a key. [Validation](../umol-edn/src/parser.rs)
+throws away the parsed value. [Hashing](../umol-edn/src/edn.rs) parses
+again on insertion, table growth and lookup. Identical strings shortcut
+equality only after hashing for lookup. Comparing different spellings
+can require two more conversions.
+
+| 1,024 keys, S3b to S3c | Parse map | Look up every original key | Sorted display |
+| --- | ---: | ---: | ---: |
+| `#inst` | 185–187 → 277–290 µs | 30 → 63 µs | 377 → 371 µs |
+| `#uuid` | 160–161 → 214–217 µs | 31 → 47 µs | 369–376 → 366–369 µs |
+
+S3c also removed a lookup on insertion. Both formatters cache sort keys
+when a direct key or member is an enabled built-in tag. Caching
+cost 32 KiB of extra requests for either display and brought timestamp
+display down from 1,234–1,240 µs in the intermediate build. It helps
+sorting, with no benefit to repeated lookups.
+
+- Comparing decoded strings in every build would simplify hashing,
+  ordering and duplicate detection, including in `edn!`. Two offsets for
+  one instant or two case variants of one UUID would then give distinct
+  keys. For instants that departs from EDN value equality.
+- Canonicalizing only on input loses the original spelling and leaves
+  directly constructed tags and borrowed queries untreated. Retaining
+  a typed key alongside the spelling changes the representation and
+  costs space even for a tag used once. A consumer doing many lookups
+  can instead index by a typed timestamp or UUID after reading.
+- Once equality is chosen, hash and ordered collections have to agree
+  with it. Deterministic *printing* is an independent choice. Unsorted
+  output loses stable text, with no effect on EDN map or set equality.
+
+**Decisions 16–17.** The default [registry](../umol-edn/src/config.rs)
+is empty. S3b saved five allocations over each all-feature iterator run.
+Enforcing a namespace adds a slash search on a user tag. Relaxing
+it changes which names applications may claim. A custom built-in reader
+that wants a typed value has to parse the supplied string again. Letting
+it replace validation saves one conversion in that case, but registration
+could then admit otherwise invalid data. Neither change helps ordinary
+untagged records. The S3b Datalog sample took 0.1–0.2 µs longer
+per batch, with no evidence isolating a single rule as the cause.
+
+**Existing collection infrastructure.** [EdnMap::cmp](../umol-edn/src/collections.rs)
+builds recursive sort keys for both maps, including their values, if
+either has a structured key. Comparing two equal `{[:k] V}` maps requested
+328,400 bytes in 2,054 allocations. With `{:k V}` it requested 128 bytes
+in two allocations. Ordinary equality allocated nothing in either case.
+This predates S3c. For single-entry maps, comparing the only pair directly
+would preserve ordering. More generally, comparing sorted entry references
+delays work on values but can repeat expensive comparisons on nested keys.
+Ordinary hash lookup does not use this ordering.
+
+### Serde and formatting
+
+**Decision 18.** Using `{:Scalar 5}` gives data variants a default-readable
+shape shared with native derives. A one-entry hash table is expensive for
+a scalar. The [writer](../umol-edn/src/ser.rs) pays for it only when
+building a tree, including for pretty output. In S5b, for 1,024 scalars,
+retained tree size went from 102 to 444 KiB, tree construction from about
+42 to 80 µs and pretty output from 82 to 160 µs. Compact output improved
+from about 18 to 13 µs. For 64-integer payloads the same 342 KiB increase
+was a much smaller fraction of the total.
+
+Restoring unqualified variant tags would trade away default readability
+under Decision 17. Changing the wire format buys little for compact
+output. A small-map representation could preserve it but would affect
+every map operation and potentially the size of every `Edn`. The
+[invalid serde name](#serde-enum-representation) question is separate.
+Checking names in both writers would scan the names on every record.
+Relying on the current caller contract can produce unreadable output.
+There is no timing for that proposed check.
+
+One existing check has a similar tradeoff. [Display](../umol-edn/src/display.rs)
+scans tag names again even for a tree just read from text. For a directly
+constructed invalid name like `ex/ab'` this can make `to_string` panic.
+The pretty printer writes a top-level tag name verbatim. Trusting the
+name would avoid the rescan and the panic at the risk of emitting unreadable
+text. The present check predates S2b and cannot guarantee readable output
+for an openly constructed tree.
+
+Two existing costs are independent of variant syntax.
+
+- [Serde input](../umol-edn/src/de.rs) consumes a tree per form.
+  Iteration bounds how many forms are live. `from_value_ref` clones
+  the selected subtree. Converting the existing `V` to `Vec<Vec<i64>>`
+  requested 278,432 bytes via `from_value_ref`, including a 196,608-byte
+  clone. Native `from_edn` requested 81,824 bytes. Passing ownership to
+  `serde::from_value` avoids the clone if the caller can give up the tree.
+- The [pretty printer](../umol-edn/src/formatter.rs) creates temporary
+  strings for scalars and inline sequence and set items. With a line
+  width of 4,096, a vector of 1,024 ones produced exactly the same text
+  through both formatters. Pretty output made 1,034 allocation requests
+  against 10 for `Display`. Writing into the output buffer directly, as
+  S5b already does for inline map entries, needs no rule change. Disabling
+  sorting alone still collects map and set entries into vectors.
+
+### Token rules, positions and nesting
+
+These comparisons measure whole stages. The
+[scanner](../umol-edn/src/parser.rs) changed together with the grammar.
+
+| Decisions | Work on a successful read | Consequence of relaxing the rule |
+| --- | --- | --- |
+| 1–2, separators and comments | ASCII byte tests, Unicode classification on non-ASCII input, search for CR or LF in comments | ASCII-only separators reduce the accepted set. LF alone can hide the next form after a bare CR. Neither saves a pass over the input. |
+| 3–5, quotes, numbers and characters | Check the next byte or scalar at a token boundary. Numbers are scanned and then converted. S2a reduced vector time by 19% and repeated native integer time by about 12.5%. | Accepting numeric prefixes can turn `[1e+]` into two values. Combining digit scanning with integer accumulation could save a pass over long numbers, at the cost of handling overflow and fallback to other numeric types. |
+| 6–8, Unicode categories | Non-ASCII names use category tables. S2b added 32 KiB to the stripped reader. Datalog time fell 1.6–2.9% in the same change. | Restricting names to ASCII saves table space but excludes scientific and multilingual names. Loosening the category checks admits more characters. Neither has a demonstrated benefit to ASCII throughput. |
+| 9–10, exact names and apostrophes | Borrow and compare the original spelling. Apostrophe exclusion is part of the character test. | Normalization would add work and merge distinct keys. Allowing apostrophes is an interoperability choice with no measured saving. |
+| 11, escapes | Plain strings borrow. Escaped strings decode into owned storage. S2c reduced time for one escaped string by 42% in the tree and 54% on a fresh stream. | More escapes require more decoding cases. The capacity estimate scans ahead and raised requested bytes from 19,512 to 21,504 over 1,024 escaped strings. That is a buffer choice independent of the accepted escapes. |
+| 20, depth | S1b grew the native reader from 48 to 64 bytes. Vector time rose 0.8–1.0% and Datalog iteration 1.7–2.3% with unchanged allocation counts. | Counting only some forms or resetting at a field boundary loses the bound on total recursion. A running depth counter suffices. Checking a whole field twice is unnecessary for this purpose. |
+| 21, offsets | The cursor knows the input position. Derived fields retain a start offset with the slice. `EdnError::shift_offset` adjusts errors only on failure. | Dropping precise embedded locations would simplify conversion through a tree. Giving up byte offsets on ordinary parser errors would save no tree allocations. |
+
+### Macro expansion and enum input
+
+**Decision 22.** [edn!](../umol-edn-macros/src/lib.rs) builds generated
+code and a second structural description of the literal at expansion.
+This includes decoded strings, nested maps and sets, even for values
+that will never be compared. It buys compile-time duplicate diagnostics
+for reordered collections, equal list and vector keys and identifiers
+that Rust has normalized. The extra structures live in the compiler.
+At execution, the constructor borrows literals and checks the existing
+insertion result for potential feature-dependent collisions.
+
+The simplest alternative is to check every insertion at construction.
+It removes the structural description and the duplicate implementation
+of equality, but ordinary duplicates would panic at execution and discarded
+forms would never run those checks. Building structural keys only where
+comparison is possible preserves diagnostics with extra macro complexity.
+No compile-time or binary-size comparison was made. Token consumption,
+joint punctuation and the documented slash, sign and hyphen conventions
+are independent of the duplicate strategy.
+
+**Decisions 23–24.** Checking final field and variant names in the
+[derives](../umol-edn-macros/src/lib.rs) costs expansion time once per
+type. Removing it can let two fields overwrite one another or a variant
+round-trip as a different variant. The three accepted unit spellings
+add dispatch code. S4c measured 19.4 ns for the keyword case against
+18.8–19.0 ns before, with no allocations for any simple unit spelling.
+Restricting input to keywords breaks existing values. Removing the reparse
+of rejected maps leaves all three valid spellings available.
+
+## Initial cost estimates
+
+These estimates preceded implementation. The stage comparisons and
+[efficiency review](#efficiency-review) cover the resulting code.
 The normal workspace build enables `macros` and `indexmap` on `umol-edn`. Serde,
 timestamp and UUID support are optional. The `indexmap` feature supplies conversions.
 `EdnMap` still uses `hashbrown`.
@@ -518,8 +811,9 @@ Using the insertion result in the tree parser reduced the time to read a map of
 1,024 distinct keyword keys from 91 to 85 µs. Set insertion already reports
 whether the member was new. Neither check requires another collection.
 
-Decisions 19 and 23 also require checking ignored entries. A reader probe used
-a single known integer field and 1,024 distinct ignored keyword keys.
+The original Decisions 19 and 23 required checking ignored entries. A
+reader probe used a single known integer field and 1,024 distinct ignored
+keyword keys.
 
 | Treatment of ignored keys | Time | Peak heap |
 | --- | ---: | ---: |
@@ -529,8 +823,7 @@ a single known integer field and 1,024 distinct ignored keyword keys.
 
 The keyword experiment cannot cover arbitrary keys. Exact tracking must also
 recognize equivalent structured keys. With only the recognized field, all
-three paths took 92–94 ns and allocated nothing. Reuse field presence where
-possible and allocate storage for ignored keys only when needed.
+three paths took 92–94 ns and allocated nothing.
 
 The release probe confirmed the [existing reader costs](#generated-reader-timings).
 The generated `AtomDefaults` path made zero allocations against 16 via the tree.
@@ -605,9 +898,10 @@ to those two calls on the same `to_edn().to_string()` inputs.
 | `AtomDefaults::concrete()` | 1.87 / 0.84–0.94 µs | 3,306 / 0 | 2,344 / 0 | 0 / 0 |
 | `MoleculeDefaults::concrete()` | 5.18–5.64 / 4.15 µs | 9,062 / 4,712 | 5,674 / 2,344 | 0 / 0 |
 
-The generated reader is faster for all three configurations. For the nested rows
-it reads the field twice and requests 78% more heap for the same result. It
-currently skips ignored fields without checking their keys for duplicates.
+At S0c the generated reader was faster for all three configurations. For
+the nested rows it read the field twice and requested 78% more heap for
+the same result. It skipped ignored fields without checking their keys
+for duplicates.
 
 ### Tags and enum representations
 
@@ -707,15 +1001,12 @@ and the text reader gave the following results.
 - Use [Rust punctuation spacing](https://doc.rust-lang.org/proc_macro/enum.Spacing.html)
   to distinguish `...` from `. . .` and `>=` from `> =`. Tests should check the
   number and spelling of symbols and the actual list and vector variants.
-- Reject invalid forms visible in the tokens, such as `edn!(:0)`. Diagnose
-  duplicate keys and set members, including keys that coincide after Rust
-  normalization. Losing a spelling and silently overwriting a value are separate
-  issues.
-- Two timestamp offsets can name the same instant with `jiff`. UUID case
-  variants can coincide with `uuid`. The macro cannot see the consuming
-  crate's choice of equality. For keys and members containing these tags,
-  use the result of insertion and panic on a collision with the entry number.
-  This keeps the direct `Edn` return type and needs no second lookup.
+- Reject token and syntax errors such as `edn!(:0)` at expansion.
+- For every map or set constructed by `edn!`, use the result of insertion
+  to detect duplicates. Panic with the collection kind and entry number.
+  This uses the consuming crate's equality for normalized Rust names,
+  equal sequences and feature-dependent tags alike. Discarded forms must
+  parse at expansion, but no insertion runs inside them.
 
 ### Rust token conventions and limits
 
@@ -737,9 +1028,10 @@ conversion policy and known deviations together. Upstream already covers `/` as 
 integer leading zeros, key uniqueness and instant equality. Duplicate handling is a separate
 reader policy. The current [Clojure EDN reader](https://github.com/clojure/clojure/blob/master/src/jvm/clojure/lang/EdnReader.java)
 uses [duplicate checking](https://github.com/clojure/clojure/blob/master/src/jvm/clojure/lang/RT.java).
-The crate uses `hashbrown` collections. The [README](../umol-edn/README.md) also describes
-obsolete serde imports, tree-free serde conversion and a macro fallback absent from the
-current exports.
+The crate uses `hashbrown` collections. The [README](../umol-edn/README.md) describes
+obsolete serde imports and tree-free serde conversion. The macro fallback claim
+was removed in S5c. At `69dc5a912`, default-feature rustdoc reported 17 unresolved
+links to optional serde and bignum exports with warnings denied.
 
 ## Implementation plan
 
@@ -764,10 +1056,11 @@ for internal helpers and track open findings in this worklist.
   Match list and vector variants, names, original tag payloads and borrowed strings
   explicitly where equality hides the distinction.
 - Compare [FromEdn::from_edn_str](../umol-edn/src/traits.rs) to `read_string`
-  followed by `from_edn`. Both must accept the same inputs and produce identical
-  values. A successful read must check the entire input. On failure the stream
-  may stop immediately. Error variants, wrappers and which error appears first
-  can differ. Check source offsets for the errors each reader reports.
+  followed by `from_edn` on well-formed input. Both must produce identical
+  values. A successful read consumes exactly one complete form, allowing
+  trailing separators, comments and discards. A failure can stop immediately.
+  Test the relevant error and position on each path independently. Apply
+  Decisions 19, 21 and 23 to ignored fields and tree conversions.
 - `Edn` remains openly constructible. `Edn::Tagged`, custom reader output,
   `EdnTagged` conversions and `DynEdn::new` can supply payloads a text reader
   would reject. Parsing validates input. Ownership conversion preserves values.
@@ -1297,24 +1590,106 @@ for internal helpers and track open findings in this worklist.
   A downstream compiler check verified 20 diagnostics in each build and
   both construction panics with debug assertions disabled.
 
-### S6 — Specification and verification
+### S6 — Simplification and verification
 
-- **S6a · Additive** [dep: S4g, S5b, S5c] Cross-check all 24 decisions against
-  the updated crate specification, especially sections 13–17 and the round-trip
-  claims. Reconcile the README, crate and macro rustdoc, import tests and
-  examples. Explain feature-dependent equality and duplicate detection,
-  source positions, depth, custom readers, serde tree construction and the
-  actual `macros` feature. Compile the examples in their advertised builds.
-  Check default-feature rustdoc separately. At `69dc5a912` it reports 17
-  unresolved links to optional serde and bignum exports with warnings denied.
-- **S6b · Additive** [dep: S6a] Run the verification below. Repeat the
-  `umol-edn` benchmarks from S0c on identical inputs and feature sets,
+#### S6a simplifications
+
+The [efficiency review](#efficiency-review) gives the inputs, measurements
+and tradeoffs. Keep the existing public signatures. Update the affected
+parts of the [specification](../umol-edn/spec/edn-spec.md), rustdoc and
+tests with each change. Use single-fault cases for precise diagnostics.
+Where several errors compete, exercise the early return without requiring
+the tree and stream to choose the same error.
+
+- **S6a.1 · Breaking** [dep: S4d] **Stop after a failed conversion.**
+  In [streaming.rs](../umol-edn/src/streaming.rs), let `read_subgrammar_all`
+  return the conversion error immediately. Run `expect_eof` only on
+  success. Keep the cursor behavior and direct quote offsets of
+  `read_subgrammar`. Check `7 8`, a bad embedded string followed by an incomplete
+  discard, and a good string with trailing input. Adjust the
+  [atom consumer test](../umol-graph-ir/src/dsl/atom.rs) that requires
+  the trailing error to win. Handwritten molecular readers remain in
+  [273](273-molecular-dsl-parsing-2026-12-13.md).
+
+- **S6a.2 · Breaking** [dep: S4b, S4g] **Remove ordering and unused
+  bookkeeping from tree conversion.** In
+  [collections.rs](../umol-edn/src/collections.rs), let
+  `EdnMapHelper::finalize` report any unread key without comparing all
+  candidates. In [derive_from_edn.rs](../umol-edn-macros/src/derive_from_edn.rs),
+  use direct keyword lookup for lenient structs and named variants
+  that never finalize. Preserve required, optional, defaulted, skipped
+  and renamed fields. Check a single unknown non-keyword and several
+  unknowns in a strict record. Check that converting an existing
+  `{:n 3}` tree no longer allocates a set of consumed names.
+
+- **S6a.3 · Breaking** [dep: S6a.2, S4d, S4e] **Read named fields once.**
+  Change the shared struct and named-variant code in
+  [derive_from_edn.rs](../umol-edn-macros/src/derive_from_edn.rs).
+  Convert recognized fields in input order with `read_value` and
+  `FromEdn::from_edn`. This uses the parsed field directly and bypasses
+  any specialized text reader for that field. Keep presence independent
+  of the field value.
+  Reject a repeated recognized key before reading its second value
+  and a strict unknown key as soon as identified. Skip ignored pairs
+  without an `EdnSet` or a second parse of non-keyword keys. Check for
+  missing fields and apply defaults when the map closes.
+
+  In the [derive tests](../umol-edn/tests/derives.rs), distinguish
+  repeated ignored keys from repeated recognized keys and duplicates
+  inside a parsed value. Cover borrowing, enclosing depth, direct syntax
+  offsets and conversion errors without an interior location. Check
+  that a bad first field can fail before reading a large tail. Compare
+  the small record, 1,024 ignored keys and `:rows` in the
+  [timing](../umol-edn/benches/parsing.rs) and
+  [allocation](../umol-edn/benches/memory.rs) benchmarks. Include the
+  nested `:data` example from the review. The aim is one parse per
+  field while keeping the small record free of heap allocations.
+
+- **S6a.4 · Breaking** [dep: S6a.3, S4c] **Stop replaying rejected forms.**
+  In the [native derive](../umol-edn-macros/src/derive_from_edn.rs),
+  remove whole-input retries through `expand_from_tree`. Read newtype
+  payloads and tuple elements once on the enclosing stream and convert
+  them as in S6a.3. Fail on an incompatible shape, unknown variant or
+  extra entry without scanning the remaining input for a preferred error.
+  Keep all three unit spellings, `nil` for unit map payloads, exact tuple
+  arity, single-entry maps and complete input on success. Test valid
+  nested variants, wrong payloads and an invalid first element followed
+  by a large tail. Leave `EdnError::shift_offset` available to readers
+  that actually parse subslices.
+
+- **S6a.5 · Breaking** [dep: S5c] **Check literal duplicates at construction.**
+  In the [literal macro](../umol-edn-macros/src/lib.rs), remove `LiteralKey`,
+  the parallel collection trees and the search for built-in tags.
+  Check each generated insertion once, including in release builds.
+  Move duplicate cases from expansion diagnostics and
+  [compile-fail examples](../umol-edn/src/lib.rs) to
+  [construction tests](../umol-edn/tests/macros.rs). Cover NFC collisions,
+  equal list and vector keys, reordered maps, discarded forms, macro
+  forwarding and both feature-dependent cases. Keep syntax diagnostics
+  and derive name checks at expansion. Update the
+  [README](../umol-edn/README.md) and macro documentation.
+
+- **S6a.6 · Additive** [dep: S3c, S5b] **Limit ordering to its consumers.**
+  Keep stable `Display`, the existing formatting defaults and consistent
+  equality, hashing and `Ord`. In the [formatter](../umol-edn/src/formatter.rs),
+  iterate maps and sets directly when their sort flag is off. Check
+  inline and expanded layouts without prescribing hash iteration order.
+  In [collections.rs](../umol-edn/src/collections.rs), compare the sole
+  entries of two singleton maps or sets directly. Check the structured
+  key example from the review, the [ordering properties](../umol-edn/tests/property.rs)
+  and the `nested_ordering` benchmark. Keep the existing protection
+  against repeated comparisons of nested keys in larger collections.
+
+#### S6b verification
+
+- **S6b · Additive** [dep: S6a.1, S6a.4, S6a.5, S6a.6] Run the verification
+  below. Repeat the `umol-edn` benchmarks from S0c on identical inputs and feature sets,
   substituting `jiff` for `chrono` in timestamp builds. Record acceptance
   and value agreement, allocations, timing ranges and any remaining
   limitations here. Review the full diff and check the status index.
 
 At each stage run focused tests followed by the affected crate suites.
-For S6 run the default build separately from the feature builds. Include
+For S6b run the default build separately from the feature builds. Include
 `serde,jiff` and `serde,uuid` separately so the tag and conformance tests
 exercise each validator while the other is absent.
 
@@ -1346,31 +1721,6 @@ molecule, reaction and span examples and `edn_defaults` measurements moved to
 tests and lint remain integration checks. Record any molecular DSL findings
 in 273.
 
-### S7 — Deferrable optimizations
-
-Conformance is complete at S6 if its checks pass. Use the final measurements
-to decide which remaining costs justify further work.
-
-- **S7a · Additive** [dep: S6b] If skipping still materializes a full tree,
-  reduce temporary allocations in `streaming.rs` for skipped values and
-  source slices. Retest readability, duplicate checks, callback suppression
-  in discards, exact slice bounds, offsets and the depth limit. Compare
-  the nested-row case and a case with structured keys.
-- **S7b · Additive** [dep: S6b] **Open. Simplify native readers.**
-  [Derived readers](../umol-edn-macros/src/derive_from_edn.rs) validate
-  slices before decoding fields (S4a), select the least unknown key in EDN order for strict
-  records (S4b) and can reparse a rejected enum map through the tree (S4c).
-  Remove work done solely to match diagnostics. Preserve accepted values,
-  rejection, borrowing, depth, duplicate checks and the source positions
-  of reported errors. Compare `{:n 3}` and the `:rows` vector from the
-  [EDN benchmarks](../umol-edn/benches/parsing.rs) with the default reader
-  after S7a. Check that an invalid first field can fail without reading a
-  large tail. The entity reader portion moved to
-  [273](273-molecular-dsl-parsing-2026-12-13.md#trailing-input-after-conversion-failure).
-- **S7c · Moved to [273](273-molecular-dsl-parsing-2026-12-13.md#bond-reader-cost).**
-  Quoted bonds and keyword shorthands.
-
-**Critical path.** Establish the S0 baselines, then form boundaries, lexical
-rules, built-in validation, equality and uniqueness. Native derives, serde
-and the literal macro can proceed independently once their prerequisites
-hold. S6 requires all three. S7 can be deferred in whole or in part.
+**Remaining critical path.** S6a.2 → S6a.3 → S6a.4 → S6b. The standalone
+reader, literal macro and ordering changes are independent of that chain
+and join it at S6b.
