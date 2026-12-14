@@ -428,6 +428,24 @@ fn bench_display(c: &mut Criterion) {
         b.iter(|| black_box(&edn_large).to_string_with(&fmt))
     });
 
+    let mut tab = "a".repeat(4096);
+    tab.replace_range(2048..2049, "\t");
+    for (label, input) in [
+        ("short_plain", "phenol".to_owned()),
+        ("short_escaped", "\\\"".to_owned()),
+        ("plain_64", "a".repeat(64)),
+        ("plain_4096", "a".repeat(4096)),
+        ("unicode_4096", "λ".repeat(2048)),
+        ("tab_4096", tab),
+        ("lf_4096", "abc\n".repeat(1024)),
+    ] {
+        let value = Edn::string(&input);
+        assert_eq!(value.to_string(), to_string(&input).unwrap());
+        group.bench_function(format!("string/{label}"), |b| {
+            b.iter(|| black_box(&value).to_string())
+        });
+    }
+
     let escape_heavy =
         Edn::Str("line1\nline2\nline3\ttab\there\r\nquote\"end\\back\nmore\tescapes\n".into());
     group.bench_function("string_escape_heavy", |b| {

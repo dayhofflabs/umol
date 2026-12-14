@@ -1,8 +1,10 @@
 //! Compact and configured formatting of [`Edn`] values.
 
 use std::fmt::{self, Display, Write};
+use std::iter::from_fn;
 
 use itoa::Buffer as ItoaBuffer;
+use memchr::{memchr2_iter, memchr3_iter};
 use zmij::Buffer as ZmijBuffer;
 
 use crate::collections::{sort_by_edn, EdnMap, EdnSet};
@@ -74,18 +76,35 @@ pub(crate) fn format_char(out: &mut impl Write, c: char) -> fmt::Result {
 }
 
 fn format_string(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
-    write!(f, "\"")?;
-    for c in s.chars() {
-        match c {
-            '"' => write!(f, "\\\"")?,
-            '\\' => write!(f, "\\\\")?,
-            '\n' => write!(f, "\\n")?,
-            '\r' => write!(f, "\\r")?,
-            '\t' => write!(f, "\\t")?,
-            _ => write!(f, "{c}")?,
+    let bytes = s.as_bytes();
+    let mut quotes = memchr2_iter(b'"', b'\\', bytes).peekable();
+    let mut controls = memchr3_iter(b'\n', b'\r', b'\t', bytes).peekable();
+    let escapes = from_fn(|| match (quotes.peek(), controls.peek()) {
+        (Some(i), Some(j)) if i < j => quotes.next(),
+        (_, Some(_)) => controls.next(),
+        _ => quotes.next(),
+    });
+
+    f.write_str("\"")?;
+    let mut start = 0;
+    for pos in escapes {
+        if start < pos {
+            f.write_str(&s[start..pos])?;
         }
+        f.write_str(match bytes[pos] {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            _ => unreachable!(),
+        })?;
+        start = pos + 1;
     }
-    write!(f, "\"")
+    if start < s.len() {
+        f.write_str(&s[start..])?;
+    }
+    f.write_str("\"")
 }
 
 fn format_seq<'a>(
@@ -429,13 +448,19 @@ mod tests {
     }
 
     #[rstest]
+    #[case::empty("", r#""""#)]
     #[case::simple("hello", r#""hello""#)]
+    #[case::unicode("éλ例🙂", r#""éλ例🙂""#)]
     #[case::quotes("with \"quotes\"", r#""with \"quotes\"""#)]
     #[case::newline("line\nbreak", r#""line\nbreak""#)]
+    #[case::carriage_return("a\rb", r#""a\rb""#)]
     #[case::tab("tab\there", r#""tab\there""#)]
     #[case::backslash("back\\slash", r#""back\\slash""#)]
-    fn test_display_string(#[case] s: &str, #[case] expected: &str) {
-        assert_eq!(Edn::Str(Cow::Borrowed(s)).to_string(), expected);
+    #[case::adjacent("\\\"\n\r\t", r#""\\\"\n\r\t""#)]
+    #[case::interleaved("é\tλ\\例\n日\"🙂\rδ", r#""é\tλ\\例\n日\"🙂\rδ""#)]
+    #[case::controls("\0\x08\x0b\x0c\x1f\x7f", "\"\0\x08\x0b\x0c\x1f\x7f\"")]
+    fn test_edn_fmt_string(#[case] s: &str, #[case] expected: &str) {
+        assert_eq!(Edn::string(s).to_string(), expected);
     }
 
     #[rstest]

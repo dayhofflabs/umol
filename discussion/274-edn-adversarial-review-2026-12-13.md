@@ -1375,15 +1375,33 @@ The only dependency on work in 271 is the cursor method used in S1b.
   `bignum` library checks, Clippy, rustdoc and the parsing benchmark in
   test mode passed.
 
-- **S1e · Additive** [dep: S1d.1] **Write unchanged string spans in
-  `Display`** (L9). In `format.rs`, use `memchr2` and `memchr3` to
-  locate the five [escape bytes](#string-output-after-s6a)
-  in order. Advance both searches without rescanning suffixes. Write
-  intact UTF-8 slices straight to the formatter. Check exact output for
-  empty strings, all five escapes separately and together, multibyte
-  text and literal controls. Time short strings, 64-byte and 4 KiB plain
-  text, a single tab and an LF every fourth byte. Time the same inputs
-  in S1f and S1g.
+- **S1e · Additive** [dep: S1d.1] **Completed.** In [format.rs](../umol-edn/src/format.rs),
+  `format::format_string` merges the positions from `memchr2_iter` and
+  `memchr3_iter` (L9). Each search keeps its next match until consumed.
+  The five [escape bytes](#string-output-after-s6a) are ASCII, so the
+  writer can pass each intervening UTF-8 slice directly to `write_str`.
+
+  The [Criterion benchmark](../umol-edn/benches/parsing.rs) measured
+  `Edn::to_string` before and after the change from `3a7034ad8`. Each
+  optimized all-feature run used 50 samples per input, one second of
+  warmup and two seconds of measurement. The benchmark checks the output
+  against compact Serde before timing. Reuse these inputs in S1f and S1g.
+
+  | Input | Before | After |
+  | --- | ---: | ---: |
+  | `phenol` | 56.6 ns | 39.2 ns |
+  | Backslash and double quote | 34.2 ns | 43.9 ns |
+  | 64 ASCII letters | 561 ns | 92.6 ns |
+  | 4,096 ASCII letters | 23.37 µs | 0.487 µs |
+  | 2,048 lambdas | 13.35 µs | 0.487 µs |
+  | 4,096 bytes with one tab in the middle | 23.74 µs | 0.517 µs |
+  | `abc` and LF repeated 1,024 times | 21.55 µs | 10.49 µs |
+
+  The two-byte input cost 9.7 ns more. All other measured inputs were
+  faster. Exact output tests cover empty strings, all five escapes
+  separately and together, multibyte text and literal controls. The
+  default, Serde-only and all-feature EDN suites passed, along with
+  Clippy, rustdoc and the parsing benchmark in test mode.
 
 - **S1f · Additive** [dep: S1e] **Measure quoted strings in bytes.**
   In `format.rs`, use the two searches to recognize plain strings
