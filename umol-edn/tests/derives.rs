@@ -1,5 +1,8 @@
 //! Tests for #[derive(FromEdn)] and #[derive(ToEdn)].
 
+#[path = "derives/whitespace.rs"]
+mod whitespace;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 

@@ -15,6 +15,9 @@
 //! round-trip through EDN text to the same instant. Equivalent offsets
 //! preserve the hash and the order relative to a third instant.
 
+#[path = "property/native.rs"]
+mod native;
+
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::hash::{DefaultHasher, Hash, Hasher};

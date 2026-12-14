@@ -1,6 +1,6 @@
 # 274 — Adversarial review of umol-edn
 
-Status: Completed
+Status: In Progress
 Date: 2026-12-13
 Relates: [271](271-edn-conformance-2026-12-12.md),
 [EDN specification](../umol-edn/spec/edn-spec.md),
@@ -15,6 +15,9 @@ Review `umol-edn` and `umol-edn-macros` at
 The [implementation plan](#implementation-plan) tracks the review fixes
 and checks that a Rust project outside the workspace can use `umol-edn`
 independently. Both EDN crates share the umol release process.
+The [test review after S2e](#test-review-after-s2e) reopened this document
+for [S1k–S1s](#additional-reader-and-writer-tests). The original review
+and completed implementation steps retain their recorded scope.
 [Work already in 271](#work-already-in-271) stays there.
 Decisions in 271 cover the
 [native reader interface](271-edn-conformance-2026-12-12.md#native-reading-from-a-shared-cursor),
@@ -1100,6 +1103,31 @@ Despite the `traits` aggregate, lines 530–566 and 679–741 had no hits
 for native `IndexMap` and big-number conversions. Of the five fuzz
 harnesses, only `fuzz_roundtrip` asserts semantic equality.
 
+### Test review after S2e
+
+On 2026-12-14 at `b67125609`, repeating the [coverage measurement](#measured-module-coverage)
+with `cargo llvm-cov` gave **4,811 of 5,152** production lines (93.38%).
+Nineteen of 21 instrumented modules reached 80%. The uncovered lines in
+[`config`](../umol-edn/src/config.rs) (17/24) format debug output. Most
+misses in [`error`](../umol-edn/src/error.rs) (30/42) are alternatives
+of one `shift_offset` match arm. Neither warrants tests solely to reach
+the guideline.
+
+Repeating the [tree sample](#laws-and-samples) yielded 52,451 nodes in
+10,000 trees. None of the 3,072 floats had magnitude below one. There
+were no big numbers, built-in tags or strings combining non-ASCII text
+and escapes. Temporary checks of configured formatting, compact Serde
+output, `DynEdn` conversion and source slicing passed on those trees.
+The [derived reader comparison](#edn-semantics) passed all 1,404 cases.
+With the Serde-dependent tests set aside, 177 conformance cases passed
+against the default library.
+
+Of the 180 [S6b inputs](271-edn-conformance-2026-12-12.md#s6b-verification),
+139 were readable streams and 126 produced values or an empty stream
+with all features. For example, `#{(1) [1]}` is readable but contains
+equal members. The [discard rule](../umol-edn/spec/edn-spec.md#3-discard)
+explains why skipping can succeed when interpretation fails.
+
 ## Disposition of the findings
 
 ### Error integration
@@ -1509,6 +1537,111 @@ The only dependency on work in 271 is the cursor method used in S1b.
 
   The default, Serde-only and all-feature EDN suites, macro tests,
   Clippy, rustdoc and both benchmarks passed.
+
+#### Additional reader and writer tests
+
+S1k–S1s build on the completed work through S2e. Dependencies below
+are within this group. Keep the public API, reader contracts and runtime
+dependencies unchanged. Use the [property guide](../docs/development/property-tests.md)
+to distinguish a law from the inputs sampled to exercise it.
+
+- **S1k · Additive** [dep: none] **Completed.** The [native reader
+  properties](../umol-edn/tests/property/native.rs) generate Rust values
+  and matching EDN for vectors of tuples with optional arrays. Each level
+  accepts list or vector syntax. With `macros`, the generators also cover
+  unit, newtype, tuple and named variants on their own and inside records.
+  They vary field order, ignored entries, comments and discards.
+  Each property compares `FromEdn::from_edn`, `from_edn_str` and
+  `from_edn_stream` with the expected value. Two reads on one cursor
+  leave the intervening keyword and the closing bracket for the caller.
+
+  The [derive tests](../umol-edn/tests/derives/whitespace.rs) retain all
+  [1,404 comparisons](#edn-semantics) across 26 separators, six ways of
+  separating tokens and nine record and enum inputs. The property suite
+  passed with defaults, `macros` alone and all features, with 1,000 cases
+  per new property. All 221 derive tests passed in both builds with
+  `macros`. Clippy passed for both targets with all features.
+
+- **S1l · Additive** [dep: none] **Generate readable forms.** In the
+  [property suite](../umol-edn/tests/property.rs), construct the leading
+  ignored text, form and following value separately. Check the exact
+  text from `read_value_slice`, the position after `read_skip_value` and
+  the value left after `#_`. Include nested discards, duplicate members,
+  out-of-range numbers and tags with uninterpretable payloads. Introduce
+  one syntax fault at a time, such as a missing operand at EOF, unmatched
+  closer or broken escape. Require rejection without comparing diagnostic
+  order or locations.
+
+- **S1m · Additive** [dep: none] **Exercise numeric and tagged values.**
+  Extend the [generators](../umol-edn/tests/property.rs) to cover finite
+  float bit patterns, including signed zeros and subnormals. With the
+  corresponding features, include big integers, decimals, UUIDs and
+  instants in round trips. Generate related pairs by changing decimal
+  scale, UUID case or timestamp offset. Check equality, ordering, equal
+  hashes and owned and borrowed lookup. Keep the structural tag comparison
+  in `recursive_cmp` limited to user tags. Sample the revised generators
+  and report how often the new cases occur.
+
+- **S1n · Additive** [dep: S1m] **Check writer agreement.** Consolidate
+  the [display properties](../umol-edn/tests/property.rs) so the same
+  round trip checks readability, value recovery and stable redisplay. Include
+  strings mixing escapes and Unicode. Vary width, indentation, line
+  endings, commas, sorting and collection expansion within the documented
+  separator requirements. Reparse configured output. With `serde`, check
+  `DynEdn` through compact text and tree serialization. Check nested list
+  and vector shape separately from equality. Allow differences in map
+  and set order.
+
+- **S1o · Additive** [dep: none] **Run grammar conformance with defaults.**
+  Remove the target-wide `serde` requirement for [conformance](../umol-edn/Cargo.toml).
+  Gate Serde-specific imports, cases and assertions in the
+  [suite](../umol-edn/tests/conformance.rs). Choose representative numbers,
+  names, strings and character literals. Check every pair with direct
+  adjacency, separators, comments and discards. Include collection
+  delimiters and cases where `#` and `:` continue a name. Specify expected
+  tokens or rejection from the [grammar](../umol-edn/spec/edn-spec.md#1-whitespace-and-commas).
+  Run with defaults and with Serde enabled.
+
+- **S1p · Additive** [dep: none] **Check derive failures at the public
+  import.** Extend the [macro doctests](../umol-edn/src/lib.rs) with
+  small `compile_fail` examples for conflicting attributes, invalid
+  keyword names and duplicate names after renaming. Exercise both
+  derives with `macros` enabled. Confirm the corresponding valid examples
+  compile. Keep specific diagnostic checks in the
+  [expansion tests](../umol-edn-macros/src/lib.rs).
+
+- **S1q · Additive** [dep: none] **Fuzz the native cursor.** Register a
+  target in the [fuzz crate](../umol-edn/fuzz/Cargo.toml) for successive
+  reads, slicing, skipping and typed conversion. Check progress and
+  form boundaries. For supported, successfully interpreted inputs,
+  compare typed reads with conversion from the tree. Exercise arbitrary
+  text for robustness and keep readable but uninterpretable forms in
+  scope for skipping.
+
+- **S1r · Additive** [dep: none] **Check fuzz results.** In
+  [`fuzz_dyn_edn`](../umol-edn/fuzz/fuzz_targets/fuzz_dyn_edn.rs), require
+  serialization and rereading of accepted values to succeed with the
+  same settings. Check value and sequence shape. In
+  [`fuzz_parse_all`](../umol-edn/fuzz/fuzz_targets/fuzz_parse_all.rs),
+  compare successful streams with `Reader` and the Serde iterator over
+  `DynEdn`, including empty streams and exhaustion. Check that a parse
+  error ends iteration. Retain the existing robustness targets.
+
+- **S1s · Additive** [dep: S1o, S1q, S1r] **Exercise the fuzz targets with
+  optional features.** Forward `bignum`, `jiff` and `uuid` in the
+  [fuzz manifest](../umol-edn/fuzz/Cargo.toml). Keep the Serde-only
+  configuration. Select a small checked-in seed set from the S6b inputs
+  and the new boundary cases. Include valid values, readable forms that
+  fail interpretation and malformed inputs. Check their intended outcomes
+  in each configuration before replay. Keep generated corpora separate
+  from the seeds.
+
+**Verification.** Run the affected targets with each item. S1n uses the
+generators from S1m. S1o, S1q and S1r converge at S1s. The remaining
+items are independent. Finish with the existing [EDN workflow](../.github/workflows/edn.yml)
+checks and a bounded local fuzz run after seed replay, with Serde alone
+and with all three optional features. Record the configurations, run
+limits and results here. Fuzzing stays outside routine CI.
 
 ### S2 — Interfaces, tests and documentation
 
