@@ -35,6 +35,9 @@ fn integer_from_u64(value: u64) -> Result<i64, EdnError> {
 }
 
 /// Serialize a value to a compact EDN string.
+///
+/// A space separates adjacent collection members, including after a
+/// character literal such as `\[`.
 pub fn to_string<T: Serialize>(value: &T) -> Result<String, EdnError> {
     let mut ser = EdnSerializer::new();
     value.serialize(&mut ser)?;
@@ -42,6 +45,8 @@ pub fn to_string<T: Serialize>(value: &T) -> Result<String, EdnError> {
 }
 
 /// Serialize a value into an `Edn<'static>` tree.
+///
+/// Structs and struct variants use borrowed keywords for static field names.
 pub fn to_value<T: Serialize>(value: &T) -> Result<Edn<'static>, EdnError> {
     let mut ser = EdnTreeSerializer {
         keyword_mode: false,
@@ -72,6 +77,9 @@ pub fn to_string_with<T: Serialize>(value: &T, fmt: &FormatConfig) -> Result<Str
 /// Serializer that writes compact EDN into a `String`.
 pub struct EdnSerializer {
     output: String,
+    /// Byte after the latest opening delimiter. Closing even an empty
+    /// nested container advances the output past this position.
+    content_start: usize,
     keyword_mode: bool,
     symbol_mode: bool,
     set_mode: bool,
@@ -105,6 +113,7 @@ impl EdnSerializer {
     pub fn new() -> Self {
         Self {
             output: String::new(),
+            content_start: 0,
             keyword_mode: false,
             symbol_mode: false,
             set_mode: false,
@@ -123,6 +132,17 @@ impl EdnSerializer {
     /// After a serialization error the string can contain partial EDN.
     pub fn into_string(self) -> String {
         self.output
+    }
+
+    fn start_container(&mut self, opening: &str) {
+        self.output.push_str(opening);
+        self.content_start = self.output.len();
+    }
+
+    fn write_separator(&mut self) {
+        if self.output.len() != self.content_start {
+            self.output.push(' ');
+        }
     }
 
     fn start_variant(&mut self, name: &str) {
@@ -344,21 +364,21 @@ impl Serializer for &mut EdnSerializer {
     fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
         if self.set_mode {
             self.set_mode = false;
-            self.output.push_str("#{");
+            self.start_container("#{");
             self.close_stack.push('}');
         } else if self.list_mode {
             self.list_mode = false;
-            self.output.push('(');
+            self.start_container("(");
             self.close_stack.push(')');
         } else {
-            self.output.push('[');
+            self.start_container("[");
             self.close_stack.push(']');
         }
         Ok(self)
     }
 
     fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
-        self.output.push('[');
+        self.start_container("[");
         self.close_stack.push(']');
         Ok(self)
     }
@@ -386,12 +406,12 @@ impl Serializer for &mut EdnSerializer {
         _len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
         self.start_variant(variant);
-        self.output.push('[');
+        self.start_container("[");
         Ok(self)
     }
 
     fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
-        self.output.push('{');
+        self.start_container("{");
         Ok(self)
     }
 
@@ -411,19 +431,9 @@ impl Serializer for &mut EdnSerializer {
         _len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
         self.start_variant(variant);
-        self.output.push('{');
+        self.start_container("{");
         Ok(self)
     }
-}
-
-/// Returns `true` if `output` is positioned at the start of a fresh sequence
-/// (i.e. the previous char is the open delimiter of a vector, set, or list).
-#[inline]
-fn at_seq_start(output: &str) -> bool {
-    matches!(
-        output.as_bytes().last(),
-        Some(b'[') | Some(b'{') | Some(b'(')
-    )
 }
 
 impl SerializeSeq for &mut EdnSerializer {
@@ -431,9 +441,7 @@ impl SerializeSeq for &mut EdnSerializer {
     type Error = EdnError;
 
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        if !at_seq_start(&self.output) {
-            self.output.push(' ');
-        }
+        self.write_separator();
         value.serialize(&mut **self)
     }
 
@@ -452,9 +460,7 @@ impl SerializeTuple for &mut EdnSerializer {
     type Error = EdnError;
 
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        if !at_seq_start(&self.output) {
-            self.output.push(' ');
-        }
+        self.write_separator();
         value.serialize(&mut **self)
     }
 
@@ -488,9 +494,7 @@ impl SerializeTupleStruct for &mut EdnSerializer {
                 result
             }
             TaggedState::None => {
-                if !at_seq_start(&self.output) {
-                    self.output.push(' ');
-                }
+                self.write_separator();
                 value.serialize(&mut **self)
             }
         }
@@ -513,9 +517,7 @@ impl SerializeTupleVariant for &mut EdnSerializer {
     type Error = EdnError;
 
     fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        if !at_seq_start(&self.output) {
-            self.output.push(' ');
-        }
+        self.write_separator();
         value.serialize(&mut **self)
     }
 
@@ -530,9 +532,7 @@ impl SerializeMap for &mut EdnSerializer {
     type Error = EdnError;
 
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
-        if !self.output.ends_with('{') {
-            self.output.push(' ');
-        }
+        self.write_separator();
         key.serialize(&mut **self)
     }
 
@@ -556,9 +556,7 @@ impl SerializeStruct for &mut EdnSerializer {
         key: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        if !self.output.ends_with('{') {
-            self.output.push(' ');
-        }
+        self.write_separator();
         self.output.push(':');
         self.output += key;
         self.output.push(' ');
@@ -580,9 +578,7 @@ impl SerializeStructVariant for &mut EdnSerializer {
         key: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        if !self.output.ends_with('{') {
-            self.output.push(' ');
-        }
+        self.write_separator();
         self.output.push(':');
         self.output += key;
         self.output.push(' ');
@@ -1049,8 +1045,7 @@ impl SerializeStruct for TreeStructSerializer<'_> {
         value: &T,
     ) -> Result<(), Self::Error> {
         let v = value.serialize(&mut *self.ser)?;
-        self.map
-            .insert(Edn::Keyword(EdnKeyword::owned(key.to_string())), v);
+        self.map.insert(Edn::keyword(key), v);
         Ok(())
     }
 
@@ -1086,7 +1081,8 @@ impl SerializeStructVariant for TreeVariantStructSerializer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::borrow::Cow;
+    use std::collections::{BTreeMap, HashMap};
 
     use ::serde::{Deserialize, Serialize, Serializer};
     use rstest::rstest;
@@ -1097,6 +1093,7 @@ mod tests {
     use crate::ser::{
         to_string, to_string_pretty, to_string_with, to_value, EdnSerializer, EdnTreeSerializer,
     };
+    use crate::serde::DynEdn;
     use crate::FormatConfig;
 
     #[rstest]
@@ -1176,6 +1173,50 @@ mod tests {
     #[test]
     fn test_serialize_tuple() {
         assert_eq!(to_string(&(1, 2, 3)).unwrap(), "[1 2 3]");
+    }
+
+    #[rstest]
+    #[case::vector(r"[\[ 1 \( x \{ :k]")]
+    #[case::list(r"(\[ x \( :k \{ 1)")]
+    #[case::tagged(r"[#ex/char \[ x]")]
+    #[case::nested(r"[[] 1 {} x () :k #{\{} 2]")]
+    fn test_to_string_sequence(#[case] input: &str) {
+        let value = DynEdn::parse(input).unwrap();
+        let text = to_string(&value).unwrap();
+        assert_eq!(text, input);
+        assert_eq!(&read_string(&text).unwrap(), value.as_edn());
+    }
+
+    #[derive(Serialize)]
+    struct Run {
+        ch: char,
+        count: u8,
+    }
+
+    #[derive(Serialize)]
+    struct CharCount(char, u8);
+
+    #[derive(Serialize)]
+    enum Token {
+        Pair(char, u8),
+        Run { ch: char, count: u8 },
+    }
+
+    #[rstest]
+    #[case::tuple(('[', 1, '(', Color::Red, '{', 3), r"[\[ 1 \( :red \{ 3]")]
+    #[case::tuple_struct(CharCount('(', 2), r"[\( 2]")]
+    #[case::tuple_variant(Token::Pair('[', 3), r"{:Pair [\[ 3]}")]
+    #[case::map(BTreeMap::from([(1, '{'), (2, 'x')]), r"{1 \{ 2 \x}")]
+    #[case::keyword_map(
+        BTreeMap::from([(EdnKeyword::new("a"), '{'), (EdnKeyword::new("b"), 'x')]),
+        r"{:a \{ :b \x}"
+    )]
+    #[case::record(Run { ch: '{', count: 4 }, r"{:ch \{ :count 4}")]
+    #[case::struct_variant(Token::Run { ch: '{', count: 5 }, r"{:Run {:ch \{ :count 5}}")]
+    fn test_to_string_separator<T: Serialize>(#[case] value: T, #[case] expected: &str) {
+        let text = to_string(&value).unwrap();
+        assert_eq!(text, expected);
+        assert_eq!(read_string(&text).unwrap(), to_value(&value).unwrap());
     }
 
     #[derive(Serialize)]
@@ -1370,11 +1411,15 @@ mod tests {
         assert_eq!(to_value(&None::<i64>).unwrap(), Edn::Nil);
     }
 
-    #[test]
-    fn test_to_value_struct_is_map() {
+    #[rstest]
+    fn test_to_value_struct() {
         let p = Point { x: 1.0, y: 2.0 };
         let edn = to_value(&p).unwrap();
-        assert_eq!(edn.as_map().unwrap().len(), 2);
+        assert_eq!(edn, read_string("{:x 1.0 :y 2.0}").unwrap());
+        for key in edn.as_map().unwrap().keys() {
+            let name = key.as_keyword().unwrap().clone().into_cow();
+            assert!(matches!(name, Cow::Borrowed("x" | "y")));
+        }
     }
 
     #[test]

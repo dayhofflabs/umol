@@ -1207,12 +1207,20 @@ The only dependency on work in 271 is the cursor method used in S1b.
   keys and members. The library tests passed with default and all features,
   and the derive tests passed with all features.
 
-- **S0c · Additive** [dep: none] **Separate compact output tokens**
-  (S1, V11). In [ser.rs](../umol-edn/src/ser.rs), use container state
-  to decide when to write a separator. Reparse character literals for
-  `[`, `(` and `{` followed by numbers and names in sequences, maps,
-  structs and variants. In tree output, borrow static struct field
-  names and check the key storage.
+- **S0c · Additive** [dep: none] **Completed.** The [compact writer](../umol-edn/src/ser.rs)
+  records the output position after opening a container (S1). Closing a
+  nested container advances past that position even when the child is
+  empty. Tests reparse sequences, tags, maps, structs and variants with
+  delimiter characters. In an all-feature release probe, every Unicode
+  scalar (1,112,064) round-tripped as the first element of a compact pair
+  with either the integer `1` or the symbol `x` second.
+
+  The tree writer borrows static struct field names (V11). Tests check
+  the stored keywords. For the two-field record in the [allocation benchmark](../umol-edn/benches/memory.rs),
+  `serde::to_value` fell from 11 requests for 704 bytes to 9 for 694 bytes.
+  `serde::to_string` stayed at 5 requests for 136 bytes. The serializer
+  tests passed with `serde` alone and the library, conformance and parity
+  suites passed with all features.
 
 - **S0d · Additive** [dep: none] **Isolate generated bindings** (V3,
   V4, N1, T6). In [the writer derive](../umol-edn-macros/src/derive_to_edn.rs),
