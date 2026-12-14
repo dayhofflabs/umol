@@ -60,7 +60,7 @@ use crate::edn::EdnBigDecimal;
 #[cfg(feature = "serde")]
 use crate::edn::{EdnKeyword, EdnSymbol};
 use crate::error::{DeError, EdnError};
-use crate::reader::read_string_with;
+use crate::read_string_with;
 #[cfg(all(feature = "serde", feature = "bignum"))]
 use crate::serde::{BIGDECIMAL_TOKEN, BIGINT_TOKEN};
 #[cfg(feature = "serde")]

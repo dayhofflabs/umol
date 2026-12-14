@@ -699,7 +699,7 @@ mod tests {
 
     use super::*;
     use crate::edn::{EdnKeyword, EdnSymbol};
-    use crate::reader::read_string;
+    use crate::read_string;
 
     fn hash_edn(v: &Edn<'_>) -> u64 {
         let mut h = DefaultHasher::new();

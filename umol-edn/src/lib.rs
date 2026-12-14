@@ -186,10 +186,8 @@ pub(crate) mod edn;
 pub(crate) mod error;
 pub(crate) mod formatter;
 pub(crate) mod list;
-pub(crate) mod parser;
-pub(crate) mod reader;
+mod parser;
 pub(crate) mod set;
-pub(crate) mod streaming;
 pub(crate) mod tagged;
 pub(crate) mod tags;
 pub(crate) mod traits;
@@ -204,8 +202,8 @@ pub use config::{DuplicateKeyPolicy, ParseConfig, TagFn, TagReaders};
 pub use edn::{Edn, EdnKeyword, EdnSymbol};
 pub use error::{DeError, EdnError, ParseError, SerError};
 pub use formatter::FormatConfig;
-pub use reader::{read_all, read_all_with, read_string, read_string_with, Reader};
-pub use streaming::EdnStreamDeserializer;
+pub use parser::tree::{read_all, read_all_with, read_string, read_string_with, Reader};
+pub use parser::EdnStreamDeserializer;
 #[cfg(feature = "jiff")]
 pub use tags::inst_to_edn;
 #[cfg(feature = "uuid")]

@@ -365,7 +365,7 @@ covers conversion from either a tree or a cursor. For example,
 
 | Operation | What the caller supplies or can rely on |
 | --- | --- |
-| [Native cursor](../umol-edn/src/streaming.rs) | The cursor counts depth. The caller pairs delimiters when assembling a form byte by byte. Consuming `[` and `)` from `[)` succeeds and `expect_eof` finds no remaining input. Both `peek_byte` and a nonmatching `try_consume_byte` advance past separators, comments and discards. Either can fail on a malformed discard. |
+| [Native cursor](../umol-edn/src/parser/cursor.rs) | The cursor counts depth. The caller pairs delimiters when assembling a form byte by byte. Consuming `[` and `)` from `[)` succeeds and `expect_eof` finds no remaining input. Both `peek_byte` and a nonmatching `try_consume_byte` advance past separators, comments and discards. Either can fail on a malformed discard. |
 | [Native conversion](../umol-edn/src/traits.rs) | A successful `FromEdn::from_edn_stream` consumes exactly one value. Sequence loops rely on progress and the enclosing reader needs the next form or delimiter intact. An error can leave the cursor inside the value. A successful `read_value_slice` establishes only [readability](../umol-edn/spec/edn-spec.md#3-discard). |
 | [Map fields](../umol-edn/src/collections.rs) | Looking up a present field marks it read before converting it. For `{:n false}`, `optional::<i64>("n")` fails but `finalize` succeeds. Propagate field errors separately. Finalization checks only for unread keys. |
 | [Serde iteration](../umol-edn/src/de.rs) | On `true 2 [`, the iterator for `i64` gives a conversion error, then `2`, then one parse error and stops. Conversion has already consumed a complete form. Parsing can fail inside one. |
@@ -1240,7 +1240,7 @@ The only dependency on work in 271 is the cursor method used in S1b.
   probe passed with a workspace-inherited `reader-lib` alias. The ordinary
   macro and derive tests, doctests and graph-IR library build also passed.
 
-- **S0e · Breaking** [dep: none] **Completed.** [Tag dispatch](../umol-edn/src/parser.rs)
+- **S0e · Breaking** [dep: none] **Completed.** [Tag dispatch](../umol-edn/src/parser/tree.rs)
   requires `jiff` for `#inst` and `uuid` for `#uuid` (D14). A missing feature
   produces `UnsupportedFeature` at the start of the tag name, before the
   payload or callback. [§§15–17](../umol-edn/spec/edn-spec.md#15-tagged-literals),
@@ -1259,26 +1259,28 @@ The only dependency on work in 271 is the cursor method used in S1b.
 
 ### S1 — Readers and formatting
 
-- **S1a · Breaking** [dep: S0e] **Separate the two readers** (S11,
-  N3). Put the shared grammar, context and form boundaries in the parser
-  parent. Have the tree and cursor modules import from it. Declare
-  `EdnStreamDeserializer` in the parent so both children can access its
-  private fields. Implement `read_value` beside the private `parse_next`
-  in the tree reader and the direct operations in the cursor module.
-  Move the existing tag name predicate into the parent so `Display`
-  need not import the identifier scanner or `IdentifierKind`. Use
-  `from_value(read_string(s)?)` in `serde::from_str` to keep the default
-  configuration private to the readers. Move `read_sequence_start`
-  to [traits.rs](../umol-edn/src/traits.rs) as a private function for
-  vector, array and tuple conversions. Check list and vector inputs
-  followed by another form. Name the cursor's separator operation
-  `skip_ws_and_discards`. Consume delimiters directly
-  where dispatch already established the byte. State that the shared
-  string and character scanners start at the opening quote and backslash
-  respectively, as established by dispatch. Check token boundaries,
-  comments, discards, nesting and the next cursor position against the
-  [separator examples](#edn-semantics). Include a failed byte match
-  after a discard and a successful nested read followed by its closer.
+- **S1a · Breaking** [dep: S0e] **Completed.** The [parser](../umol-edn/src/parser.rs)
+  owns the shared grammar, form boundaries, depth, default configuration
+  and private state of `EdnStreamDeserializer` (S11, N3). The
+  [tree reader](../umol-edn/src/parser/tree.rs) implements `read_value`
+  beside `parse_next` and consumes delimiters already identified by
+  dispatch. The [cursor](../umol-edn/src/parser/cursor.rs) reads primitives
+  directly. Its `skip_ws_and_discards` advances past comments and readable
+  discards even when the next byte fails to match. Formatting imports
+  only `is_ws` and `is_valid_tag` from the parser. `serde::from_str` calls
+  `from_value(read_string(s)?)`. Public imports and signatures are unchanged.
+
+  [Native conversions](../umol-edn/src/traits.rs) select a list or vector
+  with the private `traits::read_sequence_start`. Tests cover vectors,
+  arrays and tuples followed by another form. The [whitespace tests](../umol-edn/tests/whitespace.rs)
+  check all 156 separator combinations, including cursor positions after
+  a failed byte match, a peek and a nested read before its closer.
+  All 1,404 [derived comparisons](#edn-semantics) passed on replay.
+  The default and all-feature EDN suites, Clippy, rustdoc and graph-IR
+  library check passed. Both all-feature benchmarks ran in test mode.
+  The [allocation benchmark](../umol-edn/benches/memory.rs) recorded zero
+  heap requests for skipping, slicing and discarding both flat and nested
+  vectors of 1,024 elements.
 
 - **S1b · Additive** [dep: 271 S6a.3] **Move already parsed values**
   (V6, V7, S12, D11). Use the [cursor method](#reader-boundary)

@@ -54,6 +54,55 @@ fn test_read_string_whitespace(
 }
 
 #[rstest]
+#[case::plain("")]
+#[case::cr(";é\r")]
+#[case::lf(";é\n")]
+#[case::crlf(";é\r\n")]
+#[case::nested("#_ #_ [1] {:x 2}")]
+#[case::instant(r#"#_ #inst "2025-01-02T03:04:05Z""#)]
+fn test_edn_stream_deserializer_read_value_separators(
+    separators: [char; 26],
+    #[case] ignored: &str,
+) {
+    for sep in separators {
+        let gap = if ignored.is_empty() {
+            sep.to_string()
+        } else {
+            format!("{sep}{ignored}{sep}")
+        };
+        let input = format!(r#"[7{gap}:λ{gap}"a\nb"{gap}(3)]"#);
+        let nested = Edn::List(vec![Edn::Int(3)].into());
+        let items = [
+            Edn::Int(7),
+            Edn::keyword("λ"),
+            Edn::string("a\nb"),
+            nested.clone(),
+        ];
+        let Edn::Vector(values) = read_string(&input).unwrap() else {
+            panic!("expected a vector for {input:?}");
+        };
+        assert_eq!(values.as_ref(), items.as_slice(), "{input:?}");
+
+        let mut stream = EdnStreamDeserializer::new(&input);
+        stream.consume_byte(b'[').unwrap();
+        assert_eq!(stream.read_i64(), Ok(7));
+        assert_eq!(stream.try_consume_byte(b']'), Ok(false));
+        assert_eq!(stream.position(), 2 + gap.len(), "{input:?}");
+        assert_eq!(stream.read_keyword_name(), Ok("λ"));
+        let before = stream.position();
+        assert_eq!(stream.peek_byte(), Ok(Some(b'"')));
+        assert_eq!(stream.position(), before + gap.len());
+        assert_eq!(stream.read_string().unwrap(), "a\nb");
+        let value = stream.read_value().unwrap();
+        assert_eq!(value.kind(), nested.kind());
+        assert_eq!(value, nested);
+        assert_eq!(stream.position(), input.len() - 1);
+        stream.consume_byte(b']').unwrap();
+        stream.expect_eof().unwrap();
+    }
+}
+
+#[rstest]
 fn test_read_string_contents(separators: [char; 26]) {
     for sep in separators {
         let contents = format!("{sep}a{sep}b{sep}");

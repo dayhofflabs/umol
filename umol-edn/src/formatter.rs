@@ -351,7 +351,7 @@ mod tests {
     use super::*;
     use crate::collections::EdnMap;
     use crate::edn::{Edn, EdnKeyword};
-    use crate::reader::read_string;
+    use crate::{read_string, read_string_with, ParseConfig};
 
     fn fmt_default() -> FormatConfig {
         FormatConfig::default()
@@ -618,8 +618,6 @@ mod tests {
 
     #[test]
     fn test_formatter_tagged_nested_collection() {
-        use crate::config::ParseConfig;
-        use crate::reader::read_string_with;
         let config = ParseConfig {
             allow_unqualified_user_tags: true,
             ..Default::default()

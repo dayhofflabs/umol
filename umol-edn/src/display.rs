@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::collections::sort_by_edn;
 use crate::edn::Edn;
-use crate::parser::{is_ws, scan_identifier, IdentifierKind};
+use crate::parser::{is_valid_tag, is_ws};
 
 impl fmt::Display for Edn<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -56,10 +56,6 @@ impl fmt::Display for Edn<'_> {
             }
         }
     }
-}
-
-fn is_valid_tag(s: &str) -> bool {
-    scan_identifier(s, 0, IdentifierKind::Tag).is_ok_and(|tag| tag.len() == s.len())
 }
 
 fn format_float(f: &mut fmt::Formatter<'_>, v: f64) -> fmt::Result {
@@ -127,7 +123,7 @@ mod tests {
 
     use crate::collections::{EdnMap, EdnSet};
     use crate::edn::{Edn, EdnKeyword, EdnSymbol};
-    use crate::reader::read_string;
+    use crate::read_string;
 
     #[rstest]
     #[case::nil(Edn::Nil, "nil")]

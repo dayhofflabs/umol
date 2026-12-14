@@ -1089,12 +1089,11 @@ mod tests {
 
     use crate::de::{from_str, from_value};
     use crate::edn::{Edn, EdnKeyword};
-    use crate::reader::read_string;
     use crate::ser::{
         to_string, to_string_pretty, to_string_with, to_value, EdnSerializer, EdnTreeSerializer,
     };
     use crate::serde::DynEdn;
-    use crate::FormatConfig;
+    use crate::{read_string, FormatConfig};
 
     #[rstest]
     #[case::true_val(true, "true")]

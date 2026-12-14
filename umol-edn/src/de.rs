@@ -15,10 +15,10 @@ use crate::collections::{EdnMap, EdnSeq, EdnSeqIntoIter};
 use crate::config::ParseConfig;
 use crate::edn::Edn;
 use crate::error::{DeError, EdnError};
-use crate::reader::{default_config, read_string_with, Reader};
 #[cfg(feature = "bignum")]
 use crate::serde::{BIGDECIMAL_TOKEN, BIGINT_TOKEN};
 use crate::serde::{KEYWORD_TOKEN, LIST_TOKEN, SET_TOKEN, SYMBOL_TOKEN, TAGGED_TOKEN, VALUE_TOKEN};
+use crate::{read_string, read_string_with, Reader};
 
 /// Deserialize a Rust value from an EDN string.
 ///
@@ -27,7 +27,7 @@ use crate::serde::{KEYWORD_TOKEN, LIST_TOKEN, SET_TOKEN, SYMBOL_TOKEN, TAGGED_TO
 /// `from_edn_str` for single-pass parser-deserializer fusion; this serde
 /// path is for foreign types whose `Deserialize` impl we do not control.
 pub fn from_str<'a, T: Deserialize<'a>>(s: &'a str) -> Result<T, EdnError> {
-    from_str_with(s, default_config())
+    from_value(read_string(s)?)
 }
 
 /// Deserialize a Rust value from an EDN string using a custom config.
@@ -836,7 +836,6 @@ mod tests {
     use crate::de::{from_str, from_str_with, from_value};
     use crate::edn::{EdnKeyword, EdnSymbol};
     use crate::error::ParseError;
-    use crate::read_string;
     use crate::serde::{DynEdn, EdnTagged};
 
     /// Permit unqualified variant tags such as `#Variant`.

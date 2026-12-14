@@ -23,9 +23,6 @@ use ::serde::de::Error as SerdeDeError;
 #[cfg(feature = "serde")]
 use ::serde::ser::Error as SerdeSerError;
 use thiserror::Error;
-use winnow::error::{ErrMode, ParserError};
-use winnow::stream::Location;
-use winnow::LocatingSlice;
 
 /// EDN error. Dispatches to one of [`ParseError`], [`DeError`], or
 /// [`SerError`] depending on which phase failed.
@@ -206,30 +203,6 @@ fn fmt_path(path: &[String]) -> String {
     }
 }
 
-impl<'a> ParserError<LocatingSlice<&'a str>> for ParseError {
-    type Inner = Self;
-
-    fn from_input(input: &LocatingSlice<&'a str>) -> Self {
-        let offset = input.current_token_start();
-        match input.as_ref().chars().next() {
-            Some(c) => ParseError::UnexpectedToken { offset, found: c },
-            None => ParseError::UnexpectedEof { offset },
-        }
-    }
-
-    fn into_inner(self) -> Result<Self::Inner, Self> {
-        Ok(self)
-    }
-}
-
-/// Extract `ParseError` from `ErrMode<ParseError>`.
-pub(crate) fn unwrap_err(e: ErrMode<ParseError>, input_len: usize) -> ParseError {
-    match e {
-        ErrMode::Backtrack(e) | ErrMode::Cut(e) => e,
-        ErrMode::Incomplete(_) => ParseError::UnexpectedEof { offset: input_len },
-    }
-}
-
 #[cfg(feature = "serde")]
 impl SerdeDeError for EdnError {
     fn custom<T: fmt::Display>(msg: T) -> Self {
@@ -247,9 +220,8 @@ impl SerdeSerError for EdnError {
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
-    use winnow::error::{ErrMode, Needed};
 
-    use super::{unwrap_err, DeError, EdnError, ParseError, SerError};
+    use super::{DeError, EdnError, ParseError, SerError};
 
     #[rstest]
     #[case::eof(
@@ -294,13 +266,5 @@ mod tests {
     #[case::serialization(EdnError::Ser(SerError::Unsupported("value")))]
     fn test_edn_error_shift_offset_identity(#[case] error: EdnError) {
         assert_eq!(error.clone().shift_offset(6), error);
-    }
-
-    #[rstest]
-    #[case::incomplete(ErrMode::Incomplete(Needed::Unknown), ParseError::UnexpectedEof { offset: 9 })]
-    #[case::cut(ErrMode::Cut(ParseError::InvalidEscape { offset: 5 }), ParseError::InvalidEscape { offset: 5 })]
-    #[case::backtrack(ErrMode::Backtrack(ParseError::InvalidNumber { offset: 2 }), ParseError::InvalidNumber { offset: 2 })]
-    fn test_unwrap_err(#[case] error: ErrMode<ParseError>, #[case] expected: ParseError) {
-        assert_eq!(unwrap_err(error, 9), expected);
     }
 }

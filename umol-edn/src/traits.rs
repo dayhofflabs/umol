@@ -40,8 +40,8 @@ use crate::collections::{EdnMap, EdnSeq, EdnSet};
 #[cfg(feature = "bignum")]
 use crate::edn::EdnBigDecimal;
 use crate::edn::{Edn, EdnKeyword, EdnSymbol};
-use crate::error::{DeError, EdnError};
-use crate::streaming::EdnStreamDeserializer;
+use crate::error::{DeError, EdnError, ParseError};
+use crate::EdnStreamDeserializer;
 
 // Variant discriminator strings come from `Edn::kind()`.
 
@@ -365,6 +365,15 @@ impl<T: ToEdn> ToEdn for Option<T> {
     }
 }
 
+fn read_sequence_start(stream: &mut EdnStreamDeserializer<'_>) -> Result<u8, ParseError> {
+    if stream.try_consume_byte(b'[')? {
+        Ok(b']')
+    } else {
+        stream.consume_byte(b'(')?;
+        Ok(b')')
+    }
+}
+
 impl<'de, T: FromEdn<'de>> FromEdn<'de> for Vec<T> {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
         let seq = match edn {
@@ -381,7 +390,7 @@ impl<'de, T: FromEdn<'de>> FromEdn<'de> for Vec<T> {
     }
 
     fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
-        let end = stream.read_sequence_start()?;
+        let end = read_sequence_start(stream)?;
         let mut values = Vec::new();
         while !stream.try_consume_byte(end)? {
             values.push(T::from_edn_stream(stream)?);
@@ -424,7 +433,7 @@ impl<'de, T: FromEdn<'de>, const N: usize> FromEdn<'de> for [T; N] {
     }
 
     fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
-        let end = stream.read_sequence_start()?;
+        let end = read_sequence_start(stream)?;
         let mut values = Vec::with_capacity(N);
         for _ in 0..N {
             if stream.try_consume_byte(end)? {
@@ -477,7 +486,7 @@ macro_rules! impl_tuple {
             }
 
             fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
-                let end = stream.read_sequence_start()?;
+                let end = read_sequence_start(stream)?;
                 let value = ($($t::from_edn_stream(stream)?,)+);
                 stream.consume_byte(end)?;
                 Ok(value)
@@ -872,7 +881,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::{read_all, ParseError};
+    use crate::read_all;
 
     #[rstest]
     #[case::bool_true(true)]
@@ -959,6 +968,15 @@ mod tests {
     }
 
     #[rstest]
+    #[case::list("(1 #_ 2 3):end")]
+    #[case::vector("[1 #_ 2 3]:end")]
+    fn test_vec_from_edn_stream(#[case] input: &str) {
+        let mut stream = EdnStreamDeserializer::new(input);
+        assert_eq!(Vec::<i64>::from_edn_stream(&mut stream), Ok(vec![1, 3]));
+        assert_eq!(stream.read_keyword_name(), Ok("end"));
+    }
+
+    #[rstest]
     #[case::some(Some(7))]
     #[case::none(None)]
     fn test_option_roundtrip(#[case] v: Option<i32>) {
@@ -971,6 +989,15 @@ mod tests {
         let arr = [1i32, 2, 3];
         let e = arr.to_edn();
         assert_eq!(<[i32; 3]>::from_edn(&e).unwrap(), arr);
+    }
+
+    #[rstest]
+    #[case::list("(1 3 #_ 5):end")]
+    #[case::vector("[1 3 #_ 5]:end")]
+    fn test_array_from_edn_stream(#[case] input: &str) {
+        let mut stream = EdnStreamDeserializer::new(input);
+        assert_eq!(<[i64; 2]>::from_edn_stream(&mut stream), Ok([1, 3]));
+        assert_eq!(stream.read_keyword_name(), Ok("end"));
     }
 
     #[test]

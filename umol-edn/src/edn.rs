@@ -24,7 +24,7 @@ use num_bigint::BigInt;
 pub use crate::bigdecimal::EdnBigDecimal;
 use crate::collections::{EdnKeyRef, EdnMap, EdnSeq, EdnSet};
 use crate::error::EdnError;
-use crate::reader::read_string;
+use crate::read_string;
 #[cfg(feature = "serde")]
 use crate::serde::{KEYWORD_TOKEN, SYMBOL_TOKEN};
 use crate::tags::TagKey;
