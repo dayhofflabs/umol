@@ -1222,12 +1222,13 @@ The only dependency on work in 271 is the cursor method used in S1b.
   tests passed with `serde` alone and the library, conformance and parity
   suites passed with all features.
 
-- **S0d · Additive** [dep: none] **Isolate generated bindings** (V3,
-  V4, N1, T6). In [the writer derive](../umol-edn-macros/src/derive_to_edn.rs),
-  keep map locals and pattern bindings distinct from the caller's
-  fields and predicates. Compile the [three examples](#derives) through
-  the exported derive. Check the emitted maps with optional fields
-  present and absent and with both predicate outcomes.
+- **S0d · Additive** [dep: none] **Completed.** The [writer derive](../umol-edn-macros/src/derive_to_edn.rs)
+  uses mixed-site spans for generated locals (V3, V4, N1, T6). Enum
+  patterns bind each field to a generated name. Caller-supplied `skip_if`
+  paths keep their original spans. The [derive tests](../umol-edn/tests/derives.rs)
+  compile the [three examples](#derives) and check the emitted maps for
+  both outcomes of `m` and all four combinations of `is_zero` and an
+  optional field. They passed with `macros` alone and with all features.
 
 - **S0d.1 · Additive** [dep: S0d] **Support renamed dependencies**.
   Add `proc-macro-crate` to [umol-edn-macros](../umol-edn-macros/Cargo.toml)

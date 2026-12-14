@@ -38,8 +38,8 @@
 //! Override with `#[edn(rename = "...")]`. Each variant must have a distinct name.
 
 use heck::ToKebabCase;
-use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
+use proc_macro2::{Span, TokenStream as TokenStream2};
+use quote::{format_ident, quote, quote_spanned};
 use syn::{
     Data, DataEnum, DataStruct, DeriveInput, Fields, FieldsNamed, GenericArgument, PathArguments,
     Type,
@@ -70,49 +70,20 @@ fn expand_struct(
     struct_name: &syn::Ident,
     fields: &FieldsNamed,
 ) -> Result<TokenStream2, syn::Error> {
-    let mut inserts = Vec::new();
     let fields = parse_fields(fields)?;
     let len = fields.len();
-
-    for info in fields {
-        let ident = info.ident;
-        let key = info.key;
-
-        let insert = match &info.ser {
-            FieldSer::Skip => continue,
-            FieldSer::Option => quote! {
-                if let ::std::option::Option::Some(__v) = &self.#ident {
-                    m.insert(
-                        ::umol_edn::Edn::keyword(#key),
-                        ::umol_edn::ToEdn::to_edn(__v),
-                    );
-                }
-            },
-            FieldSer::SkipIf(predicate) => quote! {
-                if !#predicate(&self.#ident) {
-                    m.insert(
-                        ::umol_edn::Edn::keyword(#key),
-                        ::umol_edn::ToEdn::to_edn(&self.#ident),
-                    );
-                }
-            },
-            FieldSer::Normal => quote! {
-                m.insert(
-                    ::umol_edn::Edn::keyword(#key),
-                    ::umol_edn::ToEdn::to_edn(&self.#ident),
-                );
-            },
-        };
-
-        inserts.push(insert);
-    }
+    let map = syn::Ident::new("m", Span::mixed_site());
+    let inserts = fields.iter().map(|field| {
+        let ident = &field.ident;
+        field.expand_insert(&map, quote! { &self.#ident })
+    });
 
     Ok(quote! {
         impl ::umol_edn::ToEdn for #struct_name {
             fn to_edn(&self) -> ::umol_edn::Edn<'static> {
-                let mut m = ::umol_edn::EdnMap::with_capacity(#len);
+                let mut #map = ::umol_edn::EdnMap::with_capacity(#len);
                 #(#inserts)*
-                ::umol_edn::Edn::Map(m)
+                ::umol_edn::Edn::Map(#map)
             }
         }
     })
@@ -120,6 +91,7 @@ fn expand_struct(
 
 // Enums
 fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::Error> {
+    let span = Span::mixed_site();
     let mut arms = Vec::new();
     let mut keys = Vec::with_capacity(data.variants.len());
 
@@ -141,12 +113,12 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::
                 quote! { Self::#ident(_) => ::umol_edn::Edn::keyword(#key), }
             }
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
-                quote! {
-                    #name::#ident(ref __v0) => {
+                quote_spanned! {span=>
+                    #name::#ident(__field_0) => {
                         let mut __m = ::umol_edn::EdnMap::with_capacity(1);
                         __m.insert(
                             ::umol_edn::Edn::keyword(#key),
-                            ::umol_edn::ToEdn::to_edn(__v0),
+                            ::umol_edn::ToEdn::to_edn(__field_0),
                         );
                         ::umol_edn::Edn::Map(__m)
                     }
@@ -159,12 +131,12 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::
                     if FieldAttrs::parse(&field.attrs)?.skip {
                         field_refs.push(quote! { _ });
                     } else {
-                        let binding = syn::Ident::new(&format!("__v{index}"), ident.span());
-                        field_refs.push(quote! { ref #binding });
+                        let binding = format_ident!("__field_{index}", span = span);
+                        field_refs.push(quote! { #binding });
                         field_edns.push(quote! { ::umol_edn::ToEdn::to_edn(#binding) });
                     }
                 }
-                quote! {
+                quote_spanned! {span=>
                     #name::#ident(#(#field_refs),*) => {
                         let mut __m = ::umol_edn::EdnMap::with_capacity(1);
                         __m.insert(
@@ -178,63 +150,31 @@ fn expand_enum(name: &syn::Ident, data: &DataEnum) -> Result<TokenStream2, syn::
                 }
             }
             Fields::Named(fields) => {
-                let parsed_fields = parse_fields(fields)?;
-
+                let fields = parse_fields(fields)?;
+                let inner = syn::Ident::new("__inner", span);
                 let mut field_refs = Vec::new();
                 let mut field_inserts = Vec::new();
-                let field_count = parsed_fields.len();
+                let field_count = fields.len();
 
-                for fi in &parsed_fields {
-                    let f_ident = &fi.ident;
-                    let f_key = &fi.key;
-
-                    match &fi.ser {
-                        FieldSer::Skip => {
-                            field_refs.push(quote! { #f_ident: _ });
-                            continue;
-                        }
-                        FieldSer::Option => {
-                            field_refs.push(quote! { ref #f_ident });
-                            field_inserts.push(quote! {
-                                if let ::std::option::Option::Some(__v) = #f_ident {
-                                    __inner.insert(
-                                        ::umol_edn::Edn::keyword(#f_key),
-                                        ::umol_edn::ToEdn::to_edn(__v),
-                                    );
-                                }
-                            });
-                        }
-                        FieldSer::SkipIf(predicate) => {
-                            field_refs.push(quote! { ref #f_ident });
-                            field_inserts.push(quote! {
-                                if !#predicate(#f_ident) {
-                                    __inner.insert(
-                                        ::umol_edn::Edn::keyword(#f_key),
-                                        ::umol_edn::ToEdn::to_edn(#f_ident),
-                                    );
-                                }
-                            });
-                        }
-                        FieldSer::Normal => {
-                            field_refs.push(quote! { ref #f_ident });
-                            field_inserts.push(quote! {
-                                __inner.insert(
-                                    ::umol_edn::Edn::keyword(#f_key),
-                                    ::umol_edn::ToEdn::to_edn(#f_ident),
-                                );
-                            });
-                        }
+                for (index, field) in fields.iter().enumerate() {
+                    let field_ident = &field.ident;
+                    if matches!(field.ser, FieldSer::Skip) {
+                        field_refs.push(quote! { #field_ident: _ });
+                    } else {
+                        let binding = format_ident!("__field_{index}", span = span);
+                        field_refs.push(quote! { #field_ident: #binding });
+                        field_inserts.push(field.expand_insert(&inner, quote! { #binding }));
                     }
                 }
 
-                quote! {
+                quote_spanned! {span=>
                     #name::#ident { #(#field_refs),* } => {
-                        let mut __inner = ::umol_edn::EdnMap::with_capacity(#field_count);
+                        let mut #inner = ::umol_edn::EdnMap::with_capacity(#field_count);
                         #(#field_inserts)*
                         let mut __m = ::umol_edn::EdnMap::with_capacity(1);
                         __m.insert(
                             ::umol_edn::Edn::keyword(#key),
-                            ::umol_edn::Edn::Map(__inner),
+                            ::umol_edn::Edn::Map(#inner),
                         );
                         ::umol_edn::Edn::Map(__m)
                     }
@@ -344,6 +284,37 @@ struct FieldInfo {
     ident: syn::Ident,
     key: String,
     ser: FieldSer,
+}
+
+impl FieldInfo {
+    fn expand_insert(&self, map: &syn::Ident, value: TokenStream2) -> TokenStream2 {
+        let key = &self.key;
+        match &self.ser {
+            FieldSer::Skip => TokenStream2::new(),
+            FieldSer::Option => quote_spanned! {Span::mixed_site()=>
+                if let ::std::option::Option::Some(__value) = #value {
+                    #map.insert(
+                        ::umol_edn::Edn::keyword(#key),
+                        ::umol_edn::ToEdn::to_edn(__value),
+                    );
+                }
+            },
+            FieldSer::SkipIf(predicate) => quote! {
+                if !#predicate(#value) {
+                    #map.insert(
+                        ::umol_edn::Edn::keyword(#key),
+                        ::umol_edn::ToEdn::to_edn(#value),
+                    );
+                }
+            },
+            FieldSer::Normal => quote! {
+                #map.insert(
+                    ::umol_edn::Edn::keyword(#key),
+                    ::umol_edn::ToEdn::to_edn(#value),
+                );
+            },
+        }
+    }
 }
 
 fn parse_fields(fields: &FieldsNamed) -> syn::Result<Vec<FieldInfo>> {

@@ -781,6 +781,48 @@ fn is_zero(v: &i64) -> bool {
     *v == 0
 }
 
+#[derive(ToEdn)]
+enum Message {
+    Row {
+        #[edn(rename = "field")]
+        __inner: i64,
+        #[edn(skip_if = "is_zero")]
+        is_zero: i64,
+        count: Option<i64>,
+    },
+}
+
+#[rstest]
+#[case::zero_absent(0, None, "{:row {:field 3}}")]
+#[case::zero_present(0, Some(7), "{:row {:field 3 :count 7}}")]
+#[case::nonzero_absent(5, None, "{:row {:field 3 :is-zero 5}}")]
+#[case::nonzero_present(5, Some(7), "{:row {:field 3 :is-zero 5 :count 7}}")]
+fn test_message_to_edn(#[case] value: i64, #[case] count: Option<i64>, #[case] expected: &str) {
+    let message = Message::Row {
+        __inner: 3,
+        is_zero: value,
+        count,
+    };
+    assert_eq!(message.to_edn(), read_string(expected).unwrap());
+}
+
+fn m(value: &i64) -> bool {
+    *value < 0
+}
+
+#[derive(ToEdn)]
+struct Counter {
+    #[edn(skip_if = "m")]
+    n: i64,
+}
+
+#[rstest]
+#[case::negative(-1, "{}")]
+#[case::positive(5, "{:n 5}")]
+fn test_counter_to_edn(#[case] n: i64, #[case] expected: &str) {
+    assert_eq!(Counter { n }.to_edn(), read_string(expected).unwrap());
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, FromEdn, ToEdn)]
 struct Record {
     name: String,

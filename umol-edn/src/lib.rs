@@ -133,7 +133,7 @@
 //! | `rename = "key"` | Both | Override the EDN keyword for this field |
 //! | `default` | `FromEdn` | Use `Default::default()` when key is missing |
 //! | `skip` | Both | Omit the key or tuple position and use `Default::default()` on input |
-//! | `skip_if = "path"` | `ToEdn` | Omit from ser when `path(&field)` is true |
+//! | `skip_if = "path"` | `ToEdn` | Omit the field when `path(&field)` is true. The predicate may share the field's name. |
 //!
 //! A newtype variant with its only field skipped uses the unit spelling.
 //! A transparent wrapper with its field skipped writes `nil` and consumes
