@@ -16,7 +16,8 @@ ambiguity resolutions.
 
 ### `edn!` macro
 
-With the `macros` feature, construct `Edn` values using EDN syntax directly:
+Enable the `macros` feature to construct an `Edn` value directly from Rust
+tokens. The macro generates constructors at compile time.
 
 ```rust
 use umol_edn::edn;
@@ -24,14 +25,18 @@ use umol_edn::edn;
 let val = edn!({:name "Alice" :age 30});
 assert_eq!(val.get_keyword("name").unwrap().as_str(), Some("Alice"));
 
-let v = edn!([1 2 3 :keyword ns/sym #my/tag "value"]);
+let query = edn!([:find [?id ...] :where [?id :artist/first-name "Ada"]]);
 ```
 
-Without the `macros` feature, `edn!` accepts a string literal instead:
+`edn!("[1 2]")` constructs a string. For EDN text, use `read_string` with
+any feature set. It preserves identifier spelling and token boundaries
+that Rust can lose before expansion.
 
-```rust
-let val = edn!(r#"{:name "Alice" :age 30}"#);
-```
+The macro reads `ns / name` as `ns/name`, `+ 1` as `+1` and `first -name` as
+`first-name`. Use commas to separate forms, as in `edn!([+, 1 2])`.
+Duplicate keys and set members cause a compile error when visible to the
+macro. If two entries become equal only with `jiff` or `uuid`, construction
+panics. See the [Rust token conventions](spec/edn-spec.md#rust-literal-macro).
 
 ### Value-based parsing
 

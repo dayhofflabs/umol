@@ -197,6 +197,49 @@ pub use tags::inst_to_edn;
 pub use tags::uuid_to_edn;
 pub use traits::{FromEdn, ToEdn};
 #[cfg(feature = "macros")]
-pub use umol_edn_macros::{edn, FromEdn, ToEdn};
+/// Exactly one value must survive all discards. Joint punctuation such as
+/// `...` and `>=` forms a single symbol. Commas separate ambiguous tokens.
+///
+/// ```rust
+/// use umol_edn::{edn, Edn};
+/// assert_eq!(edn!(1 #_ 2), Edn::Int(1));
+/// assert_eq!(edn!(first-name), Edn::symbol("first-name"));
+/// assert_eq!(edn!("[1 2]"), Edn::string("[1 2]"));
+/// ```
+///
+/// A second value, an incomplete discard or an invalid name fails to compile.
+///
+/// ```compile_fail
+/// use umol_edn::edn;
+/// let _ = edn!(1 2);
+/// ```
+///
+/// ```compile_fail
+/// use umol_edn::edn;
+/// let _ = edn!(1 #_);
+/// ```
+///
+/// ```compile_fail
+/// use umol_edn::edn;
+/// let _ = edn!(:0);
+/// ```
+///
+/// Rust normalizes both identifiers to `Å` before expansion. Use
+/// [`read_string`] to preserve the exact spelling of EDN names.
+///
+/// ```compile_fail
+/// use umol_edn::edn;
+/// let _ = edn!({:Å 1 :Å 2});
+/// ```
+///
+/// Lists and vectors with equal elements count as the same set member.
+///
+/// ```compile_fail
+/// use umol_edn::edn;
+/// let _ = edn!(#{(1) [1]});
+/// ```
+pub use umol_edn_macros::edn;
+#[cfg(feature = "macros")]
+pub use umol_edn_macros::{FromEdn, ToEdn};
 
 pub mod serde;

@@ -477,6 +477,38 @@ Summary of decisions on underspecified areas of the EDN spec:
 | Struct field names                    | Keywords for native derives. See serde rules  | 13      |
 | Built-in tags without their feature   | Compare the exact decoded strings             | 16      |
 
+## Rust literal macro
+
+With the `macros` feature, `edn!` constructs one value from Rust tokens.
+The macro consumes all tokens and requires exactly one surviving form.
+For example, `edn!(1 #_ 2)` produces `Int(1)`. Both `edn!(1 2)` and
+`edn!(1 #_)` fail to compile.
+
+Rust keeps the spacing between punctuation tokens in `...` and `>=`, so
+each is one symbol. The separated forms `. . .` and `> =` produce three
+and two symbols respectively. Other boundaries disappear before expansion.
+Commas separate forms explicitly.
+
+| Rust tokens | Macro reading | Separate forms |
+| --- | --- | --- |
+| `ns / name` | `ns/name` | `ns, /, name` |
+| `+ 1` or `- 1` | Signed integer | `+, 1` or `-, 1` |
+| `first -name` | `first-name` | `first, -name` |
+| `? id` | `?id` | `?, id` |
+
+Rust normalizes identifiers to NFC. The macro checks the resulting names
+and rejects duplicate map keys and set members at compile time, including
+`{:Å 1 :Å 2}` and `#{(1) [1]}`. If equality depends on a feature as in
+section 16, the generated insertion panics on a duplicate and reports the
+one-based entry number. Discarded forms are checked at expansion only.
+
+Ordinary and raw Rust string literals become EDN strings. String contents
+and tag names borrow static data. Numbers are limited to `i64` and finite
+`f64`. Tags are constructed directly without invoking readers or validating
+payloads. Use `read_string` for EDN text, including character literals,
+`N` and `M` suffixes with `bignum`, and names whose exact spelling or
+punctuation matters.
+
 ## Round-tripping
 
 Semantic round-trip is guaranteed: parse → display → parse produces an equal

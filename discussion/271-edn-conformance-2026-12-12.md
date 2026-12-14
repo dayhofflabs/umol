@@ -156,10 +156,10 @@ the two spellings of café in Decision 8, `Å` and `Å`, `µ` and `μ`, and `H�
 Directly constructed `EdnMap` values also keep the three spellings of Å distinct.
 The current text reader rejects non-ASCII identifiers.
 
-Rust passes normalized identifier tokens to procedural macros. In the current
-`edn!({:Å 1 :Å 2})`, both keys reach the macro as U+00C5. The second insertion
-overwrites the first, leaving `{:Å 2}`. This limits what the bare-token macro can
-preserve. Decision 22 covers the duplicate that is visible to the macro.
+Rust passes normalized identifier tokens to procedural macros. In
+`edn!({:Å 1 :Å 2})`, both keys reach the macro as U+00C5. At `0408bd76a` the
+second insertion overwrote the first, leaving `{:Å 2}`. Under Decision 22
+the macro diagnoses the duplicate at expansion.
 
 ### Apostrophes in identifiers
 
@@ -686,9 +686,8 @@ EDN values directly in Rust and generate constructors at compile time. Fix the
 cases the existing procedural macro can resolve and document the conventions
 required by Rust tokenization. Keep this work within the existing macro crate.
 
-The [literal macro](../umol-edn-macros/src/lib.rs) and the text reader construct
-different values for several inputs. In a temporary probe, printing the results
-gave the following forms.
+The initial comparison of the [literal macro](../umol-edn-macros/src/lib.rs)
+and the text reader gave the following results.
 
 | Input | `edn!` | `read_string` |
 | --- | --- | --- |
@@ -704,7 +703,7 @@ gave the following forms.
 
 - Require exactly one surviving form and consume all tokens. Diagnose `edn!(1 2)`
   and the incomplete discard in `edn!(1 #_)`. Accept a complete final discard,
-  including `edn!([1 #_ 2])`, which currently fails.
+  including `edn!([1 #_ 2])`.
 - Use [Rust punctuation spacing](https://doc.rust-lang.org/proc_macro/enum.Spacing.html)
   to distinguish `...` from `. . .` and `>=` from `> =`. Tests should check the
   number and spelling of symbols and the actual list and vector variants.
@@ -712,15 +711,22 @@ gave the following forms.
   duplicate keys and set members, including keys that coincide after Rust
   normalization. Losing a spelling and silently overwriting a value are separate
   issues.
+- Two timestamp offsets can name the same instant with `jiff`. UUID case
+  variants can coincide with `uuid`. The macro cannot see the consuming
+  crate's choice of equality. For keys and members containing these tags,
+  use the result of insertion and panic on a collision with the entry number.
+  This keeps the direct `Edn` return type and needs no second lookup.
 
 ### Rust token conventions and limits
 
 The [namespace test](../umol-edn/tests/macros.rs) explicitly treats `ns / name`
 as one qualified symbol. Preserve that convention. Rust supplies the same token
 kinds and punctuation spacing for `a/b` and `a / b`, for `+1` and `+ 1`, and for
-`first-name` and `first -name`. A macro can choose a reading for each pair
-but cannot recover both readings from those tokens. It also receives identifiers
-after NFC normalization. Rust documents [source text recovery](https://doc.rust-lang.org/proc_macro/struct.Span.html#method.source_text)
+`first-name` and `first -name`. Read the sign as part of the number and the
+hyphen between identifiers as part of the name, so `:artist/first-name`
+works directly. Use commas for separate forms, as in `[a, /, b]`, `[+, 1 2]`
+or `[first, -name]`. Rust also supplies identifiers after NFC normalization.
+Rust documents [source text recovery](https://doc.rust-lang.org/proc_macro/struct.Span.html#method.source_text)
 as best effort for diagnostics. Use `read_string` for EDN source whose exact
 spacing or identifier spelling carries meaning.
 
@@ -1277,18 +1283,19 @@ for internal helpers and track open findings in this worklist.
   strings from the scalar batch and reduced pretty output from 186 to
   160 µs. The crate passed 1,634 tests with `serde` and 1,897 with all
   features, plus all-feature Clippy across all targets.
-- **S5c · Breaking** [dep: S2b, S3d] In `umol-edn-macros/src/lib.rs`,
-  keep `edn!` generating constructors (Decision 22). Consume all tokens,
-  distinguish complete and incomplete discards, use joint punctuation and
-  validate visible names. Test exact `...`, `>=`, separated punctuation,
-  `ns / name` and the established sign convention. Cover trailing input,
-  `:0`, duplicate keys and set members, including NFC collisions. Use
-  compile-fail examples for expansion diagnostics. Distinguish duplicates
-  visible at expansion from those that depend on the consuming crate's
-  features. Check how the generated constructor reports the latter before
-  committing to a runtime failure mode.
-  Document the limits of slash, sign, hyphen and identifier recovery. Keep
-  the current macro crate and the separate text reader.
+- **S5c · Breaking** [dep: S2b, S3d] **Completed.** The
+  [literal macro](../umol-edn-macros/src/lib.rs) generates constructors for
+  one surviving form (Decision 22). It checks names, numbers and structural
+  duplicates at expansion. String literals and tag names borrow static data.
+  The [token conventions](../umol-edn/spec/edn-spec.md#rust-literal-macro)
+  cover punctuation, signs, slash, hyphen and normalization.
+  [Tests](../umol-edn/tests/macros.rs) check the exact Datalog symbols and
+  collection variants, discards and feature-dependent collisions. The
+  [compile-fail examples](../umol-edn/src/lib.rs) include the NFC collision.
+  Across both EDN crates, 1,335 tests passed with `macros,indexmap` and
+  1,982 with all features. Clippy passed for all targets with all features.
+  A downstream compiler check verified 20 diagnostics in each build and
+  both construction panics with debug assertions disabled.
 
 ### S6 — Specification and verification
 
