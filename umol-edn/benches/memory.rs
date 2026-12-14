@@ -10,12 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ::serde::{Deserialize, Serialize};
 #[cfg(feature = "jiff")]
 use jiff::Timestamp;
-use umol_edn::serde::{self, from_str, from_value, to_string, to_value};
-#[cfg(feature = "macros")]
-use umol_edn::FromEdn;
+use umol_edn::serde::{self, from_str, from_value, to_string, to_value, DynEdn};
 use umol_edn::{
-    read_all, read_string, read_string_with, DuplicateKeyPolicy, EdnKeyRef, EdnStreamDeserializer,
-    ParseConfig, Reader,
+    read_all, read_string, read_string_with, DuplicateKeyPolicy, Edn, EdnKeyRef, EdnMap, EdnSeq,
+    EdnSet, EdnStreamDeserializer, FromEdn, ParseConfig, Reader, ToEdn,
 };
 
 struct TrackingAlloc;
@@ -218,6 +216,20 @@ fn run_conformance() {
     };
     measure_form("vector", &rows);
     measure_form("flat", &flat);
+    measure("flat/Edn", || Edn::from_edn_str(&flat).unwrap());
+    measure("flat/EdnSeq", || EdnSeq::from_edn_str(&flat).unwrap());
+    measure("flat/DynEdn", || DynEdn::from_edn_str(&flat).unwrap());
+    for (label, input) in [
+        ("flat", flat.as_str()),
+        ("map", "{:a 1 :b 2}"),
+        ("set", "#{:a :b}"),
+        ("tags", "#a/b #a/b #a/b 1"),
+    ] {
+        let tree = read_string(input).unwrap();
+        measure(&format!("{label}/clone"), || tree.clone());
+        measure(&format!("{label}/to_edn"), || tree.to_edn());
+        measure(&format!("{label}/DynEdn_from_tree"), || DynEdn::from(&tree));
+    }
     for size in [16, 1024] {
         let mut keys = String::from("{");
         let mut members = String::from("#{");
@@ -229,6 +241,12 @@ fn run_conformance() {
         members.push('}');
         measure_form(&format!("map/{size}"), &keys);
         measure_form(&format!("set/{size}"), &members);
+        measure(&format!("map/{size}/EdnMap"), || {
+            EdnMap::from_edn_str(&keys).unwrap()
+        });
+        measure(&format!("set/{size}/EdnSet"), || {
+            EdnSet::from_edn_str(&members).unwrap()
+        });
     }
     #[cfg(feature = "bignum")]
     for exponent in [10, 100_000, -10, -100_000] {

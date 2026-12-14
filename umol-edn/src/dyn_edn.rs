@@ -60,12 +60,12 @@ use crate::edn::EdnBigDecimal;
 #[cfg(feature = "serde")]
 use crate::edn::{EdnKeyword, EdnSymbol};
 use crate::error::{DeError, EdnError};
-use crate::read_string_with;
 #[cfg(all(feature = "serde", feature = "bignum"))]
 use crate::serde::{BIGDECIMAL_TOKEN, BIGINT_TOKEN};
 #[cfg(feature = "serde")]
 use crate::serde::{KEYWORD_TOKEN, LIST_TOKEN, SET_TOKEN, SYMBOL_TOKEN, TAGGED_TOKEN, VALUE_TOKEN};
 use crate::traits::{FromEdn, ToEdn};
+use crate::{read_string_with, EdnStreamDeserializer};
 
 /// Owned EDN value. A lossless mirror of [`Edn<'static>`] for use where a
 /// fully owned, lifetime-free value is required.
@@ -111,7 +111,7 @@ impl From<Edn<'static>> for DynEdn {
 
 impl From<&Edn<'_>> for DynEdn {
     fn from(edn: &Edn<'_>) -> Self {
-        Self(edn.clone().into_owned())
+        Self(edn.to_edn())
     }
 }
 
@@ -136,7 +136,11 @@ impl FromStr for DynEdn {
 
 impl<'de> FromEdn<'de> for DynEdn {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
-        Ok(Self(edn.clone().into_owned()))
+        Ok(Self::from(edn))
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(Self(stream.read_value()?.into_owned()))
     }
 }
 
@@ -504,6 +508,7 @@ mod tests {
     use serde::de::value::{Error as SerdeValueError, I64Deserializer};
 
     use super::*;
+    use crate::read_string;
     #[cfg(feature = "serde")]
     use crate::serde::{from_str, to_string};
 
@@ -536,11 +541,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_value_from_edn() {
-        let edn = crate::read_string("[1 2 3]").unwrap();
-        let v = DynEdn::from_edn(&edn).unwrap();
-        assert_eq!(v.to_edn(), edn);
+    #[rstest]
+    fn test_dyn_edn_from_edn() {
+        let values = {
+            let input = String::from(r#"#app/note ("λ" "a\nb")"#);
+            let tree = read_string(&input).unwrap();
+            [
+                DynEdn::from(&tree),
+                DynEdn::from_edn(&tree).unwrap(),
+                DynEdn::from_edn_str(&input).unwrap(),
+            ]
+        };
+        for value in values {
+            let Edn::Tagged(Cow::Owned(tag), payload) = value.as_edn() else {
+                panic!("expected an owned tag");
+            };
+            assert_eq!(tag, "app/note");
+            let Edn::List(items) = payload.as_ref() else {
+                panic!("expected a list");
+            };
+            let [Edn::Str(Cow::Owned(name)), Edn::Str(Cow::Owned(text))] = items.as_ref() else {
+                panic!("expected owned strings");
+            };
+            assert_eq!(name, "λ");
+            assert_eq!(text, "a\nb");
+        }
+    }
+
+    #[rstest]
+    fn test_dyn_edn_from_edn_stream() {
+        let mut stream = EdnStreamDeserializer::new("#_ [0] [1 2 3]:end");
+        let value = DynEdn::from_edn_stream(&mut stream).unwrap();
+        let Edn::Vector(items) = value.to_edn() else {
+            panic!("expected a vector");
+        };
+        assert_eq!(items.as_ref(), &[Edn::Int(1), Edn::Int(2), Edn::Int(3)]);
+        assert_eq!(stream.read_keyword_name(), Ok("end"));
     }
 
     #[test]

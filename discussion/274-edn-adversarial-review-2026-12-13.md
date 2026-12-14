@@ -1282,15 +1282,36 @@ The only dependency on work in 271 is the cursor method used in S1b.
   heap requests for skipping, slicing and discarding both flat and nested
   vectors of 1,024 elements.
 
-- **S1b · Additive** [dep: 271 S6a.3] **Move already parsed values**
-  (V6, V7, S12, D11). Use the [cursor method](#reader-boundary)
-  to move native EDN containers out of an owned tree and to take ownership
-  once for `DynEdn`. Keep lookup and uniqueness rules for generic maps
-  and sets. Copy borrowed trees to owned output in one traversal where
-  cloning rebuilds containers twice. Retain safe array conversion and
-  remove the redundant length error. Check borrowing, escapes, wrong
-  shapes and vector output from `EdnSeq`. Compare the [allocation
-  examples](#ownership-and-collection-adapters) for vectors, maps and tags.
+- **S1b · Additive** [dep: 271 S6a.3] **Completed.** The [native readers](../umol-edn/src/traits.rs)
+  for `EdnMap`, `EdnSet` and `EdnSeq` move the container out of the value
+  returned by `read_value` (V6). [DynEdn](../umol-edn/src/dyn_edn.rs)
+  takes ownership of that value once. The reader still checks EDN
+  uniqueness. Generic map and set conversions are unchanged.
+  `Edn::to_edn` copies a borrowed tree in one traversal, preserving nested
+  list and vector variants (V7). `EdnSeq` itself always writes a vector
+  (D11). Array conversion rejects wrong lengths before converting elements.
+  Once all elements convert, the safe conversion to an array must succeed
+  (S12).
+
+  The all-feature [memory benchmark](../umol-edn/benches/memory.rs)
+  measured the following changes from S1a in the test profile. The first
+  three rows give peak heap bytes for 1,024 elements. The last three give
+  total bytes requested for an owned copy of an existing tree, identical
+  for `Edn::to_edn` and `DynEdn::from`. Retained bytes were unchanged.
+
+  | Operation and input | Before | After |
+  | --- | ---: | ---: |
+  | Read a flat integer vector as `EdnSeq` or `DynEdn` | 98,304 | 49,152 |
+  | Read keyword keys and integer values as `EdnMap` | 397,328 | 298,000 |
+  | Read keywords as `EdnSet` | 200,720 | 150,544 |
+  | Copy `{:a 1 :b 2}` | 794 | 398 |
+  | Copy `#{:a :b}` | 410 | 206 |
+  | Copy `#a/b #a/b #a/b 1` | 297 | 153 |
+
+  The default and all-feature EDN suites passed, including borrowing,
+  escapes, wrong shapes, cursor position and a [property test](../umol-edn/tests/property.rs)
+  of value and printed form after copying. Clippy, rustdoc and the
+  graph-IR library check passed.
 
 - **S1c · Additive** [dep: none] **Simplify Serde collection access**
   (V9, V10, X2, L11, T10, T11). Share the map access protocol for

@@ -9,6 +9,8 @@
 //! second occurrence after any EDN separator.
 //! Alongside independent values, equal keys built by reversing insertion
 //! order or exchanging lists and vectors exercise hashing and lookup.
+//! Copying a generated tree with ToEdn preserves its value and its printed
+//! form, which distinguishes lists from vectors even in nested collections.
 //! With Jiff, timestamps across its range exercise the UTC year limit and
 //! round-trip through EDN text to the same instant. Equivalent offsets
 //! preserve the hash and the order relative to a third instant.
@@ -27,7 +29,7 @@ use umol_edn::serde::EdnTagged;
 use umol_edn::{inst_to_edn, FromEdn};
 use umol_edn::{
     read_string, Edn, EdnError, EdnKeyRef, EdnKeyword, EdnMap, EdnSeq, EdnSet,
-    EdnStreamDeserializer, EdnSymbol, ParseError,
+    EdnStreamDeserializer, EdnSymbol, ParseError, ToEdn,
 };
 
 const WHITESPACE: &str =
@@ -308,6 +310,13 @@ proptest! {
             .ok();
         prop_assert_eq!(keyword, tree.as_deref());
         prop_assert_eq!(&string_or_keyword, &tree);
+    }
+
+    #[test]
+    fn test_edn_to_edn(edn in edn_strategy()) {
+        let copy = edn.to_edn();
+        prop_assert_eq!(&copy, &edn);
+        prop_assert_eq!(copy.to_string(), edn.to_string());
     }
 
     #[test]
