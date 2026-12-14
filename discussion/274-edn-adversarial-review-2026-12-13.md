@@ -1230,14 +1230,15 @@ The only dependency on work in 271 is the cursor method used in S1b.
   both outcomes of `m` and all four combinations of `is_zero` and an
   optional field. They passed with `macros` alone and with all features.
 
-- **S0d.1 · Additive** [dep: S0d] **Support renamed dependencies**.
-  Add `proc-macro-crate` to [umol-edn-macros](../umol-edn-macros/Cargo.toml)
-  and use the [resolved crate name](#renamed-dependencies) throughout
-  `edn!`, `FromEdn` and `ToEdn`. Test a small independent Cargo project
-  depending on the local `umol-edn` as `edn` with only `macros` enabled.
-  Construct a map with `edn!`, read it into a derived record and convert
-  it back. Check the field values and emitted map without an `extern crate`
-  alias. Keep the ordinary imports working in integration tests and doctests.
+- **S0d.1 · Additive** [dep: S0d] **Completed.** `edn!`, `FromEdn` and
+  `ToEdn` resolve the [Cargo dependency name](#renamed-dependencies) once
+  per expansion using `proc-macro-crate`. The [standalone project](../umol-edn/tests/renamed/Cargo.toml)
+  imports `umol-edn` as `edn` with only `macros` enabled. Run
+  `cargo run --manifest-path umol-edn/tests/renamed/Cargo.toml` to check
+  the fields read from a literal map and from text, and the map emitted
+  by the writer. This passed without an `extern crate` alias. A separate
+  probe passed with a workspace-inherited `reader-lib` alias. The ordinary
+  macro and derive tests, doctests and graph-IR library build also passed.
 
 - **S0e · Breaking** [dep: none] **Require the feature for each built-in
   tag** (D14). Apply the [reading rule](#reading-built-in-tags) in

@@ -107,6 +107,10 @@
 //! | `uuid` | Validate and compare `#uuid` by UUID, convert `uuid::Uuid` with `uuid_to_edn` |
 //! | `macros` | `#[derive(FromEdn, ToEdn)]`, `edn!` literal macro, field/container attributes |
 //!
+//! If you rename `umol-edn` in Cargo.toml, `edn!` and both derives use the
+//! new name automatically. For example, a dependency named `edn` lets you
+//! write `use edn::{edn, FromEdn, ToEdn};`.
+//!
 //! # Derive attributes
 //!
 //! The `macros` feature enables `#[derive(FromEdn)]` and `#[derive(ToEdn)]`.
