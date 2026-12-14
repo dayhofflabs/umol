@@ -1462,11 +1462,24 @@ The only dependency on work in 271 is the cursor method used in S1b.
   and all-feature EDN suites passed, along with Clippy, rustdoc and
   the parsing benchmark in test mode.
 
-- **S1h · Additive** [dep: S1d.1] **Write integers with `itoa`.** In
-  `format.rs`, write the decimal digits and sign from `itoa::Buffer`
-  directly to the formatter for `Edn::Int`.
-  Check zero, both signs and both `i64` limits alone and in collections.
-  Compare short and long [integer vectors](#integer-output-after-s6a).
+- **S1h · Additive** [dep: S1d.1] **Completed.** [Display](../umol-edn/src/format.rs)
+  writes the decimal spelling of `Edn::Int` directly from `itoa::Buffer`.
+  Configured output uses the same code for scalars. Tests check exact
+  output for zero, both signs and both `i64` limits alone and together
+  in a vector through both writers.
+
+  The [Criterion benchmark](../umol-edn/benches/parsing.rs) checks
+  each 1,024-integer vector against compact Serde before timing
+  `Edn::to_string`. Runs used the S1e settings with `a9586ed15` as the
+  baseline. The long input repeats eight values including both limits.
+
+  | Integers | Before | After |
+  | --- | ---: | ---: |
+  | −512 through 511 | 21.55 µs | 14.36 µs |
+  | 14–19 digit magnitudes | 26.92 µs | 18.97 µs |
+
+  The default, Serde-only and all-feature EDN suites passed, along
+  with Clippy, rustdoc and the parsing benchmark in test mode.
 
 - **S1i · Additive** [dep: S1d.1] **Skip sorting for empty and singleton
   collections.** In both writers in `format.rs`, iterate maps and sets

@@ -428,6 +428,27 @@ fn bench_display(c: &mut Criterion) {
         b.iter(|| black_box(&edn_large).to_string_with(&fmt))
     });
 
+    let short: Vec<i64> = (-512..512).collect();
+    let long = [
+        12_345_678_901_234,
+        -123_456_789_012_345,
+        1_234_567_890_123_456,
+        -12_345_678_901_234_567,
+        123_456_789_012_345_678,
+        -1_234_567_890_123_456_789,
+        i64::MIN,
+        i64::MAX,
+    ]
+    .repeat(128);
+    for (label, numbers) in [("short", short), ("long", long)] {
+        let expected = to_string(&numbers).unwrap();
+        let vector = Edn::Vector(numbers.into_iter().map(Edn::Int).collect());
+        assert_eq!(vector.to_string(), expected);
+        group.bench_function(format!("integer_1024/{label}"), |b| {
+            b.iter(|| black_box(&vector).to_string())
+        });
+    }
+
     let mut tab = "a".repeat(4096);
     tab.replace_range(2048..2049, "\t");
     for (label, input) in [

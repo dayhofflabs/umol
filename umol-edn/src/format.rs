@@ -17,7 +17,7 @@ impl Display for Edn<'_> {
             Edn::Nil => write!(f, "nil"),
             Edn::Bool(true) => write!(f, "true"),
             Edn::Bool(false) => write!(f, "false"),
-            Edn::Int(n) => write!(f, "{n}"),
+            Edn::Int(n) => f.write_str(ItoaBuffer::new().format(*n)),
             #[cfg(feature = "bignum")]
             Edn::BigInt(n) => write!(f, "{n}N"),
             Edn::Float(v) => format_float(f, *v),
@@ -414,8 +414,11 @@ mod tests {
     #[case::positive_int(Edn::Int(12), "12")]
     #[case::negative_int(Edn::Int(-1), "-1")]
     #[case::zero(Edn::Int(0), "0")]
-    fn test_display_primitives(#[case] edn: Edn<'_>, #[case] expected: &str) {
+    #[case::min(Edn::Int(i64::MIN), "-9223372036854775808")]
+    #[case::max(Edn::Int(i64::MAX), "9223372036854775807")]
+    fn test_edn_fmt_scalar(#[case] edn: Edn<'_>, #[case] expected: &str) {
         assert_eq!(edn.to_string(), expected);
+        assert_eq!(edn.to_string_with(&FormatConfig::default()), expected);
     }
 
     #[rstest]
@@ -483,8 +486,13 @@ mod tests {
     #[case::empty_list(Edn::List(vec![].into()), "()")]
     #[case::vector(Edn::Vector(vec![Edn::Int(1), Edn::Int(2), Edn::Int(3)].into()), "[1 2 3]")]
     #[case::empty_vector(Edn::Vector(vec![].into()), "[]")]
-    fn test_display_seq(#[case] edn: Edn<'_>, #[case] expected: &str) {
+    #[case::integers(
+        Edn::Vector([i64::MIN, -1, 0, 12, i64::MAX].into_iter().map(Edn::Int).collect()),
+        "[-9223372036854775808 -1 0 12 9223372036854775807]"
+    )]
+    fn test_edn_fmt_sequence(#[case] edn: Edn<'_>, #[case] expected: &str) {
         assert_eq!(edn.to_string(), expected);
+        assert_eq!(edn.to_string_with(&FormatConfig::default()), expected);
     }
 
     #[test]
