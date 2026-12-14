@@ -11,6 +11,9 @@ keywords = ["edn", "parser", "data-format", "clojure"]
 description = "EDN (Extensible Data Notation) parser, formatter, and serde integration."
 autobenches = false
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lib]
 bench = false
 

@@ -1,7 +1,7 @@
 # umol-edn
 
 Read, write and convert [Extensible Data Notation](https://github.com/edn-format/edn)
-in Rust. See the [crate specification](spec/edn-spec.md) for the supported
+in Rust. See the [crate specification][spec] for the supported
 grammar, extensions and reader limits.
 
 ## Installation
@@ -27,7 +27,7 @@ Without the corresponding feature, reading `#inst` or `#uuid` returns
 `ParseError::UnsupportedFeature` before parsing the payload or calling a custom reader.
 Skipping, slicing, direct construction and writing still work. Directly
 constructed payloads compare structurally when the feature is disabled.
-See the [timestamp range and precision limits](spec/edn-spec.md#instants).
+See the [timestamp range and precision limits][instants].
 
 ## Choosing a reader
 
@@ -130,7 +130,7 @@ The macro reads `ns / name` as `ns/name`, `+ 1` as `+1` and `first -name` as
 `first-name`. Use commas to separate forms, as in `edn!([+, 1 2])`.
 Construction panics on duplicate keys or set members and reports the
 one-based entry number. Discards check syntax only.
-See the [Rust token conventions](spec/edn-spec.md#rust-literal-macro).
+See the [Rust token conventions][macro].
 
 ### Serde deserialization
 
@@ -175,3 +175,7 @@ Inspired by [edamame](https://github.com/borkdude/edamame) (Clojure),
 ## License
 
 MIT OR Apache-2.0
+
+[spec]: https://github.com/dayhofflabs/umol/blob/0e30add06aca805c11c3c2b092fdd120c37e03d6/umol-edn/spec/edn-spec.md
+[instants]: https://github.com/dayhofflabs/umol/blob/0e30add06aca805c11c3c2b092fdd120c37e03d6/umol-edn/spec/edn-spec.md#instants
+[macro]: https://github.com/dayhofflabs/umol/blob/0e30add06aca805c11c3c2b092fdd120c37e03d6/umol-edn/spec/edn-spec.md#rust-literal-macro

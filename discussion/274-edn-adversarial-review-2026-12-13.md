@@ -1586,27 +1586,24 @@ The only dependency on work in 271 is the cursor method used in S1b.
   Rustdoc denied warnings and missing documentation in both crates.
   The default and all-feature EDN suites, macro tests and Clippy passed.
 
-- **S2d · Additive** [dep: S2c] **Prepare both crates for docs.rs**.
-  Set `all-features = true` under `[package.metadata.docs.rs]` in
-  [umol-edn](../umol-edn/Cargo.toml) and enable feature badges with
-  `#![cfg_attr(docsrs, feature(doc_cfg))]` in the
-  [crate root](../umol-edn/src/lib.rs). Keep the default feature set
-  empty. Make the [feature requirements for reading tags](#reading-built-in-tags)
-  visible alongside the equality rules for directly constructed values.
-  Link the crate introduction and [README](../umol-edn/README.md) to
-  the release's EDN specification, including the README link to the
-  [Rust literal macro](../umol-edn/spec/edn-spec.md#rust-literal-macro).
-  Give [umol-edn-macros](../umol-edn-macros/Cargo.toml) its own short
-  README directing users to the `macros` feature of `umol-edn`.
-  Inspect both packaged READMEs and the locally rendered nightly rustdoc
-  with `--cfg docsrs`. Check the specification links and feature badges
-  on optional items and re-exports, including the derives alongside
-  their always-available traits. [202](202-release-followups-2026-08-19.md#published-rust-documentation)
-  covers the published pages. Include EDN behavior changes in the
-  [workspace release review](../docs/development/releases.md#scope-and-documentation).
-  Compare accepted syntax, equality and feature requirements with the
-  preceding release. Identify migration guidance for the release notes,
-  including when callers need to enable `jiff` or `uuid` after S0e.
+- **S2d · Additive** [dep: S2c] **Completed.** The [docs.rs build](../umol-edn/Cargo.toml)
+  enables all features and [rustdoc](../umol-edn/src/lib.rs) displays
+  feature badges. Cargo defaults remain empty. The [macro README](../umol-edn-macros/README.md)
+  directs users to the `macros` feature. [Edn](../umol-edn/src/edn.rs)
+  describes reading and equality of built-in tags together.
+
+  Both packaged READMEs matched their sources. All four specification
+  links resolve locally to the packaged text and its sections at
+  `0e30add06`. [202](202-release-followups-2026-08-19.md#published-rust-documentation)
+  covers the live pages.
+
+  Nightly rustdoc with `--cfg docsrs` passed with warnings and missing
+  documentation denied. Inspection of 51 listings and item pages found
+  the expected 18 feature-gated exports, including both derives alongside
+  the unconditional traits. The `IndexMap` implementations and big-number
+  variants also carried their badges. Rust 1.87 checks, Clippy, default
+  rustdoc, and default and all-feature doctests, imports, tags, token and
+  whitespace tests passed for the affected crates.
 
 - **S2e · Additive** [dep: S0d.1, S2d] **Verify standalone EDN builds**.
   Add `.github/workflows/edn.yml` with `workflow_dispatch` and

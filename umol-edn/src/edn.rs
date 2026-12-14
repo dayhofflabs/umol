@@ -285,11 +285,15 @@ fn variant_ord(v: &Edn<'_>) -> u8 {
 /// `-0.0` and `0.0` are distinct keys. Names compare by exact spelling.
 ///
 /// Reading `#inst` requires `jiff` and reading `#uuid` requires `uuid`.
-/// Tagged values retain their payloads. For equal tags, valid `#inst` strings
-/// compare by timestamp with `jiff`, and valid `#uuid` strings compare by
-/// UUID with `uuid`. All other payloads compare as EDN values. For a given
-/// tag, valid interpreted values sort before malformed payloads constructed
-/// in Rust. Hashing and borrowed lookup use the same equality rules.
+/// The reader preserves the original spelling. For matching tags, valid
+/// payloads compare by timestamp or UUID, so equivalent spellings can
+/// collide as map keys or set members.
+///
+/// Direct construction and writing require neither feature. Without the
+/// corresponding feature, payloads compare as EDN values. With it, valid
+/// payloads sort before malformed ones of the same tag. Malformed payloads
+/// and user tag payloads compare structurally. Hashing and borrowed lookup
+/// follow the same rules.
 #[derive(Clone, Debug, Default)]
 pub enum Edn<'a> {
     #[default]

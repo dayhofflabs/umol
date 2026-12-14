@@ -1,4 +1,9 @@
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 //! Read, convert and write EDN (Extensible Data Notation).
+//!
+//! The [crate specification](https://github.com/dayhofflabs/umol/blob/0e30add06aca805c11c3c2b092fdd120c37e03d6/umol-edn/spec/edn-spec.md)
+//! describes the supported grammar, extensions, equality rules and reader limits.
 //!
 //! # Choosing a reader
 //!

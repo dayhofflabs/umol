@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme.workspace = true
+readme = "README.md"
 keywords = ["edn", "macros", "parser", "data-format"]
 description = "Procedural macros for the umol EDN parser."
 
