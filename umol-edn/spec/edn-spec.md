@@ -459,12 +459,18 @@ built-in payload rules.
 
 ### Built-in validation and custom readers
 
-`#inst` and `#uuid` require a string literal in every build. The corresponding
-feature enables validation of the decoded string. Without it, any string
-is accepted. `InvalidInst` and `InvalidUuid` point to the first byte of the
-payload after separators and discards, including the opening quote for
-an invalid string value. A missing payload at end of input produces
-`UnexpectedEof`.
+Reading `#inst` requires the `jiff` feature. Reading `#uuid` requires the
+`uuid` feature. If the feature is disabled, the reader returns
+`UnsupportedFeature` at the first byte of the tag name after `#`, before
+reading the payload. The same rule applies with a registered reader or
+with `allow_unqualified_user_tags` enabled. [Skipping](#3-discard) either
+tag requires no feature.
+
+With the feature enabled, the payload must be a string literal. The reader
+validates the decoded string. `InvalidInst` and `InvalidUuid` point to the
+first byte of the payload after separators and discards, including the
+opening quote for an invalid string value. A missing payload at end of
+input produces `UnexpectedEof`.
 
 `TagReaders::default` and `TagReaders::empty` both start empty.
 `TagReaders::get` returns only explicitly registered readers. Built-in
@@ -547,14 +553,17 @@ values described in section 15.
 - With `uuid`, `#uuid` compares by UUID. The case of hexadecimal digits
   makes no difference.
 
-Without the corresponding feature, the decoded strings must match exactly.
 Hashing, ordering, map keys and set membership follow the same rules.
-Enabling a feature can therefore make two map keys or set members equal.
-Printing preserves the stored string in either case.
+Printing preserves the stored string.
 
-**Rust construction.** A built-in tag constructed directly with a malformed
-payload compares structurally with other malformed values of that tag.
-When validation is enabled, valid values sort before malformed ones.
+**Rust construction.** `Edn::Tagged` and [`edn!`](#rust-literal-macro) can
+construct built-in tags without validating their payloads. Construction
+and writing require neither `jiff` nor `uuid`. Without the corresponding
+feature, payloads compare structurally, so two strings must match exactly.
+Enabling a feature can therefore make two directly constructed map keys or
+set members equal. With the feature enabled, valid values sort before
+malformed values of the same tag. Malformed payloads compare structurally
+with each other.
 
 ## 17. Ambiguity resolutions
 
@@ -574,7 +583,7 @@ Summary of decisions on underspecified areas of the EDN spec:
 | Unicode identifiers                   | Letters, numbers and selected combining marks  | 10      |
 | Identifier normalization              | Preserve the exact spelling                   | 16      |
 | Struct field names                    | Keywords for native derives. See serde rules  | 13      |
-| Built-in tags without their feature   | Compare the exact decoded strings             | 16      |
+| Built-in tags without their feature   | Reject on read. Compare constructed payloads structurally. | 15, 16 |
 
 ## Rust literal macro
 

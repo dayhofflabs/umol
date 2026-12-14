@@ -81,10 +81,17 @@ let edn = to_string_pretty(&vec![1, 2, 3]).unwrap(); // formatted with newlines
 | Feature  | Description                                               |
 | -------- | --------------------------------------------------------- |
 | `serde`  | Serde `Serialize`/`Deserialize` support, streaming parser |
-| `jiff`   | Validate and compare `#inst` by timestamp, convert `jiff::Timestamp` to EDN |
-| `uuid`   | Validate and compare `#uuid` by UUID, convert `uuid::Uuid` to EDN |
+| `jiff`   | Read `#inst`, compare by timestamp and convert `jiff::Timestamp` to EDN |
+| `uuid`   | Read `#uuid`, compare by UUID and convert `uuid::Uuid` to EDN |
 | `macros` | Proc-macro `edn!` with bare EDN syntax                    |
 | `bignum` | `N`/`M` suffix for BigInt/BigDecimal                      |
+
+Reading `#inst` requires `jiff` and reading `#uuid` requires `uuid`.
+Without the corresponding feature, the reader returns
+`ParseError::UnsupportedFeature` before reading the payload or calling a
+custom reader. You can still skip or slice the form, construct it with
+`Edn::Tagged` or `edn!`, and write it. Directly constructed payloads
+compare structurally when the feature is disabled.
 
 ## License
 

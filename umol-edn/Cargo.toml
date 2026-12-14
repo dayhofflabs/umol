@@ -9,6 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["edn", "parser", "data-format", "clojure"]
 description = "EDN (Extensible Data Notation) parser, formatter, and serde integration."
+autobenches = false
 
 [lib]
 bench = false

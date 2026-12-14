@@ -1,6 +1,8 @@
 //! Requested, peak and retained heap bytes for a single operation after warmup.
 //! Keep allocator instrumentation out of the Criterion timings.
 
+mod fixtures;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -171,10 +173,8 @@ fn run_conformance() {
         .map(|i| format!(":val-{i}"))
         .collect::<Vec<_>>()
         .join(" ");
-    for (label, input) in [
-        ("datalog", include_str!("datalog.edn")),
-        ("ascii", ascii.as_str()),
-    ] {
+    let (datalog_label, datalog, _) = fixtures::datalog();
+    for (label, input) in [(datalog_label, datalog), ("ascii", ascii.as_str())] {
         measure(&format!("{label}/read_all"), || read_all(input).unwrap());
         measure(&format!("{label}/iter"), || {
             for item in Reader::new(input) {
@@ -298,7 +298,7 @@ fn run_tags() {
             black_box(timestamp.parse::<Timestamp>().unwrap());
         }
     });
-    for (tag, payloads) in [("inst", inst), ("uuid", uuid)] {
+    for (tag, payloads) in [(fixtures::INST_TAG, inst), (fixtures::UUID_TAG, uuid)] {
         let mut input = String::from("{");
         let mut keys = Vec::new();
         for (i, payload) in payloads.iter().enumerate() {

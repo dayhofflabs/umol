@@ -219,17 +219,17 @@ fn test_parity_tagged_serde_edn_roundtrip() {
     assert_eq!(t, back);
 }
 
-#[test]
-fn test_parity_tagged_in_struct() {
+#[rstest]
+fn test_to_string_tagged_struct() {
     #[derive(Serialize, Deserialize, PartialEq, Debug)]
     struct S {
         marker: EdnTagged<String>,
     }
     let v = S {
-        marker: EdnTagged::new("inst", "2026-04-08T00:00:00Z".to_string()),
+        marker: EdnTagged::new("app/time", "2026-04-08T00:00:00Z".to_string()),
     };
     let s = to_string(&v).unwrap();
-    assert_eq!(s, "{:marker #inst \"2026-04-08T00:00:00Z\"}");
+    assert_eq!(s, r#"{:marker #app/time "2026-04-08T00:00:00Z"}"#);
     let back: S = from_str(&s).unwrap();
     assert_eq!(v, back);
 }
@@ -256,12 +256,12 @@ struct MixedTagged {
 }
 
 #[rstest]
-#[case::uuid(
+#[case::id(
     MixedTagged {
-        dynamic: EdnTagged::new("uuid", "550e8400-e29b-41d4-a716-446655440000".to_string()),
+        dynamic: EdnTagged::new("app/id", "550e8400-e29b-41d4-a716-446655440000".to_string()),
         event: Event::Click(17),
     },
-    r#"{:dynamic #uuid "550e8400-e29b-41d4-a716-446655440000" :event {:Click 17}}"#
+    r#"{:dynamic #app/id "550e8400-e29b-41d4-a716-446655440000" :event {:Click 17}}"#
 )]
 #[case::user(
     MixedTagged {
@@ -348,8 +348,8 @@ fn test_parity_bigdecimal_serde_edn_roundtrip() {
 #[case::list("(1 2 3)")]
 #[case::set("#{1 2}")]
 #[case::map(r#"{:name "salt" :count 2}"#)]
-#[case::tagged(r#"#inst "2026-04-08T00:00:00Z""#)]
-fn test_parity_value_lossless_edn_roundtrip(#[case] input: &str) {
+#[case::tagged(r#"#app/time "2026-04-08T00:00:00Z""#)]
+fn test_from_str_dyn_edn_roundtrip(#[case] input: &str) {
     let v: DynEdn = from_str(input).unwrap();
     let s = to_string(&v).unwrap();
     let v2: DynEdn = from_str(&s).unwrap();

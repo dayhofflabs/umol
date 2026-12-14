@@ -609,11 +609,11 @@ mod tests {
         assert_eq!(read_string(&result).unwrap(), edn);
     }
 
-    #[test]
-    fn test_formatter_tagged() {
-        let edn = read_string("#inst \"2026-04-08T00:00:00Z\"").unwrap();
-        let result = edn.to_string_with(&fmt_default());
-        assert_eq!(result, "#inst \"2026-04-08T00:00:00Z\"");
+    #[rstest]
+    fn test_edn_to_string_with_tagged() {
+        let input = r#"#app/time "2026-04-08T00:00:00Z""#;
+        let edn = read_string(input).unwrap();
+        assert_eq!(edn.to_string_with(&FormatConfig::default()), input);
     }
 
     #[test]
@@ -704,11 +704,11 @@ mod tests {
         assert_eq!(compact_len(&edn, 100), Some(3));
     }
 
-    #[test]
-    fn test_formatter_compact_len_tagged() {
-        let edn = read_string("#inst \"2026-04-08T00:00:00Z\"").unwrap();
-        // #inst  = 6 prefix, "2026-04-08T00:00:00Z" = 22 display → 28
-        assert_eq!(compact_len(&edn, 100), Some(28));
+    #[rstest]
+    fn test_compact_len_tagged() {
+        let input = r#"#app/time "2026-04-08T00:00:00Z""#;
+        let edn = read_string(input).unwrap();
+        assert_eq!(compact_len(&edn, 100), Some(input.len()));
     }
 
     #[test]

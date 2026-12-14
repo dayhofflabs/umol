@@ -119,6 +119,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for EdnTagged<T> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
     use crate::read_string;
     #[cfg(feature = "serde")]
@@ -136,11 +138,11 @@ mod tests {
         from_str_with(s, &config).unwrap()
     }
 
-    #[test]
+    #[rstest]
     fn test_edn_tagged_from_edn() {
-        let edn = read_string("#inst \"2026-04-08T00:00:00Z\"").unwrap();
+        let edn = read_string(r#"#app/time "2026-04-08T00:00:00Z""#).unwrap();
         let tagged: EdnTagged<String> = EdnTagged::from_edn(&edn).unwrap();
-        assert_eq!(tagged.tag, "inst");
+        assert_eq!(tagged.tag, "app/time");
         assert_eq!(tagged.value, "2026-04-08T00:00:00Z");
     }
 
@@ -196,10 +198,10 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_tagged_deserialize_string_membership_value() {
-        let tagged: EdnTagged<String> = from_str("#inst \"2026-04-08T00:00:00Z\"").unwrap();
-        assert_eq!(tagged.tag, "inst");
+    #[rstest]
+    fn test_edn_tagged_deserialize_string() {
+        let tagged: EdnTagged<String> = from_str(r#"#app/time "2026-04-08T00:00:00Z""#).unwrap();
+        assert_eq!(tagged.tag, "app/time");
         assert_eq!(tagged.value, "2026-04-08T00:00:00Z");
     }
 
@@ -220,17 +222,17 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_tagged_serialize_in_struct() {
+    #[rstest]
+    fn test_edn_tagged_serialize_struct() {
         #[derive(::serde::Serialize, ::serde::Deserialize, Debug, PartialEq)]
         struct Wrapper {
             stamp: EdnTagged<String>,
         }
         let w = Wrapper {
-            stamp: EdnTagged::new("inst", "2026-04-08T00:00:00Z".to_string()),
+            stamp: EdnTagged::new("app/time", "2026-04-08T00:00:00Z".to_string()),
         };
         let edn = to_string(&w).unwrap();
-        assert_eq!(edn, "{:stamp #inst \"2026-04-08T00:00:00Z\"}");
+        assert_eq!(edn, r#"{:stamp #app/time "2026-04-08T00:00:00Z"}"#);
         let parsed: Wrapper = from_str(&edn).unwrap();
         assert_eq!(parsed, w);
     }

@@ -1,5 +1,6 @@
 //! Tag validation, dispatch and discard in the tree, native stream and serde readers.
 
+#[cfg(any(feature = "jiff", feature = "uuid"))]
 use std::borrow::Cow;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,6 +64,7 @@ fn overrides() -> ParseConfig {
     config
 }
 
+#[cfg(feature = "jiff")]
 #[rstest]
 #[case::edn("1985-04-12T23:20:50.52Z")]
 #[case::utc("2024-01-01T00:00:00Z")]
@@ -78,6 +80,7 @@ fn test_read_string_inst(#[case] text: &str, empty: ParseConfig) {
     assert_tagged_string("inst", text, &empty);
 }
 
+#[cfg(feature = "uuid")]
 #[rstest]
 #[case::lower("f81d4fae-7dec-11d0-a765-00a0c91e6bf6")]
 #[case::upper("F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6")]
@@ -88,6 +91,7 @@ fn test_read_string_uuid(#[case] text: &str, empty: ParseConfig) {
     assert_tagged_string("uuid", text, &empty);
 }
 
+#[cfg(any(feature = "jiff", feature = "uuid"))]
 fn assert_tagged_string(name: &str, text: &str, empty: &ParseConfig) {
     let input = format!(r#"#{name} "{text}""#);
     let value = read_string(&input).unwrap();
@@ -122,6 +126,7 @@ fn assert_tagged_string(name: &str, text: &str, empty: &ParseConfig) {
     }
 }
 
+#[cfg(feature = "jiff")]
 #[rstest]
 #[case::not_a_date("not-a-date")]
 #[case::date("2024-01-01")]
@@ -151,9 +156,10 @@ fn assert_tagged_string(name: &str, text: &str, empty: &ParseConfig) {
 #[case::calendar_annotation("2026-02-01T00:00:00+01:00[u-ca=iso8601]")]
 #[case::multibyte("2026-02-01T00:00:00.λZ")]
 fn test_read_string_inst_format(#[case] text: &str, empty: ParseConfig, overrides: ParseConfig) {
-    assert_tag_format("inst", text, cfg!(feature = "jiff"), &empty, &overrides);
+    assert_tag_format("inst", text, &empty, &overrides);
 }
 
+#[cfg(feature = "uuid")]
 #[rstest]
 #[case::other("not-a-uuid")]
 #[case::compact("f81d4fae7dec11d0a76500a0c91e6bf6")]
@@ -164,20 +170,11 @@ fn test_read_string_inst_format(#[case] text: &str, empty: ParseConfig, override
 #[case::multibyte("f81d4fae-7dec-11d0-a765-00a0c91e6bé")]
 #[case::space(" f81d4fae-7dec-11d0-a765-00a0c91e6bf6")]
 fn test_read_string_uuid_format(#[case] text: &str, empty: ParseConfig, overrides: ParseConfig) {
-    assert_tag_format("uuid", text, cfg!(feature = "uuid"), &empty, &overrides);
+    assert_tag_format("uuid", text, &empty, &overrides);
 }
 
-fn assert_tag_format(
-    tag: &str,
-    text: &str,
-    validate: bool,
-    empty: &ParseConfig,
-    overrides: &ParseConfig,
-) {
-    if !validate {
-        assert_tagged_string(tag, text, empty);
-        return;
-    }
+#[cfg(any(feature = "jiff", feature = "uuid"))]
+fn assert_tag_format(tag: &str, text: &str, empty: &ParseConfig, overrides: &ParseConfig) {
     let input = format!(r#"#{tag} "{text}""#);
     let EdnError::Parse(parse) = read_string(&input).unwrap_err() else {
         panic!("expected a parse error for {input}");
@@ -197,25 +194,39 @@ fn assert_tag_format(
 }
 
 #[rstest]
-#[case::inst("#inst 7", ParseError::InvalidInst {
+#[cfg_attr(not(feature = "jiff"), case::inst_feature(
+    r#"#inst "2026-02-01T00:00:00Z""#,
+    ParseError::UnsupportedFeature { offset: 1, feature: "jiff" }
+))]
+#[cfg_attr(not(feature = "uuid"), case::uuid_feature(
+    r#"#uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6""#,
+    ParseError::UnsupportedFeature { offset: 1, feature: "uuid" }
+))]
+#[cfg_attr(not(feature = "jiff"), case::inst_discard(
+    "#inst #_", ParseError::UnsupportedFeature { offset: 1, feature: "jiff" }
+))]
+#[cfg_attr(not(feature = "uuid"), case::uuid_discard(
+    "#uuid #_", ParseError::UnsupportedFeature { offset: 1, feature: "uuid" }
+))]
+#[cfg_attr(feature = "jiff", case::inst("#inst 7", ParseError::InvalidInst {
     offset: 6, reason: "expected string after #inst".into(),
-})]
-#[case::uuid("#uuid false", ParseError::InvalidUuid {
+}))]
+#[cfg_attr(feature = "uuid", case::uuid("#uuid false", ParseError::InvalidUuid {
     offset: 6, reason: "expected string after #uuid".into(),
-})]
-#[case::inst_separators("[λ #inst #_ :drop, ;skip\r\n 7]", ParseError::InvalidInst {
+}))]
+#[cfg_attr(feature = "jiff", case::inst_separators("[λ #inst #_ :drop, ;skip\r\n 7]", ParseError::InvalidInst {
     offset: 28, reason: "expected string after #inst".into(),
-})]
-#[case::inst_tag("#inst #app/text 7", ParseError::InvalidInst {
+}))]
+#[cfg_attr(feature = "jiff", case::inst_tag("#inst #app/text 7", ParseError::InvalidInst {
     offset: 6, reason: "expected string after #inst".into(),
-})]
-#[case::uuid_tag("#uuid #app/text 7", ParseError::InvalidUuid {
+}))]
+#[cfg_attr(feature = "uuid", case::uuid_tag("#uuid #app/text 7", ParseError::InvalidUuid {
     offset: 6, reason: "expected string after #uuid".into(),
-})]
-#[case::inst_missing(" #inst #_ 1 ;x\r\n", ParseError::UnexpectedEof { offset: 16 })]
-#[case::uuid_missing("#uuid", ParseError::UnexpectedEof { offset: 5 })]
-#[case::escape(r#"#uuid "é\q""#, ParseError::InvalidEscape { offset: 9 })]
-#[case::quote("#inst \"oops", ParseError::UnexpectedEof { offset: 11 })]
+}))]
+#[cfg_attr(feature = "jiff", case::inst_missing(" #inst #_ 1 ;x\r\n", ParseError::UnexpectedEof { offset: 16 }))]
+#[cfg_attr(feature = "uuid", case::uuid_missing("#uuid", ParseError::UnexpectedEof { offset: 5 }))]
+#[cfg_attr(feature = "uuid", case::escape(r#"#uuid "é\q""#, ParseError::InvalidEscape { offset: 9 }))]
+#[cfg_attr(feature = "jiff", case::quote("#inst \"oops", ParseError::UnexpectedEof { offset: 11 }))]
 fn test_read_string_payload_error(
     #[case] input: &str,
     #[case] error: ParseError,
@@ -236,33 +247,52 @@ fn test_read_string_payload_error(
         serde::from_str_with::<DynEdn>(input, &overrides),
         Err(expected)
     );
-    assert_eq!(
-        EdnStreamDeserializer::new(input).read_value(),
-        Err(error.clone())
-    );
-    if matches!(
-        error,
-        ParseError::InvalidInst { .. } | ParseError::InvalidUuid { .. }
-    ) {
-        assert_eq!(
-            EdnStreamDeserializer::new(input).read_value_slice(),
-            Ok(input)
-        );
-    } else {
-        assert_eq!(
-            EdnStreamDeserializer::new(input).read_value_slice(),
-            Err(error)
-        );
-    }
+    assert_eq!(EdnStreamDeserializer::new(input).read_value(), Err(error));
 }
 
 #[rstest]
-#[case::inst("\"é\" #inst #_ 1 ;x\r\n 7", ParseError::InvalidInst {
+#[case::inst("#inst 7")]
+#[case::uuid("#uuid false")]
+#[case::separators("[λ #inst #_ :drop, ;skip\r\n 7]")]
+#[case::inst_tag("#inst #app/text 7")]
+#[case::uuid_tag("#uuid #app/text 7")]
+#[case::inst_string(r#"#inst "2026-02-01T00:00:00Z""#)]
+#[case::uuid_string(r#"#uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6""#)]
+fn test_edn_stream_deserializer_read_value_slice(#[case] input: &str) {
+    assert_eq!(
+        EdnStreamDeserializer::new(input).read_value_slice(),
+        Ok(input)
+    );
+}
+
+#[rstest]
+#[case::inst_missing(" #inst #_ 1 ;x\r\n", ParseError::UnexpectedEof { offset: 16 })]
+#[case::uuid_missing("#uuid", ParseError::UnexpectedEof { offset: 5 })]
+#[case::escape(r#"#uuid "é\q""#, ParseError::InvalidEscape { offset: 9 })]
+#[case::quote("#inst \"oops", ParseError::UnexpectedEof { offset: 11 })]
+fn test_edn_stream_deserializer_read_value_slice_error(
+    #[case] input: &str,
+    #[case] error: ParseError,
+) {
+    assert_eq!(
+        EdnStreamDeserializer::new(input).read_value_slice(),
+        Err(error)
+    );
+}
+
+#[rstest]
+#[cfg_attr(not(feature = "jiff"), case::inst_feature("\"é\" #inst #_ 1 ;x\r\n 7", ParseError::UnsupportedFeature {
+    offset: 6, feature: "jiff",
+}))]
+#[cfg_attr(not(feature = "uuid"), case::uuid_feature("\"é\" [#uuid , false]", ParseError::UnsupportedFeature {
+    offset: 7, feature: "uuid",
+}))]
+#[cfg_attr(feature = "jiff", case::inst("\"é\" #inst #_ 1 ;x\r\n 7", ParseError::InvalidInst {
     offset: 21, reason: "expected string after #inst".into(),
-})]
-#[case::uuid("\"é\" [#uuid , false]", ParseError::InvalidUuid {
+}))]
+#[cfg_attr(feature = "uuid", case::uuid("\"é\" [#uuid , false]", ParseError::InvalidUuid {
     offset: 14, reason: "expected string after #uuid".into(),
-})]
+}))]
 #[cfg_attr(feature = "jiff", case::inst_format("\"é\" #inst #_ 1 ;x\r\n \"bad\"", ParseError::InvalidInst {
     offset: 21, reason: "\"bad\": expected an RFC 3339 timestamp".into(),
 }))]
@@ -298,25 +328,25 @@ fn test_read_all_payload_error(
 }
 
 #[rstest]
-#[case::inst(
-    "inst",
-    "#inst #_ 7, \"2026-02-01T01:00:00.100+01:00\"",
-    "2026-02-01T01:00:00.100+01:00"
-)]
-#[case::uuid(
-    "uuid",
-    "#uuid\"f81D4FAe-7dEc-11d0-a765-00a0C91E6bF6\"",
-    "f81D4FAe-7dEc-11d0-a765-00a0C91E6bF6"
+#[cfg_attr(
+    feature = "jiff",
+    case::inst(
+        "inst",
+        "#inst #_ 7, \"2026-02-01T01:00:00.100+01:00\"",
+        "2026-02-01T01:00:00.100+01:00"
+    )
 )]
 #[cfg_attr(
-    not(feature = "jiff"),
-    case::inst_escape("inst", r#"#inst "a\nb""#, "a\nb")
+    feature = "uuid",
+    case::uuid(
+        "uuid",
+        "#uuid\"f81D4FAe-7dEc-11d0-a765-00a0C91E6bF6\"",
+        "f81D4FAe-7dEc-11d0-a765-00a0C91E6bF6"
+    )
 )]
-#[cfg_attr(
-    not(feature = "uuid"),
-    case::uuid_escape("uuid", r#"#uuid "a\tb""#, "a\tb")
-)]
-fn test_read_string_with_builtin(
+#[case::newline("app/text", r#"#app/text "a\nb""#, "a\nb")]
+#[case::tab("app/text", r#"#app/text "a\tb""#, "a\tb")]
+fn test_read_string_with_string_payload(
     #[case] tag: &str,
     #[case] input: &str,
     #[case] expected: &'static str,
@@ -422,7 +452,14 @@ fn test_read_string_with_unqualified_tag(double: TagFn) {
 
 #[rstest]
 #[case::custom("app/strict", "#app/strict 1")]
-#[case::builtin("inst", r#"#inst "2024-01-01T00:00:00Z""#)]
+#[cfg_attr(
+    feature = "jiff",
+    case::inst("inst", r#"#inst "2024-01-01T00:00:00Z""#)
+)]
+#[cfg_attr(
+    feature = "uuid",
+    case::uuid("uuid", r#"#uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6""#)
+)]
 fn test_read_string_with_reader_error(#[case] tag: &str, #[case] input: &str) {
     let mut config = ParseConfig::default();
     let error = ParseError::TagReaderFailed {
@@ -456,39 +493,48 @@ fn test_read_string_with_discard_config(#[case] input: &str, double: TagFn) {
 #[case::inst(
     r#"#inst "2026-02-01T00:00:00Z""#,
     r#"#inst "2026-02-01T01:00:00+01:00""#,
-    cfg!(feature = "jiff"),
+    cfg!(feature = "jiff"), "jiff",
 )]
 #[case::uuid(
     r#"#uuid "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6""#,
     r#"#uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6""#,
-    cfg!(feature = "uuid"),
+    cfg!(feature = "uuid"), "uuid",
 )]
-fn test_read_string_with_duplicates(#[case] a: &str, #[case] b: &str, #[case] duplicate: bool) {
+fn test_read_string_with_duplicates(
+    #[case] a: &str,
+    #[case] b: &str,
+    #[case] enabled: bool,
+    #[case] feature: &'static str,
+) {
     let input = format!("{{{a} 1 {b} 2}}");
     let set = format!("#{{{a} {b}}}");
     let config = ParseConfig {
         duplicate_keys: DuplicateKeyPolicy::LastWins,
         ..Default::default()
     };
-    let map = read_string_with(&input, &config).unwrap();
-    if duplicate {
+    if !enabled {
+        let error = EdnError::Parse(ParseError::UnsupportedFeature { offset: 2, feature });
+        assert_eq!(read_string(&input), Err(error.clone()));
+        assert_eq!(read_string_with(&input, &config), Err(error));
         assert_eq!(
-            read_string(&input),
-            Err(EdnError::Parse(ParseError::DuplicateKey {
-                offset: a.len() + 4
-            }))
+            read_string(&set),
+            Err(ParseError::UnsupportedFeature { offset: 3, feature }.into())
         );
-        assert_eq!(map.to_string(), format!("{{{a} 2}}"));
-        let error = EdnError::Parse(ParseError::DuplicateSetMember {
-            offset: a.len() + 3,
-        });
-        assert_eq!(read_string(&set), Err(error.clone()));
-        assert_eq!(read_string_with(&set, &config), Err(error));
-    } else {
-        assert_eq!(map.to_string(), input);
-        assert_eq!(read_string(&input), Ok(map));
-        assert_eq!(read_string(&set).unwrap().to_string(), set);
+        return;
     }
+    let map = read_string_with(&input, &config).unwrap();
+    assert_eq!(
+        read_string(&input),
+        Err(EdnError::Parse(ParseError::DuplicateKey {
+            offset: a.len() + 4
+        }))
+    );
+    assert_eq!(map.to_string(), format!("{{{a} 2}}"));
+    let error = EdnError::Parse(ParseError::DuplicateSetMember {
+        offset: a.len() + 3,
+    });
+    assert_eq!(read_string(&set), Err(error.clone()));
+    assert_eq!(read_string_with(&set, &config), Err(error));
 }
 
 #[rstest]
@@ -534,51 +580,58 @@ fn test_read_string_with_discard(#[case] input: &str) {
 
 #[rstest]
 #[case::inst(
-    r#"#inst "2026-02-01T00:00:00Z""#,
-    r#"#inst "2026-02-01T01:00:00+01:00""#,
+    "inst", "2026-02-01T00:00:00Z", "2026-02-01T01:00:00+01:00",
     cfg!(feature = "jiff"),
 )]
 #[case::leap(
-    r#"#inst "2016-12-31T23:59:60.250Z""#,
-    r#"#inst "2016-12-31T23:59:59.25Z""#,
+    "inst", "2016-12-31T23:59:60.250Z", "2016-12-31T23:59:59.25Z",
     cfg!(feature = "jiff"),
 )]
 #[case::nanos(
-    r#"#inst "2026-02-01T00:00:00Z""#,
-    r#"#inst "2026-02-01T00:00:00.000000001Z""#,
+    "inst",
+    "2026-02-01T00:00:00Z",
+    "2026-02-01T00:00:00.000000001Z",
     false
 )]
 #[case::uuid(
-    r#"#uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6""#,
-    r#"#uuid "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6""#,
+    "uuid",
+    "f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+    "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6",
     cfg!(feature = "uuid"),
 )]
-#[case::user(
-    r#"#app/inst "2026-02-01T00:00:00Z""#,
-    r#"#app/inst "2026-02-01T01:00:00+01:00""#,
-    false
-)]
-#[case::map(
-    r#"{#inst "2026-02-01T00:00:00Z" 1}"#,
-    r#"{#inst "2026-02-01T01:00:00+01:00" 1}"#,
-    cfg!(feature = "jiff"),
-)]
-#[case::set(
-    r#"#{#app/id {1 [#uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"]}}"#,
-    r#"#{#app/id {1 (#uuid "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6")}}"#,
-    cfg!(feature = "uuid"),
-)]
-fn test_edn_eq_tagged(#[case] a: &str, #[case] b: &str, #[case] equal: bool) {
-    let left = read_string(a).unwrap();
-    let right = read_string(b).unwrap();
-    let key = EdnKeyRef::from(&right);
+#[case::user("app/inst", "2026-02-01T00:00:00Z", "2026-02-01T01:00:00+01:00", false)]
+fn test_edn_eq_tagged(#[case] tag: &str, #[case] a: &str, #[case] b: &str, #[case] equal: bool) {
+    let [left, right] = [a, b].map(|s| Edn::Tagged(tag.into(), Box::new(Edn::string(s))));
+    assert_eq!(left.to_string(), format!(r#"#{tag} "{a}""#));
+    assert_eq!(DynEdn::from(&right).to_string(), format!(r#"#{tag} "{b}""#));
+    assert_tagged_equality(&left, &right, equal);
+
+    let [a, b] =
+        [left.clone(), right.clone()].map(|key| Edn::Map(EdnMap::from_iter([(key, Edn::Int(1))])));
+    assert_tagged_equality(&a, &b, equal);
+    let [a, b] = [
+        Edn::Vector(vec![left].into()),
+        Edn::List(vec![right].into()),
+    ]
+    .map(|seq| {
+        let map = Edn::Map(EdnMap::from_iter([(Edn::Int(1), seq)]));
+        Edn::Set(EdnSet::from_iter([Edn::Tagged(
+            "app/id".into(),
+            Box::new(map),
+        )]))
+    });
+    assert_tagged_equality(&a, &b, equal);
+}
+
+fn assert_tagged_equality(left: &Edn<'_>, right: &Edn<'_>, equal: bool) {
+    let key = EdnKeyRef::from(right);
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
     assert_eq!(left == right, equal);
-    assert_eq!(left.cmp(&right).is_eq(), equal);
-    assert_eq!(key.equivalent(&left), equal);
-    assert_eq!(hasher.hash_one(&right), hasher.hash_one(&key));
+    assert_eq!(left.cmp(right).is_eq(), equal);
+    assert_eq!(key.equivalent(left), equal);
+    assert_eq!(hasher.hash_one(right), hasher.hash_one(&key));
     if equal {
-        assert_eq!(hasher.hash_one(&left), hasher.hash_one(&key));
+        assert_eq!(hasher.hash_one(left), hasher.hash_one(&key));
     }
 
     let mut map = EdnMap::new();
@@ -586,17 +639,14 @@ fn test_edn_eq_tagged(#[case] a: &str, #[case] b: &str, #[case] equal: bool) {
     map.insert(left.clone(), Edn::Int(5));
     set.insert(left.clone());
     assert_eq!(map.get_ref(key), equal.then_some(&Edn::Int(5)));
-    assert_eq!(set.contains_ref(EdnKeyRef::from(&right)), equal);
+    assert_eq!(set.contains_ref(EdnKeyRef::from(right)), equal);
     assert_eq!(
         map.insert(right.clone(), Edn::Int(7)),
         equal.then_some(Edn::Int(5))
     );
     assert_eq!(set.insert(right.clone()), !equal);
 
-    let owned = DynEdn::from(&right);
-    assert_eq!(DynEdn::from(&left) == owned, equal);
-    assert_eq!(owned.to_string(), b);
-    assert_eq!(left.to_string(), a);
+    assert_eq!(DynEdn::from(left) == DynEdn::from(right), equal);
 }
 
 #[rstest]
@@ -639,31 +689,52 @@ fn test_edn_cmp_tagged(
 
 #[rstest]
 #[case::inst(
-    r#"#inst "2025-12-31T23:30:00Z""#,
-    r#"#inst "2026-01-01T00:00:00+02:00""#,
+    "inst", "2025-12-31T23:30:00Z", "2026-01-01T00:00:00+02:00",
     cfg!(feature = "jiff"),
 )]
 #[case::uuid(
-    r#"#uuid "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6""#,
-    r#"#uuid "a81d4fae-7dec-11d0-a765-00a0c91e6bf6""#,
+    "uuid",
+    "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6",
+    "a81d4fae-7dec-11d0-a765-00a0c91e6bf6",
     cfg!(feature = "uuid"),
 )]
-fn test_edn_to_string_with_tagged(#[case] a: &str, #[case] b: &str, #[case] reverse: bool) {
-    let (first, second) = if reverse { (b, a) } else { (a, b) };
+fn test_edn_to_string_with_tagged(
+    #[case] tag: &str,
+    #[case] a: &str,
+    #[case] b: &str,
+    #[case] reverse: bool,
+) {
+    let order = if reverse { [b, a] } else { [a, b] };
+    let [low, high] = order.map(|s| Edn::Tagged(tag.into(), Box::new(Edn::string(s))));
+    let [first, second] = order.map(|s| format!(r#"#{tag} "{s}""#));
     let config = FormatConfig {
         line_width: Some(256),
         ..Default::default()
     };
-    for expected in [
-        format!("{{{first} 1 {second} 2}}"),
-        format!("#{{{first} {second}}}"),
-        format!("{{:k 3 #app/id [5] 4 {first} 1 {second} 2}}"),
-        format!("#{{[5] #app/id 7 {first} {second}}}"),
-    ] {
-        let value = read_string(&expected).unwrap();
+    let mut map = EdnMap::from_iter([(high.clone(), Edn::Int(2)), (low.clone(), Edn::Int(1))]);
+    let mut set = EdnSet::from_iter([high, low]);
+    let check = |value: Edn<'_>, expected: String| {
         assert_eq!(value.to_string(), expected);
         assert_eq!(value.to_string_with(&config), expected);
-    }
+    };
+    check(Edn::Map(map.clone()), format!("{{{first} 1 {second} 2}}"));
+    check(Edn::Set(set.clone()), format!("#{{{first} {second}}}"));
+    let vector = Edn::Vector(vec![Edn::Int(5)].into());
+    map.insert(Edn::keyword("k"), Edn::Int(3));
+    map.insert(
+        Edn::Tagged("app/id".into(), Box::new(vector.clone())),
+        Edn::Int(4),
+    );
+    set.insert(vector);
+    set.insert(Edn::Tagged("app/id".into(), Box::new(Edn::Int(7))));
+    check(
+        Edn::Map(map),
+        format!("{{:k 3 #app/id [5] 4 {first} 1 {second} 2}}"),
+    );
+    check(
+        Edn::Set(set),
+        format!("#{{[5] #app/id 7 {first} {second}}}"),
+    );
 }
 
 #[cfg(feature = "jiff")]

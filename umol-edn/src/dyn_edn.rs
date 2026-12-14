@@ -499,7 +499,6 @@ impl<'de> VariantAccess<'de> for ValueCarrierVariantAccess<'de> {
 mod tests {
     use std::borrow::Cow;
 
-    #[cfg(feature = "serde")]
     use rstest::rstest;
     #[cfg(feature = "serde")]
     use serde::de::value::{Error as SerdeValueError, I64Deserializer};
@@ -524,13 +523,13 @@ mod tests {
         assert_eq!(v, v2);
     }
 
-    #[test]
-    fn test_value_parse_tagged() {
-        let v = DynEdn::parse("#inst \"2026-04-08T00:00:00Z\"").unwrap();
+    #[rstest]
+    fn test_dyn_edn_parse_tagged() {
+        let v = DynEdn::parse(r#"#app/time "2026-04-08T00:00:00Z""#).unwrap();
         let Edn::Tagged(tag, inner) = v.as_edn() else {
             panic!("expected tagged, got {:?}", v.as_edn());
         };
-        assert_eq!(tag.as_ref(), "inst");
+        assert_eq!(tag.as_ref(), "app/time");
         assert_eq!(
             inner.as_ref(),
             &Edn::Str(Cow::Borrowed("2026-04-08T00:00:00Z"))
@@ -633,13 +632,13 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_value_roundtrip_tagged() {
-        let v: DynEdn = from_str("#inst \"2026-04-08T00:00:00Z\"").unwrap();
+    #[rstest]
+    fn test_from_str_tagged() {
+        let v: DynEdn = from_str(r#"#app/time "2026-04-08T00:00:00Z""#).unwrap();
         let Edn::Tagged(tag, inner) = v.as_edn() else {
             panic!("expected tagged, got {:?}", v.as_edn());
         };
-        assert_eq!(tag.as_ref(), "inst");
+        assert_eq!(tag.as_ref(), "app/time");
         assert_eq!(
             inner.as_ref(),
             &Edn::Str(Cow::Borrowed("2026-04-08T00:00:00Z"))
@@ -856,12 +855,19 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_dyn_edn_json_tagged_degrades() {
-        let v: DynEdn = from_str("#inst \"2026-04-08T00:00:00Z\"").unwrap();
+    #[rstest]
+    fn test_dyn_edn_serialize_tagged_json() {
+        let v: DynEdn = from_str(r#"#app/time "2026-04-08T00:00:00Z""#).unwrap();
         let json = serde_json::to_string(&v).unwrap();
+        assert_eq!(json, r#"["app/time","2026-04-08T00:00:00Z"]"#);
         let back: DynEdn = serde_json::from_str(&json).unwrap();
-        assert!(matches!(back.as_edn(), Edn::Vector(_)));
+        let Edn::Vector(items) = back.as_edn() else {
+            panic!("expected a vector");
+        };
+        assert_eq!(
+            &items[..],
+            [Edn::string("app/time"), Edn::string("2026-04-08T00:00:00Z")]
+        );
     }
 
     #[test]

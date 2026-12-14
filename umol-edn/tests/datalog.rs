@@ -16,6 +16,8 @@ use umol_edn::Edn::{Int, List, Map, Set, Str, Tagged, Vector};
 use umol_edn::{
     read_all, read_string, Edn, EdnMap, EdnSet, EdnStreamDeserializer, FormatConfig, Reader,
 };
+#[cfg(not(feature = "jiff"))]
+use umol_edn::{EdnError, ParseError};
 
 const RELATION: &str = r#"[:find ?e :where [?e :artist/name "The Beatles"]]"#;
 const SCALAR: &str =
@@ -33,23 +35,28 @@ const TRANSACTION: &str = r#"[[:db/add "r" :artist/name "River"]]"#;
 const RESULTS: &str = r#"#{[1 "A"] [2 "B"]}"#;
 const INSTANT: &str =
     r#"[:find ?e :in $ :where [?e :event/start ?d] [(< ?d #inst "2020-12-31T00:00:00Z")]]"#;
+const DATALOG: [&str; 12] = [
+    RELATION,
+    SCALAR,
+    COLLECTION,
+    TUPLE,
+    PULL,
+    RULES,
+    MAP_QUERY,
+    UNPREFIXED,
+    AGGREGATE,
+    TRANSACTION,
+    RESULTS,
+    INSTANT,
+];
 
 #[fixture]
-fn datalog() -> [&'static str; 12] {
-    [
-        RELATION,
-        SCALAR,
-        COLLECTION,
-        TUPLE,
-        PULL,
-        RULES,
-        MAP_QUERY,
-        UNPREFIXED,
-        AGGREGATE,
-        TRANSACTION,
-        RESULTS,
-        INSTANT,
-    ]
+fn datalog() -> &'static [&'static str] {
+    if cfg!(feature = "jiff") {
+        &DATALOG
+    } else {
+        &DATALOG[..11]
+    }
 }
 
 // EDN equality treats lists and vectors as equal sequences.
@@ -180,7 +187,7 @@ fn assert_form(actual: &Edn<'_>, expected: &Edn<'_>) {
     Vector(vec![Int(1), Edn::string("A")].into()),
     Vector(vec![Int(2), Edn::string("B")].into()),
 ])))]
-#[case::instant(INSTANT, Vector(vec![
+#[cfg_attr(feature = "jiff", case::instant(INSTANT, Vector(vec![
     Edn::keyword("find"), Edn::symbol("?e"), Edn::keyword("in"), Edn::symbol("$"),
     Edn::keyword("where"),
     Vector(vec![Edn::symbol("?e"), Edn::keyword("event/start"), Edn::symbol("?d")].into()),
@@ -188,7 +195,7 @@ fn assert_form(actual: &Edn<'_>, expected: &Edn<'_>) {
         Edn::symbol("<"), Edn::symbol("?d"),
         Tagged("inst".into(), Box::new(Edn::string("2020-12-31T00:00:00Z"))),
     ].into())].into()),
-].into()))]
+].into())))]
 fn test_read_string(#[case] input: &str, #[case] expected: Edn<'_>) {
     let value = read_string(input).unwrap();
     assert_form(&value, &expected);
@@ -201,26 +208,44 @@ fn test_read_string(#[case] input: &str, #[case] expected: Edn<'_>) {
     }
 }
 
+#[cfg(not(feature = "jiff"))]
 #[rstest]
-fn test_read_all(datalog: [&str; 12]) {
+fn test_read_string_instant() {
+    let error = EdnError::Parse(ParseError::UnsupportedFeature {
+        offset: 52,
+        feature: "jiff",
+    });
+    assert_eq!(read_string(INSTANT), Err(error.clone()));
+    #[cfg(feature = "serde")]
+    assert_eq!(serde::from_str::<DynEdn>(INSTANT), Err(error));
+}
+
+#[rstest]
+fn test_read_all(datalog: &[&str]) {
     let input = datalog.join("\n");
     let all = read_all(&input).unwrap();
     let mut reader = Reader::new(&input);
-    let mut stream = EdnStreamDeserializer::new(&input);
     assert_eq!(all.len(), datalog.len());
-    for (source, value) in datalog.into_iter().zip(all) {
+    for (source, value) in datalog.iter().zip(all) {
         let expected = read_string(source).unwrap();
         assert_form(&value, &expected);
         assert_form(&reader.next().unwrap().unwrap(), &expected);
-        assert_eq!(stream.read_value_slice().unwrap(), source);
     }
     assert!(reader.next().is_none());
+}
+
+#[rstest]
+fn test_edn_stream_deserializer_read_value_slice() {
+    let mut stream = EdnStreamDeserializer::new(include_str!("../benches/datalog.edn"));
+    for source in DATALOG {
+        assert_eq!(stream.read_value_slice(), Ok(source));
+    }
     stream.expect_eof().unwrap();
 }
 
 #[cfg(feature = "serde")]
 #[rstest]
-fn test_from_str(datalog: [&str; 12]) {
+fn test_from_str(datalog: &[&str]) {
     let input = datalog.join("\n");
     let mut stream = serde::EdnStreamDeserializer::<DynEdn>::new(&input);
     for source in datalog {

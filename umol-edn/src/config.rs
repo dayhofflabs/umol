@@ -26,9 +26,11 @@ pub type TagFn = Arc<dyn for<'a> Fn(Edn<'a>) -> Result<Edn<'a>, ParseError> + Se
 
 /// Custom tag readers, initially empty.
 ///
-/// The parser validates built-in tags before calling a reader with the
-/// original payload. Without a reader it preserves the tag and payload in
-/// [`Edn::Tagged`]. Discarded forms never invoke these readers.
+/// Reading `#inst` requires `jiff` and reading `#uuid` requires `uuid`,
+/// even with a registered reader. For these tags the parser validates
+/// the string before calling the reader with the original payload.
+/// Without a reader it preserves the tag and payload in [`Edn::Tagged`].
+/// Discarded forms never invoke these readers.
 #[derive(Clone, Default)]
 pub struct TagReaders {
     readers: Vec<(Box<str>, TagFn)>,
@@ -81,6 +83,7 @@ pub struct ParseConfig {
     pub tag_readers: TagReaders,
     /// Allow unqualified user tags such as `#Variant`. By default, only
     /// `#inst` and `#uuid` may omit a namespace, even with a registered
-    /// reader. This option leaves built-in validation unchanged.
+    /// reader. This option leaves feature requirements and built-in
+    /// validation unchanged.
     pub allow_unqualified_user_tags: bool,
 }

@@ -103,8 +103,8 @@
 //! |---|---|
 //! | `serde` | [`serde::from_str`], [`serde::to_string`], [`serde::EdnDeserializer`], [`serde::EdnSerializer`] |
 //! | `bignum` | `Edn::BigInt`, `Edn::BigDecimal`, [`serde::EdnBigInt`], [`serde::EdnBigDecimal`] |
-//! | `jiff` | Validate and compare `#inst` by timestamp, convert `jiff::Timestamp` with `inst_to_edn` |
-//! | `uuid` | Validate and compare `#uuid` by UUID, convert `uuid::Uuid` with `uuid_to_edn` |
+//! | `jiff` | Read `#inst`, compare by timestamp and convert `jiff::Timestamp` with `inst_to_edn` |
+//! | `uuid` | Read `#uuid`, compare by UUID and convert `uuid::Uuid` with `uuid_to_edn` |
 //! | `macros` | `#[derive(FromEdn, ToEdn)]`, `edn!` literal macro, field/container attributes |
 //!
 //! If you rename `umol-edn` in Cargo.toml, `edn!` and both derives use the
@@ -159,10 +159,13 @@
 //! and set members by default.
 //! [`DuplicateKeyPolicy::LastWins`] applies only to maps.
 //! [`ParseConfig`] also controls custom tag readers and whether user tags
-//! may omit a namespace. `#inst` and `#uuid` always require strings.
-//! The corresponding features validate their contents before any custom
-//! reader runs. [`FormatConfig`] controls indentation, line width and map
-//! key sorting.
+//! may omit a namespace. Reading `#inst` requires `jiff` and reading
+//! `#uuid` requires `uuid`. A missing feature produces [`ParseError::UnsupportedFeature`]
+//! before the reader processes the payload. With the feature enabled,
+//! the reader validates the string before calling a custom reader.
+//! Skipping, slicing, direct construction and writing work with either
+//! feature disabled. [`FormatConfig`] controls indentation, line width
+//! and map key sorting.
 //!
 //! ```rust
 //! # use umol_edn::{read_string_with, ParseConfig, DuplicateKeyPolicy};

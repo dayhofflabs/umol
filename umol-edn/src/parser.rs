@@ -745,6 +745,18 @@ fn edn_dispatch<'a>(context: ParseContext<'_>) -> impl Parser<Input<'a>, Edn<'a>
         let offset = input.current_token_start();
         let tag = edn_identifier(input, IdentifierKind::Tag)?;
         let payload = match tag {
+            "inst" if !cfg!(feature = "jiff") => {
+                return Err(ErrMode::Cut(ParseError::UnsupportedFeature {
+                    offset,
+                    feature: "jiff",
+                }))
+            }
+            "uuid" if !cfg!(feature = "uuid") => {
+                return Err(ErrMode::Cut(ParseError::UnsupportedFeature {
+                    offset,
+                    feature: "uuid",
+                }))
+            }
             "inst" | "uuid" => {
                 skip_ws_and_discards(input, context)?;
                 edn_builtin_payload(input, tag)?

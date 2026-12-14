@@ -186,11 +186,11 @@ behavior. This replaces the feature-off reading policy in
 [271, Decisions 12–16](271-edn-conformance-2026-12-12.md#built-in-tagged-elements).
 
 The [EDN tag rules](https://github.com/edn-format/edn#tagged-elements)
-permit rejection of unhandled tags. Currently a reader without `jiff`
-can forward an instant as text, but accepts two spellings of the
+permit rejection of unhandled tags. Before S0e a reader without `jiff`
+could forward an instant as text and accept two spellings of the
 [same instant](#values-collections-and-tags) as distinct map keys.
 [Cargo feature unification](https://doc.rust-lang.org/cargo/reference/features.html#feature-unification)
-can then turn that input into a duplicate-key error. Requiring the feature
+could then turn that input into a duplicate-key error. Requiring the feature
 gives up transparent forwarding in exchange for one
 [equality rule](https://github.com/edn-format/edn#equality) for each
 built-in the reader supports. Both dependencies stay optional.
@@ -1240,22 +1240,22 @@ The only dependency on work in 271 is the cursor method used in S1b.
   probe passed with a workspace-inherited `reader-lib` alias. The ordinary
   macro and derive tests, doctests and graph-IR library build also passed.
 
-- **S0e · Breaking** [dep: none] **Require the feature for each built-in
-  tag** (D14). Apply the [reading rule](#reading-built-in-tags) in
-  [tag dispatch](../umol-edn/src/parser.rs) before reading the payload.
-  Update [§§15–17](../umol-edn/spec/edn-spec.md#15-tagged-literals), the
-  README and rustdoc together. Check each tag with neither feature,
-  each alone and both. Cover `UnsupportedFeature` with and without a
-  registered reader, enabled validation and duplicate detection, and
-  feature-independent skipping. Keep direct construction tests in all
-  applicable builds. Use qualified user tags for generic wrapper and
-  formatting cases that need no built-in semantics.
-  In the [Datalog tests](../umol-edn/tests/datalog.rs), read all twelve
-  forms with `jiff`. Without it, check rejection of the instant query,
-  read the other eleven and slice all twelve. Keep the [timing](../umol-edn/benches/parsing.rs)
-  and [allocation](../umol-edn/benches/memory.rs) benchmarks runnable
-  with `serde` alone. Select supported inputs for the Datalog, tagged
-  key and wrapper cases and retain the all-feature inputs for comparison.
+- **S0e · Breaking** [dep: none] **Completed.** [Tag dispatch](../umol-edn/src/parser.rs)
+  requires `jiff` for `#inst` and `uuid` for `#uuid` (D14). A missing feature
+  produces `UnsupportedFeature` at the start of the tag name, before the
+  payload or callback. [§§15–17](../umol-edn/spec/edn-spec.md#15-tagged-literals),
+  the README and rustdoc record the [reading rule](#reading-built-in-tags).
+  The [tag tests](../umol-edn/tests/tags.rs) passed with neither feature,
+  each alone and both. They cover registered readers, validation,
+  duplicate detection, skipping and directly constructed values.
+
+  The [Datalog tests](../umol-edn/tests/datalog.rs) slice all twelve forms
+  in every build. They read all twelve with `jiff` and otherwise read eleven
+  and check rejection of the instant query. Both benchmarks ran in test
+  mode with `serde` alone and with all features. Their [shared inputs](../umol-edn/benches/fixtures.rs)
+  keep the all-feature cases and label the shorter Datalog input and
+  qualified user tags separately. The default and all-feature EDN suites
+  passed.
 
 ### S1 — Readers and formatting
 

@@ -1177,20 +1177,22 @@ fn test_item_from_edn_str_ignored(#[case] input: &str, #[case] offset: usize) {
 #[rstest]
 #[case::instant(
     r#"{:n 3 #inst "2026-01-01T00:00:00Z" 1 #inst "2026-01-01T01:00:00+01:00" 2}"#,
-    cfg!(feature = "jiff"), 37,
+    if cfg!(feature = "jiff") {
+        ParseError::DuplicateKey { offset: 37 }
+    } else {
+        ParseError::UnsupportedFeature { offset: 7, feature: "jiff" }
+    },
 )]
 #[case::uuid(
     r#"{:n 3 #uuid "f81d4fae-7dec-11d0-a765-00a0c91e6bf6" 1 #uuid "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6" 2}"#,
-    cfg!(feature = "uuid"), 53,
-)]
-fn test_item_from_edn_str_tags(#[case] input: &str, #[case] equal: bool, #[case] offset: usize) {
-    let expected = if equal {
-        Err(EdnError::Parse(ParseError::DuplicateKey { offset }))
+    if cfg!(feature = "uuid") {
+        ParseError::DuplicateKey { offset: 53 }
     } else {
-        Ok(Item { n: 3 })
-    };
-    let tree = read_string(input).and_then(|edn| Item::from_edn(&edn).map_err(EdnError::De));
-    assert_eq!(tree, expected);
+        ParseError::UnsupportedFeature { offset: 7, feature: "uuid" }
+    },
+)]
+fn test_item_from_edn_str_tags(#[case] input: &str, #[case] error: ParseError) {
+    assert_eq!(read_string(input), Err(error.into()));
     assert_eq!(Item::from_edn_str(input), Ok(Item { n: 3 }));
 }
 

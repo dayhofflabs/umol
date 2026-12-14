@@ -1,3 +1,5 @@
+mod fixtures;
+
 #[cfg(feature = "macros")]
 use std::fmt::Debug;
 use std::hint::black_box;
@@ -175,9 +177,8 @@ fn bench_derived<T>(
 
 fn bench_conformance(c: &mut Criterion) {
     let mut group = c.benchmark_group("conformance");
-    let datalog = include_str!("datalog.edn");
     let ascii = many_values(1024);
-    for (label, input, count) in [("datalog", datalog, 12), ("ascii", ascii.as_str(), 1024)] {
+    for (label, input, count) in [fixtures::datalog(), ("ascii", ascii.as_str(), 1024)] {
         let all = read_all(input).unwrap();
         assert_eq!(all.len(), count);
         assert!(Reader::new(input).map(Result::unwrap).eq(all));
@@ -318,7 +319,7 @@ fn bench_tagged_keys(c: &mut Criterion) {
             }
         })
     });
-    for (tag, payloads) in [("inst", inst), ("uuid", uuid)] {
+    for (tag, payloads) in [(fixtures::INST_TAG, inst), (fixtures::UUID_TAG, uuid)] {
         let mut input = String::from("{");
         let mut keys = Vec::new();
         for (i, payload) in payloads.iter().enumerate() {
@@ -796,12 +797,16 @@ fn wrapper_heavy_fixture() -> WrapperHeavy {
         ]
         .into(),
         ids: (0..16).collect(),
-        marker: EdnTagged::new("inst", "2026-04-08T00:00:00Z".to_string()),
+        marker: EdnTagged::new(fixtures::INST_TAG, "2026-04-08T00:00:00Z".to_string()),
     }
 }
 
 fn bench_wrappers_serde(c: &mut Criterion) {
-    let mut group = c.benchmark_group("wrappers_serde");
+    let mut group = c.benchmark_group(if cfg!(feature = "jiff") {
+        "wrappers_serde"
+    } else {
+        "wrappers_serde_user_tag"
+    });
 
     let fixture = wrapper_heavy_fixture();
     let serialized = to_string(&fixture).unwrap();
