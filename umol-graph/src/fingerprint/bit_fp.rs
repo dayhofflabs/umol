@@ -9,7 +9,7 @@ use super::featurizer::FingerprintError;
 /// A fixed-width bit fingerprint: bit `i` (for `i` in `0..width`) is a bucket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BitFp {
-    bits: BitVec<u64, Lsb0>,
+    bits: BitVec<usize, Lsb0>,
 }
 
 impl BitFp {
@@ -261,19 +261,19 @@ mod tests {
     #[case::width32_collision(
         FeatureSet::from_features([1u32, 2, 5, 9]).fold(8),
         BitFp {
-            bits: bitvec![u64, Lsb0; 0, 1, 1, 0, 0, 1, 0, 0],
+            bits: bitvec![usize, Lsb0; 0, 1, 1, 0, 0, 1, 0, 0],
         }
     )]
     #[case::width64_empty(
         FeatureSet::from_features(Vec::<u64>::new()).fold(4),
         BitFp {
-            bits: bitvec![u64, Lsb0; 0; 4],
+            bits: bitvec![usize, Lsb0; 0; 4],
         }
     )]
     #[case::width128_high_identifier(
         FeatureSet::from_features([(u64::MAX as u128) + 2]).fold(8),
         BitFp {
-            bits: bitvec![u64, Lsb0; 0, 1, 0, 0, 0, 0, 0, 0],
+            bits: bitvec![usize, Lsb0; 0, 1, 0, 0, 0, 0, 0, 0],
         }
     )]
     fn test_feature_set_fold(

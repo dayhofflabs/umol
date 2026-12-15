@@ -245,14 +245,21 @@ case counts and independent expected results.
 
 ### S3 — Build coverage and documentation
 
-- **S3a** (`.github/workflows/ci.yml`) — **additive (green)** [dep: S2b].
-  Add two jobs in parallel with `quality`, `test` and `msrv`. The `features`
-  job (Rust feature combinations) runs the native tests for the default,
-  opt-in and mixed configurations below and checks the default dependencies.
-  The `wasm` job compiles all four libraries with default features.
-  Both jobs honor `checkout_ref`. Add both to `gate.needs` and check both
-  results for success. The release workflow already calls Rust CI for the
-  release tag. Keep the existing workspace and Python distribution checks.
+- **S3a** *(done)* (`.github/workflows/ci.yml` and graph `fingerprint/bit_fp.rs`) —
+  **additive (green)** [dep: S2b]. The `features` job runs the native tests
+  below and rejects `umol-nauty-sys` and `cc` in the default normal and build
+  dependencies. The `wasm` job builds all four libraries with default features.
+  Both honor `checkout_ref` and run alongside `quality`, `test` and `msrv`.
+  The Rust CI gate requires all five jobs to succeed. The default, opt-in
+  and mixed builds passed locally (65,913 tests passed, 7 ignored). The
+  dependency check rejected a build with nauty enabled. The `test` job runs
+  doctests once for the workspace with all features. All 28 passed locally.
+
+  `bitvec` supports `u64` storage only on 64-bit targets. `BitFp` now stores
+  `usize` words with the same bit order and folding rule. All four libraries
+  built locally for `wasm32-unknown-unknown` with target C and C++ compilers
+  disabled. A local WASM run checked fingerprint operations at widths 1–130
+  against sets of bit indices and TrailIr group orders on cycles of length 3–12.
 - **S3b** (`README.md`, `docs/development/operations.md`, rustdoc and this
   record) — **additive (green)** [dep: S3a]. Document Rust opt-in, defaults
   and feature unification. Check the examples, formatting, Clippy, rustdoc

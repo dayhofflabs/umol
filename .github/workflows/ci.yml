@@ -56,8 +56,64 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - name: Run all test suites
+      - name: Run unit and integration tests
         run: cargo test --locked --workspace --all-features --tests --no-fail-fast
+      - name: Run Rust doctests
+        run: cargo test --locked --workspace --all-features --doc
+
+  features:
+    name: Rust feature combinations
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
+      - name: Check default dependencies
+        shell: bash
+        run: |
+          cargo tree --locked --color never --edges normal,build --prefix none \
+            -p umol-graph-core -p umol-graph-ir -p umol-io -p umol-graph |
+            awk '
+              $1 == "umol-nauty-sys" || $1 == "cc" {
+                print "Unexpected default dependency", $0
+                failed = 1
+              }
+              END { exit failed }
+            '
+      - name: Test the default backend
+        run: |
+          cargo test --locked --quiet --tests -p umol-graph-core --features proptest
+          cargo test --locked --quiet --tests --examples -p umol-graph-ir --features proptest
+          cargo test --locked --quiet --tests -p umol-io --features proptest,conformance
+          cargo test --locked --quiet --tests -p umol-graph --features proptest,conformance
+      - name: Test each crate with nauty
+        run: |
+          cargo test --locked --quiet --tests -p umol-graph-core --features nauty
+          cargo test --locked --quiet --tests --examples -p umol-graph-ir --features nauty
+          cargo test --locked --quiet --tests -p umol-graph --features nauty
+      - name: Check automorphism properties with both backends
+        run: cargo test --locked -p umol-graph-core --features nauty,proptest --test property automorphism
+      - name: Test the symmetry cache with nauty enabled only in graph-core
+        run: >-
+          cargo test --locked -p umol-graph-ir --features umol-graph-core/nauty
+          --lib test_prepared_substructure_host_symmetry_cache
+
+  wasm:
+    name: WASM build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
+      - name: Install the WASM target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build libraries with default features
+        run: >-
+          cargo build --locked --target wasm32-unknown-unknown --lib
+          -p umol-graph-core -p umol-graph-ir -p umol-io -p umol-graph
 
   msrv:
     name: Rust 1.87
@@ -77,11 +133,13 @@ jobs:
   gate:
     name: Rust CI gate
     if: ${{ always() }}
-    needs: [quality, test, msrv]
+    needs: [quality, test, features, wasm, msrv]
     runs-on: ubuntu-latest
     steps:
       - name: Require every Rust job to pass
         run: |
           test "${{ needs.quality.result }}" = success
           test "${{ needs.test.result }}" = success
+          test "${{ needs.features.result }}" = success
+          test "${{ needs.wasm.result }}" = success
           test "${{ needs.msrv.result }}" = success

@@ -3,7 +3,9 @@
 /// Parse a molecule-EDN string into a `Molecule`. MoleculeMetadata (atom IDs,
 /// aliases, etc.) in the input is dropped. Use `MoleculeDsl::from_str` to keep metadata.
 ///
-/// ```ignore
+/// ```
+/// use umol_graph_ir::mol_dsl;
+///
 /// let m = mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#);
 /// ```
 #[macro_export]
@@ -31,7 +33,9 @@ macro_rules! mol_dsl_concrete {
 
 /// Parse a compact atom-string into an `AtomForm`.
 ///
-/// ```ignore
+/// ```
+/// use umol_graph_ir::atom_dsl;
+///
 /// let a = atom_dsl!("C#h*#a+");
 /// ```
 #[macro_export]
@@ -64,7 +68,9 @@ macro_rules! atom_update_dsl {
 
 /// Parse a compact bond-string into a `BondForm`.
 ///
-/// ```ignore
+/// ```
+/// use umol_graph_ir::bond_dsl;
+///
 /// let b = bond_dsl!("1#a");
 /// ```
 #[macro_export]

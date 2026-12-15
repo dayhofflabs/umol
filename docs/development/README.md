@@ -30,3 +30,15 @@ to explain their contract.
 When a discussion settles a general development rule, update the applicable living guide in the
 same work item. Do not copy the rule into a second guide. `discussion/000-status.md` tracks dated
 work; living guides do not appear in that status table.
+
+## Rust documentation examples
+
+Include an example when it helps a reader use a public API. Examples are optional. Run executable
+examples as doctests. Keep correctness tests, edge cases and properties in the regular test suites.
+
+Use `compile_fail` to illustrate invalid API use and `no_run` for examples that can compile but
+need resources unavailable in CI. Use `ignore` only when the example cannot be tested and explain
+why.
+
+Run `scripts/run-ci.sh doctest` to check the workspace with all features. Repeat a doctest under
+another feature combination only when the example demonstrates behavior specific to that combination.
