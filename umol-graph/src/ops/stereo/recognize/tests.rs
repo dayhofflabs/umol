@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use rstest::{fixture, rstest};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::{
@@ -405,17 +406,21 @@ fn test_stereo_perceiver_recognize(
             )),
         }
     }
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &molecule,
-            &selection,
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(expected)
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default())
+                .recognize(
+                    &molecule,
+                    &selection,
+                    automorphism_algorithm,
+                    RingConfig::default(),
+                    16
+                )
+                .as_ref(),
+            Ok(&expected)
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -458,17 +463,21 @@ fn test_stereo_perceiver_recognize_selection(
             )),
         }
     }
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &mixed_sites,
-            &selection,
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(expected)
-    );
-    assert_eq!(mixed_sites, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default())
+                .recognize(
+                    &mixed_sites,
+                    &selection,
+                    automorphism_algorithm,
+                    RingConfig::default(),
+                    16
+                )
+                .as_ref(),
+            Ok(&expected)
+        );
+        assert_eq!(mixed_sites, original);
+    }
 }
 
 #[rstest]
@@ -504,20 +513,24 @@ fn test_stereo_perceiver_recognize_evidence(mut mixed_sites: Molecule, #[case] s
         }
     }
     let original = mixed_sites.clone();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &mixed_sites,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([site])),
-                ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(expected)
-    );
-    assert_eq!(mixed_sites, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default())
+                .recognize(
+                    &mixed_sites,
+                    &StereoSelection {
+                        sites: Some(BTreeSet::from([site])),
+                        ..Default::default()
+                    },
+                    automorphism_algorithm,
+                    RingConfig::default(),
+                    16
+                )
+                .as_ref(),
+            Ok(&expected)
+        );
+        assert_eq!(mixed_sites, original);
+    }
 }
 
 #[rstest]
@@ -568,27 +581,29 @@ fn test_stereo_perceiver_recognize_assertion(
     #[case] ligands: Vec<StereoLigand>,
 ) {
     let original = molecule.clone();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &molecule,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).recognize(
+                &molecule,
+                &StereoSelection {
+                    sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
+                    ..Default::default()
+                },
+                automorphism_algorithm,
+                RingConfig::default(),
+                16
+            ),
+            Ok(StereoDerivation {
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    ligands.clone(),
+                    StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined)
+                )],
                 ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(StereoDerivation {
-            stereo_atoms: vec![(
-                AtomId(0),
-                ligands,
-                StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined)
-            )],
-            ..Default::default()
-        })
-    );
-    assert_eq!(molecule, original);
+            })
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -604,17 +619,19 @@ fn test_stereo_perceiver_recognize_assertion(
     :stereo-bonds [{:site 0 :ligands [[:h 0] 2 3 [:h 1]] :attrs "Ct1"}]}"#))]
 fn test_stereo_perceiver_recognize_identity(#[case] molecule: Molecule) {
     let original = molecule.clone();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &molecule,
-            &StereoSelection::default(),
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(StereoDerivation::default())
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).recognize(
+                &molecule,
+                &StereoSelection::default(),
+                automorphism_algorithm,
+                RingConfig::default(),
+                16
+            ),
+            Ok(StereoDerivation::default())
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -639,20 +656,22 @@ fn test_stereo_perceiver_recognize_inconsistency(
     #[case] inconsistency: StereoInconsistency,
 ) {
     let original = molecule.clone();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &molecule,
-            &StereoSelection::default(),
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(StereoDerivation {
-            inconsistencies: vec![inconsistency],
-            ..Default::default()
-        })
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).recognize(
+                &molecule,
+                &StereoSelection::default(),
+                automorphism_algorithm,
+                RingConfig::default(),
+                16
+            ),
+            Ok(StereoDerivation {
+                inconsistencies: vec![inconsistency],
+                ..Default::default()
+            })
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -723,20 +742,24 @@ fn test_stereo_perceiver_recognize_ring(
         ..Default::default()
     };
     let original = molecule.clone();
-    assert_eq!(
-        StereoPerceiver::new(&model).recognize(
-            &molecule,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([StereoSite::Bond(BondId(0))])),
-                ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(expected)
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&model)
+                .recognize(
+                    &molecule,
+                    &StereoSelection {
+                        sites: Some(BTreeSet::from([StereoSite::Bond(BondId(0))])),
+                        ..Default::default()
+                    },
+                    automorphism_algorithm,
+                    RingConfig::default(),
+                    16
+                )
+                .as_ref(),
+            Ok(&expected)
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -756,16 +779,18 @@ fn test_stereo_perceiver_recognize_model(
         kinds: Some(BTreeSet::from([kind])),
         ..Default::default()
     };
-    assert_eq!(
-        StereoPerceiver::new(&model).recognize(
-            &mixed_sites,
-            &selection,
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(StereoDerivation::default())
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&model).recognize(
+                &mixed_sites,
+                &selection,
+                automorphism_algorithm,
+                RingConfig::default(),
+                16
+            ),
+            Ok(StereoDerivation::default())
+        );
+    }
 }
 
 #[rstest]
@@ -889,20 +914,24 @@ fn test_stereo_perceiver_recognize_lone_pair_scope(
         }
     }
     let original = molecule.clone();
-    assert_eq!(
-        StereoPerceiver::new(&model).recognize(
-            &molecule,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([site])),
-                ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(expected)
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&model)
+                .recognize(
+                    &molecule,
+                    &StereoSelection {
+                        sites: Some(BTreeSet::from([site])),
+                        ..Default::default()
+                    },
+                    automorphism_algorithm,
+                    RingConfig::default(),
+                    16
+                )
+                .as_ref(),
+            Ok(&expected)
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -926,17 +955,21 @@ fn test_stereo_perceiver_recognize_error(
     #[case] error: StereoPerceiveError,
 ) {
     let original = mixed_sites.clone();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &mixed_sites,
-            &selection,
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Err(error)
-    );
-    assert_eq!(mixed_sites, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default())
+                .recognize(
+                    &mixed_sites,
+                    &selection,
+                    automorphism_algorithm,
+                    RingConfig::default(),
+                    16
+                )
+                .as_ref(),
+            Err(&error)
+        );
+        assert_eq!(mixed_sites, original);
+    }
 }
 
 #[rstest]
@@ -967,22 +1000,6 @@ fn test_stereo_perceiver_recognize_partial(
     }
     let perceiver = StereoPerceiver::new(&StereoModel::default());
     let original = mixed_sites.clone();
-    assert_eq!(
-        perceiver.recognize(
-            &mixed_sites,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([failing_site])),
-                ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Err(StereoPerceiveError::UnderdeterminedAtomField {
-            atom: atom_id,
-            attributes: Box::new(mixed_sites.atom(atom_id).attributes().clone()),
-        })
-    );
     let unaffected_expected = match unaffected_site {
         StereoSite::Atom(atom) => StereoDerivation {
             stereo_atoms: vec![(
@@ -1008,20 +1025,40 @@ fn test_stereo_perceiver_recognize_partial(
             ..Default::default()
         },
     };
-    assert_eq!(
-        perceiver.recognize(
-            &mixed_sites,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([unaffected_site])),
-                ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Ok(unaffected_expected)
-    );
-    assert_eq!(mixed_sites, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            perceiver.recognize(
+                &mixed_sites,
+                &StereoSelection {
+                    sites: Some(BTreeSet::from([failing_site])),
+                    ..Default::default()
+                },
+                automorphism_algorithm,
+                RingConfig::default(),
+                16
+            ),
+            Err(StereoPerceiveError::UnderdeterminedAtomField {
+                atom: atom_id,
+                attributes: Box::new(mixed_sites.atom(atom_id).attributes().clone()),
+            })
+        );
+        assert_eq!(
+            perceiver
+                .recognize(
+                    &mixed_sites,
+                    &StereoSelection {
+                        sites: Some(BTreeSet::from([unaffected_site])),
+                        ..Default::default()
+                    },
+                    automorphism_algorithm,
+                    RingConfig::default(),
+                    16
+                )
+                .as_ref(),
+            Ok(&unaffected_expected)
+        );
+        assert_eq!(mixed_sites, original);
+    }
 }
 
 #[rstest]
@@ -1033,20 +1070,22 @@ fn test_stereo_perceiver_recognize_bond_order(
 ) {
     mixed_sites.bond_mut(BondId(bond)).attributes_mut().order = NumForm::Undetermined;
     let original = mixed_sites.clone();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).recognize(
-            &mixed_sites,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([site])),
-                ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Err(StereoPerceiveError::UnderdeterminedBondOrder { bond: BondId(bond) })
-    );
-    assert_eq!(mixed_sites, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).recognize(
+                &mixed_sites,
+                &StereoSelection {
+                    sites: Some(BTreeSet::from([site])),
+                    ..Default::default()
+                },
+                automorphism_algorithm,
+                RingConfig::default(),
+                16
+            ),
+            Err(StereoPerceiveError::UnderdeterminedBondOrder { bond: BondId(bond) })
+        );
+        assert_eq!(mixed_sites, original);
+    }
 }
 
 #[rstest]
@@ -1057,16 +1096,18 @@ fn test_stereo_perceiver_recognize_unsupported(mixed_sites: Molecule, #[case] ki
         element_scope: ElementScope::Any,
         lone_pair_scope: ElementScope::Any,
     });
-    assert_eq!(
-        StereoPerceiver::new(&model).recognize(
-            &mixed_sites,
-            &StereoSelection::default(),
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            16
-        ),
-        Err(StereoPerceiveError::UnsupportedKind { kind })
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&model).recognize(
+                &mixed_sites,
+                &StereoSelection::default(),
+                automorphism_algorithm,
+                RingConfig::default(),
+                16
+            ),
+            Err(StereoPerceiveError::UnsupportedKind { kind })
+        );
+    }
 }
 
 #[rstest]
@@ -1076,38 +1117,40 @@ fn test_stereo_perceiver_recognize_context() {
         :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 0 "1"] [0 4 "1"] [2 5 "1"]]}"#
     );
     let original = molecule.clone();
-    let result = StereoPerceiver::new(&StereoModel::default())
-        .recognize(
-            &molecule,
-            &StereoSelection {
-                sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
-                stereogenic_site_kinds: Some(BTreeSet::from([
-                    StereogenicSiteKind::Configurational,
-                ])),
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let result = StereoPerceiver::new(&StereoModel::default())
+            .recognize(
+                &molecule,
+                &StereoSelection {
+                    sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
+                    stereogenic_site_kinds: Some(BTreeSet::from([
+                        StereogenicSiteKind::Configurational,
+                    ])),
+                    ..Default::default()
+                },
+                automorphism_algorithm,
+                RingConfig::default(),
+                4096,
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            StereoDerivation {
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    vec![
+                        StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+                        StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                    ],
+                    StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined)
+                )],
                 ..Default::default()
-            },
-            AutomorphismAlgorithm::Nauty,
-            RingConfig::default(),
-            4096,
-        )
-        .unwrap();
-    assert_eq!(
-        result,
-        StereoDerivation {
-            stereo_atoms: vec![(
-                AtomId(0),
-                vec![
-                    StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
-                ],
-                StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined)
-            )],
-            ..Default::default()
-        }
-    );
-    assert_eq!(molecule, original);
+            }
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1142,21 +1185,23 @@ fn test_stereo_perceiver_classify(
         }
     }
     let original = molecule.clone();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).classify(
-            &molecule,
-            &[site],
-            &molecule
-                .graph_symmetry(&GraphSymmetryConfig {
-                    automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-                    max_classification_trials: 16,
-                    ..Default::default()
-                })
-                .into_graph_symmetry()
-        ),
-        Ok(vec![(site, expected)])
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).classify(
+                &molecule,
+                &[site],
+                &molecule
+                    .graph_symmetry(&GraphSymmetryConfig {
+                        automorphism_algorithm,
+                        max_classification_trials: 16,
+                        ..Default::default()
+                    })
+                    .into_graph_symmetry()
+            ),
+            Ok(vec![(site, expected)])
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1178,20 +1223,24 @@ fn test_stereo_perceiver_classify_error(
     #[case] site: StereoSite,
     #[case] expected: StereoPerceiveError,
 ) {
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).classify(
-            &molecule,
-            &[site],
-            &molecule
-                .graph_symmetry(&GraphSymmetryConfig {
-                    automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-                    max_classification_trials: 16,
-                    ..Default::default()
-                })
-                .into_graph_symmetry()
-        ),
-        Err(expected)
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default())
+                .classify(
+                    &molecule,
+                    &[site],
+                    &molecule
+                        .graph_symmetry(&GraphSymmetryConfig {
+                            automorphism_algorithm,
+                            max_classification_trials: 16,
+                            ..Default::default()
+                        })
+                        .into_graph_symmetry()
+                )
+                .as_ref(),
+            Err(&expected)
+        );
+    }
 }
 
 #[rstest]
@@ -1208,20 +1257,22 @@ fn test_stereo_perceiver_classify_frame(
     #[case] site: StereoSite,
     #[case] inconsistency: StereoInconsistency,
 ) {
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).classify(
-            &molecule,
-            &[site],
-            &molecule
-                .graph_symmetry(&GraphSymmetryConfig {
-                    automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-                    max_classification_trials: 16,
-                    ..Default::default()
-                })
-                .into_graph_symmetry()
-        ),
-        Err(StereoPerceiveError::Inconsistency(inconsistency))
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).classify(
+                &molecule,
+                &[site],
+                &molecule
+                    .graph_symmetry(&GraphSymmetryConfig {
+                        automorphism_algorithm,
+                        max_classification_trials: 16,
+                        ..Default::default()
+                    })
+                    .into_graph_symmetry()
+            ),
+            Err(StereoPerceiveError::Inconsistency(inconsistency))
+        );
+    }
 }
 
 #[rstest]
@@ -1249,21 +1300,23 @@ fn test_stereo_perceiver_classify_model(
         kind_models: [None, None, None, None, None, None],
         ..Default::default()
     };
-    assert_eq!(
-        StereoPerceiver::new(&model).classify(
-            &molecule,
-            &[StereoSite::Atom(AtomId(0))],
-            &molecule
-                .graph_symmetry(&GraphSymmetryConfig {
-                    automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-                    max_classification_trials: 16,
-                    ..Default::default()
-                })
-                .into_graph_symmetry()
-        ),
-        Ok(vec![(StereoSite::Atom(AtomId(0)), expected)])
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&model).classify(
+                &molecule,
+                &[StereoSite::Atom(AtomId(0))],
+                &molecule
+                    .graph_symmetry(&GraphSymmetryConfig {
+                        automorphism_algorithm,
+                        max_classification_trials: 16,
+                        ..Default::default()
+                    })
+                    .into_graph_symmetry()
+            ),
+            Ok(vec![(StereoSite::Atom(AtomId(0)), expected)])
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1290,39 +1343,43 @@ fn test_stereo_perceiver_classify_configuration(
         .attributes_mut()
         .configuration = configuration;
     let original = mixed_sites.clone();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).classify(
-            &mixed_sites,
-            &[StereoSite::Atom(AtomId(0))],
-            &mixed_sites
-                .graph_symmetry(&GraphSymmetryConfig {
-                    automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-                    max_classification_trials: 16,
-                    ..Default::default()
-                })
-                .into_graph_symmetry()
-        ),
-        expected
-    );
-    assert_eq!(mixed_sites, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).classify(
+                &mixed_sites,
+                &[StereoSite::Atom(AtomId(0))],
+                &mixed_sites
+                    .graph_symmetry(&GraphSymmetryConfig {
+                        automorphism_algorithm,
+                        max_classification_trials: 16,
+                        ..Default::default()
+                    })
+                    .into_graph_symmetry()
+            ),
+            expected
+        );
+        assert_eq!(mixed_sites, original);
+    }
 }
 
 #[rstest]
 fn test_stereo_perceiver_classify_empty(mixed_sites: Molecule) {
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).classify(
-            &mixed_sites,
-            &[],
-            &mixed_sites
-                .graph_symmetry(&GraphSymmetryConfig {
-                    automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-                    max_classification_trials: 16,
-                    ..Default::default()
-                })
-                .into_graph_symmetry()
-        ),
-        Ok(Vec::new())
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).classify(
+                &mixed_sites,
+                &[],
+                &mixed_sites
+                    .graph_symmetry(&GraphSymmetryConfig {
+                        automorphism_algorithm,
+                        max_classification_trials: 16,
+                        ..Default::default()
+                    })
+                    .into_graph_symmetry()
+            ),
+            Ok(Vec::new())
+        );
+    }
 }
 
 #[rstest]
@@ -1379,18 +1436,23 @@ fn test_stereo_perceiver_classify_readings(
         element_scope: ElementScope::Any,
         lone_pair_scope: ElementScope::Any,
     });
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        StereoPerceiver::new(&model).classify(
-            &molecule,
-            &[StereoSite::Atom(AtomId(0)), StereoSite::Atom(AtomId(0))],
-            &symmetry
-        ),
-        Ok(vec![(StereoSite::Atom(AtomId(0)), expected)])
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            StereoPerceiver::new(&model).classify(
+                &molecule,
+                &[StereoSite::Atom(AtomId(0)), StereoSite::Atom(AtomId(0))],
+                &symmetry
+            ),
+            Ok(vec![(StereoSite::Atom(AtomId(0)), expected)])
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1402,28 +1464,33 @@ fn test_stereo_perceiver_classify_sites() {
         :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th*"}]
         :stereo-bonds [{:site 4 :ligands [7 [:h 5] 8 [:h 6]] :attrs "Ct*"}]}"#
     );
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        StereoPerceiver::new(&StereoModel::default()).classify(
-            &molecule,
-            &[
-                StereoSite::Bond(BondId(4)),
-                StereoSite::Atom(AtomId(0)),
-                StereoSite::Bond(BondId(4))
-            ],
-            &symmetry
-        ),
-        Ok(vec![
-            (
-                StereoSite::Atom(AtomId(0)),
-                StereogenicSiteKind::Constitutional
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            StereoPerceiver::new(&StereoModel::default()).classify(
+                &molecule,
+                &[
+                    StereoSite::Bond(BondId(4)),
+                    StereoSite::Atom(AtomId(0)),
+                    StereoSite::Bond(BondId(4))
+                ],
+                &symmetry
             ),
-            (
-                StereoSite::Bond(BondId(4)),
-                StereogenicSiteKind::Constitutional
-            )
-        ])
-    );
+            Ok(vec![
+                (
+                    StereoSite::Atom(AtomId(0)),
+                    StereogenicSiteKind::Constitutional
+                ),
+                (
+                    StereoSite::Bond(BondId(4)),
+                    StereogenicSiteKind::Constitutional
+                )
+            ])
+        );
+    }
 }

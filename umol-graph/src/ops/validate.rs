@@ -234,6 +234,7 @@ fn solution(any_undetermined: bool) -> Solution<(), ValidateContradiction> {
 mod tests {
     use proptest::prelude::*;
     use rstest::rstest;
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_chem::error::SpinStateError;
     use umol_chem::spin::SpinMultiplicity;
@@ -291,38 +292,44 @@ mod tests {
     fn test_validator_with_config() {
         let molecule = mol_dsl_concrete!(r#"{:atoms ["C #h4"] :bonds []}"#);
         let model = ChemistryModel::default();
-        let config = ValidateConfig {
-            constraint: ConstraintValidateConfig {
-                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                connected_components_algorithm: ConnectedComponentsAlgorithm::Bfs,
-                derived_kind: DerivedKind::DerivedComplete,
-            },
-            aromaticity: AromaticityConfig {
-                ring_config: RingConfig::default(),
-                connected_components_algorithm: ConnectedComponentsAlgorithm::Bfs,
-                maximum_independent_set_algorithm: MaximumIndependentSetAlgorithm::BranchAndBound,
-            },
-            stereo: StereoValidateConfig {
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-                ring_config: Default::default(),
-            },
-        };
-        let validator = Validator::with_config(&model, config);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let config = ValidateConfig {
+                constraint: ConstraintValidateConfig {
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    connected_components_algorithm: ConnectedComponentsAlgorithm::Bfs,
+                    derived_kind: DerivedKind::DerivedComplete,
+                },
+                aromaticity: AromaticityConfig {
+                    ring_config: RingConfig::default(),
+                    connected_components_algorithm: ConnectedComponentsAlgorithm::Bfs,
+                    maximum_independent_set_algorithm:
+                        MaximumIndependentSetAlgorithm::BranchAndBound,
+                },
+                stereo: StereoValidateConfig {
+                    automorphism_algorithm,
+                    ring_config: Default::default(),
+                },
+            };
+            let validator = Validator::with_config(&model, config);
 
-        assert_eq!(
-            validator.constraint,
-            ConstraintInvariantsValidator::new(config.constraint)
-        );
-        assert_eq!(
-            validator.aromaticity.validate(&molecule),
-            AromaticityConformanceValidator::with_config(&model.aromaticity, config.aromaticity)
+            assert_eq!(
+                validator.constraint,
+                ConstraintInvariantsValidator::new(config.constraint)
+            );
+            assert_eq!(
+                validator.aromaticity.validate(&molecule),
+                AromaticityConformanceValidator::with_config(
+                    &model.aromaticity,
+                    config.aromaticity
+                )
                 .validate(&molecule)
-        );
-        assert_eq!(
-            validator.stereo.validate(&molecule),
-            StereoConformanceValidator::with_config(&model.stereo, config.stereo)
-                .validate(&molecule)
-        );
+            );
+            assert_eq!(
+                validator.stereo.validate(&molecule),
+                StereoConformanceValidator::with_config(&model.stereo, config.stereo)
+                    .validate(&molecule)
+            );
+        }
     }
 
     #[rstest]

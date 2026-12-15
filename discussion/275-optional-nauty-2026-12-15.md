@@ -172,11 +172,15 @@ case counts and independent expected results.
   and 609 tests in the property target passed with both backends and in a
   temporary TrailIr-only build without `umol-nauty-sys`. All seven parity
   tests passed separately with both backends.
-- **S1d** (graph ingest, export, validation, stereo and transform tests,
-  `tests/property`) — **additive (green)** [dep: S0b]. Exercise the existing
-  nauty cases under each compiled algorithm. Verify projection, recognition
-  and enumeration properties. Check the transform benchmark reports the
-  configured algorithm instead of a hardcoded `Nauty` label.
+- **S1d** *(done)* (graph ingest, export, validation, stereo and transform
+  tests, `tests/property`) — **additive (green)** [dep: S0b]. Each compiled
+  backend checks the same cases, including generated inputs for projection,
+  recognition and enumeration. The original 5,141 unit tests and 233 tests
+  in the property target passed with both backends and in a temporary
+  TrailIr-only build without `umol-nauty-sys`. All 4,352 other integration
+  tests passed with both backends. All 22 transform benchmark records
+  reporting an algorithm showed `TrailIr` by default and switched to
+  `Nauty` when configured in a separate temporary build.
 - **S1e** (graph-core `tests/property.rs` and `tests/property/automorphism.rs`)
   — **additive (green)** [dep: S1a]. Generate varied vertex and edge colorings
   and include graphs with known nontrivial symmetries. Check generator validity

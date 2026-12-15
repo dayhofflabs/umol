@@ -10,6 +10,7 @@ use fixtures::{
 };
 use pretty_assertions::assert_eq;
 use rstest::rstest;
+use strum::VariantArray;
 use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::StereoLigandKind::{Atom, ImplicitHydrogen, LonePair};
 use umol_graph_ir::ir::{
@@ -128,20 +129,22 @@ fn test_stereo_atom_view_stereogenicity(
         .stereo_atom_mut(StereoAtomId(0))
         .attributes_mut()
         .configuration = StereoConfigurationForm::kinded(StereoKind::Tetrahedral, coset);
-    let graph = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            max_classification_trials: 16,
-            include_constraints: false,
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        })
-        .into_graph_symmetry();
-    assert_eq!(
-        molecule
-            .stereo_atom(StereoAtomId(0))
-            .with_symmetry(&graph)
-            .stereogenicity(),
-        expected,
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let graph = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                max_classification_trials: 16,
+                include_constraints: false,
+                automorphism_algorithm,
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            molecule
+                .stereo_atom(StereoAtomId(0))
+                .with_symmetry(&graph)
+                .stereogenicity(),
+            expected,
+        );
+    }
 }
 
 #[rstest]
@@ -164,20 +167,22 @@ fn test_stereo_bond_view_stereogenicity(
         .stereo_bond_mut(StereoBondId(0))
         .attributes_mut()
         .configuration = StereoConfigurationForm::kinded(StereoKind::CisTrans, coset);
-    let graph = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            max_classification_trials: 16,
-            include_constraints: false,
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        })
-        .into_graph_symmetry();
-    assert_eq!(
-        molecule
-            .stereo_bond(StereoBondId(0))
-            .with_symmetry(&graph)
-            .stereogenicity(),
-        expected
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let graph = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                max_classification_trials: 16,
+                include_constraints: false,
+                automorphism_algorithm,
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            molecule
+                .stereo_bond(StereoBondId(0))
+                .with_symmetry(&graph)
+                .stereogenicity(),
+            expected
+        );
+    }
 }
 
 #[rstest]
