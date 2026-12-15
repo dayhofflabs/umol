@@ -215,16 +215,18 @@ case counts and independent expected results.
 
 ### S2 — Switch Rust defaults and preserve Python
 
-- **S2a** (graph-core manifest, selector, dispatch and tests) —
-  **breaking (red → green)** [dep: S1a, S1b, S1c, S1d, S1e, S1f]. Make the native
-  dependency optional. Gate the adapter, enum variant and dispatch arm.
-  Apply conditional `non_exhaustive` to the enum. Gate test groups only where
-  they require both backends.
-  Check from a downstream crate that a lone `TrailIr` arm fails to compile,
-  a catch-all works in both builds and two named arms suffice with nauty.
-  Require `nauty` for the `automorphism` comparison bench.
-  Check that `VARIANTS` contains exactly the compiled algorithms in each build.
-  Check graph-core tests, rustdoc links and all targets with and without nauty.
+- **S2a** *(done)* (graph-core manifest, selector, dispatch and tests) —
+  **breaking (red → green)** [dep: S1a, S1b, S1c, S1d, S1e, S1f]. The `nauty`
+  feature enables the native dependency, adapter, enum variant, dispatch arm,
+  four `parity` modules and the comparison benchmark. The default normal and
+  build dependencies exclude both `umol-nauty-sys` and `cc`.
+  The selector test checked `VARIANTS` in both builds. A downstream crate
+  confirmed that a lone `TrailIr` arm fails for the non-exhaustive default
+  enum. A catch-all works in both builds and handles `Nauty` when a second
+  dependency enables it. Two named arms suffice with nauty.
+  Graph-core passed 2,510 tests with TrailIr alone and 2,532 with both
+  backends, including the property target. Only the 22 parity cases differed.
+  All targets, Clippy and rustdoc passed in both builds.
 - **S2b** (graph-ir, graph and Python manifests and test modules) —
   **breaking migration (red → green)** [dep: S2a]. Apply the forwarding
   table and gate remaining comparisons at module boundaries. Run native

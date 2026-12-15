@@ -2544,6 +2544,7 @@ fn check_double_orbit_recursive(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "nauty")]
     mod parity;
 
     use std::collections::{BTreeSet, HashMap, VecDeque};

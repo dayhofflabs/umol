@@ -1,19 +1,9 @@
 //! Graph automorphisms, canonical labeling, and canonical keys for edge-colored
 //! simple graphs.
 //!
-//! Two backends implement the same edge-colored symmetry semantics:
-//! - [`AutomorphismAlgorithm::Nauty`]: vendored sparse nauty extended with
-//!   edge-weighted dispatch over `sparsegraph.w` (see [McKay and Piperno,
-//!   *Practical Graph Isomorphism, II*
-//!   (2014)](https://doi.org/10.1016/j.jsc.2013.09.003) and the
-//!   [nauty and Traces site](https://pallini.di.uniroma1.it/)).
-//! - [`AutomorphismAlgorithm::TrailIr`]: pure-Rust trail-backed
-//!   individualization--refinement combining backtracking undo trails and gated
-//!   recursive non-uniform component recursion (Bliss; [Junttila and Kaski,
-//!   ALENEX 2007](https://doi.org/10.1137/1.9781611972870.13),
-//!   [TAPAS 2011](https://doi.org/10.1007/978-3-642-19754-3_16)) with exact
-//!   false-twin and monochromatic true-twin cell collapse (sassy; [Anders and
-//!   Schweitzer, ALENEX 2021](https://doi.org/10.1137/1.9781611976472.12)).
+//! [`AutomorphismAlgorithm::TrailIr`] is implemented in Rust. The optional
+//! `nauty` feature adds the vendored C backend. Both compute the same
+//! automorphism group but may choose different generators and canonical labels.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -22,15 +12,21 @@ use strum::VariantArray;
 use crate::graph::Graph;
 use crate::id::{EdgeId, NodeId};
 
+#[cfg(feature = "nauty")]
 mod nauty;
 mod trail_ir;
 
 use trail_ir::TrailIrWorkspace;
 
-/// Algorithm selecting how graph automorphisms and canonical labelings are
-/// computed.
+/// Selects the algorithm for graph automorphisms and canonical labeling.
+///
+/// [`Self::TrailIr`] is always available. The `nauty` feature adds `Nauty`.
+/// Without `nauty` this enum is non-exhaustive. Downstream matches must then
+/// include a catch-all arm, which can receive `Nauty` if another dependency
+/// enables the feature.
 ///
 /// [`VariantArray::VARIANTS`] lists the compiled algorithms in unspecified order.
+#[cfg_attr(not(feature = "nauty"), non_exhaustive)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray)]
 pub enum AutomorphismAlgorithm {
     /// Vendored sparse nauty extended with native edge-weighted dispatch over
@@ -39,6 +35,7 @@ pub enum AutomorphismAlgorithm {
     /// See [McKay and Piperno, *Practical Graph Isomorphism, II*
     /// (2014)](https://doi.org/10.1016/j.jsc.2013.09.003) and the
     /// [nauty and Traces site](https://pallini.di.uniroma1.it/).
+    #[cfg(feature = "nauty")]
     Nauty,
     /// Pure-Rust trail-backed individualization--refinement solver for
     /// edge-colored simple graphs.
@@ -399,6 +396,7 @@ impl Graph {
         }
 
         match alg {
+            #[cfg(feature = "nauty")]
             AutomorphismAlgorithm::Nauty => nauty::solve(self, scratch, get_canon),
             AutomorphismAlgorithm::TrailIr => {
                 scratch
@@ -473,6 +471,7 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     pub(super) mod fixtures;
+    #[cfg(feature = "nauty")]
     mod parity;
 
     use std::collections::{HashMap, HashSet, VecDeque};
@@ -616,7 +615,11 @@ mod tests {
 
     #[rstest]
     fn test_automorphism_algorithm_variants() {
-        let expected = [AutomorphismAlgorithm::Nauty, AutomorphismAlgorithm::TrailIr];
+        let expected = [
+            #[cfg(feature = "nauty")]
+            AutomorphismAlgorithm::Nauty,
+            AutomorphismAlgorithm::TrailIr,
+        ];
         let variants = AutomorphismAlgorithm::VARIANTS;
         assert_eq!(variants.len(), expected.len());
         for algorithm in expected {

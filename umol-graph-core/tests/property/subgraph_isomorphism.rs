@@ -38,6 +38,7 @@
 
 #[path = "subgraph_isomorphism/exhaustive.rs"]
 mod exhaustive;
+#[cfg(feature = "nauty")]
 #[path = "subgraph_isomorphism/parity.rs"]
 mod parity;
 

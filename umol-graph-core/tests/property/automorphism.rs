@@ -6,6 +6,7 @@
 //! Parity compares the groups from both public operations. The vertex bound
 //! keeps orders exact. We enumerate subgroups through order 4,096.
 
+#[cfg(feature = "nauty")]
 #[path = "automorphism/parity.rs"]
 mod parity;
 
