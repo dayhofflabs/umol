@@ -28,6 +28,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fuzz_cursor"
+path = "fuzz_targets/fuzz_cursor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "fuzz_deser"
 path = "fuzz_targets/fuzz_deser.rs"
 test = false

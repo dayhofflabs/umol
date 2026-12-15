@@ -1649,13 +1649,26 @@ to distinguish a law from the inputs sampled to exercise it.
   tests passed. Doctests passed with defaults (5), `macros` alone (17)
   and all features (18). Clippy and rustdoc passed.
 
-- **S1q · Additive** [dep: none] **Fuzz the native cursor.** Register a
-  target in the [fuzz crate](../umol-edn/fuzz/Cargo.toml) for successive
-  reads, slicing, skipping and typed conversion. Check progress and
-  form boundaries. For supported, successfully interpreted inputs,
-  compare typed reads with conversion from the tree. Exercise arbitrary
-  text for robustness and keep readable but uninterpretable forms in
-  scope for skipping.
+- **S1q · Additive** [dep: none] **Completed.** [`fuzz_cursor`](../umol-edn/fuzz/fuzz_targets/fuzz_cursor.rs)
+  checks successive reads, exact slices and progress past each readable
+  form. Skipping and slicing share the grammar. A successful tree read
+  checks their end position independently. When interpretation fails on
+  a readable form, the target checks the isolated slice and resumes at
+  the next form with a fresh value reader.
+
+  Typed reads receive the remaining input, including leading ignored
+  text and following forms. For interpreted values the target compares
+  scalar, vector and tuple conversions with `FromEdn::from_edn` and
+  checks the position after success. It leaves error details open.
+
+  With `serde` alone, the target replayed all [180 S6b inputs](271-edn-conformance-2026-12-12.md#s6b-verification)
+  and ten temporary streams. Separate checks confirmed the expected
+  slices for 47 readable forms in those streams, including nine that
+  failed interpretation, and rejection of two malformed tails.
+  An AddressSanitizer run seeded with all 190 inputs completed without
+  a failure (`-runs=10000 -seed=274 -max_len=1024`). The two targets
+  touched only by rustfmt, `fuzz_deser` and `fuzz_roundtrip`, also
+  replayed all 190 inputs. Clippy passed for all three targets.
 
 - **S1r · Additive** [dep: none] **Check fuzz results.** In
   [`fuzz_dyn_edn`](../umol-edn/fuzz/fuzz_targets/fuzz_dyn_edn.rs), require

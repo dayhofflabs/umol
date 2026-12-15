@@ -1,6 +1,6 @@
 #!/bin/bash
 
-EDN_TARGETS=(fuzz_deser fuzz_dyn_edn fuzz_parse fuzz_parse_all fuzz_roundtrip)
+EDN_TARGETS=(fuzz_cursor fuzz_deser fuzz_dyn_edn fuzz_parse fuzz_parse_all fuzz_roundtrip)
 GRAPH_IR_TARGETS=(fuzz_edits fuzz_entity_strings fuzz_molecule fuzz_reaction fuzz_reaction_span)
 IO_TARGETS=(fuzz_parse_opensmiles)
 MAX_TOTAL_TIME=600

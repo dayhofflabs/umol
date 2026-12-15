@@ -20,6 +20,9 @@ fuzz_target!(|data: &str| {
         let displayed = val.to_string();
         let reparsed =
             read_string_with(&displayed, &permissive).expect("display produced unparseable EDN");
-        assert_eq!(val, reparsed, "roundtrip mismatch (permissive): {displayed}");
+        assert_eq!(
+            val, reparsed,
+            "roundtrip mismatch (permissive): {displayed}"
+        );
     }
 });
