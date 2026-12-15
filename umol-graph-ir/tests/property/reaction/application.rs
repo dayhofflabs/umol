@@ -3,6 +3,7 @@
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::{
     AutomorphismAlgorithm, Correspondence, RelevantCycleEnumerationAlgorithm,
@@ -550,11 +551,11 @@ proptest! {
         let span = reaction.apply_at_to_reaction_span(&host, &occurrence).unwrap().unwrap();
         prop_assert_eq!(realized.lhs(), &host);
         prop_assert_eq!(with_normalized_constraints(&span.lhs()), with_normalized_constraints(&host));
-        let context = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        };
-        prop_assert!(product.canonical_eq(&span.rhs(), &context));
-        prop_assert!(product.canonical_eq(&realized.to_reaction_span().unwrap().rhs(), &context));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert!(product.canonical_eq(&span.rhs(), &context));
+            prop_assert!(product.canonical_eq(&realized.to_reaction_span().unwrap().rhs(), &context));
+        }
         prop_assert_eq!(realized.normalize(), span.to_reaction().normalize());
     }
 
@@ -741,9 +742,6 @@ proptest! {
         let spans = reaction.apply_to_reaction_span(&host, MATCH_CONFIG).unwrap().collect::<Vec<_>>();
         prop_assert_eq!(realized.len(), expected.len());
         prop_assert_eq!(spans.len(), expected.len());
-        let context = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        };
         for ((application, realized), span) in expected.into_iter().zip(realized).zip(spans) {
             match application {
                 Ok((product, witness)) => {
@@ -752,7 +750,10 @@ proptest! {
                     prop_assert!(witness.is_compatible(&host, &product));
                     prop_assert_eq!(realized.lhs(), &host);
                     prop_assert_eq!(with_normalized_constraints(&span.lhs()), with_normalized_constraints(&host));
-                    prop_assert!(product.canonical_eq(&span.rhs(), &context));
+                    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+                        let context = CanonicalizeContext { automorphism_algorithm };
+                        prop_assert!(product.canonical_eq(&span.rhs(), &context));
+                    }
                     prop_assert_eq!(realized.normalize(), span.to_reaction().normalize());
                 }
                 Err(error) => {

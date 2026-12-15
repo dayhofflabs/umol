@@ -10,7 +10,7 @@
 //! 2. **Stereo-preserving symmetry fixtures (`test_substructure_stereo_symmetry`):** named
 //!    achiral, chiral, tetrahedral `A4`, `(R,R)` vs. `meso`, and cis/trans molecules across all
 //!    four `(reduce_pattern_symmetry, reduce_host_symmetry)` modes, both strategies, all four
-//!    `SubgraphIsomorphismAlgorithm` variants, and both `AutomorphismAlgorithm` variants.
+//!    `SubgraphIsomorphismAlgorithm` variants, and all compiled `AutomorphismAlgorithm` variants.
 //! 3. **Cross-validation on generated molecules (`test_substructure_cross_validation`,
 //!    `test_substructure_cross_validation_planted`):** arbitrary and induced-subgraph molecules
 //!    from `molecule_strategy()` validating `GraphAndOverlays` == `Incidence`, all four
@@ -19,7 +19,7 @@
 //!    `PreparedSubstructurePattern`/`PreparedSubstructureHost` parity.
 //! 4. **Symmetry-reduced cross-validation (`test_substructure_symmetry_modes_planted`):**
 //!    planted pairs from `molecule_strategy()` across all four symmetry modes verifying
-//!    cross-algorithm and `TrailIr` == `Nauty` canonical-representative invariance within each
+//!    canonical-representative invariance across compiled algorithms within each
 //!    strategy, `GraphAndOverlays` == `Incidence` count/existence parity, and direct vs. prepared
 //!    parity.
 //! 5. **Independent definition-level orbit validation (`test_substructure_symmetry_exact_orbits`):**
@@ -48,21 +48,21 @@
 //!     (`test_substructure_path_symmetry_and_combinators`):** small symmetric molecules (`n = 3..=5`)
 //!     paired with induced patterns carrying `Path` combinator trees (`Path`, `Not`, `And`, `Or`),
 //!     checked against direct `Graph::enumerate_simple_paths_between` evaluation and independent
-//!     exhaustive `(G_Q x G_H)`-orbit partitions across all four symmetry modes, both
+//!     exhaustive `(G_Q x G_H)`-orbit partitions across all four symmetry modes, all compiled
 //!     `AutomorphismAlgorithm`s, both strategies, all four `SubgraphIsomorphismAlgorithm`s, and
 //!     prepared carriers.
 //! 11. **Stabilized host symmetry exact orbits (`test_host_symmetry_stabilize_exact_orbits`):**
 //!     small symmetric molecules (`n = 3..=5`, with optional aromatic and tetrahedral overlays)
 //!     paired with induced patterns and random fixed-atom subsets, checking `HostSymmetry::stabilize`
 //!     against both independent exhaustive pointwise stabilizers and atom-distinguished hosts across
-//!     both strategies, all four `SubgraphIsomorphismAlgorithm` variants, both
+//!     both strategies, all four `SubgraphIsomorphismAlgorithm` variants, all compiled
 //!     `AutomorphismAlgorithm` variants, and both `reduce_pattern_symmetry` modes.
 //! 12. **Multi-copy stabilize + map parity (`test_host_symmetry_multi_copy_stabilize_map_parity`):**
 //!     multi-copy hosts of connected units carrying optional dative, aromatic, multicenter, or
 //!     noncovalent overlays, stabilized on copy 0 and mapped across compaction or in-place editing,
 //!     fresh-component extension (optionally overlay-bearing), and random atom relabeling, checking
-//!     exact `(G_Q x G_H)`-orbit parity using the same `HostSymmetry` via `with_symmetry` across
-//!     both strategies, all four `SubgraphIsomorphismAlgorithm`s, both `AutomorphismAlgorithm`s,
+//!     exact `(G_Q x G_H)`-orbit parity with a separately transported `HostSymmetry` for each backend,
+//!     both strategies, all four `SubgraphIsomorphismAlgorithm`s,
 //!     both `reduce_pattern_symmetry` modes, and all six `*_in_host` methods.
 //! 13. **Mismatched host-symmetry provenance (`test_host_symmetry_mismatched_provenance_panic_free`):**
 //!     arbitrary target and foreign hosts from `molecule_strategy()` and
@@ -1991,7 +1991,7 @@ proptest! {
 
     /// Path-constrained combinator trees (`Path`, `Not`, `And`, `Or`) on symmetric scaffolds:
     /// validates agreement with direct `Graph::enumerate_simple_paths_between` evaluation AND exact
-    /// `(G_Q x G_H)`-orbit partitions across all four symmetry modes, both `AutomorphismAlgorithm`s,
+    /// `(G_Q x G_H)`-orbit partitions across all four symmetry modes, all compiled automorphism algorithms,
     /// both strategies, all four `SubgraphIsomorphismAlgorithm`s, and prepared carriers.
     #[test]
     fn test_substructure_path_symmetry_and_combinators(
@@ -2091,7 +2091,7 @@ proptest! {
 
     /// Stabilized host symmetry exact-orbit equivalence: `HostSymmetry::stabilize(&fixed)` agrees
     /// identically with both the independent exhaustive pointwise stabilizer and matching on an
-    /// isotope-distinguished host across both strategies, all four solvers, both automorphism
+    /// isotope-distinguished host across both strategies, all four solvers, all compiled automorphism
     /// algorithms, and both `reduce_pattern_symmetry` settings.
     #[test]
     fn test_host_symmetry_stabilize_exact_orbits(
@@ -2106,7 +2106,6 @@ proptest! {
         }),
     ) {
         let pattern = host.extract(&host.induced_subgraph(&subset));
-        let base_host = PreparedSubstructureHost::new(&host);
 
         // Distinguish every atom in `fixed` with a unique literal isotope mass so `Aut(distinguished)`
         // equals the exact pointwise stabilizer while still matching `pattern`'s undetermined masses.
@@ -2130,12 +2129,14 @@ proptest! {
         );
         let trivial_q = vec![(0..pattern.atoms().count()).collect::<Vec<_>>()];
 
-        // Reuse the same stabilized `HostSymmetry` across all strategies, solvers, and auto algs.
-        let stabilized = base_host
-            .symmetry(AutomorphismAlgorithm::TrailIr)
-            .stabilize(&fixed)
-            .expect("all fixed atoms are in range");
-        let host_with_stab = base_host.clone().with_symmetry(stabilized);
+        let mut hosts = Vec::new();
+        for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let base_host = PreparedSubstructureHost::new(&host);
+            let stabilized = base_host.symmetry(auto_alg)
+                .stabilize(&fixed)
+                .expect("all fixed atoms are in range");
+            hosts.push((auto_alg, base_host.with_symmetry(stabilized)));
+        }
 
         for (red_q, active_q) in [(false, &trivial_q), (true, &q_group)] {
             let expected_orbits = exact_orbit_partition(&full, active_q, &h_stab_group);
@@ -2143,7 +2144,7 @@ proptest! {
 
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                for &(auto_alg, ref host_with_stab) in &hosts {
                     let distinguished_host = PreparedSubstructureHost::new(&distinguished_mol);
                     for subiso in SUBISO {
                         let config = SubstructureMatchConfig {
@@ -2155,10 +2156,10 @@ proptest! {
                             reduce_host_symmetry: true,
                         };
                         let prepared = PreparedSubstructurePattern::new(&pattern, config);
-                        let reps = sorted_atom_embeddings(&prepared.matches_in_host(&host_with_stab));
+                        let reps = sorted_atom_embeddings(&prepared.matches_in_host(host_with_stab));
                         let dist_reps =
                             sorted_atom_embeddings(&prepared.matches_in_host(&distinguished_host));
-                        let count = prepared.count_matches_in_host(&host_with_stab);
+                        let count = prepared.count_matches_in_host(host_with_stab);
 
                         prop_assert_eq!(count, expected_count);
                         prop_assert_eq!(reps.len() as u64, expected_count);
@@ -2187,9 +2188,8 @@ proptest! {
 
     /// Multi-copy stabilize + map across compaction, in-place edits, fresh overlay-bearing
     /// extensions, and random atom relabeling: verifies exact `(G_Q x G_H)`-orbit parity using
-    /// the same transported `HostSymmetry` via `with_symmetry` across both strategies, all four
-    /// solvers, both automorphism algorithms, both `reduce_pattern_symmetry` modes, and all six
-    /// `*_in_host` methods.
+    /// each backend’s transported `HostSymmetry` across both strategies, all four solvers,
+    /// both `reduce_pattern_symmetry` modes, and all six `*_in_host` methods.
     #[test]
     fn test_host_symmetry_multi_copy_stabilize_map_parity(
         unit in connected_overlay_unit_strategy(),
@@ -2201,14 +2201,6 @@ proptest! {
         let u = unit.atoms().count();
         let copies: Vec<&Molecule> = vec![&unit; copy_count];
         let base_mol = Molecule::combine_all(copies);
-        let base_host = PreparedSubstructureHost::new(&base_mol);
-        let g0 = base_host.symmetry(AutomorphismAlgorithm::TrailIr);
-
-        let touched_copy0: Vec<AtomId> = (0..u as u32).map(AtomId).collect();
-        let g_stab = g0
-            .stabilize(&touched_copy0)
-            .expect("copy 0 atoms are in range");
-
         // Build the unpermuted destination molecule and track which base atoms survive.
         let mut parts: Vec<Molecule> = Vec::new();
         let mut base_to_unpermuted: Vec<(AtomId, AtomId)> = Vec::new();
@@ -2267,10 +2259,17 @@ proptest! {
         let mol_corr = MoleculeCorrespondence::induce(&base_mol, &dest_mol, atom_corr)
             .expect("constitutional overlays induce a valid MoleculeCorrespondence");
 
-        let g_dest = g_stab
-            .map(&mol_corr)
-            .expect("stabilized copy 0 leaves all moved entities matched");
-        let dest_host = PreparedSubstructureHost::new(&dest_mol).with_symmetry(g_dest);
+        let touched_copy0: Vec<AtomId> = (0..u as u32).map(AtomId).collect();
+        let mut hosts = Vec::new();
+        for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let g_dest = PreparedSubstructureHost::new(&base_mol)
+                .symmetry(auto_alg)
+                .stabilize(&touched_copy0)
+                .expect("copy 0 atoms are in range")
+                .map(&mol_corr)
+                .expect("stabilized copy 0 leaves all moved entities matched");
+            hosts.push((auto_alg, PreparedSubstructureHost::new(&dest_mol).with_symmetry(g_dest)));
+        }
 
         // Independently construct the exact transported subgroup `H_dest = S_s wr Aut(unit)` on
         // the surviving copies of `dest_mol` (fixing modified/fresh atoms pointwise).
@@ -2319,7 +2318,7 @@ proptest! {
 
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                for &(auto_alg, ref dest_host) in &hosts {
                     for subiso in SUBISO {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
@@ -2330,14 +2329,14 @@ proptest! {
                             reduce_host_symmetry: true,
                         };
                         let prepared = PreparedSubstructurePattern::new(pattern, config);
-                        let matches = prepared.matches_in_host(&dest_host);
+                        let matches = prepared.matches_in_host(dest_host);
                         let reps = sorted_atom_embeddings(&matches);
-                        let count = prepared.count_matches_in_host(&dest_host);
-                        let has = prepared.has_match_in_host(&dest_host);
-                        let first = prepared.first_match_in_host(&dest_host);
+                        let count = prepared.count_matches_in_host(dest_host);
+                        let has = prepared.has_match_in_host(dest_host);
+                        let first = prepared.first_match_in_host(dest_host);
                         let mut visited_embs = Vec::new();
                         let _: ControlFlow<()> =
-                            prepared.visit_embeddings_in_host(&dest_host, |emb| {
+                            prepared.visit_embeddings_in_host(dest_host, |emb| {
                                 visited_embs.push(emb.to_vec());
                                 ControlFlow::Continue(())
                             });
@@ -2377,57 +2376,59 @@ proptest! {
         foreign_mol in prop_oneof![molecule_strategy(), small_symmetric_molecule_strategy()],
     ) {
         let pattern = target_mol.extract(&target_mol.induced_subgraph(&subset));
-        let foreign_sym =
-            PreparedSubstructureHost::new(&foreign_mol).symmetry(AutomorphismAlgorithm::TrailIr);
         let counts_differ = constitution_counts(&target_mol) != constitution_counts(&foreign_mol);
-        let base_host = PreparedSubstructureHost::new(&target_mol);
-        let mismatched_host = base_host.clone().with_symmetry(foreign_sym);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let foreign_sym =
+                PreparedSubstructureHost::new(&foreign_mol).symmetry(automorphism_algorithm);
+            let base_host = PreparedSubstructureHost::new(&target_mol);
+            let mismatched_host = base_host.clone().with_symmetry(foreign_sym);
 
-        for strategy in STRATEGIES {
-            for subiso in SUBISO {
-                let config_red_h = SubstructureMatchConfig {
-                    match_algorithm: strategy,
-                    subgraph_isomorphism_algorithm: subiso,
-                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                    automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                    reduce_pattern_symmetry: false,
-                    reduce_host_symmetry: true,
-                };
-                let pat = PreparedSubstructurePattern::new(&pattern, config_red_h);
-                let matches = pat.matches_in_host(&mismatched_host);
-                let count = pat.count_matches_in_host(&mismatched_host);
-                let has = pat.has_match_in_host(&mismatched_host);
-                let first = pat.first_match_in_host(&mismatched_host);
-                let mut emb_count = 0u64;
-                let _: ControlFlow<()> = pat.visit_embeddings_in_host(&mismatched_host, |_| {
-                    emb_count += 1;
-                    ControlFlow::Continue(())
-                });
-                let mut match_count = 0u64;
-                let _: ControlFlow<()> = pat.visit_matches_in_host(&mismatched_host, |_| {
-                    match_count += 1;
-                    ControlFlow::Continue(())
-                });
+            for strategy in STRATEGIES {
+                for subiso in SUBISO {
+                    let config_red_h = SubstructureMatchConfig {
+                        match_algorithm: strategy,
+                        subgraph_isomorphism_algorithm: subiso,
+                        relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                        automorphism_algorithm,
+                        reduce_pattern_symmetry: false,
+                        reduce_host_symmetry: true,
+                    };
+                    let pat = PreparedSubstructurePattern::new(&pattern, config_red_h);
+                    let matches = pat.matches_in_host(&mismatched_host);
+                    let count = pat.count_matches_in_host(&mismatched_host);
+                    let has = pat.has_match_in_host(&mismatched_host);
+                    let first = pat.first_match_in_host(&mismatched_host);
+                    let mut emb_count = 0u64;
+                    let _: ControlFlow<()> = pat.visit_embeddings_in_host(&mismatched_host, |_| {
+                        emb_count += 1;
+                        ControlFlow::Continue(())
+                    });
+                    let mut match_count = 0u64;
+                    let _: ControlFlow<()> = pat.visit_matches_in_host(&mismatched_host, |_| {
+                        match_count += 1;
+                        ControlFlow::Continue(())
+                    });
 
-                prop_assert_eq!(matches.len() as u64, count);
-                prop_assert_eq!(emb_count, count);
-                prop_assert_eq!(match_count, count);
-                prop_assert_eq!(has, count > 0);
-                prop_assert_eq!(first, matches.first().cloned());
+                    prop_assert_eq!(matches.len() as u64, count);
+                    prop_assert_eq!(emb_count, count);
+                    prop_assert_eq!(match_count, count);
+                    prop_assert_eq!(has, count > 0);
+                    prop_assert_eq!(first, matches.first().cloned());
 
-                if counts_differ {
-                    let pat_unred = PreparedSubstructurePattern::new(
-                        &pattern,
-                        SubstructureMatchConfig {
-                            reduce_host_symmetry: false,
-                            ..config_red_h
-                        },
-                    );
-                    prop_assert_eq!(count, pat_unred.count_matches_in_host(&base_host));
-                    prop_assert_eq!(
-                        sorted_atom_embeddings(&matches),
-                        sorted_atom_embeddings(&pat_unred.matches_in_host(&base_host))
-                    );
+                    if counts_differ {
+                        let pat_unred = PreparedSubstructurePattern::new(
+                            &pattern,
+                            SubstructureMatchConfig {
+                                reduce_host_symmetry: false,
+                                ..config_red_h
+                            },
+                        );
+                        prop_assert_eq!(count, pat_unred.count_matches_in_host(&base_host));
+                        prop_assert_eq!(
+                            sorted_atom_embeddings(&matches),
+                            sorted_atom_embeddings(&pat_unred.matches_in_host(&base_host))
+                        );
+                    }
                 }
             }
         }

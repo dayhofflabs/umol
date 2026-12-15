@@ -1,22 +1,23 @@
 //! Unit and bounded-exhaustive tests for molecule canonicalization.
 
+mod parity;
+
 use std::ops::RangeInclusive;
 
 use rstest::{fixture, rstest};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_edn::FromEdn;
 use umol_graph_core::{AutomorphismAlgorithm, CanonicalLabeling, Graph};
 use umol_perm::Permutation;
 
 use super::*;
-use crate::ir::canonicalize::tests::{
-    canonicalize_context, explicitly_dense_equivalent, permutations,
-};
+use crate::ir::canonicalize::tests::{explicitly_dense_equivalent, permutations};
 use crate::ir::incidence::{
     Incidence, IncidenceEdge, IncidenceEdgeId, IncidenceLevel, IncidenceNodeId,
     StereoVirtualLigands,
 };
-use crate::ir::symmetry::{same_cells, CanonicalSearchStats};
+use crate::ir::symmetry::{same_cells, CanonicalSearchResult, CanonicalSearchStats};
 use crate::ir::{
     ArithExpr, AromaticSystemForm, AromaticSystemId, AtomConstraintForm, AtomForm, AtomId,
     BondForm, BondId, Constraint, Contradiction, DativeBondForm, DativeBondId, ElementForm, Entity,
@@ -186,7 +187,6 @@ fn initial_color_molecule() -> Molecule {
     ]
 )]
 fn test_molecule_canonicalize_colors(
-    canonicalize_context: CanonicalizeContext,
     #[case] atoms: Vec<AtomForm>,
     #[case] expected_atoms: Vec<AtomForm>,
 ) {
@@ -198,11 +198,16 @@ fn test_molecule_canonicalize_colors(
         atoms: expected_atoms,
         ..Default::default()
     });
-    assert_eq!(
-        molecule.clone().canonicalize(&canonicalize_context),
-        Ok(expected.clone())
-    );
-    assert!(molecule.canonical_eq(&expected, &canonicalize_context));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            molecule.clone().canonicalize(&context),
+            Ok(expected.clone())
+        );
+        assert!(molecule.canonical_eq(&expected, &context));
+    }
 }
 
 #[fixture]
@@ -641,10 +646,7 @@ fn test_molecule_canonicalize_level(
 }
 
 #[rstest]
-fn test_canonicalize_structure_para_stereo(
-    para_stereo_canonicalization_molecule: Molecule,
-    canonicalize_context: CanonicalizeContext,
-) {
+fn test_canonicalize_structure_para_stereo(para_stereo_canonicalization_molecule: Molecule) {
     let atom_images = [1, 0, 6, 8, 7, 9, 2, 4, 3, 5, 13, 11, 10, 12].map(AtomId);
     let mut images = para_stereo_canonicalization_molecule
         .entity_counts()
@@ -654,38 +656,40 @@ fn test_canonicalize_structure_para_stereo(
     let renumbered = para_stereo_canonicalization_molecule
         .clone()
         .remap(&remapping);
-    let context = canonicalize_context;
-    let (canonical, remapping) =
-        canonicalize_structure(para_stereo_canonicalization_molecule.clone(), &context)
-            .expect("fixed molecule canonicalizes");
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let (canonical, remapping) =
+            canonicalize_structure(para_stereo_canonicalization_molecule.clone(), &context)
+                .expect("fixed molecule canonicalizes");
 
-    assert_eq!(
-        para_stereo_canonicalization_molecule
-            .remap(&remapping)
-            .reframe(),
-        Ok(canonical.clone()),
-    );
-    assert_eq!(
-        renumbered
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
-            .map(|(canonical, _)| canonical),
-        Ok(canonical.clone()),
-    );
-    assert_eq!(
-        canonical
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
-            .map(|(canonical, _)| canonical),
-        Ok(canonical)
-    );
+        assert_eq!(
+            para_stereo_canonicalization_molecule
+                .clone()
+                .remap(&remapping)
+                .reframe(),
+            Ok(canonical.clone()),
+        );
+        assert_eq!(
+            renumbered
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            Ok(canonical.clone()),
+        );
+        assert_eq!(
+            canonical
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            Ok(canonical)
+        );
+    }
 }
 
 #[rstest]
-fn test_canonicalize_structure_stereo_atom(
-    canonicalize_context: CanonicalizeContext,
-    stereo_atom_canonicalization_molecule: Molecule,
-) {
+fn test_canonicalize_structure_stereo_atom(stereo_atom_canonicalization_molecule: Molecule) {
     let renumbering = molecule_remapping(&[
         vec![4, 2, 0, 3, 1],
         vec![2, 0, 3, 1],
@@ -699,58 +703,62 @@ fn test_canonicalize_structure_stereo_atom(
     let renumbered = stereo_atom_canonicalization_molecule
         .clone()
         .remap(&renumbering);
-    let canonical = stereo_atom_canonicalization_molecule
-        .clone()
-        .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-        .map(|(canonical, _)| canonical)
-        .expect("fixed molecule canonicalizes");
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let canonical = stereo_atom_canonicalization_molecule
+            .clone()
+            .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+            .map(|(canonical, _)| canonical)
+            .expect("fixed molecule canonicalizes");
 
-    assert_eq!(
-        renumbered
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        Ok(canonical.clone()),
-    );
-    assert_eq!(
-        canonical
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        Ok(canonical.clone()),
-    );
-    assert_eq!(canonical.check_integrity(), Ok(()));
-    assert_eq!(canonical.stereo_atoms().count(), 1);
+        assert_eq!(
+            renumbered
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            Ok(canonical.clone()),
+        );
+        assert_eq!(
+            canonical
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            Ok(canonical.clone()),
+        );
+        assert_eq!(canonical.check_integrity(), Ok(()));
+        assert_eq!(canonical.stereo_atoms().count(), 1);
+    }
 }
 
 #[rstest]
-fn test_canonicalize_structure_configuration(
-    canonicalize_context: CanonicalizeContext,
-    stereo_atom_canonicalization_molecule: Molecule,
-) {
+fn test_canonicalize_structure_configuration(stereo_atom_canonicalization_molecule: Molecule) {
     let mut opposite = stereo_atom_canonicalization_molecule.clone();
     opposite
         .stereo_atom_mut(StereoAtomId(0))
         .attributes_mut()
         .configuration = StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 1u32);
 
-    assert_ne!(
-        stereo_atom_canonicalization_molecule
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        opposite
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_ne!(
+            stereo_atom_canonicalization_molecule
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            opposite
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+        );
+    }
 }
 
 #[rstest]
-fn test_canonicalize_structure_stereo_bond(
-    canonicalize_context: CanonicalizeContext,
-    stereo_bond_canonicalization_molecule: Molecule,
-) {
+fn test_canonicalize_structure_stereo_bond(stereo_bond_canonicalization_molecule: Molecule) {
     let renumbering = molecule_remapping(&[
         vec![5, 3, 1, 4, 2, 0],
         vec![4, 2, 0, 3, 1],
@@ -764,198 +772,196 @@ fn test_canonicalize_structure_stereo_bond(
     let renumbered = stereo_bond_canonicalization_molecule
         .clone()
         .remap(&renumbering);
-    let canonical = stereo_bond_canonicalization_molecule
-        .clone()
-        .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-        .map(|(canonical, _)| canonical)
-        .expect("fixed molecule canonicalizes");
-
-    assert_eq!(
-        renumbered
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let canonical = stereo_bond_canonicalization_molecule
             .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        Ok(canonical.clone()),
-    );
-    assert_eq!(
-        canonical
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        Ok(canonical.clone()),
-    );
-    assert_eq!(canonical.check_integrity(), Ok(()));
-    assert_eq!(canonical.stereo_bonds().count(), 1);
-}
+            .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+            .map(|(canonical, _)| canonical)
+            .expect("fixed molecule canonicalizes");
 
-#[rstest]
-#[case::stereo_atom(stereo_atom_canonicalization_molecule(), 1..=1)]
-#[case::stereo_bond(stereo_bond_canonicalization_molecule(), 1..=1)]
-#[case::symmetric_stereo(symmetric_stereo_canonicalization_molecule(), 2..=24)]
-#[case::para_stereo(para_stereo_canonicalization_molecule(), 1..=8)]
-fn test_canonicalize_structure_visited_leaves(
-    #[case] molecule: Molecule,
-    #[case] expected_visited_leaves: RangeInclusive<usize>,
-) {
-    let molecule = molecule.normalize().expect("fixed molecule normalizes");
-    let incidence_graph = molecule.incidence_graph(IncidenceLevel::Full);
-    let colors = initial_colors(
-        &molecule,
-        &incidence_graph,
-        DescriptionLevel::Structure,
-        true,
-    )
-    .expect("fixed molecule has colors");
-    let adapter = AutomorphismAdapter::new(&incidence_graph, &colors);
-    let leaf_candidate = |order: &[NodeId]| {
-        let entity_order = entity_order(
-            &molecule,
-            &incidence_graph,
-            DescriptionLevel::Structure,
-            order,
-        );
-        CanonicalCandidate {
-            key: color_key(&molecule, &incidence_graph, &colors, &entity_order),
-            entity_order,
-        }
-    };
-    let filter_generators = |generators: &mut Vec<Vec<NodeId>>| {
-        retain_stereo_preserving_generators(&molecule, &incidence_graph, generators);
-    };
-    let nauty = canonical_search_with_generator_filter(
-        &adapter,
-        adapter.node_colors(),
-        AutomorphismAlgorithm::Nauty,
-        &leaf_candidate,
-        &filter_generators,
-    );
-    let trail_ir = canonical_search_with_generator_filter(
-        &adapter,
-        adapter.node_colors(),
-        AutomorphismAlgorithm::TrailIr,
-        &leaf_candidate,
-        &filter_generators,
-    );
-
-    assert!(expected_visited_leaves.contains(&nauty.stats.visited_leaves));
-    assert!(expected_visited_leaves.contains(&trail_ir.stats.visited_leaves));
-    assert_eq!(trail_ir.candidate.key, nauty.candidate.key);
-}
-
-#[rstest]
-fn test_canonicalize_structure_renumbering(
-    symmetric_stereo_canonicalization_molecule: Molecule,
-    canonicalize_context: CanonicalizeContext,
-) {
-    let canonical = symmetric_stereo_canonicalization_molecule
-        .clone()
-        .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-        .map(|(canonical, _)| canonical)
-        .expect("fixed molecule canonicalizes");
-
-    for rank in 0..(1..=5).product() {
-        let permutation = Permutation::unrank(5, rank);
-        let atom_images = (0..5)
-            .map(|index| AtomId(permutation.apply(index) as u32))
-            .collect::<Vec<_>>();
-        let remapping = molecule_remapping(&[
-            atom_images.iter().map(|id| id.index()).collect(),
-            vec![0, 1, 2, 3],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec![0],
-            Vec::new(),
-        ]);
-        let renumbered = symmetric_stereo_canonicalization_molecule
-            .clone()
-            .remap(&remapping);
-        let (actual, canonical_remapping) =
-            canonicalize_structure(renumbered.clone(), &canonicalize_context)
-                .expect("renumbered molecule canonicalizes");
-
-        assert_eq!(actual, canonical, "rank {rank}");
-        assert!(
-            renumbered.framed_eq_under(&actual, &canonical_remapping),
-            "rank {rank}",
+        assert_eq!(
+            renumbered
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            Ok(canonical.clone()),
         );
         assert_eq!(
-            renumbered.remap(&canonical_remapping).reframe(),
-            Ok(actual),
-            "rank {rank}",
+            canonical
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            Ok(canonical.clone()),
         );
+        assert_eq!(canonical.check_integrity(), Ok(()));
+        assert_eq!(canonical.stereo_bonds().count(), 1);
     }
 }
 
-#[rstest]
-#[case::nauty(AutomorphismAlgorithm::Nauty)]
-fn test_canonicalize_structure_orbit_pruning(
-    stereo_site_exchange_canonicalization_molecule: Molecule,
-    #[case] algorithm: AutomorphismAlgorithm,
-) {
-    let molecule = stereo_site_exchange_canonicalization_molecule
-        .normalize()
-        .expect("fixed molecule normalizes");
-    let incidence_graph = molecule.incidence_graph(IncidenceLevel::Full);
-    let colors = initial_colors(
-        &molecule,
-        &incidence_graph,
-        DescriptionLevel::Structure,
-        true,
-    )
-    .expect("fixed molecule has colors");
-    let adapter = AutomorphismAdapter::new(&incidence_graph, &colors);
+#[fixture]
+fn structure_search_cases() -> Vec<(&'static str, Molecule, RangeInclusive<usize>)> {
+    vec![
+        (
+            "stereo_atom",
+            stereo_atom_canonicalization_molecule(),
+            1..=1,
+        ),
+        (
+            "stereo_bond",
+            stereo_bond_canonicalization_molecule(),
+            1..=1,
+        ),
+        (
+            "symmetric_stereo",
+            symmetric_stereo_canonicalization_molecule(),
+            2..=24,
+        ),
+        (
+            "para_stereo",
+            para_stereo_canonicalization_molecule(),
+            1..=8,
+        ),
+    ]
+}
+
+fn structure_search(
+    molecule: &Molecule,
+    incidence_graph: &IncidenceGraph,
+    algorithm: AutomorphismAlgorithm,
+) -> CanonicalSearchResult<ColorKey> {
+    let colors = initial_colors(molecule, incidence_graph, DescriptionLevel::Structure, true)
+        .expect("fixed molecule has colors");
+    let adapter = AutomorphismAdapter::new(incidence_graph, &colors);
     let leaf_candidate = |order: &[NodeId]| {
         let entity_order = entity_order(
-            &molecule,
-            &incidence_graph,
+            molecule,
+            incidence_graph,
             DescriptionLevel::Structure,
             order,
         );
         CanonicalCandidate {
-            key: color_key(&molecule, &incidence_graph, &colors, &entity_order),
+            key: color_key(molecule, incidence_graph, &colors, &entity_order),
             entity_order,
         }
     };
     let filter_generators = |generators: &mut Vec<Vec<NodeId>>| {
-        retain_stereo_preserving_generators(&molecule, &incidence_graph, generators);
+        retain_stereo_preserving_generators(molecule, incidence_graph, generators);
     };
-    let actual = canonical_search_with_generator_filter(
+    canonical_search_with_generator_filter(
         &adapter,
         adapter.node_colors(),
         algorithm,
         &leaf_candidate,
         &filter_generators,
-    );
-    let remapping =
-        remapping_from_order(&molecule, &incidence_graph, &actual.candidate.entity_order);
-    let canonical = molecule
-        .clone()
-        .remap(&remapping)
-        .reframe()
-        .expect("selected leaf preserves compatible frames");
-
-    assert!(molecule.framed_eq_under(&canonical, &remapping));
-    assert_eq!(
-        actual.stats,
-        CanonicalSearchStats {
-            initial_residual_cell_sizes: vec![2; 6],
-            refinement_calls: 2,
-            branch_order_calls: 1,
-            backend_calls: 1,
-            visited_leaves: 1,
-            leaf_comparisons: 0,
-            orbit_pruned_branches: 1,
-        },
-    );
+    )
 }
 
 #[rstest]
-fn test_canonicalize_structure_meso(
-    meso_canonicalization_molecule: Molecule,
-    canonicalize_context: CanonicalizeContext,
+fn test_canonicalize_structure_visited_leaves(
+    structure_search_cases: Vec<(&'static str, Molecule, RangeInclusive<usize>)>,
 ) {
+    for (label, molecule, expected) in structure_search_cases {
+        let molecule = molecule.normalize().expect(label);
+        let incidence_graph = molecule.incidence_graph(IncidenceLevel::Full);
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            let leaves = structure_search(&molecule, &incidence_graph, algorithm)
+                .stats
+                .visited_leaves;
+            assert!(
+                expected.contains(&leaves),
+                "{label}, {algorithm:?}, {leaves} leaves"
+            );
+        }
+    }
+}
+
+#[rstest]
+fn test_canonicalize_structure_renumbering(symmetric_stereo_canonicalization_molecule: Molecule) {
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let canonical = symmetric_stereo_canonicalization_molecule
+            .clone()
+            .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+            .map(|(canonical, _)| canonical)
+            .expect("fixed molecule canonicalizes");
+
+        for rank in 0..(1..=5).product() {
+            let permutation = Permutation::unrank(5, rank);
+            let atom_images = (0..5)
+                .map(|index| AtomId(permutation.apply(index) as u32))
+                .collect::<Vec<_>>();
+            let remapping = molecule_remapping(&[
+                atom_images.iter().map(|id| id.index()).collect(),
+                vec![0, 1, 2, 3],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![0],
+                Vec::new(),
+            ]);
+            let renumbered = symmetric_stereo_canonicalization_molecule
+                .clone()
+                .remap(&remapping);
+            let (actual, canonical_remapping) =
+                canonicalize_structure(renumbered.clone(), &context)
+                    .expect("renumbered molecule canonicalizes");
+
+            assert_eq!(actual, canonical, "rank {rank}");
+            assert!(
+                renumbered.framed_eq_under(&actual, &canonical_remapping),
+                "rank {rank}",
+            );
+            assert_eq!(
+                renumbered.remap(&canonical_remapping).reframe(),
+                Ok(actual),
+                "rank {rank}",
+            );
+        }
+    }
+}
+
+#[rstest]
+fn test_canonicalize_structure_orbit_pruning(
+    stereo_site_exchange_canonicalization_molecule: Molecule,
+) {
+    let molecule = stereo_site_exchange_canonicalization_molecule
+        .normalize()
+        .expect("fixed molecule normalizes");
+    let incidence_graph = molecule.incidence_graph(IncidenceLevel::Full);
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let actual = structure_search(&molecule, &incidence_graph, algorithm);
+        let remapping =
+            remapping_from_order(&molecule, &incidence_graph, &actual.candidate.entity_order);
+        let canonical = molecule
+            .clone()
+            .remap(&remapping)
+            .reframe()
+            .expect("selected leaf preserves compatible frames");
+
+        assert!(molecule.framed_eq_under(&canonical, &remapping));
+        assert_eq!(
+            actual.stats,
+            CanonicalSearchStats {
+                initial_residual_cell_sizes: vec![2; 6],
+                refinement_calls: 2,
+                branch_order_calls: 1,
+                backend_calls: 1,
+                visited_leaves: 1,
+                leaf_comparisons: 0,
+                orbit_pruned_branches: 1,
+            },
+        );
+    }
+}
+
+#[rstest]
+fn test_canonicalize_structure_meso(meso_canonicalization_molecule: Molecule) {
     let remapping = molecule_remapping(&[
         vec![1, 0, 3, 2, 5, 4],
         vec![0, 3, 4, 1, 2],
@@ -968,16 +974,21 @@ fn test_canonicalize_structure_meso(
     ]);
     let renumbered = meso_canonicalization_molecule.clone().remap(&remapping);
 
-    assert_eq!(
-        renumbered
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        meso_canonicalization_molecule
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            renumbered
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            meso_canonicalization_molecule
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+        );
+    }
 }
 
 #[rstest]
@@ -985,7 +996,7 @@ fn test_canonicalize_structure_meso(
 #[case::undetermined(StereoConfigurationForm::Undetermined)]
 fn test_canonicalize_structure_stereo_frame(
     stereo_constraint_canonicalization_molecule: Molecule,
-    canonicalize_context: CanonicalizeContext,
+
     #[case] configuration: StereoConfigurationForm,
 ) {
     let mut source = stereo_constraint_canonicalization_molecule;
@@ -998,16 +1009,21 @@ fn test_canonicalize_structure_stereo_frame(
         .reframe()
         .expect("integrity-valid molecule reframes");
 
-    assert_eq!(
-        reframed
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        source
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Structure, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            reframed
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+            source
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Structure, &context)
+                .map(|(canonical, _)| canonical),
+        );
+    }
 }
 
 #[rstest]
@@ -1508,10 +1524,7 @@ fn test_automorphism_adapter_new(
 }
 
 #[rstest]
-fn test_automorphism_adapter_canonical_labeling(
-    #[values(AutomorphismAlgorithm::Nauty, AutomorphismAlgorithm::TrailIr)]
-    algorithm: AutomorphismAlgorithm,
-) {
+fn test_automorphism_adapter_canonical_labeling() {
     let molecule = Molecule::from_entries(MoleculeEntries {
         atoms: vec![
             AtomForm::from_element(Element::C),
@@ -1529,21 +1542,23 @@ fn test_automorphism_adapter_canonical_labeling(
     )
     .unwrap();
     let adapter = AutomorphismAdapter::new(&incidence_graph, &colors);
-    let labeling = adapter.canonical_labeling(algorithm);
-    let orbits = adapter
-        .graph()
-        .node_ids()
-        .map(|node| labeling.automorphisms().orbit_of(node))
-        .collect::<Vec<_>>();
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let labeling = adapter.canonical_labeling(algorithm);
+        let orbits = adapter
+            .graph()
+            .node_ids()
+            .map(|node| labeling.automorphisms().orbit_of(node))
+            .collect::<Vec<_>>();
 
-    assert_eq!(orbits, vec![NodeId(0), NodeId(0)]);
-    assert_eq!(
-        labeling.automorphisms().generators(),
-        &[vec![NodeId(1), NodeId(0)]],
-    );
-    let mut sorted_labels = labeling.labels().to_vec();
-    sorted_labels.sort_unstable();
-    assert_eq!(sorted_labels, vec![NodeId(0), NodeId(1)]);
+        assert_eq!(orbits, vec![NodeId(0), NodeId(0)]);
+        assert_eq!(
+            labeling.automorphisms().generators(),
+            &[vec![NodeId(1), NodeId(0)]],
+        );
+        let mut sorted_labels = labeling.labels().to_vec();
+        sorted_labels.sort_unstable();
+        assert_eq!(sorted_labels, vec![NodeId(0), NodeId(1)]);
+    }
 }
 
 #[rstest]
@@ -1609,10 +1624,7 @@ fn test_retain_preserving_generators(
 
 #[rstest]
 #[case::order_four(4)]
-fn test_ordered_partition_refine_exhaustive_domain(
-    canonicalize_context: CanonicalizeContext,
-    #[case] atom_count: usize,
-) {
+fn test_ordered_partition_refine_exhaustive_domain(#[case] atom_count: usize) {
     fn compare_refinement(
         partition: OrderedPartition,
         renumbered_partition: OrderedPartition,
@@ -1709,14 +1721,19 @@ fn test_ordered_partition_refine_exhaustive_domain(
                 ..Default::default()
             });
             let renumbered = molecule.clone().remap(&reverse_remapping(&molecule));
-            let (expected, expected_remapping) =
-                canonicalize_topology(molecule.clone(), &canonicalize_context).unwrap();
-            let (actual, actual_remapping) =
-                canonicalize_topology(renumbered.clone(), &canonicalize_context).unwrap();
+            for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+                let context = CanonicalizeContext {
+                    automorphism_algorithm,
+                };
+                let (expected, expected_remapping) =
+                    canonicalize_topology(molecule.clone(), &context).unwrap();
+                let (actual, actual_remapping) =
+                    canonicalize_topology(renumbered.clone(), &context).unwrap();
 
-            assert_eq!(actual, expected);
-            assert!(molecule.framed_eq_under(&expected, &expected_remapping));
-            assert!(renumbered.framed_eq_under(&actual, &actual_remapping));
+                assert_eq!(actual, expected);
+                assert!(molecule.framed_eq_under(&expected, &expected_remapping));
+                assert!(renumbered.framed_eq_under(&actual, &actual_remapping));
+            }
         }
     }
 }
@@ -1912,20 +1929,12 @@ fn test_canonical_search_color_labels() {
         }
     };
 
-    let expected = canonical_search(
-        &adapter,
-        &descriptors,
-        AutomorphismAlgorithm::Nauty,
-        &leaf_candidate,
-    );
-    let actual = canonical_search(
-        &relabeled,
-        &descriptors,
-        AutomorphismAlgorithm::Nauty,
-        &leaf_candidate,
-    );
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let expected = canonical_search(&adapter, &descriptors, algorithm, &leaf_candidate);
+        let actual = canonical_search(&relabeled, &descriptors, algorithm, &leaf_candidate);
 
-    assert_eq!(actual.candidate.key, expected.candidate.key);
+        assert_eq!(actual.candidate.key, expected.candidate.key);
+    }
 }
 
 #[rstest]
@@ -1988,24 +1997,26 @@ fn test_remapping_exists(
         initial_colors(&target, &target_incidence, DescriptionLevel::Topology, true).unwrap();
     let source_adapter = AutomorphismAdapter::new(&source_incidence, &source_colors);
     let target_adapter = AutomorphismAdapter::new(&target_incidence, &target_colors);
-    let source_partition = OrderedPartition::from_descriptors(source_adapter.node_colors());
-    let target_partition = OrderedPartition::from_descriptors(target_adapter.node_colors());
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let source_partition = OrderedPartition::from_descriptors(source_adapter.node_colors());
+        let target_partition = OrderedPartition::from_descriptors(target_adapter.node_colors());
 
-    assert_eq!(
-        remapping_exists(
-            &source_adapter,
-            source_partition,
-            &target_adapter,
-            target_partition,
-            AutomorphismAlgorithm::Nauty,
-            &|images: &[NodeId]| {
-                remapping_preserves_incidences(&source_adapter, &target_adapter, images)
-            },
-            false,
-            &|_: &mut Vec<Vec<NodeId>>| {},
-        ),
-        expected,
-    );
+        assert_eq!(
+            remapping_exists(
+                &source_adapter,
+                source_partition,
+                &target_adapter,
+                target_partition,
+                algorithm,
+                &|images: &[NodeId]| {
+                    remapping_preserves_incidences(&source_adapter, &target_adapter, images)
+                },
+                false,
+                &|_: &mut Vec<Vec<NodeId>>| {},
+            ),
+            expected,
+        );
+    }
 }
 
 #[rstest]
@@ -2063,32 +2074,30 @@ fn test_remapping_exists(
         .collect(),
     ..Default::default()
 }))]
-fn test_canonicalize_topology_relabeling(
-    canonicalize_context: CanonicalizeContext,
-    #[case] molecule: Molecule,
-) {
-    let expected = molecule
-        .clone()
-        .tracked_canonicalize_at(DescriptionLevel::Topology, &canonicalize_context)
-        .map(|(canonical, _)| canonical)
-        .unwrap();
-    let renumbered = molecule.clone().remap(&reverse_remapping(&molecule));
+fn test_canonicalize_topology_relabeling(#[case] molecule: Molecule) {
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let expected = molecule
+            .clone()
+            .tracked_canonicalize_at(DescriptionLevel::Topology, &context)
+            .map(|(canonical, _)| canonical)
+            .unwrap();
+        let renumbered = molecule.clone().remap(&reverse_remapping(&molecule));
 
-    for source in [&molecule, &renumbered, &expected] {
-        let (actual, remapping) =
-            canonicalize_topology(source.clone(), &canonicalize_context).unwrap();
+        for source in [&molecule, &renumbered, &expected] {
+            let (actual, remapping) = canonicalize_topology(source.clone(), &context).unwrap();
 
-        assert_eq!(actual, expected);
-        assert!(source.framed_eq_under(&actual, &remapping));
+            assert_eq!(actual, expected);
+            assert!(source.framed_eq_under(&actual, &remapping));
+        }
     }
 }
 
 #[rstest]
 #[case::order_four(4)]
-fn test_canonicalize_topology_exhaustive_domain(
-    canonicalize_context: CanonicalizeContext,
-    #[case] atom_count: usize,
-) {
+fn test_canonicalize_topology_exhaustive_domain(#[case] atom_count: usize) {
     let endpoint_pairs = (0..atom_count as u32)
         .flat_map(|first| ((first + 1)..atom_count as u32).map(move |second| [first, second]))
         .collect::<Vec<_>>();
@@ -2120,54 +2129,59 @@ fn test_canonicalize_topology_exhaustive_domain(
                 ..Default::default()
             });
 
-            let (canonical, remapping) =
-                canonicalize_topology(molecule.clone(), &canonicalize_context).unwrap();
-
-            assert!(
-                molecule.framed_eq_under(&canonical, &remapping),
-                "complete bond form {complete_bond_form}, edge mask {edge_mask:#08b}",
-            );
-            assert_eq!(canonical.check_integrity(), Ok(()));
-            assert_eq!(
-                canonical
-                    .clone()
-                    .tracked_canonicalize_at(DescriptionLevel::Topology, &canonicalize_context)
-                    .map(|(canonical, _)| canonical),
-                Ok(canonical.clone()),
-                "complete bond form {complete_bond_form}, edge mask {edge_mask:#08b}",
-            );
-
-            for (index, atom_images) in permutations(atom_count).into_iter().enumerate() {
-                let bond_count = molecule.bonds().count();
-                let bond_images = if index % 2 == 0 {
-                    (0..bond_count).collect::<Vec<_>>()
-                } else {
-                    (0..bond_count).rev().collect::<Vec<_>>()
+            for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+                let context = CanonicalizeContext {
+                    automorphism_algorithm,
                 };
-                let renumbering = molecule_remapping(&[
-                    atom_images,
-                    bond_images,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                ]);
-                let renumbered = molecule.clone().remap(&renumbering);
+                let (canonical, remapping) =
+                    canonicalize_topology(molecule.clone(), &context).unwrap();
 
-                assert_eq!(
-                    renumbered.clone().tracked_canonicalize_at(DescriptionLevel::Topology, &canonicalize_context).map(|(canonical, _)| canonical),
-                    Ok(canonical.clone()),
-                    "complete bond form {complete_bond_form}, edge mask {edge_mask:#08b}, renumbering {index}",
+                assert!(
+                    molecule.framed_eq_under(&canonical, &remapping),
+                    "complete bond form {complete_bond_form}, edge mask {edge_mask:#08b}",
                 );
+                assert_eq!(canonical.check_integrity(), Ok(()));
+                assert_eq!(
+                    canonical
+                        .clone()
+                        .tracked_canonicalize_at(DescriptionLevel::Topology, &context)
+                        .map(|(canonical, _)| canonical),
+                    Ok(canonical.clone()),
+                    "complete bond form {complete_bond_form}, edge mask {edge_mask:#08b}",
+                );
+
+                for (index, atom_images) in permutations(atom_count).into_iter().enumerate() {
+                    let bond_count = molecule.bonds().count();
+                    let bond_images = if index % 2 == 0 {
+                        (0..bond_count).collect::<Vec<_>>()
+                    } else {
+                        (0..bond_count).rev().collect::<Vec<_>>()
+                    };
+                    let renumbering = molecule_remapping(&[
+                        atom_images,
+                        bond_images,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    ]);
+                    let renumbered = molecule.clone().remap(&renumbering);
+
+                    assert_eq!(
+                        renumbered.clone().tracked_canonicalize_at(DescriptionLevel::Topology, &context).map(|(canonical, _)| canonical),
+                        Ok(canonical.clone()),
+                        "complete bond form {complete_bond_form}, edge mask {edge_mask:#08b}, renumbering {index}",
+                    );
+                }
             }
         }
     }
 }
 
 #[rstest]
-fn test_canonicalize_constitution_entity_kind(canonicalize_context: CanonicalizeContext) {
+fn test_canonicalize_constitution_entity_kind() {
     let atoms = vec![AtomForm::from_element(Element::C); 4];
     let cases = [
         (
@@ -2245,44 +2259,49 @@ fn test_canonicalize_constitution_entity_kind(canonicalize_context: Canonicalize
     ];
 
     for (entity_kind, molecule) in cases {
-        let (canonical, remapping) =
-            canonicalize_constitution(molecule.clone(), &canonicalize_context).unwrap();
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            let (canonical, remapping) =
+                canonicalize_constitution(molecule.clone(), &context).unwrap();
 
-        assert!(
-            molecule.framed_eq_under(&canonical, &remapping),
-            "{entity_kind}"
-        );
-        assert_eq!(canonical.check_integrity(), Ok(()), "{entity_kind}");
-
-        for (index, atom_images) in permutations(molecule.atoms().count())
-            .into_iter()
-            .enumerate()
-        {
-            let mut images = molecule
-                .entity_counts()
-                .map(|count| (0..count).collect::<Vec<_>>());
-            images[0] = atom_images;
-            if index % 2 == 1 {
-                for entity_kind_images in &mut images[1..6] {
-                    entity_kind_images.reverse();
-                }
-            }
-            let renumbered = molecule.clone().remap(&molecule_remapping(&images));
-
-            assert_eq!(
-                renumbered
-                    .clone()
-                    .tracked_canonicalize_at(DescriptionLevel::Constitution, &canonicalize_context)
-                    .map(|(canonical, _)| canonical),
-                Ok(canonical.clone()),
-                "{entity_kind}, renumbering {index}",
+            assert!(
+                molecule.framed_eq_under(&canonical, &remapping),
+                "{entity_kind}"
             );
+            assert_eq!(canonical.check_integrity(), Ok(()), "{entity_kind}");
+
+            for (index, atom_images) in permutations(molecule.atoms().count())
+                .into_iter()
+                .enumerate()
+            {
+                let mut images = molecule
+                    .entity_counts()
+                    .map(|count| (0..count).collect::<Vec<_>>());
+                images[0] = atom_images;
+                if index % 2 == 1 {
+                    for entity_kind_images in &mut images[1..6] {
+                        entity_kind_images.reverse();
+                    }
+                }
+                let renumbered = molecule.clone().remap(&molecule_remapping(&images));
+
+                assert_eq!(
+                    renumbered
+                        .clone()
+                        .tracked_canonicalize_at(DescriptionLevel::Constitution, &context)
+                        .map(|(canonical, _)| canonical),
+                    Ok(canonical.clone()),
+                    "{entity_kind}, renumbering {index}",
+                );
+            }
         }
     }
 }
 
 #[rstest]
-fn test_canonicalize_constitution_participant_order(canonicalize_context: CanonicalizeContext) {
+fn test_canonicalize_constitution_participant_order() {
     let left = Molecule::from_entries(MoleculeEntries {
         atoms: vec![AtomForm::from_element(Element::C); 6],
         aromatic: vec![
@@ -2332,15 +2351,20 @@ fn test_canonicalize_constitution_participant_order(canonicalize_context: Canoni
         ..Default::default()
     });
 
-    assert_eq!(
-        right
-            .clone()
-            .tracked_canonicalize_at(DescriptionLevel::Constitution, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        left.clone()
-            .tracked_canonicalize_at(DescriptionLevel::Constitution, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            right
+                .clone()
+                .tracked_canonicalize_at(DescriptionLevel::Constitution, &context)
+                .map(|(canonical, _)| canonical),
+            left.clone()
+                .tracked_canonicalize_at(DescriptionLevel::Constitution, &context)
+                .map(|(canonical, _)| canonical),
+        );
+    }
 }
 
 #[rstest]
@@ -2663,7 +2687,6 @@ fn test_canonicalize_constitution_participant_order(canonicalize_context: Canoni
     false
 )]
 fn test_molecule_canonicalize_placement(
-    canonicalize_context: CanonicalizeContext,
     #[case] lhs: &str,
     #[case] rhs: &str,
     #[case] expected: bool,
@@ -2671,25 +2694,23 @@ fn test_molecule_canonicalize_placement(
     let [lhs, rhs] =
         [lhs, rhs].map(|source| Molecule::from_edn_str(source).expect("case molecule parses"));
 
-    assert_eq!(
-        lhs.clone().canonicalize(&canonicalize_context)
-            == rhs.clone().canonicalize(&canonicalize_context),
-        expected
-    );
-    assert_eq!(lhs.canonical_eq(&rhs, &canonicalize_context), expected);
-    if expected {
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
         assert_eq!(
-            lhs.canonical_hash(&canonicalize_context),
-            rhs.canonical_hash(&canonicalize_context),
+            lhs.clone().canonicalize(&context) == rhs.clone().canonicalize(&context),
+            expected
         );
+        assert_eq!(lhs.canonical_eq(&rhs, &context), expected);
+        if expected {
+            assert_eq!(lhs.canonical_hash(&context), rhs.canonical_hash(&context),);
+        }
     }
 }
 
 #[rstest]
-fn test_molecule_canonicalize_stereo_frame(
-    stereo_constraint_canonicalization_molecule: Molecule,
-    canonicalize_context: CanonicalizeContext,
-) {
+fn test_molecule_canonicalize_stereo_frame(stereo_constraint_canonicalization_molecule: Molecule) {
     let constraint = StereoAtomConstraintForm::Topicity(TopicityForm {
         pair: StereoLigandPair::new(0usize.into(), 2usize.into()),
         relation: TopicityRelationForm::Lit(Topicity::Enantiotopic),
@@ -2706,19 +2727,21 @@ fn test_molecule_canonicalize_stereo_frame(
         .clone()
         .reframe()
         .expect("integrity-valid molecule reframes");
-    let canonical = source
-        .clone()
-        .canonicalize(&canonicalize_context)
-        .expect("fixed molecule canonicalizes");
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let canonical = source
+            .clone()
+            .canonicalize(&context)
+            .expect("fixed molecule canonicalizes");
 
-    assert_eq!(
-        reframed.canonicalize(&canonicalize_context),
-        Ok(canonical.clone()),
-    );
-    assert_eq!(
-        canonical.clone().canonicalize(&canonicalize_context),
-        Ok(canonical),
-    );
+        assert_eq!(
+            reframed.clone().canonicalize(&context),
+            Ok(canonical.clone()),
+        );
+        assert_eq!(canonical.clone().canonicalize(&context), Ok(canonical),);
+    }
 }
 
 #[rstest]
@@ -2767,26 +2790,30 @@ fn test_molecule_canonicalize_stereo_frame(
     )],
     ..Default::default()
 }))]
-fn test_molecule_canonicalize_contradiction(
-    canonicalize_context: CanonicalizeContext,
-    #[case] molecule: Molecule,
-) {
-    assert_eq!(
-        molecule.canonicalize(&canonicalize_context),
-        Err(MoleculeCanonicalizeError::Contradiction(Contradiction)),
-    );
+fn test_molecule_canonicalize_contradiction(#[case] molecule: Molecule) {
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            molecule.clone().canonicalize(&context),
+            Err(MoleculeCanonicalizeError::Contradiction(Contradiction)),
+        );
+    }
 }
 
 #[rstest]
-fn test_molecule_canonical_eq(
-    initial_color_molecule: Molecule,
-    canonicalize_context: CanonicalizeContext,
-) {
+fn test_molecule_canonical_eq(initial_color_molecule: Molecule) {
     let renumbered = initial_color_molecule
         .clone()
         .remap(&reverse_remapping(&initial_color_molecule));
 
-    assert!(initial_color_molecule.canonical_eq(&renumbered, &canonicalize_context));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert!(initial_color_molecule.canonical_eq(&renumbered, &context));
+    }
 }
 
 #[rstest]
@@ -2990,13 +3017,17 @@ fn test_molecule_canonical_eq(
     false
 )]
 fn test_molecule_canonical_eq_compounds(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: Molecule,
     #[case] right: Molecule,
     #[case] expected: bool,
 ) {
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
-    assert_eq!(right.canonical_eq(&left, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+        assert_eq!(right.canonical_eq(&left, &context), expected);
+    }
 }
 
 #[rstest]
@@ -3007,7 +3038,7 @@ fn test_molecule_canonical_eq_compounds(
 #[case::opposite_even_frame([2, 1, 4, 3], 1, false)]
 fn test_molecule_canonical_eq_stereo_atom(
     stereo_atom_canonicalization_molecule: Molecule,
-    canonicalize_context: CanonicalizeContext,
+
     #[case] ligand_ids: [u32; 4],
     #[case] coset: u32,
     #[case] expected: bool,
@@ -3040,16 +3071,21 @@ fn test_molecule_canonical_eq_stereo_atom(
         ..Default::default()
     });
     let source = stereo_atom_canonicalization_molecule;
-    let canonical = source.clone().canonicalize(&canonicalize_context).unwrap();
-    let other_canonical = other.clone().canonicalize(&canonicalize_context).unwrap();
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let canonical = source.clone().canonicalize(&context).unwrap();
+        let other_canonical = other.clone().canonicalize(&context).unwrap();
 
-    if expected {
-        assert_eq!(canonical, other_canonical);
-    } else {
-        assert_ne!(canonical, other_canonical);
+        if expected {
+            assert_eq!(canonical, other_canonical);
+        } else {
+            assert_ne!(canonical, other_canonical);
+        }
+        assert_eq!(source.canonical_eq(&other, &context), expected);
+        assert_eq!(other.canonical_eq(&source, &context), expected);
     }
-    assert_eq!(source.canonical_eq(&other, &canonicalize_context), expected);
-    assert_eq!(other.canonical_eq(&source, &canonicalize_context), expected);
 }
 
 #[rstest]
@@ -3060,7 +3096,7 @@ fn test_molecule_canonical_eq_stereo_atom(
 #[case::opposite([2, 3, 5, 4], 1, false)]
 fn test_molecule_canonical_eq_stereo_bond(
     stereo_bond_canonicalization_molecule: Molecule,
-    canonicalize_context: CanonicalizeContext,
+
     #[case] ligand_ids: [u32; 4],
     #[case] coset: u32,
     #[case] expected: bool,
@@ -3104,16 +3140,21 @@ fn test_molecule_canonical_eq_stereo_bond(
         ..Default::default()
     });
     let source = stereo_bond_canonicalization_molecule;
-    let canonical = source.clone().canonicalize(&canonicalize_context).unwrap();
-    let other_canonical = other.clone().canonicalize(&canonicalize_context).unwrap();
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let canonical = source.clone().canonicalize(&context).unwrap();
+        let other_canonical = other.clone().canonicalize(&context).unwrap();
 
-    if expected {
-        assert_eq!(canonical, other_canonical);
-    } else {
-        assert_ne!(canonical, other_canonical);
+        if expected {
+            assert_eq!(canonical, other_canonical);
+        } else {
+            assert_ne!(canonical, other_canonical);
+        }
+        assert_eq!(source.canonical_eq(&other, &context), expected);
+        assert_eq!(other.canonical_eq(&source, &context), expected);
     }
-    assert_eq!(source.canonical_eq(&other, &canonicalize_context), expected);
-    assert_eq!(other.canonical_eq(&source, &canonicalize_context), expected);
 }
 
 #[rstest]
@@ -3164,20 +3205,24 @@ fn test_molecule_canonical_eq_stereo_bond(
     false
 )]
 fn test_molecule_canonical_eq_remapping_witness(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: Molecule,
     #[case] right: Molecule,
     #[case] expected: bool,
 ) {
-    assert!(left.clone().canonicalize(&canonicalize_context).is_ok());
-    assert!(right.clone().canonicalize(&canonicalize_context).is_ok());
-    assert_eq!(
-        explicitly_dense_equivalent(left.entity_counts(), |remapping| {
-            left.framed_eq_under(&right, remapping)
-        }),
-        expected
-    );
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert!(left.clone().canonicalize(&context).is_ok());
+        assert!(right.clone().canonicalize(&context).is_ok());
+        assert_eq!(
+            explicitly_dense_equivalent(left.entity_counts(), |remapping| {
+                left.framed_eq_under(&right, remapping)
+            }),
+            expected
+        );
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+    }
 }
 
 #[rstest]
@@ -3185,7 +3230,6 @@ fn test_molecule_canonical_eq_remapping_witness(
 #[case::lone_pair(StereoLigandKind::LonePair, false)]
 #[case::virtual_ligand(StereoLigandKind::Virtual, true)]
 fn test_molecule_canonical_eq_virtual_ligand(
-    canonicalize_context: CanonicalizeContext,
     #[case] kind: StereoLigandKind,
     #[case] expected: bool,
 ) {
@@ -3234,8 +3278,13 @@ fn test_molecule_canonical_eq_virtual_ligand(
         ..Default::default()
     });
 
-    assert_eq!(source.canonical_eq(&other, &canonicalize_context), expected);
-    assert_eq!(other.canonical_eq(&source, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(source.canonical_eq(&other, &context), expected);
+        assert_eq!(other.canonical_eq(&source, &context), expected);
+    }
 }
 
 #[rstest]
@@ -3355,94 +3404,93 @@ fn test_molecule_canonical_eq_virtual_ligand(
     false
 )]
 fn test_molecule_canonical_eq_contradiction(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: Molecule,
     #[case] right: Molecule,
     #[case] expected: bool,
 ) {
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+    }
+}
+
+#[fixture]
+fn canonicalization_molecules() -> Vec<(&'static str, Molecule)> {
+    vec![
+        (
+            "mixed_bond_orders",
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C); 6],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(2)),
+                    (AtomId(1), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(2), AtomId(3), BondForm::from_order(2)),
+                    (AtomId(3), AtomId(4), BondForm::from_order(1)),
+                    (AtomId(4), AtomId(5), BondForm::from_order(1)),
+                    (AtomId(5), AtomId(0), BondForm::from_order(1)),
+                ],
+                ..Default::default()
+            }),
+        ),
+        ("overlays", initial_color_molecule()),
+        ("stereo_atom", stereo_atom_canonicalization_molecule()),
+        ("stereo_bond", stereo_bond_canonicalization_molecule()),
+        (
+            "symmetric_stereo",
+            symmetric_stereo_canonicalization_molecule(),
+        ),
+        ("para_stereo", para_stereo_canonicalization_molecule()),
+        (
+            "stereo_site_exchange",
+            stereo_site_exchange_canonicalization_molecule(),
+        ),
+        (
+            "asymmetric_constraint",
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C); 6],
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(1), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(2), AtomId(3), BondForm::from_order(1)),
+                    (AtomId(3), AtomId(4), BondForm::from_order(1)),
+                    (AtomId(4), AtomId(5), BondForm::from_order(1)),
+                    (AtomId(5), AtomId(0), BondForm::from_order(1)),
+                ],
+                constraints: Constraint::Molecule(MoleculeConstraint::ChargeSum {
+                    atoms: Some(vec![AtomId(0)]),
+                    sum: NumForm::Lit(0),
+                })
+                .into(),
+                ..Default::default()
+            }),
+        ),
+    ]
 }
 
 #[rstest]
-#[case::mixed_bond_orders(
-    Molecule::from_entries(MoleculeEntries {
-        atoms: vec![AtomForm::from_element(Element::C); 6],
-        bonds: vec![
-            (AtomId(0), AtomId(1), BondForm::from_order(2)),
-            (AtomId(1), AtomId(2), BondForm::from_order(1)),
-            (AtomId(2), AtomId(3), BondForm::from_order(2)),
-            (AtomId(3), AtomId(4), BondForm::from_order(1)),
-            (AtomId(4), AtomId(5), BondForm::from_order(1)),
-            (AtomId(5), AtomId(0), BondForm::from_order(1)),
-        ],
-        ..Default::default()
-    })
-)]
-#[case::overlays(initial_color_molecule())]
-#[case::stereo_atom(stereo_atom_canonicalization_molecule())]
-#[case::stereo_bond(stereo_bond_canonicalization_molecule())]
-#[case::symmetric_stereo(symmetric_stereo_canonicalization_molecule())]
-#[case::para_stereo(para_stereo_canonicalization_molecule())]
-#[case::stereo_site_exchange(stereo_site_exchange_canonicalization_molecule())]
-#[case::asymmetric_constraint(
-    Molecule::from_entries(MoleculeEntries {
-        atoms: vec![AtomForm::from_element(Element::C); 6],
-        bonds: vec![
-            (AtomId(0), AtomId(1), BondForm::from_order(1)),
-            (AtomId(1), AtomId(2), BondForm::from_order(1)),
-            (AtomId(2), AtomId(3), BondForm::from_order(1)),
-            (AtomId(3), AtomId(4), BondForm::from_order(1)),
-            (AtomId(4), AtomId(5), BondForm::from_order(1)),
-            (AtomId(5), AtomId(0), BondForm::from_order(1)),
-        ],
-        constraints: Constraint::Molecule(MoleculeConstraint::ChargeSum {
-            atoms: Some(vec![AtomId(0)]),
-            sum: NumForm::Lit(0),
-        })
-        .into(),
-        ..Default::default()
-    })
-)]
-fn test_molecule_canonicalize_algorithm_parity(#[case] molecule: Molecule) {
-    let nauty = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let trail_ir = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-    };
-    let renumbered = molecule.clone().remap(&reverse_remapping(&molecule));
-
-    for level in [
-        DescriptionLevel::Topology,
-        DescriptionLevel::Constitution,
-        DescriptionLevel::Structure,
-        DescriptionLevel::Full,
-    ] {
-        let (canonical_nauty, _) = molecule
-            .clone()
-            .tracked_canonicalize_at(level, &nauty)
-            .expect("fixture canonicalizes under Nauty");
-        let (canonical_trail_ir, _) = molecule
-            .clone()
-            .tracked_canonicalize_at(level, &trail_ir)
-            .expect("fixture canonicalizes under TrailIr");
-        assert_eq!(canonical_trail_ir, canonical_nauty);
+fn test_molecule_canonicalize_renumbering(
+    canonicalization_molecules: Vec<(&'static str, Molecule)>,
+) {
+    for (label, molecule) in canonicalization_molecules {
+        let renumbered = molecule.clone().remap(&reverse_remapping(&molecule));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            let canonical = molecule.clone().canonicalize(&context).expect(label);
+            assert_eq!(
+                renumbered.clone().canonicalize(&context),
+                Ok(canonical),
+                "{label}, {automorphism_algorithm:?}"
+            );
+            assert!(
+                molecule.canonical_eq(&renumbered, &context),
+                "{label}, {automorphism_algorithm:?}"
+            );
+        }
     }
-
-    assert_eq!(
-        molecule.clone().canonicalize(&trail_ir),
-        molecule.clone().canonicalize(&nauty),
-    );
-    assert_eq!(
-        renumbered.clone().canonicalize(&trail_ir),
-        molecule.clone().canonicalize(&nauty),
-    );
-    assert_eq!(
-        molecule.canonical_hash(&trail_ir),
-        molecule.canonical_hash(&nauty),
-    );
-    assert!(molecule.canonical_eq(&renumbered, &nauty));
-    assert!(molecule.canonical_eq(&renumbered, &trail_ir));
 }
 
 #[rstest]
@@ -3476,12 +3524,7 @@ fn test_molecule_canonicalize_path(
     #[case] left_constraint: Constraint,
     #[case] right_constraint: Constraint,
     #[case] expected_equal: bool,
-    #[values(AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty)]
-    automorphism_algorithm: AutomorphismAlgorithm,
 ) {
-    let context = CanonicalizeContext {
-        automorphism_algorithm,
-    };
     let left = Molecule::from_entries(MoleculeEntries {
         atoms: vec![AtomForm::from_element(Element::C); 3],
         bonds: vec![
@@ -3500,9 +3543,14 @@ fn test_molecule_canonicalize_path(
         constraints: Constraints::from(right_constraint),
         ..Default::default()
     });
-    assert_eq!(left.canonical_eq(&right, &context), expected_equal);
-    assert_eq!(
-        left.canonicalize(&context) == right.canonicalize(&context),
-        expected_equal
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(left.canonical_eq(&right, &context), expected_equal);
+        assert_eq!(
+            left.clone().canonicalize(&context) == right.clone().canonicalize(&context),
+            expected_equal
+        );
+    }
 }

@@ -8,6 +8,7 @@ use std::array;
 use std::collections::BTreeSet;
 
 use rstest::{fixture, rstest};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::{
@@ -55,9 +56,12 @@ fn binary_assignment(molecule: &Molecule, assignment: usize) -> Molecule {
     result
 }
 
-fn exhaustive_stereoisomers(molecule: &Molecule) -> ([usize; 3], BTreeSet<StereoSite>) {
+fn exhaustive_stereoisomers(
+    molecule: &Molecule,
+    automorphism_algorithm: AutomorphismAlgorithm,
+) -> ([usize; 3], BTreeSet<StereoSite>) {
     let context = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
+        automorphism_algorithm,
     };
     let sites = molecule
         .stereo_atoms()
@@ -110,9 +114,13 @@ fn exhaustive_stereoisomers(molecule: &Molecule) -> ([usize; 3], BTreeSet<Stereo
     )
 }
 
-fn exhaustive_coset_classes(molecule: &Molecule, kind: StereoKind) -> Vec<u32> {
+fn exhaustive_coset_classes(
+    molecule: &Molecule,
+    kind: StereoKind,
+    automorphism_algorithm: AutomorphismAlgorithm,
+) -> Vec<u32> {
     let context = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
+        automorphism_algorithm,
     };
     assert_eq!(molecule.stereo_atoms().count(), 1);
     let mut representatives = Vec::new();
@@ -327,23 +335,6 @@ fn test_stereo_view_stereogenicity(
             }
         };
         let molecule = Molecule::from_entries(entries);
-        let symmetry = molecule
-            .graph_symmetry(&GraphSymmetryConfig {
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-                ..Default::default()
-            })
-            .into_graph_symmetry();
-        let (actual, stored_coset) = if kind == StereoKind::Tetrahedral {
-            let stereo = molecule
-                .stereo_atom(StereoAtomId(0))
-                .with_symmetry(&symmetry);
-            (stereo.stereogenicity(), stereo.coset())
-        } else {
-            let stereo = molecule
-                .stereo_bond(StereoBondId(0))
-                .with_symmetry(&symmetry);
-            (stereo.stereogenicity(), stereo.coset())
-        };
         let action_is_stereogenic = PermutationGroup::symmetric(4)
             .elements()
             .iter()
@@ -361,12 +352,31 @@ fn test_stereo_view_stereogenicity(
             expected == Stereogenicity::Stereogenic,
             "kind {kind:?}, coset {coset:?}, elements {elements:?}"
         );
-        assert_eq!(actual == Stereogenicity::Stereogenic, action_is_stereogenic);
-        assert_eq!(stored_coset, &coset);
-        assert_eq!(
-            actual, expected,
-            "kind {kind:?}, coset {coset:?}, elements {elements:?}"
-        );
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let symmetry = molecule
+                .graph_symmetry(&GraphSymmetryConfig {
+                    automorphism_algorithm,
+                    ..Default::default()
+                })
+                .into_graph_symmetry();
+            let (actual, stored_coset) = if kind == StereoKind::Tetrahedral {
+                let stereo = molecule
+                    .stereo_atom(StereoAtomId(0))
+                    .with_symmetry(&symmetry);
+                (stereo.stereogenicity(), stereo.coset())
+            } else {
+                let stereo = molecule
+                    .stereo_bond(StereoBondId(0))
+                    .with_symmetry(&symmetry);
+                (stereo.stereogenicity(), stereo.coset())
+            };
+            assert_eq!(actual == Stereogenicity::Stereogenic, action_is_stereogenic);
+            assert_eq!(stored_coset, &coset);
+            assert_eq!(
+                actual, expected,
+                "kind {kind:?}, coset {coset:?}, elements {elements:?}"
+            );
+        }
     }
 }
 
@@ -772,18 +782,6 @@ fn test_molecule_stereogenic_site_kinds_literature(
 ) {
     let original = molecule.clone();
     assert_eq!(molecule.clone().edit().finish(), Ok(molecule.clone()));
-    let (counts, units) = exhaustive_stereoisomers(&molecule);
-    if let Some(expected) = expected_counts {
-        assert_eq!(counts, expected);
-    }
-    assert_eq!(
-        units,
-        constitutional
-            .iter()
-            .chain(&configurational)
-            .copied()
-            .collect()
-    );
     let records = molecule
         .stereo_atoms()
         .iter()
@@ -804,45 +802,67 @@ fn test_molecule_stereogenic_site_kinds_literature(
             )
         }))
         .collect::<Vec<_>>();
-    let expected = records
-        .iter()
-        .map(|(entity, site, ligands)| {
-            let kind = if constitutional.contains(site) {
-                StereogenicSiteKind::Constitutional
-            } else if configurational.contains(site) {
-                StereogenicSiteKind::Configurational
-            } else if ligands
-                .iter()
-                .filter(|ligand| ligand.kind == StereoLigandKind::Atom)
-                .any(|ligand| {
-                    let mut distinguished = molecule.clone();
-                    distinguished
-                        .atom_mut(ligand.atom_id)
-                        .attributes_mut()
-                        .element = ElementForm::Lit(Element::Xe);
-                    exhaustive_stereoisomers(&distinguished).1.contains(site)
-                })
-            {
-                StereogenicSiteKind::Prostereogenic
-            } else {
-                StereogenicSiteKind::Nonstereogenic
-            };
-            (*entity, kind)
-        })
-        .collect::<Vec<_>>();
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(molecule.stereogenic_site_kinds(&symmetry), expected);
-    for bits in [0, (1 << records.len()) - 1] {
-        let mut assigned = binary_assignment(&molecule, bits);
-        assert_eq!(assigned.stereogenic_site_kinds(&symmetry), expected);
-        let first = assigned.stereo_atoms().ids().next();
-        if let Some(id) = first {
-            assigned.stereo_atom_mut(id).attributes_mut().configuration =
-                StereoConfigurationForm::kinded(StereoKind::Tetrahedral, StereoCoset::Undetermined);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let (counts, units) = exhaustive_stereoisomers(&molecule, automorphism_algorithm);
+        if let Some(expected) = expected_counts {
+            assert_eq!(counts, expected);
         }
-        assert_eq!(assigned.stereogenic_site_kinds(&symmetry), expected);
+        assert_eq!(
+            units,
+            constitutional
+                .iter()
+                .chain(&configurational)
+                .copied()
+                .collect()
+        );
+        let expected = records
+            .iter()
+            .map(|(entity, site, ligands)| {
+                let kind = if constitutional.contains(site) {
+                    StereogenicSiteKind::Constitutional
+                } else if configurational.contains(site) {
+                    StereogenicSiteKind::Configurational
+                } else if ligands
+                    .iter()
+                    .filter(|ligand| ligand.kind == StereoLigandKind::Atom)
+                    .any(|ligand| {
+                        let mut distinguished = molecule.clone();
+                        distinguished
+                            .atom_mut(ligand.atom_id)
+                            .attributes_mut()
+                            .element = ElementForm::Lit(Element::Xe);
+                        exhaustive_stereoisomers(&distinguished, automorphism_algorithm)
+                            .1
+                            .contains(site)
+                    })
+                {
+                    StereogenicSiteKind::Prostereogenic
+                } else {
+                    StereogenicSiteKind::Nonstereogenic
+                };
+                (*entity, kind)
+            })
+            .collect::<Vec<_>>();
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(molecule.stereogenic_site_kinds(&symmetry), expected);
+        for bits in [0, (1 << records.len()) - 1] {
+            let mut assigned = binary_assignment(&molecule, bits);
+            assert_eq!(assigned.stereogenic_site_kinds(&symmetry), expected);
+            let first = assigned.stereo_atoms().ids().next();
+            if let Some(id) = first {
+                assigned.stereo_atom_mut(id).attributes_mut().configuration =
+                    StereoConfigurationForm::kinded(
+                        StereoKind::Tetrahedral,
+                        StereoCoset::Undetermined,
+                    );
+            }
+            assert_eq!(assigned.stereogenic_site_kinds(&symmetry), expected);
+        }
     }
     assert_eq!(molecule, original);
 }
@@ -856,28 +876,31 @@ fn test_molecule_stereogenic_site_kinds_limit(
     #[case] central: StereogenicSiteKind,
 ) {
     let molecule = tris_hydroxyethyl_methane;
-    let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
-        max_classification_trials: limit,
-        ..Default::default()
-    });
-    assert_eq!(
-        symmetry.stereogenic_site_kinds(),
-        vec![
-            (Entity::StereoAtom(StereoAtomId(0)), central),
-            (
-                Entity::StereoAtom(StereoAtomId(1)),
-                StereogenicSiteKind::Constitutional
-            ),
-            (
-                Entity::StereoAtom(StereoAtomId(2)),
-                StereogenicSiteKind::Constitutional
-            ),
-            (
-                Entity::StereoAtom(StereoAtomId(3)),
-                StereogenicSiteKind::Constitutional
-            ),
-        ]
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
+            max_classification_trials: limit,
+            automorphism_algorithm,
+            ..Default::default()
+        });
+        assert_eq!(
+            symmetry.stereogenic_site_kinds(),
+            vec![
+                (Entity::StereoAtom(StereoAtomId(0)), central),
+                (
+                    Entity::StereoAtom(StereoAtomId(1)),
+                    StereogenicSiteKind::Constitutional
+                ),
+                (
+                    Entity::StereoAtom(StereoAtomId(2)),
+                    StereogenicSiteKind::Constitutional
+                ),
+                (
+                    Entity::StereoAtom(StereoAtomId(3)),
+                    StereogenicSiteKind::Constitutional
+                ),
+            ]
+        );
+    }
 }
 
 #[rstest]
@@ -892,7 +915,6 @@ fn test_exhaustive_coset_classes(
     #[case] expected_stored: u32,
 ) {
     assert_eq!(molecule.clone().edit().finish(), Ok(molecule.clone()));
-    let actual = exhaustive_coset_classes(&molecule, kind);
     let stored = molecule.stereo_atom(StereoAtomId(0));
     let StereoConfigurationForm::Kinded(stored_kind, StereoCoset::Lit(coset)) =
         &stored.attributes().configuration
@@ -900,6 +922,9 @@ fn test_exhaustive_coset_classes(
         panic!("the named nonbinary fixtures require literal configurations");
     };
     assert_eq!(*stored_kind, kind);
-    assert_eq!(actual[*coset as usize], expected_stored);
-    assert_eq!(actual, expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let actual = exhaustive_coset_classes(&molecule, kind, automorphism_algorithm);
+        assert_eq!(actual[*coset as usize], expected_stored);
+        assert_eq!(actual, expected);
+    }
 }

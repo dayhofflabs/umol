@@ -4,6 +4,7 @@ use std::{array, iter};
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::{
@@ -85,13 +86,15 @@ proptest! {
             )],
             ..Default::default()
         });
-        let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            ..Default::default()
-        }).into_graph_symmetry();
-        let stereo = molecule.stereo_atom(StereoAtomId(0)).with_symmetry(&symmetry);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            }).into_graph_symmetry();
+            let stereo = molecule.stereo_atom(StereoAtomId(0)).with_symmetry(&symmetry);
 
-        prop_assert_eq!(stereo.stereogenicity() == Stereogenicity::Stereogenic, expected);
+            prop_assert_eq!(stereo.stereogenicity() == Stereogenicity::Stereogenic, expected);
+        }
     }
 
     #[test]

@@ -3318,6 +3318,7 @@ mod tests {
     use std::panic::catch_unwind;
 
     use rstest::*;
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_graph_core::{AutomorphismAlgorithm, GraphRemapping, NodeId, Remapping};
     use umol_perm::MAX_DEGREE;
@@ -3339,13 +3340,6 @@ mod tests {
     use super::super::stereo::{StereoConfigurationForm, StereoCoset, StereoKind, Stereogenicity};
     use super::*;
     use crate::mol_dsl;
-
-    #[fixture]
-    fn canonicalize_context() -> CanonicalizeContext {
-        CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        }
-    }
 
     #[rstest]
     fn test_reaction_span_from_entries() {
@@ -5066,7 +5060,7 @@ mod tests {
     }
 
     #[rstest]
-    fn test_reaction_span_canonicalize(canonicalize_context: CanonicalizeContext) {
+    fn test_reaction_span_canonicalize() {
         let span = ReactionSpan::from_entries(ReactionSpanEntries {
             atoms: vec![
                 EntitySpan::Added(AtomForm::from_element(Element::O)),
@@ -5081,26 +5075,31 @@ mod tests {
             ..Default::default()
         });
 
-        let canonical = span.clone().canonicalize(&canonicalize_context).unwrap();
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            let canonical = span.clone().canonicalize(&context).unwrap();
 
-        assert_eq!(
-            canonical
+            assert_eq!(
+                canonical
+                    .atoms()
+                    .iter()
+                    .take_while(|span| span.lhs().is_some())
+                    .count(),
+                2,
+            );
+            assert!(canonical
                 .atoms()
                 .iter()
-                .take_while(|span| span.lhs().is_some())
-                .count(),
-            2,
-        );
-        assert!(canonical
-            .atoms()
-            .iter()
-            .skip(2)
-            .all(|span| span.lhs().is_none()));
-        assert_eq!(
-            canonical.clone().canonicalize(&canonicalize_context),
-            Ok(canonical.clone())
-        );
-        assert!(span.canonical_eq(&canonical, &canonicalize_context));
+                .skip(2)
+                .all(|span| span.lhs().is_none()));
+            assert_eq!(
+                canonical.clone().canonicalize(&context),
+                Ok(canonical.clone())
+            );
+            assert!(span.canonical_eq(&canonical, &context));
+        }
     }
 
     #[rstest]

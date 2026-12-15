@@ -1,9 +1,12 @@
 //! Unit tests for the colors and the remapping checks of a reaction span.
 
+mod parity;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, VecDeque};
 
 use rstest::{fixture, rstest};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::AutomorphismAlgorithm;
 
@@ -1702,185 +1705,254 @@ fn span_subgroup_elements(node_count: usize, generators: &[Vec<NodeId>]) -> BTre
     visited
 }
 
-#[rstest]
-#[case::symmetric_epoxidation(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Added(AtomForm::from_element(Element::O)),
-        ],
-        bonds: vec![
-            (AtomId(0), AtomId(1), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(0), AtomId(2), EntitySpan::Added(BondForm::from_order(1))),
-            (AtomId(1), AtomId(2), EntitySpan::Added(BondForm::from_order(1))),
-        ],
-        ..Default::default()
-    }),
-    Some(2)
-)]
-#[case::asymmetric_monosubstitution(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Added(AtomForm::from_element(Element::O)),
-        ],
-        bonds: vec![
-            (AtomId(0), AtomId(1), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(0), AtomId(2), EntitySpan::Added(BondForm::from_order(1))),
-        ],
-        ..Default::default()
-    }),
-    Some(1)
-)]
-#[case::benzene_monosubstitution(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Added(AtomForm::from_element(Element::Cl)),
-        ],
-        bonds: vec![
-            (AtomId(0), AtomId(1), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(1), AtomId(2), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(2), AtomId(3), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(3), AtomId(4), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(4), AtomId(5), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(5), AtomId(0), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(0), AtomId(6), EntitySpan::Added(BondForm::from_order(1))),
-        ],
-        ..Default::default()
-    }),
-    Some(2)
-)]
-#[case::tetrahedral_walden_inversion(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::C, Element::F, Element::F, Element::F, Element::F]
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .into(),
-        bonds: (1..=4)
-            .map(|ligand| {
-                (AtomId(0), AtomId(ligand), EntitySpan::Unchanged(BondForm::from_order(1)))
-            })
-            .collect(),
-        stereo_atoms: vec![(
-            AtomId(0),
-            (1..=4)
-                .map(|ligand| StereoLigand::new(AtomId(ligand), StereoLigandKind::Atom))
-                .collect(),
-            EntitySpan::Modified {
-                lhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
-                rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
-            },
-        )],
-        ..Default::default()
-    }),
-    Some(12)
-)]
-#[case::added_chiral_center(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::C, Element::F, Element::F, Element::F, Element::F]
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .into(),
-        bonds: (1..=4)
-            .map(|ligand| {
-                (AtomId(0), AtomId(ligand), EntitySpan::Unchanged(BondForm::from_order(1)))
-            })
-            .collect(),
-        stereo_atoms: vec![(
-            AtomId(0),
-            (1..=4)
-                .map(|ligand| StereoLigand::new(AtomId(ligand), StereoLigandKind::Atom))
-                .collect(),
-            EntitySpan::Added(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-        )],
-        ..Default::default()
-    }),
-    Some(12)
-)]
-#[case::added_asymmetric_molecule_constraint(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 2],
-        bonds: vec![(AtomId(0), AtomId(1), EntitySpan::Unchanged(BondForm::from_order(1)))],
-        constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
-            MoleculeConstraint::ChargeSum {
-                atoms: Some(vec![AtomId(0)]),
-                sum: NumForm::Lit(0),
-            },
-        ))],
-        ..Default::default()
-    }),
-    Some(1)
-)]
-#[case::added_symmetric_molecule_constraint(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 2],
-        bonds: vec![(AtomId(0), AtomId(1), EntitySpan::Unchanged(BondForm::from_order(1)))],
-        constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
-            MoleculeConstraint::ChargeSum {
-                atoms: Some(vec![AtomId(0), AtomId(1)]),
-                sum: NumForm::Lit(0),
-            },
-        ))],
-        ..Default::default()
-    }),
-    Some(2)
-)]
-#[case::malformed_stereo_falls_back_none(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::C, Element::F, Element::F, Element::F, Element::F]
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .into(),
-        bonds: (1..=4)
-            .map(|ligand| {
-                (AtomId(0), AtomId(ligand), EntitySpan::Unchanged(BondForm::from_order(1)))
-            })
-            .collect(),
-        stereo_atoms: vec![(
-            AtomId(0),
-            (1..=4)
-                .map(|ligand| StereoLigand::new(AtomId(ligand), StereoLigandKind::Atom))
-                .collect(),
-            EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 2u32)),
-        )],
-        ..Default::default()
-    }),
-    None
-)]
-fn test_reaction_span_proper_generators(
-    #[case] span: ReactionSpan,
-    #[case] expected_order: Option<usize>,
-) {
-    let trail = span.proper_generators(AutomorphismAlgorithm::TrailIr);
-    let nauty = span.proper_generators(AutomorphismAlgorithm::Nauty);
-    match expected_order {
-        None => {
-            assert!(trail.is_none());
-            assert!(nauty.is_none());
-        }
-        Some(expected_order) => {
-            let (trail_inc, trail_gens) = trail.expect("valid span produces proper generators");
-            let (nauty_inc, nauty_gens) = nauty.expect("valid span produces proper generators");
-            assert_eq!(trail_gens.level(), DescriptionLevel::Full);
-            assert_eq!(trail_gens.domain(), IncidenceLevel::Full);
-            assert_eq!(trail_gens.node_count(), trail_inc.node_count());
-            let trail_group = span_subgroup_elements(trail_inc.node_count(), trail_gens.as_raw());
-            let nauty_group = span_subgroup_elements(nauty_inc.node_count(), nauty_gens.as_raw());
-            assert_eq!(trail_group, nauty_group);
-            assert_eq!(trail_group.len(), expected_order);
+#[fixture]
+fn proper_generator_cases() -> Vec<(&'static str, ReactionSpan, Option<usize>)> {
+    vec![
+        (
+            "symmetric_epoxidation",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Added(AtomForm::from_element(Element::O)),
+                ],
+                bonds: vec![
+                    (
+                        AtomId(0),
+                        AtomId(1),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(0),
+                        AtomId(2),
+                        EntitySpan::Added(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(1),
+                        AtomId(2),
+                        EntitySpan::Added(BondForm::from_order(1)),
+                    ),
+                ],
+                ..Default::default()
+            }),
+            Some(2),
+        ),
+        (
+            "asymmetric_monosubstitution",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Added(AtomForm::from_element(Element::O)),
+                ],
+                bonds: vec![
+                    (
+                        AtomId(0),
+                        AtomId(1),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(0),
+                        AtomId(2),
+                        EntitySpan::Added(BondForm::from_order(1)),
+                    ),
+                ],
+                ..Default::default()
+            }),
+            Some(1),
+        ),
+        (
+            "benzene_monosubstitution",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Added(AtomForm::from_element(Element::Cl)),
+                ],
+                bonds: vec![
+                    (
+                        AtomId(0),
+                        AtomId(1),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(1),
+                        AtomId(2),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(2),
+                        AtomId(3),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(3),
+                        AtomId(4),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(4),
+                        AtomId(5),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(5),
+                        AtomId(0),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(0),
+                        AtomId(6),
+                        EntitySpan::Added(BondForm::from_order(1)),
+                    ),
+                ],
+                ..Default::default()
+            }),
+            Some(2),
+        ),
+        (
+            "tetrahedral_walden_inversion",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::C, Element::F, Element::F, Element::F, Element::F]
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
+                    .into(),
+                bonds: (1..=4)
+                    .map(|ligand| {
+                        (
+                            AtomId(0),
+                            AtomId(ligand),
+                            EntitySpan::Unchanged(BondForm::from_order(1)),
+                        )
+                    })
+                    .collect(),
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    (1..=4)
+                        .map(|ligand| StereoLigand::new(AtomId(ligand), StereoLigandKind::Atom))
+                        .collect(),
+                    EntitySpan::Modified {
+                        lhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
+                        rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
+                    },
+                )],
+                ..Default::default()
+            }),
+            Some(12),
+        ),
+        (
+            "added_chiral_center",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::C, Element::F, Element::F, Element::F, Element::F]
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
+                    .into(),
+                bonds: (1..=4)
+                    .map(|ligand| {
+                        (
+                            AtomId(0),
+                            AtomId(ligand),
+                            EntitySpan::Unchanged(BondForm::from_order(1)),
+                        )
+                    })
+                    .collect(),
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    (1..=4)
+                        .map(|ligand| StereoLigand::new(AtomId(ligand), StereoLigandKind::Atom))
+                        .collect(),
+                    EntitySpan::Added(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                )],
+                ..Default::default()
+            }),
+            Some(12),
+        ),
+        (
+            "added_asymmetric_molecule_constraint",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 2],
+                bonds: vec![(
+                    AtomId(0),
+                    AtomId(1),
+                    EntitySpan::Unchanged(BondForm::from_order(1)),
+                )],
+                constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
+                    MoleculeConstraint::ChargeSum {
+                        atoms: Some(vec![AtomId(0)]),
+                        sum: NumForm::Lit(0),
+                    },
+                ))],
+                ..Default::default()
+            }),
+            Some(1),
+        ),
+        (
+            "added_symmetric_molecule_constraint",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 2],
+                bonds: vec![(
+                    AtomId(0),
+                    AtomId(1),
+                    EntitySpan::Unchanged(BondForm::from_order(1)),
+                )],
+                constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
+                    MoleculeConstraint::ChargeSum {
+                        atoms: Some(vec![AtomId(0), AtomId(1)]),
+                        sum: NumForm::Lit(0),
+                    },
+                ))],
+                ..Default::default()
+            }),
+            Some(2),
+        ),
+        (
+            "malformed_stereo_falls_back_none",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::C, Element::F, Element::F, Element::F, Element::F]
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
+                    .into(),
+                bonds: (1..=4)
+                    .map(|ligand| {
+                        (
+                            AtomId(0),
+                            AtomId(ligand),
+                            EntitySpan::Unchanged(BondForm::from_order(1)),
+                        )
+                    })
+                    .collect(),
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    (1..=4)
+                        .map(|ligand| StereoLigand::new(AtomId(ligand), StereoLigandKind::Atom))
+                        .collect(),
+                    EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 2u32)),
+                )],
+                ..Default::default()
+            }),
+            None,
+        ),
+    ]
+}
 
-            let q_trail = trail_gens
-                .to_query_symmetry(trail_inc.raw_graph())
-                .map(|s| s.constraints().to_vec());
-            let q_nauty = nauty_gens
-                .to_query_symmetry(nauty_inc.raw_graph())
-                .map(|s| s.constraints().to_vec());
-            assert_eq!(q_trail, q_nauty);
+#[rstest]
+fn test_reaction_span_proper_generators(
+    proper_generator_cases: Vec<(&'static str, ReactionSpan, Option<usize>)>,
+) {
+    for (label, span, expected_order) in proper_generator_cases {
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            let result = span.proper_generators(algorithm);
+            let Some(order) = expected_order else {
+                assert!(result.is_none(), "{label}, {algorithm:?}");
+                continue;
+            };
+            let (incidence, generators) = result.expect(label);
+            assert_eq!(generators.level(), DescriptionLevel::Full, "{label}");
+            assert_eq!(generators.domain(), IncidenceLevel::Full, "{label}");
+            assert_eq!(generators.node_count(), incidence.node_count(), "{label}");
+            let group = span_subgroup_elements(incidence.node_count(), generators.as_raw());
+            assert_eq!(group.len(), order, "{label}, {algorithm:?}");
         }
     }
 }

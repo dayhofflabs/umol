@@ -2,6 +2,7 @@
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::{
     AutomorphismAlgorithm, CommonSubgraphEnumerationAlgorithm, RelevantCycleEnumerationAlgorithm,
@@ -560,24 +561,24 @@ proptest! {
             })
             .collect();
 
-        let context = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        };
-        for product in &composed {
-            prop_assert!(
-                sequential
-                    .iter()
-                    .any(|expected| product.canonical_eq(expected, &context)),
-                "composed product missing from sequential set (soundness)"
-            );
-        }
-        for product in &sequential {
-            prop_assert!(
-                composed
-                    .iter()
-                    .any(|actual| product.canonical_eq(actual, &context)),
-                "sequential product missing from composed set (completeness)"
-            );
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            for product in &composed {
+                prop_assert!(
+                    sequential
+                        .iter()
+                        .any(|expected| product.canonical_eq(expected, &context)),
+                    "composed product missing from sequential set (soundness)"
+                );
+            }
+            for product in &sequential {
+                prop_assert!(
+                    composed
+                        .iter()
+                        .any(|actual| product.canonical_eq(actual, &context)),
+                    "sequential product missing from composed set (completeness)"
+                );
+            }
         }
     }
 }

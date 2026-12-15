@@ -712,10 +712,12 @@ impl AtomCanonicalLabeling {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::catch_unwind;
+
     use pretty_assertions::assert_eq;
     use rstest::*;
+    use strum::VariantArray;
     use umol_chem::element::Element;
-    use AutomorphismAlgorithm::{Nauty, TrailIr};
 
     use super::*;
     use crate::ir::atom::AtomForm;
@@ -782,15 +784,17 @@ mod tests {
     #[case::cyclohexene(cyclohexene(), 6)]
     #[case::chain_3(chain_3(), 3)]
     fn test_atom_automorphism_group_atom_count(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] molecule: Molecule,
         #[case] expected: usize,
     ) {
-        let group =
-            molecule
-                .graph()
-                .automorphisms(|_| 0u8, |bond| bond_order_key(&molecule, bond), alg);
-        assert_eq!(group.atom_count(), expected);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let group = molecule.graph().automorphisms(
+                |_| 0u8,
+                |bond| bond_order_key(&molecule, bond),
+                alg,
+            );
+            assert_eq!(group.atom_count(), expected);
+        }
     }
 
     #[rstest]
@@ -798,15 +802,17 @@ mod tests {
     #[case::cyclohexene(cyclohexene(), 3)]
     #[case::chain_3(chain_3(), 2)]
     fn test_atom_automorphism_group_orbit_count(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] molecule: Molecule,
         #[case] expected: usize,
     ) {
-        let group =
-            molecule
-                .graph()
-                .automorphisms(|_| 0u8, |bond| bond_order_key(&molecule, bond), alg);
-        assert_eq!(group.orbit_count(), expected);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let group = molecule.graph().automorphisms(
+                |_| 0u8,
+                |bond| bond_order_key(&molecule, bond),
+                alg,
+            );
+            assert_eq!(group.orbit_count(), expected);
+        }
     }
 
     #[rstest]
@@ -817,16 +823,18 @@ mod tests {
     #[case::chain_endpoint(chain_3(), AtomId(2), AtomId(0))]
     #[case::chain_center(chain_3(), AtomId(1), AtomId(1))]
     fn test_atom_automorphism_group_orbit_of(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] molecule: Molecule,
         #[case] atom: AtomId,
         #[case] expected: AtomId,
     ) {
-        let group =
-            molecule
-                .graph()
-                .automorphisms(|_| 0u8, |bond| bond_order_key(&molecule, bond), alg);
-        assert_eq!(group.orbit_of(atom), expected);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let group = molecule.graph().automorphisms(
+                |_| 0u8,
+                |bond| bond_order_key(&molecule, bond),
+                alg,
+            );
+            assert_eq!(group.orbit_of(atom), expected);
+        }
     }
 
     #[rstest]
@@ -836,17 +844,19 @@ mod tests {
     #[case::chain_endpoints_equivalent(chain_3(), AtomId(0), AtomId(2), true)]
     #[case::chain_endpoint_vs_middle(chain_3(), AtomId(0), AtomId(1), false)]
     fn test_atom_automorphism_group_same_orbit(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] molecule: Molecule,
         #[case] first: AtomId,
         #[case] second: AtomId,
         #[case] expected: bool,
     ) {
-        let group =
-            molecule
-                .graph()
-                .automorphisms(|_| 0u8, |bond| bond_order_key(&molecule, bond), alg);
-        assert_eq!(group.same_orbit(first, second), expected);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let group = molecule.graph().automorphisms(
+                |_| 0u8,
+                |bond| bond_order_key(&molecule, bond),
+                alg,
+            );
+            assert_eq!(group.same_orbit(first, second), expected);
+        }
     }
 
     #[rstest]
@@ -854,15 +864,17 @@ mod tests {
     #[case::cyclohexene(cyclohexene(), AutomorphismGroupOrder::Exact(2))]
     #[case::chain_3(chain_3(), AutomorphismGroupOrder::Exact(2))]
     fn test_atom_automorphism_group_group_order(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] molecule: Molecule,
         #[case] expected: AutomorphismGroupOrder,
     ) {
-        let group =
-            molecule
-                .graph()
-                .automorphisms(|_| 0u8, |bond| bond_order_key(&molecule, bond), alg);
-        assert_eq!(group.group_order(), expected);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let group = molecule.graph().automorphisms(
+                |_| 0u8,
+                |bond| bond_order_key(&molecule, bond),
+                alg,
+            );
+            assert_eq!(group.group_order(), expected);
+        }
     }
 
     #[rstest]
@@ -872,36 +884,38 @@ mod tests {
         vec![vec![AtomId(1), AtomId(0), AtomId(5), AtomId(4), AtomId(3), AtomId(2)]]
     )]
     fn test_atom_automorphism_group_generators(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] molecule: Molecule,
         #[case] expected: Vec<Vec<AtomId>>,
     ) {
-        let group =
-            molecule
-                .graph()
-                .automorphisms(|_| 0u8, |bond| bond_order_key(&molecule, bond), alg);
-        assert_eq!(group.generators(), expected);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let group = molecule.graph().automorphisms(
+                |_| 0u8,
+                |bond| bond_order_key(&molecule, bond),
+                alg,
+            );
+            assert_eq!(group.generators(), expected);
+        }
     }
 
     #[rstest]
-    #[should_panic]
     #[case::orbit_of_oob(AtomId(3), None)]
-    #[should_panic]
     #[case::same_orbit_first_oob(AtomId(3), Some(AtomId(0)))]
-    #[should_panic]
     #[case::same_orbit_second_oob(AtomId(0), Some(AtomId(3)))]
     fn test_atom_automorphism_group_out_of_bounds_panic(
         #[case] first: AtomId,
         #[case] second: Option<AtomId>,
     ) {
-        let group = chain_3().graph().automorphisms(|_| 0u8, |_| 0u8, TrailIr);
-        match second {
-            None => {
-                let _ = group.orbit_of(first);
-            }
-            Some(second) => {
-                let _ = group.same_orbit(first, second);
-            }
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            let group = chain_3().graph().automorphisms(|_| 0u8, |_| 0u8, algorithm);
+            let result = catch_unwind(|| match second {
+                None => {
+                    let _ = group.orbit_of(first);
+                }
+                Some(second) => {
+                    let _ = group.same_orbit(first, second);
+                }
+            });
+            assert!(result.is_err());
         }
     }
 
@@ -910,25 +924,26 @@ mod tests {
     #[case::cyclohexene(cyclohexene(), 3, AutomorphismGroupOrder::Exact(2))]
     #[case::chain_3(chain_3(), 2, AutomorphismGroupOrder::Exact(2))]
     fn test_atom_canonical_labeling(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] molecule: Molecule,
         #[case] expected_orbits: usize,
         #[case] expected_order: AutomorphismGroupOrder,
     ) {
-        let labeling = molecule.graph().canonical_labeling(
-            |_| 0u8,
-            |bond| bond_order_key(&molecule, bond),
-            alg,
-        );
-        let mut sorted = labeling.labels().to_vec();
-        sorted.sort_unstable();
-        let expected_atoms: Vec<AtomId> = molecule.atoms().ids().collect();
-        assert_eq!(sorted, expected_atoms);
-        assert_eq!(labeling.automorphisms().orbit_count(), expected_orbits);
-        assert_eq!(labeling.automorphisms().group_order(), expected_order);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let labeling = molecule.graph().canonical_labeling(
+                |_| 0u8,
+                |bond| bond_order_key(&molecule, bond),
+                alg,
+            );
+            let mut sorted = labeling.labels().to_vec();
+            sorted.sort_unstable();
+            let expected_atoms: Vec<AtomId> = molecule.atoms().ids().collect();
+            assert_eq!(sorted, expected_atoms);
+            assert_eq!(labeling.automorphisms().orbit_count(), expected_orbits);
+            assert_eq!(labeling.automorphisms().group_order(), expected_order);
 
-        let expected_group = labeling.automorphisms().clone();
-        assert_eq!(labeling.into_automorphisms(), expected_group);
+            let expected_group = labeling.automorphisms().clone();
+            assert_eq!(labeling.into_automorphisms(), expected_group);
+        }
     }
 
     #[rstest]

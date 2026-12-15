@@ -7,7 +7,8 @@ use std::array;
 use std::cell::Cell;
 use std::cmp::Ordering;
 
-use rstest::{fixture, rstest};
+use rstest::rstest;
+use strum::VariantArray;
 use umol_chem::element::Element;
 
 use super::*;
@@ -26,13 +27,6 @@ use crate::ir::{
     StereoBondDelta, StereoBondFieldChange, StereoBondForm, StereoBondId, StereoConfigurationForm,
     StereoKind, StereoLigand, StereoLigandKind, Stereogenicity, StereogenicityForm,
 };
-
-#[fixture]
-pub(crate) fn canonicalize_context() -> CanonicalizeContext {
-    CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    }
-}
 
 #[rstest]
 #[case::atom_add(
@@ -513,11 +507,7 @@ fn test_reaction_span_canonicalize_level_modified(
         ..Default::default()
     }),
 )]
-fn test_canonical_eq_additional_entity(
-    canonicalize_context: CanonicalizeContext,
-    #[case] left: Molecule,
-    #[case] right: Molecule,
-) {
+fn test_canonical_eq_additional_entity(#[case] left: Molecule, #[case] right: Molecule) {
     let left_reaction = Reaction::new(left.clone(), Deltas::new());
     let right_reaction = Reaction::new(right.clone(), Deltas::new());
     let left_span = left_reaction
@@ -529,22 +519,27 @@ fn test_canonical_eq_additional_entity(
         .to_reaction_span()
         .expect("identity reaction materializes");
 
-    assert_eq!(
-        (
-            left.canonical_eq(&right, &canonicalize_context),
-            left_reaction.canonical_eq(&right_reaction, &canonicalize_context),
-            left_span.canonical_eq(&right_span, &canonicalize_context),
-        ),
-        (false, false, false),
-    );
-    assert_eq!(
-        (
-            right.canonical_eq(&left, &canonicalize_context),
-            right_reaction.canonical_eq(&left_reaction, &canonicalize_context),
-            right_span.canonical_eq(&left_span, &canonicalize_context),
-        ),
-        (false, false, false),
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            (
+                left.canonical_eq(&right, &context),
+                left_reaction.canonical_eq(&right_reaction, &context),
+                left_span.canonical_eq(&right_span, &context),
+            ),
+            (false, false, false),
+        );
+        assert_eq!(
+            (
+                right.canonical_eq(&left, &context),
+                right_reaction.canonical_eq(&left_reaction, &context),
+                right_span.canonical_eq(&left_span, &context),
+            ),
+            (false, false, false),
+        );
+    }
 }
 
 pub(crate) fn permutations(count: usize) -> Vec<Vec<usize>> {

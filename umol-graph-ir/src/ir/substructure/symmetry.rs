@@ -303,6 +303,7 @@ fn decode_constitution_entity(counts: [usize; 5], node: NodeId) -> Entity {
 mod tests {
     use pretty_assertions::assert_eq;
     use rstest::rstest;
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_graph_core::{AutomorphismAlgorithm, Correspondence, NodeId, TargetSymmetry};
 
@@ -369,70 +370,71 @@ mod tests {
     }
 
     #[rstest]
-    #[case::trail_ir(AutomorphismAlgorithm::TrailIr)]
-    #[case::nauty(AutomorphismAlgorithm::Nauty)]
-    fn test_host_symmetry_atom_target_symmetry(#[case] algorithm: AutomorphismAlgorithm) {
+    fn test_host_symmetry_atom_target_symmetry() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<HostSymmetry>();
 
-        // 1. Symmetric molecule without constitutional overlays: shares `constitution` directly.
-        let diol = mol_dsl!(r#"{:atoms ["O" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}"#);
-        let diol_sym = molecule_host_symmetry(&diol, algorithm);
-        assert_eq!(diol_sym.atom_count(), 4);
-        assert!(!diol_sym.is_trivial());
-        let diol_atom_sym = diol_sym.atom_target_symmetry().unwrap();
-        assert!(diol_sym.0.atom.get().is_none());
-        assert_eq!(
-            orbit_vector(diol_atom_sym),
-            vec![NodeId(0), NodeId(1), NodeId(1), NodeId(0)]
-        );
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            // 1. Symmetric molecule without constitutional overlays: shares `constitution` directly.
+            let diol =
+                mol_dsl!(r#"{:atoms ["O" "C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}"#);
+            let diol_sym = molecule_host_symmetry(&diol, algorithm);
+            assert_eq!(diol_sym.atom_count(), 4);
+            assert!(!diol_sym.is_trivial());
+            let diol_atom_sym = diol_sym.atom_target_symmetry().unwrap();
+            assert!(diol_sym.0.atom.get().is_none());
+            assert_eq!(
+                orbit_vector(diol_atom_sym),
+                vec![NodeId(0), NodeId(1), NodeId(1), NodeId(0)]
+            );
 
-        // 2. Two identical aromatic rings: lazy restriction onto 0..atom_count matches Topology.
-        let ring = mol_dsl!(
-            r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#
-        );
-        let two_rings = Molecule::combine_all([&ring, &ring]);
-        let rings_sym = molecule_host_symmetry(&two_rings, algorithm);
-        assert_eq!(rings_sym.atom_count(), 6);
-        assert_eq!(rings_sym.counts(), [6, 0, 2, 0, 0]);
-        assert!(!rings_sym.is_trivial());
-        assert!(rings_sym.0.atom.get().is_none());
+            // 2. Two identical aromatic rings: lazy restriction onto 0..atom_count matches Topology.
+            let ring = mol_dsl!(
+                r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#
+            );
+            let two_rings = Molecule::combine_all([&ring, &ring]);
+            let rings_sym = molecule_host_symmetry(&two_rings, algorithm);
+            assert_eq!(rings_sym.atom_count(), 6);
+            assert_eq!(rings_sym.counts(), [6, 0, 2, 0, 0]);
+            assert!(!rings_sym.is_trivial());
+            assert!(rings_sym.0.atom.get().is_none());
 
-        let expected_topology = two_rings
-            .proper_generators(
-                DescriptionLevel::Structure,
-                IncidenceLevel::Topology,
-                algorithm,
-            )
-            .to_target_symmetry(two_rings.raw_graph());
-        let restricted = rings_sym.atom_target_symmetry().unwrap();
-        assert!(rings_sym.0.atom.get().is_some());
-        assert_eq!(orbit_vector(restricted), orbit_vector(&expected_topology));
-        assert_eq!(restricted.orbit_count(), expected_topology.orbit_count());
+            let expected_topology = two_rings
+                .proper_generators(
+                    DescriptionLevel::Structure,
+                    IncidenceLevel::Topology,
+                    algorithm,
+                )
+                .to_target_symmetry(two_rings.raw_graph());
+            let restricted = rings_sym.atom_target_symmetry().unwrap();
+            assert!(rings_sym.0.atom.get().is_some());
+            assert_eq!(orbit_vector(restricted), orbit_vector(&expected_topology));
+            assert_eq!(restricted.orbit_count(), expected_topology.orbit_count());
 
-        let inc_sym = rings_sym.incidence_target_symmetry().unwrap();
-        assert_eq!(inc_sym.node_count(), 8);
-        assert_eq!(inc_sym.orbit_of(NodeId(6)), NodeId(6));
-        assert_eq!(inc_sym.orbit_of(NodeId(7)), NodeId(6));
+            let inc_sym = rings_sym.incidence_target_symmetry().unwrap();
+            assert_eq!(inc_sym.node_count(), 8);
+            assert_eq!(inc_sym.orbit_of(NodeId(6)), NodeId(6));
+            assert_eq!(inc_sym.orbit_of(NodeId(7)), NodeId(6));
 
-        // 3. Asymmetric atoms with two identical empty aromatic systems: constitutional symmetry
-        // swaps the empty overlays, while atom projection collapses to trivial (`None`).
-        let mut two_empty_ar = mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#);
-        let mut editor = two_empty_ar.edit();
-        let _ = editor.add_aromatic_system(&[], AromaticSystemForm::default());
-        let _ = editor.add_aromatic_system(&[], AromaticSystemForm::default());
-        two_empty_ar = editor.finish().unwrap();
-        let empty_ar_sym = molecule_host_symmetry(&two_empty_ar, algorithm);
-        assert!(!empty_ar_sym.is_trivial());
-        assert!(empty_ar_sym.incidence_target_symmetry().is_some());
-        assert!(empty_ar_sym.atom_target_symmetry().is_none());
+            // 3. Asymmetric atoms with two identical empty aromatic systems: constitutional symmetry
+            // swaps the empty overlays, while atom projection collapses to trivial (`None`).
+            let mut two_empty_ar = mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#);
+            let mut editor = two_empty_ar.edit();
+            let _ = editor.add_aromatic_system(&[], AromaticSystemForm::default());
+            let _ = editor.add_aromatic_system(&[], AromaticSystemForm::default());
+            two_empty_ar = editor.finish().unwrap();
+            let empty_ar_sym = molecule_host_symmetry(&two_empty_ar, algorithm);
+            assert!(!empty_ar_sym.is_trivial());
+            assert!(empty_ar_sym.incidence_target_symmetry().is_some());
+            assert!(empty_ar_sym.atom_target_symmetry().is_none());
 
-        // 4. Asymmetric molecule: trivial on both domains.
-        let asym = mol_dsl!(r#"{:atoms ["C" "N" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
-        let asym_sym = molecule_host_symmetry(&asym, algorithm);
-        assert!(asym_sym.is_trivial());
-        assert!(asym_sym.atom_target_symmetry().is_none());
-        assert!(asym_sym.incidence_target_symmetry().is_none());
+            // 4. Asymmetric molecule: trivial on both domains.
+            let asym = mol_dsl!(r#"{:atoms ["C" "N" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
+            let asym_sym = molecule_host_symmetry(&asym, algorithm);
+            assert!(asym_sym.is_trivial());
+            assert!(asym_sym.atom_target_symmetry().is_none());
+            assert!(asym_sym.incidence_target_symmetry().is_none());
+        }
     }
 
     #[rstest]
@@ -504,7 +506,7 @@ mod tests {
         #[case] expected_incidence_orbits: Vec<NodeId>,
         #[case] expected_trivial: bool,
     ) {
-        for algorithm in [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty] {
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
             let sym = molecule_host_symmetry(&molecule, algorithm);
             let stabilized = sym.stabilize(&fixed).expect("fixed atoms are in range");
             assert_eq!(stabilized.atom_count(), molecule.atoms().count());
@@ -550,14 +552,16 @@ mod tests {
         #[case] molecule: Molecule,
         #[case] fixed: Vec<AtomId>,
     ) {
-        let sym = molecule_host_symmetry(&molecule, AutomorphismAlgorithm::TrailIr);
-        let stabilized = sym.stabilize(&fixed).expect("fixed atoms are in range");
-        assert_eq!(stabilized.atom_count(), sym.atom_count());
-        assert_eq!(stabilized.is_trivial(), sym.is_trivial());
-        assert_eq!(
-            orbit_vector(&stabilized.0.constitution),
-            orbit_vector(&sym.0.constitution)
-        );
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            let sym = molecule_host_symmetry(&molecule, algorithm);
+            let stabilized = sym.stabilize(&fixed).expect("fixed atoms are in range");
+            assert_eq!(stabilized.atom_count(), sym.atom_count());
+            assert_eq!(stabilized.is_trivial(), sym.is_trivial());
+            assert_eq!(
+                orbit_vector(&stabilized.0.constitution),
+                orbit_vector(&sym.0.constitution)
+            );
+        }
     }
 
     #[rstest]
@@ -583,8 +587,10 @@ mod tests {
         vec![AtomId(0), AtomId(3)],
     )]
     fn test_host_symmetry_stabilize_error(#[case] molecule: Molecule, #[case] fixed: Vec<AtomId>) {
-        let sym = molecule_host_symmetry(&molecule, AutomorphismAlgorithm::TrailIr);
-        assert!(sym.stabilize(&fixed).is_none());
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            let sym = molecule_host_symmetry(&molecule, algorithm);
+            assert!(sym.stabilize(&fixed).is_none());
+        }
     }
 
     #[rstest]
@@ -593,146 +599,148 @@ mod tests {
         // to N while deleting nothing, then map stabilized symmetry across the returned witness.
         let copy = mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#);
         let three_copies = Molecule::combine_all([&copy, &copy, &copy]);
-        let g0 = molecule_host_symmetry(&three_copies, AutomorphismAlgorithm::TrailIr);
-        let g1 = g0.stabilize(&[AtomId(0), AtomId(1)]).unwrap();
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            let g0 = molecule_host_symmetry(&three_copies, algorithm);
+            let g1 = g0.stabilize(&[AtomId(0), AtomId(1)]).unwrap();
 
-        let (m1, corr_apply) = three_copies
-            .clone()
-            .tracked_apply(Edits::from_iter([Edit::ModifyAtomElements {
-                changes: vec![(
-                    AtomHandle::Id(AtomId(0)),
-                    ElementForm::Lit(Element::C),
-                    ElementForm::Lit(Element::N),
-                )],
-            }]))
+            let (m1, corr_apply) = three_copies
+                .clone()
+                .tracked_apply(Edits::from_iter([Edit::ModifyAtomElements {
+                    changes: vec![(
+                        AtomHandle::Id(AtomId(0)),
+                        ElementForm::Lit(Element::C),
+                        ElementForm::Lit(Element::N),
+                    )],
+                }]))
+                .unwrap();
+            let mapped_apply = g1.map(&corr_apply).unwrap();
+            assert_eq!(mapped_apply.atom_count(), m1.atoms().count());
+            assert!(!mapped_apply.is_trivial());
+            assert_eq!(
+                orbit_vector(mapped_apply.atom_target_symmetry().unwrap()),
+                vec![
+                    NodeId(0),
+                    NodeId(1),
+                    NodeId(2),
+                    NodeId(3),
+                    NodeId(2),
+                    NodeId(3)
+                ]
+            );
+
+            // 2. ReactionSpan::correspondence(): compact out touched copy 0 (atoms 0, 1) and add a new
+            // aromatic ring overlay on fresh atoms; verifies compaction + extension + adding overlays.
+            let ring = mol_dsl!(
+                r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#
+            );
+            let rhs = Molecule::combine_all([&ring, &copy, &copy]);
+            let atom_corr = Correspondence::new(
+                vec![
+                    (AtomId(2), AtomId(3)),
+                    (AtomId(3), AtomId(4)),
+                    (AtomId(4), AtomId(5)),
+                    (AtomId(5), AtomId(6)),
+                ],
+                three_copies.atoms().count(),
+                rhs.atoms().count(),
+            )
             .unwrap();
-        let mapped_apply = g1.map(&corr_apply).unwrap();
-        assert_eq!(mapped_apply.atom_count(), m1.atoms().count());
-        assert!(!mapped_apply.is_trivial());
-        assert_eq!(
-            orbit_vector(mapped_apply.atom_target_symmetry().unwrap()),
-            vec![
-                NodeId(0),
-                NodeId(1),
-                NodeId(2),
-                NodeId(3),
-                NodeId(2),
-                NodeId(3)
-            ]
-        );
+            let mol_corr = MoleculeCorrespondence::induce(&three_copies, &rhs, atom_corr).unwrap();
+            let span = ReactionSpan::superimpose(&three_copies, &rhs, &mol_corr).unwrap();
+            let span_corr = span.correspondence();
 
-        // 2. ReactionSpan::correspondence(): compact out touched copy 0 (atoms 0, 1) and add a new
-        // aromatic ring overlay on fresh atoms; verifies compaction + extension + adding overlays.
-        let ring = mol_dsl!(
-            r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#
-        );
-        let rhs = Molecule::combine_all([&ring, &copy, &copy]);
-        let atom_corr = Correspondence::new(
-            vec![
-                (AtomId(2), AtomId(3)),
-                (AtomId(3), AtomId(4)),
-                (AtomId(4), AtomId(5)),
-                (AtomId(5), AtomId(6)),
-            ],
-            three_copies.atoms().count(),
-            rhs.atoms().count(),
-        )
-        .unwrap();
-        let mol_corr = MoleculeCorrespondence::induce(&three_copies, &rhs, atom_corr).unwrap();
-        let span = ReactionSpan::superimpose(&three_copies, &rhs, &mol_corr).unwrap();
-        let span_corr = span.correspondence();
+            let mapped_span = g1.map(&span_corr).unwrap();
+            assert_eq!(mapped_span.atom_count(), 7);
+            assert_eq!(mapped_span.counts(), [7, 0, 1, 0, 0]);
+            assert!(!mapped_span.is_trivial());
+            // `ReactionSpan::superimpose` places preserved atoms first (0..4, swapping copies 0-1 and
+            // 2-3) and newly created ring atoms after (4..7, plus overlay node 7), all fixed.
+            assert_eq!(
+                orbit_vector(mapped_span.incidence_target_symmetry().unwrap()),
+                vec![
+                    NodeId(0),
+                    NodeId(1),
+                    NodeId(0),
+                    NodeId(1),
+                    NodeId(4),
+                    NodeId(5),
+                    NodeId(6),
+                    NodeId(7),
+                ]
+            );
+            assert_eq!(
+                orbit_vector(mapped_span.atom_target_symmetry().unwrap()),
+                vec![
+                    NodeId(0),
+                    NodeId(1),
+                    NodeId(0),
+                    NodeId(1),
+                    NodeId(4),
+                    NodeId(5),
+                    NodeId(6),
+                ]
+            );
 
-        let mapped_span = g1.map(&span_corr).unwrap();
-        assert_eq!(mapped_span.atom_count(), 7);
-        assert_eq!(mapped_span.counts(), [7, 0, 1, 0, 0]);
-        assert!(!mapped_span.is_trivial());
-        // `ReactionSpan::superimpose` places preserved atoms first (0..4, swapping copies 0-1 and
-        // 2-3) and newly created ring atoms after (4..7, plus overlay node 7), all fixed.
-        assert_eq!(
-            orbit_vector(mapped_span.incidence_target_symmetry().unwrap()),
-            vec![
-                NodeId(0),
-                NodeId(1),
-                NodeId(0),
-                NodeId(1),
-                NodeId(4),
-                NodeId(5),
-                NodeId(6),
-                NodeId(7),
-            ]
-        );
-        assert_eq!(
-            orbit_vector(mapped_span.atom_target_symmetry().unwrap()),
-            vec![
-                NodeId(0),
-                NodeId(1),
-                NodeId(0),
-                NodeId(1),
-                NodeId(4),
-                NodeId(5),
-                NodeId(6),
-            ]
-        );
-
-        // 3. Removing an overlay on a stabilized ring while keeping another symmetric aromatic ring.
-        let two_rings = Molecule::combine_all([&ring, &ring]);
-        let two_rings_sym = molecule_host_symmetry(&two_rings, AutomorphismAlgorithm::TrailIr)
-            .stabilize(&[AtomId(0), AtomId(1), AtomId(2)])
+            // 3. Removing an overlay on a stabilized ring while keeping another symmetric aromatic ring.
+            let two_rings = Molecule::combine_all([&ring, &ring]);
+            let two_rings_sym = molecule_host_symmetry(&two_rings, algorithm)
+                .stabilize(&[AtomId(0), AtomId(1), AtomId(2)])
+                .unwrap();
+            let stripped_and_ring = Molecule::combine_all([
+                &mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]]}"#),
+                &ring,
+            ]);
+            let strip_corr = MoleculeCorrespondence::induce(
+                &two_rings,
+                &stripped_and_ring,
+                Correspondence::identity(6),
+            )
             .unwrap();
-        let stripped_and_ring = Molecule::combine_all([
-            &mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]]}"#),
-            &ring,
-        ]);
-        let strip_corr = MoleculeCorrespondence::induce(
-            &two_rings,
-            &stripped_and_ring,
-            Correspondence::identity(6),
-        )
-        .unwrap();
-        let mapped_strip = two_rings_sym.map(&strip_corr).unwrap();
-        assert_eq!(mapped_strip.counts(), [6, 0, 1, 0, 0]);
-        assert!(!mapped_strip.is_trivial());
-        assert_eq!(
-            orbit_vector(mapped_strip.incidence_target_symmetry().unwrap()),
-            vec![
-                NodeId(0),
-                NodeId(1),
-                NodeId(2),
-                NodeId(3),
-                NodeId(4),
-                NodeId(4),
-                NodeId(6),
-            ]
-        );
-        assert_eq!(
-            orbit_vector(mapped_strip.atom_target_symmetry().unwrap()),
-            vec![
-                NodeId(0),
-                NodeId(1),
-                NodeId(2),
-                NodeId(3),
-                NodeId(4),
-                NodeId(4),
-            ]
-        );
+            let mapped_strip = two_rings_sym.map(&strip_corr).unwrap();
+            assert_eq!(mapped_strip.counts(), [6, 0, 1, 0, 0]);
+            assert!(!mapped_strip.is_trivial());
+            assert_eq!(
+                orbit_vector(mapped_strip.incidence_target_symmetry().unwrap()),
+                vec![
+                    NodeId(0),
+                    NodeId(1),
+                    NodeId(2),
+                    NodeId(3),
+                    NodeId(4),
+                    NodeId(4),
+                    NodeId(6),
+                ]
+            );
+            assert_eq!(
+                orbit_vector(mapped_strip.atom_target_symmetry().unwrap()),
+                vec![
+                    NodeId(0),
+                    NodeId(1),
+                    NodeId(2),
+                    NodeId(3),
+                    NodeId(4),
+                    NodeId(4),
+                ]
+            );
 
-        // 4. Composition law: mapping sequentially equals mapping along the composed witness.
-        let composed_corr = corr_apply.compose(&span_corr).unwrap();
-        let mapped_seq = mapped_apply.map(&span_corr).unwrap();
-        let mapped_composed = g1.map(&composed_corr).unwrap();
-        assert_eq!(mapped_seq.counts(), mapped_composed.counts());
-        assert_eq!(
-            orbit_vector(&mapped_seq.0.constitution),
-            orbit_vector(&mapped_composed.0.constitution)
-        );
+            // 4. Composition law: mapping sequentially equals mapping along the composed witness.
+            let composed_corr = corr_apply.compose(&span_corr).unwrap();
+            let mapped_seq = mapped_apply.map(&span_corr).unwrap();
+            let mapped_composed = g1.map(&composed_corr).unwrap();
+            assert_eq!(mapped_seq.counts(), mapped_composed.counts());
+            assert_eq!(
+                orbit_vector(&mapped_seq.0.constitution),
+                orbit_vector(&mapped_composed.0.constitution)
+            );
 
-        // 5. Trivial symmetry updates counts when mapped across a domain-changing correspondence.
-        let trivial_mapped = HostSymmetry::trivial(constitution_counts(&three_copies))
-            .map(&span_corr)
-            .unwrap();
-        assert!(trivial_mapped.is_trivial());
-        assert_eq!(trivial_mapped.atom_count(), 7);
-        assert_eq!(trivial_mapped.counts(), [7, 0, 1, 0, 0]);
+            // 5. Trivial symmetry updates counts when mapped across a domain-changing correspondence.
+            let trivial_mapped = HostSymmetry::trivial(constitution_counts(&three_copies))
+                .map(&span_corr)
+                .unwrap();
+            assert!(trivial_mapped.is_trivial());
+            assert_eq!(trivial_mapped.atom_count(), 7);
+            assert_eq!(trivial_mapped.counts(), [7, 0, 1, 0, 0]);
+        }
     }
 
     #[rstest]
@@ -743,16 +751,18 @@ mod tests {
     ]))]
     #[case::trivial(mol_dsl!(r#"{:atoms ["C" "N" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#))]
     fn test_host_symmetry_map_identity(#[case] molecule: Molecule) {
-        let sym = molecule_host_symmetry(&molecule, AutomorphismAlgorithm::TrailIr);
-        let id_corr = identity_correspondence(&molecule);
-        let mapped = sym.map(&id_corr).unwrap();
-        assert_eq!(mapped.atom_count(), sym.atom_count());
-        assert_eq!(mapped.counts(), sym.counts());
-        assert_eq!(mapped.is_trivial(), sym.is_trivial());
-        assert_eq!(
-            orbit_vector(&mapped.0.constitution),
-            orbit_vector(&sym.0.constitution)
-        );
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            let sym = molecule_host_symmetry(&molecule, algorithm);
+            let id_corr = identity_correspondence(&molecule);
+            let mapped = sym.map(&id_corr).unwrap();
+            assert_eq!(mapped.atom_count(), sym.atom_count());
+            assert_eq!(mapped.counts(), sym.counts());
+            assert_eq!(mapped.is_trivial(), sym.is_trivial());
+            assert_eq!(
+                orbit_vector(&mapped.0.constitution),
+                orbit_vector(&sym.0.constitution)
+            );
+        }
     }
 
     #[rstest]
@@ -959,12 +969,14 @@ mod tests {
         #[case] correspondence: MoleculeCorrespondence,
         #[case] expected_entity: Entity,
     ) {
-        let sym = molecule_host_symmetry(&molecule, AutomorphismAlgorithm::TrailIr);
-        assert_eq!(
-            sym.map(&correspondence).unwrap_err(),
-            HostSymmetryMapError::UnmatchedMovedEntity {
-                entity: expected_entity,
-            }
-        );
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            let sym = molecule_host_symmetry(&molecule, algorithm);
+            assert_eq!(
+                sym.map(&correspondence).unwrap_err(),
+                HostSymmetryMapError::UnmatchedMovedEntity {
+                    entity: expected_entity,
+                }
+            );
+        }
     }
 }

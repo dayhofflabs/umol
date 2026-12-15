@@ -553,6 +553,7 @@ mod tests {
     use std::ops::ControlFlow;
 
     use rstest::rstest;
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_graph_core::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
     use umol_graph_core::{
@@ -1279,9 +1280,7 @@ mod tests {
         for (reduce_pattern_symmetry, reduce_host_symmetry, expected) in modes {
             for strategy in STRATEGIES {
                 for subiso in SUBISO_ALGS {
-                    for automorphism_algorithm in
-                        [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty]
-                    {
+                    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
                             subgraph_isomorphism_algorithm: subiso,

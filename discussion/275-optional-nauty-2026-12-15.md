@@ -161,10 +161,17 @@ case counts and independent expected results.
   passed with both backends and in separate temporary builds with each
   backend alone. The TrailIr-only build excluded `umol-nauty-sys`. The 17
   parity tests passed separately with both backends.
-- **S1c** (graph-ir `src/ir`, `tests/integrity.rs` and `tests/property`) —
-  **additive (green)** [dep: S0c]. Cover graph views, canonicalization,
-  symmetry, stereo, substructure and reactions. Isolate parity cases from
-  assertions that must still run with `TrailIr` alone.
+- **S1c** *(done)* (graph-ir `src/ir`, `tests/integrity.rs` and `tests/property`) —
+  **additive (green)** [dep: S0c]. Graph views, canonicalization, symmetry,
+  stereo, substructure and reactions exercise each compiled backend on the
+  same inputs. Four private `parity` modules compare canonical forms, hashes,
+  search keys, generated subgroups and query constraints. Seven parity tests
+  and their independent counterparts share all 65 named cases. Grouping
+  those cases and iterating over algorithms reduced the unit test listing
+  by 80 entries. The same 14,118 independent unit tests, 19 integrity tests
+  and 609 tests in the property target passed with both backends and in a
+  temporary TrailIr-only build without `umol-nauty-sys`. All seven parity
+  tests passed separately with both backends.
 - **S1d** (graph ingest, export, validation, stereo and transform tests,
   `tests/property`) — **additive (green)** [dep: S0b]. Exercise the existing
   nauty cases under each compiled algorithm. Verify projection, recognition

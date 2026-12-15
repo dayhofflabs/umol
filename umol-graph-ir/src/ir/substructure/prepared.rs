@@ -2523,128 +2523,130 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<PreparedSubstructureHost>();
 
-        let mut source = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
-        let prepared = PreparedSubstructureHost::new(&source);
-        let cloned = prepared.clone();
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let mut source = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
+            let prepared = PreparedSubstructureHost::new(&source);
+            let cloned = prepared.clone();
 
-        // Mutating the source molecule must not affect the prepared host snapshot.
-        source.atom_mut(AtomId(2)).attributes_mut().element = ElementForm::Lit(Element::N);
-        assert_eq!(prepared.molecule().atoms().count(), 3);
-        assert_eq!(
-            prepared.molecule().atom(AtomId(2)).attributes().element,
-            ElementForm::Lit(Element::O)
-        );
-        assert_eq!(cloned.molecule(), prepared.molecule());
+            // Mutating the source molecule must not affect the prepared host snapshot.
+            source.atom_mut(AtomId(2)).attributes_mut().element = ElementForm::Lit(Element::N);
+            assert_eq!(prepared.molecule().atoms().count(), 3);
+            assert_eq!(
+                prepared.molecule().atom(AtomId(2)).attributes().element,
+                ElementForm::Lit(Element::O)
+            );
+            assert_eq!(cloned.molecule(), prepared.molecule());
 
-        // Lazy caches start empty until explicitly needed.
-        assert!(!prepared.has_cached_incidence());
-        assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
-        assert!(!prepared.has_cached_components());
-        assert!(!prepared.has_cached_symmetry());
+            // Lazy caches start empty until explicitly needed.
+            assert!(!prepared.has_cached_incidence());
+            assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+            assert!(!prepared.has_cached_components());
+            assert!(!prepared.has_cached_symmetry());
 
-        // Plain GraphAndOverlays matching populates none of the lazy caches.
-        let pat = PreparedSubstructurePattern::new(
-            &mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#),
-            SubstructureMatchConfig {
-                match_algorithm: GraphAndOverlays,
-                subgraph_isomorphism_algorithm: BitsetRi,
-                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                reduce_pattern_symmetry: false,
-                reduce_host_symmetry: false,
-            },
-        );
-        assert_eq!(pat.count_matches_in_host(&prepared), 1);
-        assert!(!prepared.has_cached_incidence());
-        assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
-        assert!(!prepared.has_cached_components());
-        assert!(!prepared.has_cached_symmetry());
+            // Plain GraphAndOverlays matching populates none of the lazy caches.
+            let pat = PreparedSubstructurePattern::new(
+                &mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#),
+                SubstructureMatchConfig {
+                    match_algorithm: GraphAndOverlays,
+                    subgraph_isomorphism_algorithm: BitsetRi,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: false,
+                },
+            );
+            assert_eq!(pat.count_matches_in_host(&prepared), 1);
+            assert!(!prepared.has_cached_incidence());
+            assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+            assert!(!prepared.has_cached_components());
+            assert!(!prepared.has_cached_symmetry());
 
-        // Single-bond path constraint does not populate the component cache.
-        let bond_path_pat = PreparedSubstructurePattern::new(
-            &mol_dsl!(
-                r#"{:atoms ["C" "O"] :bonds [] :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#
-            ),
-            SubstructureMatchConfig {
-                match_algorithm: GraphAndOverlays,
-                subgraph_isomorphism_algorithm: BitsetRi,
-                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                reduce_pattern_symmetry: false,
-                reduce_host_symmetry: false,
-            },
-        );
-        assert_eq!(bond_path_pat.count_matches_in_host(&prepared), 1);
-        assert!(!prepared.has_cached_components());
-        assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+            // Single-bond path constraint does not populate the component cache.
+            let bond_path_pat = PreparedSubstructurePattern::new(
+                &mol_dsl!(
+                    r#"{:atoms ["C" "O"] :bonds [] :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#
+                ),
+                SubstructureMatchConfig {
+                    match_algorithm: GraphAndOverlays,
+                    subgraph_isomorphism_algorithm: BitsetRi,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: false,
+                },
+            );
+            assert_eq!(bond_path_pat.count_matches_in_host(&prepared), 1);
+            assert!(!prepared.has_cached_components());
+            assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
 
-        // Repeat path constraint populates only the component cache (and shares it with clones).
-        let repeat_path_pat = PreparedSubstructurePattern::new(
-            &mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
-            SubstructureMatchConfig {
-                match_algorithm: GraphAndOverlays,
-                subgraph_isomorphism_algorithm: BitsetRi,
-                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                reduce_pattern_symmetry: false,
-                reduce_host_symmetry: false,
-            },
-        );
-        assert_eq!(repeat_path_pat.count_matches_in_host(&prepared), 2);
-        assert!(prepared.has_cached_components());
-        assert!(cloned.has_cached_components());
-        assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
-        assert!(!prepared.has_cached_incidence());
-        assert!(!prepared.has_cached_symmetry());
+            // Repeat path constraint populates only the component cache (and shares it with clones).
+            let repeat_path_pat = PreparedSubstructurePattern::new(
+                &mol_dsl!(r#"{:atoms ["C" "O"] :bonds [] :constraints [{:intramolecular [0 1]}]}"#),
+                SubstructureMatchConfig {
+                    match_algorithm: GraphAndOverlays,
+                    subgraph_isomorphism_algorithm: BitsetRi,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: false,
+                },
+            );
+            assert_eq!(repeat_path_pat.count_matches_in_host(&prepared), 2);
+            assert!(prepared.has_cached_components());
+            assert!(cloned.has_cached_components());
+            assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+            assert!(!prepared.has_cached_incidence());
+            assert!(!prepared.has_cached_symmetry());
 
-        // Ring constraint populates only the ring cache (and shares it with clones).
-        let ring_pat = PreparedSubstructurePattern::new(
-            &mol_dsl!(r#"{:atoms ["C#R0"] :bonds []}"#),
-            SubstructureMatchConfig {
-                match_algorithm: GraphAndOverlays,
-                subgraph_isomorphism_algorithm: BitsetRi,
-                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                reduce_pattern_symmetry: false,
-                reduce_host_symmetry: false,
-            },
-        );
-        assert_eq!(ring_pat.count_matches_in_host(&prepared), 2);
-        assert!(prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
-        assert!(cloned.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
-        assert!(!prepared.has_cached_incidence());
-        assert!(!prepared.has_cached_symmetry());
+            // Ring constraint populates only the ring cache (and shares it with clones).
+            let ring_pat = PreparedSubstructurePattern::new(
+                &mol_dsl!(r#"{:atoms ["C#R0"] :bonds []}"#),
+                SubstructureMatchConfig {
+                    match_algorithm: GraphAndOverlays,
+                    subgraph_isomorphism_algorithm: BitsetRi,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: false,
+                },
+            );
+            assert_eq!(ring_pat.count_matches_in_host(&prepared), 2);
+            assert!(prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+            assert!(cloned.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
+            assert!(!prepared.has_cached_incidence());
+            assert!(!prepared.has_cached_symmetry());
 
-        let sym_pat = PreparedSubstructurePattern::new(
-            &mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
-            SubstructureMatchConfig {
-                match_algorithm: GraphAndOverlays,
-                subgraph_isomorphism_algorithm: BitsetRi,
-                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                reduce_pattern_symmetry: false,
-                reduce_host_symmetry: true,
-            },
-        );
-        assert_eq!(sym_pat.count_matches_in_host(&prepared), 2);
-        assert!(prepared.has_cached_symmetry());
-        assert!(cloned.has_cached_symmetry());
-        assert!(!prepared.has_cached_incidence());
+            let sym_pat = PreparedSubstructurePattern::new(
+                &mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
+                SubstructureMatchConfig {
+                    match_algorithm: GraphAndOverlays,
+                    subgraph_isomorphism_algorithm: BitsetRi,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: true,
+                },
+            );
+            assert_eq!(sym_pat.count_matches_in_host(&prepared), 2);
+            assert!(prepared.has_cached_symmetry());
+            assert!(cloned.has_cached_symmetry());
+            assert!(!prepared.has_cached_incidence());
 
-        // Incidence matching populates the incidence cache.
-        let inc_pat = PreparedSubstructurePattern::new(
-            &mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#),
-            SubstructureMatchConfig {
-                match_algorithm: Incidence,
-                subgraph_isomorphism_algorithm: BitsetRi,
-                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                reduce_pattern_symmetry: false,
-                reduce_host_symmetry: false,
-            },
-        );
-        assert_eq!(inc_pat.count_matches_in_host(&prepared), 1);
-        assert!(prepared.has_cached_incidence());
+            // Incidence matching populates the incidence cache.
+            let inc_pat = PreparedSubstructurePattern::new(
+                &mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#),
+                SubstructureMatchConfig {
+                    match_algorithm: Incidence,
+                    subgraph_isomorphism_algorithm: BitsetRi,
+                    relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                    automorphism_algorithm,
+                    reduce_pattern_symmetry: false,
+                    reduce_host_symmetry: false,
+                },
+            );
+            assert_eq!(inc_pat.count_matches_in_host(&prepared), 1);
+            assert!(prepared.has_cached_incidence());
+        }
     }
 
     #[rstest]
@@ -2814,24 +2816,6 @@ mod tests {
         #[case] fixed: Vec<AtomId>,
         #[case] expected_stabilized_counts: (u64, u64),
     ) {
-        let base_host = PreparedSubstructureHost::new(&host);
-        let q_gens = pattern.proper_generators(
-            DescriptionLevel::Full,
-            IncidenceLevel::Topology,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let h_gens = host.proper_generators(
-            DescriptionLevel::Structure,
-            IncidenceLevel::Topology,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let q_group = group_closure(pattern.atoms().count(), q_gens.as_raw());
-        let h_group = group_closure(host.atoms().count(), h_gens.as_raw());
-        let h_stab_group: Vec<Vec<usize>> = h_group
-            .iter()
-            .filter(|perm| fixed.iter().all(|atom| perm[atom.index()] == atom.index()))
-            .cloned()
-            .collect();
         let trivial_q = vec![(0..pattern.atoms().count()).collect::<Vec<_>>()];
         let trivial_h = vec![(0..host.atoms().count()).collect::<Vec<_>>()];
 
@@ -2847,28 +2831,45 @@ mod tests {
             },
         ));
 
-        // Reuse the exact same `HostSymmetry` instance across both strategies, both automorphism
-        // algorithms, all four subgraph-isomorphism solvers, and all six `*_in_host` methods.
-        let stabilized_sym = base_host
-            .symmetry(AutomorphismAlgorithm::TrailIr)
-            .stabilize(&fixed)
-            .expect("fixed atoms are in range");
-        let host_with_stab = base_host.clone().with_symmetry(stabilized_sym);
-        let host_with_trivial = base_host
-            .clone()
-            .with_symmetry(base_host.trivial_symmetry());
+        let modes = [
+            (false, expected_stabilized_counts.0),
+            (true, expected_stabilized_counts.1),
+        ];
+        let mut baselines = modes.map(|_| STRATEGIES.map(|_| None));
+        for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let base_host = PreparedSubstructureHost::new(&host);
+            let q_gens = pattern.proper_generators(
+                DescriptionLevel::Full,
+                IncidenceLevel::Topology,
+                auto_alg,
+            );
+            let h_gens = host.proper_generators(
+                DescriptionLevel::Structure,
+                IncidenceLevel::Topology,
+                auto_alg,
+            );
+            let q_group = group_closure(pattern.atoms().count(), q_gens.as_raw());
+            let h_group = group_closure(host.atoms().count(), h_gens.as_raw());
+            let h_stab_group: Vec<Vec<usize>> = h_group
+                .iter()
+                .filter(|perm| fixed.iter().all(|atom| perm[atom.index()] == atom.index()))
+                .cloned()
+                .collect();
+            let stabilized_sym = base_host
+                .symmetry(auto_alg)
+                .stabilize(&fixed)
+                .expect("fixed atoms are in range");
+            let host_with_stab = base_host.clone().with_symmetry(stabilized_sym);
+            let host_with_trivial = base_host
+                .clone()
+                .with_symmetry(base_host.trivial_symmetry());
 
-        for (red_q, expected_count, active_q) in [
-            (false, expected_stabilized_counts.0, &trivial_q),
-            (true, expected_stabilized_counts.1, &q_group),
-        ] {
-            let expected_orbits = orbit_set(&all_embeddings, active_q, &h_stab_group);
-            assert_eq!(expected_orbits.len() as u64, expected_count);
-            let unreduced_host_orbits = orbit_set(&all_embeddings, active_q, &trivial_h);
-
-            for strategy in STRATEGIES {
-                let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            for ((red_q, expected_count), by_strategy) in modes.into_iter().zip(&mut baselines) {
+                let active_q = if red_q { &q_group } else { &trivial_q };
+                let expected_orbits = orbit_set(&all_embeddings, active_q, &h_stab_group);
+                assert_eq!(expected_orbits.len() as u64, expected_count);
+                let unreduced_host_orbits = orbit_set(&all_embeddings, active_q, &trivial_h);
+                for (strategy, baseline_reps) in STRATEGIES.into_iter().zip(by_strategy) {
                     for subiso in SUBISO_ALGS {
                         let config_red_h = SubstructureMatchConfig {
                             match_algorithm: strategy,
@@ -2918,13 +2919,13 @@ mod tests {
                             "{strategy:?}/{auto_alg:?}/{subiso:?} red_q={red_q}"
                         );
 
-                        if let Some(expected_reps) = &baseline_reps {
+                        if let Some(expected_reps) = baseline_reps.as_ref() {
                             assert_eq!(
                                 &reps, expected_reps,
                                 "{strategy:?}/{auto_alg:?}/{subiso:?} red_q={red_q}"
                             );
                         } else {
-                            baseline_reps = Some(reps);
+                            *baseline_reps = Some(reps);
                         }
 
                         // `with_symmetry(trivial_symmetry())` reproduces `reduce_host_symmetry:
@@ -2960,290 +2961,290 @@ mod tests {
     fn test_prepared_substructure_host_with_symmetry_reaction_workflows(
         #[case] strategy: SubstructureMatchAlgorithm,
     ) {
-        let config = SubstructureMatchConfig {
-            match_algorithm: strategy,
-            subgraph_isomorphism_algorithm: BitsetRi,
-            relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-            reduce_pattern_symmetry: false,
-            reduce_host_symmetry: true,
-        };
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let config = SubstructureMatchConfig {
+                match_algorithm: strategy,
+                subgraph_isomorphism_algorithm: BitsetRi,
+                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                automorphism_algorithm,
+                reduce_pattern_symmetry: false,
+                reduce_host_symmetry: true,
+            };
 
-        // 1. Multi-copy cofactors: 6 copies of C-O + 6 copies of N-S; each step selects 1 orbit
-        //    representative, stabilizes touched atoms, and maps symmetry across `tracked_apply_to_host`.
-        let co = mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#);
-        let ns = mol_dsl!(r#"{:atoms ["N" "S"] :bonds [[0 1 "1"]]}"#);
-        let host0_mol =
-            Molecule::combine_all([&co, &co, &co, &co, &co, &co, &ns, &ns, &ns, &ns, &ns, &ns]);
-        let host0 = PreparedSubstructureHost::new(&host0_mol);
-        let g0 = host0.symmetry(AutomorphismAlgorithm::TrailIr);
+            // 1. Multi-copy cofactors: 6 copies of C-O + 6 copies of N-S; each step selects 1 orbit
+            //    representative, stabilizes touched atoms, and maps symmetry across `tracked_apply_to_host`.
+            let co = mol_dsl!(r#"{:atoms ["C" "O"] :bonds [[0 1 "1"]]}"#);
+            let ns = mol_dsl!(r#"{:atoms ["N" "S"] :bonds [[0 1 "1"]]}"#);
+            let host0_mol =
+                Molecule::combine_all([&co, &co, &co, &co, &co, &co, &ns, &ns, &ns, &ns, &ns, &ns]);
+            let host0 = PreparedSubstructureHost::new(&host0_mol);
+            let g0 = host0.symmetry(automorphism_algorithm);
 
-        let rxn_co = PreparedReaction::new(
-            &Reaction::new(
-                co.clone(),
-                Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
-                    id: AtomId(1),
-                    change: AtomFieldChange::Element {
-                        old: ElementForm::Lit(Element::O),
-                        new: ElementForm::Lit(Element::F),
-                    },
-                })]),
-            ),
-            config,
-        )
-        .unwrap();
-        let rxn_ns = PreparedReaction::new(
-            &Reaction::new(
-                ns.clone(),
-                Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
-                    id: AtomId(1),
-                    change: AtomFieldChange::Element {
-                        old: ElementForm::Lit(Element::S),
-                        new: ElementForm::Lit(Element::Cl),
-                    },
-                })]),
-            ),
-            config,
-        )
-        .unwrap();
-
-        let step1: Vec<_> = rxn_co
-            .tracked_apply_to_host(&host0.clone().with_symmetry(g0.clone()))
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(step1.len(), 1);
-        let (m1, corr1) = step1.into_iter().next().unwrap();
-        let f1_m1 = m1
-            .atoms()
-            .iter()
-            .find(|a| a.attributes().element == ElementForm::Lit(Element::F))
-            .unwrap()
-            .id();
-        let touched1_o = corr1.atoms().left_of(f1_m1).unwrap();
-        let touched1_c = host0_mol
-            .atom(touched1_o)
-            .neighbors()
-            .next()
-            .unwrap()
-            .atom_id();
-        let g1 = g0
-            .stabilize(&[touched1_c, touched1_o])
-            .unwrap()
-            .map(&corr1)
-            .unwrap();
-        assert!(!g1.is_trivial());
-
-        let host1 = PreparedSubstructureHost::new(&m1).with_symmetry(g1.clone());
-        let step2: Vec<_> = rxn_ns
-            .tracked_apply_to_host(&host1)
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(step2.len(), 1);
-        let (m2, corr2) = step2.into_iter().next().unwrap();
-        let cl_m2 = m2
-            .atoms()
-            .iter()
-            .find(|a| a.attributes().element == ElementForm::Lit(Element::Cl))
-            .unwrap()
-            .id();
-        let touched2_s = corr2.atoms().left_of(cl_m2).unwrap();
-        let touched2_n = m1.atom(touched2_s).neighbors().next().unwrap().atom_id();
-        let g2 = g1
-            .stabilize(&[touched2_n, touched2_s])
-            .unwrap()
-            .map(&corr2)
-            .unwrap();
-        assert!(!g2.is_trivial());
-
-        let host2 = PreparedSubstructureHost::new(&m2).with_symmetry(g2);
-        let step3: Vec<_> = rxn_co
-            .tracked_apply_to_host(&host2)
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(step3.len(), 1);
-        let (m3, _) = step3.into_iter().next().unwrap();
-        assert_eq!(
-            m3.atoms()
-                .iter()
-                .filter(|a| a.attributes().element == ElementForm::Lit(Element::F))
-                .count(),
-            2
-        );
-        assert_eq!(
-            m3.atoms()
-                .iter()
-                .filter(|a| a.attributes().element == ElementForm::Lit(Element::Cl))
-                .count(),
-            1
-        );
-
-        // 2. Convergent distinct reactants (`C#h2-F + C#h2-Cl -> 2 C#h2 -> C#h1 + C#h2`):
-        //    transporting initial trivial symmetry preserves both distinct provenance spans even
-        //    though the intermediate `2 C#h2` molecule has non-trivial full symmetry.
-        let conv0_mol =
-            mol_dsl!(r#"{:atoms ["C #h2" "F" "C #h2" "Cl"] :bonds [[0 1 "1"] [2 3 "1"]]}"#);
-        let conv0 = PreparedSubstructureHost::new(&conv0_mol);
-        let conv_g0 = conv0.symmetry(AutomorphismAlgorithm::TrailIr);
-        assert!(conv_g0.is_trivial());
-
-        let rxn_rm_f = PreparedReaction::new(
-            &Reaction::new(
-                mol_dsl!(r#"{:atoms ["C #h2" "F"] :bonds [[0 1 "1"]]}"#),
-                Deltas::from_iter([
-                    Delta::Bond(BondDelta::Remove {
-                        id: BondId(0),
-                        atoms: [AtomId(0), AtomId(1)],
-                        attributes: BondForm::from_order(1),
-                    }),
-                    Delta::Atom(AtomDelta::Remove {
+            let rxn_co = PreparedReaction::new(
+                &Reaction::new(
+                    co.clone(),
+                    Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
                         id: AtomId(1),
-                        attributes: AtomForm::from_element(Element::F),
-                    }),
-                ]),
-            ),
-            config,
-        )
-        .unwrap();
-        let rxn_rm_cl = PreparedReaction::new(
-            &Reaction::new(
-                mol_dsl!(r#"{:atoms ["C #h2" "Cl"] :bonds [[0 1 "1"]]}"#),
-                Deltas::from_iter([
-                    Delta::Bond(BondDelta::Remove {
-                        id: BondId(0),
-                        atoms: [AtomId(0), AtomId(1)],
-                        attributes: BondForm::from_order(1),
-                    }),
-                    Delta::Atom(AtomDelta::Remove {
+                        change: AtomFieldChange::Element {
+                            old: ElementForm::Lit(Element::O),
+                            new: ElementForm::Lit(Element::F),
+                        },
+                    })]),
+                ),
+                config,
+            )
+            .unwrap();
+            let rxn_ns = PreparedReaction::new(
+                &Reaction::new(
+                    ns.clone(),
+                    Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
                         id: AtomId(1),
-                        attributes: AtomForm::from_element(Element::Cl),
-                    }),
-                ]),
-            ),
-            config,
-        )
-        .unwrap();
-        let rxn_dehydro = PreparedReaction::new(
-            &Reaction::new(
-                mol_dsl!(r#"{:atoms ["C #h2"]}"#),
-                Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
-                    id: AtomId(0),
-                    change: AtomFieldChange::ImplicitHydrogens {
-                        old: NumForm::Lit(2),
-                        new: NumForm::Lit(1),
-                    },
-                })]),
-            ),
-            config,
-        )
-        .unwrap();
-
-        let (conv1_mol, conv_c1) = rxn_rm_f
-            .tracked_apply_to_host(&conv0.clone().with_symmetry(conv_g0.clone()))
-            .next()
-            .unwrap()
-            .unwrap();
-        let conv_g1 = conv_g0.map(&conv_c1).unwrap();
-        let (conv2_mol, conv_c2) = rxn_rm_cl
-            .tracked_apply_to_host(
-                &PreparedSubstructureHost::new(&conv1_mol).with_symmetry(conv_g1.clone()),
+                        change: AtomFieldChange::Element {
+                            old: ElementForm::Lit(Element::S),
+                            new: ElementForm::Lit(Element::Cl),
+                        },
+                    })]),
+                ),
+                config,
             )
-            .next()
-            .unwrap()
             .unwrap();
-        let conv_g2 = conv_g1.map(&conv_c2).unwrap();
-        assert!(conv_g2.is_trivial());
 
-        let conv2_bare = PreparedSubstructureHost::new(&conv2_mol);
-        assert!(!conv2_bare
-            .symmetry(AutomorphismAlgorithm::TrailIr)
-            .is_trivial());
-        let collapsed: Vec<_> = rxn_dehydro
-            .tracked_apply_to_host(&conv2_bare)
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(collapsed.len(), 1);
-
-        let preserved: Vec<_> = rxn_dehydro
-            .tracked_apply_to_host(&conv2_bare.clone().with_symmetry(conv_g2))
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(preserved.len(), 2);
-        let conv_c12 = conv_c1.compose(&conv_c2).unwrap();
-        let origins: BTreeSet<AtomId> = preserved
-            .iter()
-            .map(|(prod, c3)| {
-                let c_h1 = prod
-                    .atoms()
-                    .iter()
-                    .find(|a| a.attributes().implicit_hydrogens == NumForm::Lit(1))
-                    .unwrap()
-                    .id();
-                let at_conv2 = c3.atoms().left_of(c_h1).unwrap();
-                conv_c12.atoms().left_of(at_conv2).unwrap()
-            })
-            .collect();
-        assert_eq!(origins, BTreeSet::from([AtomId(0), AtomId(2)]));
-
-        // 3. Intra-component symmetric substrate (`HO-CH2-CH2-OH` modified twice): step 1 collapses
-        //    both ends to 1 orbit; stabilizing the touched end breaks symmetry for step 2.
-        let diol_mol = mol_dsl!(
-            r#"{:atoms ["O #h1" "C #h2" "C #h2" "O #h1"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}"#
-        );
-        let diol_host = PreparedSubstructureHost::new(&diol_mol);
-        let diol_g0 = diol_host.symmetry(AutomorphismAlgorithm::TrailIr);
-        assert!(!diol_g0.is_trivial());
-
-        let rxn_deprot = PreparedReaction::new(
-            &Reaction::new(
-                mol_dsl!(r#"{:atoms ["O #h1"]}"#),
-                Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
-                    id: AtomId(0),
-                    change: AtomFieldChange::ImplicitHydrogens {
-                        old: NumForm::Lit(1),
-                        new: NumForm::Lit(0),
-                    },
-                })]),
-            ),
-            config,
-        )
-        .unwrap();
-
-        let diol_step1: Vec<_> = rxn_deprot
-            .tracked_apply_to_host(&diol_host.clone().with_symmetry(diol_g0.clone()))
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(diol_step1.len(), 1);
-        let (diol1_mol, diol_c1) = diol_step1.into_iter().next().unwrap();
-        let deprot1_m1 = diol1_mol
-            .atoms()
-            .iter()
-            .find(|a| a.attributes().implicit_hydrogens == NumForm::Lit(0))
-            .unwrap()
-            .id();
-        let touched_o = diol_c1.atoms().left_of(deprot1_m1).unwrap();
-        let diol_g1 = diol_g0
-            .stabilize(&[touched_o])
-            .unwrap()
-            .map(&diol_c1)
-            .unwrap();
-        assert!(diol_g1.is_trivial());
-
-        let diol_step2: Vec<_> = rxn_deprot
-            .tracked_apply_to_host(
-                &PreparedSubstructureHost::new(&diol1_mol).with_symmetry(diol_g1),
-            )
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(diol_step2.len(), 1);
-        let (diol2_mol, _) = diol_step2.into_iter().next().unwrap();
-        assert_eq!(
-            diol2_mol
+            let step1: Vec<_> = rxn_co
+                .tracked_apply_to_host(&host0.clone().with_symmetry(g0.clone()))
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(step1.len(), 1);
+            let (m1, corr1) = step1.into_iter().next().unwrap();
+            let f1_m1 = m1
                 .atoms()
                 .iter()
-                .filter(|a| a.attributes().implicit_hydrogens == NumForm::Lit(0))
-                .count(),
-            2
-        );
+                .find(|a| a.attributes().element == ElementForm::Lit(Element::F))
+                .unwrap()
+                .id();
+            let touched1_o = corr1.atoms().left_of(f1_m1).unwrap();
+            let touched1_c = host0_mol
+                .atom(touched1_o)
+                .neighbors()
+                .next()
+                .unwrap()
+                .atom_id();
+            let g1 = g0
+                .stabilize(&[touched1_c, touched1_o])
+                .unwrap()
+                .map(&corr1)
+                .unwrap();
+            assert!(!g1.is_trivial());
+
+            let host1 = PreparedSubstructureHost::new(&m1).with_symmetry(g1.clone());
+            let step2: Vec<_> = rxn_ns
+                .tracked_apply_to_host(&host1)
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(step2.len(), 1);
+            let (m2, corr2) = step2.into_iter().next().unwrap();
+            let cl_m2 = m2
+                .atoms()
+                .iter()
+                .find(|a| a.attributes().element == ElementForm::Lit(Element::Cl))
+                .unwrap()
+                .id();
+            let touched2_s = corr2.atoms().left_of(cl_m2).unwrap();
+            let touched2_n = m1.atom(touched2_s).neighbors().next().unwrap().atom_id();
+            let g2 = g1
+                .stabilize(&[touched2_n, touched2_s])
+                .unwrap()
+                .map(&corr2)
+                .unwrap();
+            assert!(!g2.is_trivial());
+
+            let host2 = PreparedSubstructureHost::new(&m2).with_symmetry(g2);
+            let step3: Vec<_> = rxn_co
+                .tracked_apply_to_host(&host2)
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(step3.len(), 1);
+            let (m3, _) = step3.into_iter().next().unwrap();
+            assert_eq!(
+                m3.atoms()
+                    .iter()
+                    .filter(|a| a.attributes().element == ElementForm::Lit(Element::F))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                m3.atoms()
+                    .iter()
+                    .filter(|a| a.attributes().element == ElementForm::Lit(Element::Cl))
+                    .count(),
+                1
+            );
+
+            // 2. Convergent distinct reactants (`C#h2-F + C#h2-Cl -> 2 C#h2 -> C#h1 + C#h2`):
+            //    transporting initial trivial symmetry preserves both distinct provenance spans even
+            //    though the intermediate `2 C#h2` molecule has non-trivial full symmetry.
+            let conv0_mol =
+                mol_dsl!(r#"{:atoms ["C #h2" "F" "C #h2" "Cl"] :bonds [[0 1 "1"] [2 3 "1"]]}"#);
+            let conv0 = PreparedSubstructureHost::new(&conv0_mol);
+            let conv_g0 = conv0.symmetry(automorphism_algorithm);
+            assert!(conv_g0.is_trivial());
+
+            let rxn_rm_f = PreparedReaction::new(
+                &Reaction::new(
+                    mol_dsl!(r#"{:atoms ["C #h2" "F"] :bonds [[0 1 "1"]]}"#),
+                    Deltas::from_iter([
+                        Delta::Bond(BondDelta::Remove {
+                            id: BondId(0),
+                            atoms: [AtomId(0), AtomId(1)],
+                            attributes: BondForm::from_order(1),
+                        }),
+                        Delta::Atom(AtomDelta::Remove {
+                            id: AtomId(1),
+                            attributes: AtomForm::from_element(Element::F),
+                        }),
+                    ]),
+                ),
+                config,
+            )
+            .unwrap();
+            let rxn_rm_cl = PreparedReaction::new(
+                &Reaction::new(
+                    mol_dsl!(r#"{:atoms ["C #h2" "Cl"] :bonds [[0 1 "1"]]}"#),
+                    Deltas::from_iter([
+                        Delta::Bond(BondDelta::Remove {
+                            id: BondId(0),
+                            atoms: [AtomId(0), AtomId(1)],
+                            attributes: BondForm::from_order(1),
+                        }),
+                        Delta::Atom(AtomDelta::Remove {
+                            id: AtomId(1),
+                            attributes: AtomForm::from_element(Element::Cl),
+                        }),
+                    ]),
+                ),
+                config,
+            )
+            .unwrap();
+            let rxn_dehydro = PreparedReaction::new(
+                &Reaction::new(
+                    mol_dsl!(r#"{:atoms ["C #h2"]}"#),
+                    Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                        id: AtomId(0),
+                        change: AtomFieldChange::ImplicitHydrogens {
+                            old: NumForm::Lit(2),
+                            new: NumForm::Lit(1),
+                        },
+                    })]),
+                ),
+                config,
+            )
+            .unwrap();
+
+            let (conv1_mol, conv_c1) = rxn_rm_f
+                .tracked_apply_to_host(&conv0.clone().with_symmetry(conv_g0.clone()))
+                .next()
+                .unwrap()
+                .unwrap();
+            let conv_g1 = conv_g0.map(&conv_c1).unwrap();
+            let (conv2_mol, conv_c2) = rxn_rm_cl
+                .tracked_apply_to_host(
+                    &PreparedSubstructureHost::new(&conv1_mol).with_symmetry(conv_g1.clone()),
+                )
+                .next()
+                .unwrap()
+                .unwrap();
+            let conv_g2 = conv_g1.map(&conv_c2).unwrap();
+            assert!(conv_g2.is_trivial());
+
+            let conv2_bare = PreparedSubstructureHost::new(&conv2_mol);
+            assert!(!conv2_bare.symmetry(automorphism_algorithm).is_trivial());
+            let collapsed: Vec<_> = rxn_dehydro
+                .tracked_apply_to_host(&conv2_bare)
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(collapsed.len(), 1);
+
+            let preserved: Vec<_> = rxn_dehydro
+                .tracked_apply_to_host(&conv2_bare.clone().with_symmetry(conv_g2))
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(preserved.len(), 2);
+            let conv_c12 = conv_c1.compose(&conv_c2).unwrap();
+            let origins: BTreeSet<AtomId> = preserved
+                .iter()
+                .map(|(prod, c3)| {
+                    let c_h1 = prod
+                        .atoms()
+                        .iter()
+                        .find(|a| a.attributes().implicit_hydrogens == NumForm::Lit(1))
+                        .unwrap()
+                        .id();
+                    let at_conv2 = c3.atoms().left_of(c_h1).unwrap();
+                    conv_c12.atoms().left_of(at_conv2).unwrap()
+                })
+                .collect();
+            assert_eq!(origins, BTreeSet::from([AtomId(0), AtomId(2)]));
+
+            // 3. Intra-component symmetric substrate (`HO-CH2-CH2-OH` modified twice): step 1 collapses
+            //    both ends to 1 orbit; stabilizing the touched end breaks symmetry for step 2.
+            let diol_mol = mol_dsl!(
+                r#"{:atoms ["O #h1" "C #h2" "C #h2" "O #h1"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]}"#
+            );
+            let diol_host = PreparedSubstructureHost::new(&diol_mol);
+            let diol_g0 = diol_host.symmetry(automorphism_algorithm);
+            assert!(!diol_g0.is_trivial());
+
+            let rxn_deprot = PreparedReaction::new(
+                &Reaction::new(
+                    mol_dsl!(r#"{:atoms ["O #h1"]}"#),
+                    Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                        id: AtomId(0),
+                        change: AtomFieldChange::ImplicitHydrogens {
+                            old: NumForm::Lit(1),
+                            new: NumForm::Lit(0),
+                        },
+                    })]),
+                ),
+                config,
+            )
+            .unwrap();
+
+            let diol_step1: Vec<_> = rxn_deprot
+                .tracked_apply_to_host(&diol_host.clone().with_symmetry(diol_g0.clone()))
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(diol_step1.len(), 1);
+            let (diol1_mol, diol_c1) = diol_step1.into_iter().next().unwrap();
+            let deprot1_m1 = diol1_mol
+                .atoms()
+                .iter()
+                .find(|a| a.attributes().implicit_hydrogens == NumForm::Lit(0))
+                .unwrap()
+                .id();
+            let touched_o = diol_c1.atoms().left_of(deprot1_m1).unwrap();
+            let diol_g1 = diol_g0
+                .stabilize(&[touched_o])
+                .unwrap()
+                .map(&diol_c1)
+                .unwrap();
+            assert!(diol_g1.is_trivial());
+
+            let diol_step2: Vec<_> = rxn_deprot
+                .tracked_apply_to_host(
+                    &PreparedSubstructureHost::new(&diol1_mol).with_symmetry(diol_g1),
+                )
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(diol_step2.len(), 1);
+            let (diol2_mol, _) = diol_step2.into_iter().next().unwrap();
+            assert_eq!(
+                diol2_mol
+                    .atoms()
+                    .iter()
+                    .filter(|a| a.attributes().implicit_hydrogens == NumForm::Lit(0))
+                    .count(),
+                2
+            );
+        }
     }
 
     #[rstest]
@@ -3277,45 +3278,47 @@ mod tests {
         #[case] pattern: Molecule,
         #[case] expected_degraded_count: Option<u64>,
     ) {
-        let foreign_sym =
-            PreparedSubstructureHost::new(&foreign_mol).symmetry(AutomorphismAlgorithm::TrailIr);
-        assert!(!foreign_sym.is_trivial());
-        let host = PreparedSubstructureHost::new(&target_mol).with_symmetry(foreign_sym);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let foreign_sym =
+                PreparedSubstructureHost::new(&foreign_mol).symmetry(automorphism_algorithm);
+            assert!(!foreign_sym.is_trivial());
+            let host = PreparedSubstructureHost::new(&target_mol).with_symmetry(foreign_sym);
 
-        for strategy in STRATEGIES {
-            for subiso in SUBISO_ALGS {
-                let pat = PreparedSubstructurePattern::new(
-                    &pattern,
-                    SubstructureMatchConfig {
-                        match_algorithm: strategy,
-                        subgraph_isomorphism_algorithm: subiso,
-                        relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                        automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                        reduce_pattern_symmetry: false,
-                        reduce_host_symmetry: true,
-                    },
-                );
-                let count = pat.count_matches_in_host(&host);
-                let matches = pat.matches_in_host(&host);
-                let has = pat.has_match_in_host(&host);
-                let first = pat.first_match_in_host(&host);
-                let mut emb_count = 0u64;
-                let _: ControlFlow<()> = pat.visit_embeddings_in_host(&host, |_| {
-                    emb_count += 1;
-                    ControlFlow::Continue(())
-                });
-                let mut match_count = 0u64;
-                let _: ControlFlow<()> = pat.visit_matches_in_host(&host, |_| {
-                    match_count += 1;
-                    ControlFlow::Continue(())
-                });
-                assert_eq!(matches.len() as u64, count);
-                assert_eq!(emb_count, count);
-                assert_eq!(match_count, count);
-                assert_eq!(has, count > 0);
-                assert_eq!(first.is_some(), has);
-                if let Some(expected) = expected_degraded_count {
-                    assert_eq!(count, expected, "{strategy:?}/{subiso:?}");
+            for strategy in STRATEGIES {
+                for subiso in SUBISO_ALGS {
+                    let pat = PreparedSubstructurePattern::new(
+                        &pattern,
+                        SubstructureMatchConfig {
+                            match_algorithm: strategy,
+                            subgraph_isomorphism_algorithm: subiso,
+                            relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                            automorphism_algorithm,
+                            reduce_pattern_symmetry: false,
+                            reduce_host_symmetry: true,
+                        },
+                    );
+                    let count = pat.count_matches_in_host(&host);
+                    let matches = pat.matches_in_host(&host);
+                    let has = pat.has_match_in_host(&host);
+                    let first = pat.first_match_in_host(&host);
+                    let mut emb_count = 0u64;
+                    let _: ControlFlow<()> = pat.visit_embeddings_in_host(&host, |_| {
+                        emb_count += 1;
+                        ControlFlow::Continue(())
+                    });
+                    let mut match_count = 0u64;
+                    let _: ControlFlow<()> = pat.visit_matches_in_host(&host, |_| {
+                        match_count += 1;
+                        ControlFlow::Continue(())
+                    });
+                    assert_eq!(matches.len() as u64, count);
+                    assert_eq!(emb_count, count);
+                    assert_eq!(match_count, count);
+                    assert_eq!(has, count > 0);
+                    assert_eq!(first.is_some(), has);
+                    if let Some(expected) = expected_degraded_count {
+                        assert_eq!(count, expected, "{strategy:?}/{subiso:?}");
+                    }
                 }
             }
         }
@@ -4076,18 +4079,6 @@ mod tests {
         #[case] pattern: Molecule,
         #[case] expected_counts: (u64, u64, u64, u64),
     ) {
-        let q_gens = pattern.proper_generators(
-            DescriptionLevel::Full,
-            IncidenceLevel::Topology,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let h_gens = host.proper_generators(
-            DescriptionLevel::Structure,
-            IncidenceLevel::Topology,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let q_group = group_closure(pattern.atoms().count(), q_gens.as_raw());
-        let h_group = group_closure(host.atoms().count(), h_gens.as_raw());
         let trivial_q = vec![(0..pattern.atoms().count()).collect::<Vec<_>>()];
         let trivial_h = vec![(0..host.atoms().count()).collect::<Vec<_>>()];
 
@@ -4104,20 +4095,34 @@ mod tests {
         ));
 
         let modes = [
-            (false, false, expected_counts.0, &trivial_q, &trivial_h),
-            (true, false, expected_counts.1, &q_group, &trivial_h),
-            (false, true, expected_counts.2, &trivial_q, &h_group),
-            (true, true, expected_counts.3, &q_group, &h_group),
+            (false, false, expected_counts.0),
+            (true, false, expected_counts.1),
+            (false, true, expected_counts.2),
+            (true, true, expected_counts.3),
         ];
-
-        for (red_q, red_h, expected_count, active_q, active_h) in modes {
-            let expected_orbits = orbit_set(&all_embeddings, active_q, active_h);
-            assert_eq!(expected_orbits.len() as u64, expected_count);
-
-            for strategy in STRATEGIES {
-                let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
-                    let prepared_host = PreparedSubstructureHost::new(&host);
+        let mut baselines = modes.map(|_| STRATEGIES.map(|_| None));
+        for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let q_gens = pattern.proper_generators(
+                DescriptionLevel::Full,
+                IncidenceLevel::Topology,
+                auto_alg,
+            );
+            let h_gens = host.proper_generators(
+                DescriptionLevel::Structure,
+                IncidenceLevel::Topology,
+                auto_alg,
+            );
+            let q_group = group_closure(pattern.atoms().count(), q_gens.as_raw());
+            let h_group = group_closure(host.atoms().count(), h_gens.as_raw());
+            let prepared_host = PreparedSubstructureHost::new(&host);
+            for ((red_q, red_h, expected_count), by_strategy) in
+                modes.into_iter().zip(&mut baselines)
+            {
+                let active_q = if red_q { &q_group } else { &trivial_q };
+                let active_h = if red_h { &h_group } else { &trivial_h };
+                let expected_orbits = orbit_set(&all_embeddings, active_q, active_h);
+                assert_eq!(expected_orbits.len() as u64, expected_count);
+                for (strategy, baseline_reps) in STRATEGIES.into_iter().zip(by_strategy) {
                     for subiso in SUBISO_ALGS {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
@@ -4154,14 +4159,14 @@ mod tests {
                         );
 
                         // Within each strategy, the canonical representative set must be identical
-                        // across all 4 SubgraphIsomorphismAlgorithms and both AutomorphismAlgorithms.
-                        if let Some(expected_reps) = &baseline_reps {
+                        // across all compiled subgraph and automorphism algorithms.
+                        if let Some(expected_reps) = baseline_reps.as_ref() {
                             assert_eq!(
                                 &reps, expected_reps,
                                 "{strategy:?}/{auto_alg:?}/{subiso:?} ({red_q},{red_h})"
                             );
                         } else {
-                            baseline_reps = Some(reps);
+                            *baseline_reps = Some(reps);
                         }
                     }
                 }

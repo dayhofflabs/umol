@@ -8220,18 +8220,22 @@ mod tests {
                 .map(|applied| applied.map(|span| span.rhs())),
             Ok(expected.clone())
         );
-        let products: Vec<Molecule> = reaction
-            .apply(
-                &host,
-                SubstructureMatchConfig {
-                    reduce_pattern_symmetry: true,
-                    ..MATCH_CONFIG
-                },
-            )
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(products, expected.into_iter().collect::<Vec<_>>());
+        let expected = expected.into_iter().collect::<Vec<_>>();
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let products: Vec<Molecule> = reaction
+                .apply(
+                    &host,
+                    SubstructureMatchConfig {
+                        reduce_pattern_symmetry: true,
+                        automorphism_algorithm,
+                        ..MATCH_CONFIG
+                    },
+                )
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(products, expected);
+        }
     }
 
     #[rstest]
@@ -8458,18 +8462,22 @@ mod tests {
                 .map(|applied| applied.map(|span| span.rhs())),
             Ok(expected.clone())
         );
-        let products: Vec<Molecule> = reaction
-            .apply(
-                &host,
-                SubstructureMatchConfig {
-                    reduce_pattern_symmetry: true,
-                    ..MATCH_CONFIG
-                },
-            )
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(products, expected.into_iter().collect::<Vec<_>>());
+        let expected = expected.into_iter().collect::<Vec<_>>();
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let products: Vec<Molecule> = reaction
+                .apply(
+                    &host,
+                    SubstructureMatchConfig {
+                        reduce_pattern_symmetry: true,
+                        automorphism_algorithm,
+                        ..MATCH_CONFIG
+                    },
+                )
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(products, expected);
+        }
     }
 
     #[rstest]
@@ -10215,9 +10223,6 @@ mod tests {
         #[case] expected_counts: (usize, usize, usize, usize),
         #[case] expected_unique_products: usize,
     ) {
-        let canon_ctx = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-        };
         let modes = [
             (false, false, expected_counts.0),
             (true, false, expected_counts.1),
@@ -10230,7 +10235,10 @@ mod tests {
             SubstructureMatchAlgorithm::Incidence,
         ] {
             for (reduce_pattern_symmetry, reduce_host_symmetry, expected_count) in modes {
-                for auto_alg in [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty] {
+                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                    let canon_ctx = CanonicalizeContext {
+                        automorphism_algorithm: auto_alg,
+                    };
                     for subiso in [
                         SubgraphIsomorphismAlgorithm::Vf2Rdkit,
                         SubgraphIsomorphismAlgorithm::RayKirsch,
@@ -10283,90 +10291,92 @@ mod tests {
             })]),
         );
         assert!(mismatched_reaction.to_reaction_span().is_err());
-        let config_sym = SubstructureMatchConfig {
-            match_algorithm: SubstructureMatchAlgorithm::GraphAndOverlays,
-            subgraph_isomorphism_algorithm: SubgraphIsomorphismAlgorithm::BitsetRi,
-            relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-            reduce_pattern_symmetry: true,
-            reduce_host_symmetry: false,
-        };
-        let config_raw = SubstructureMatchConfig {
-            reduce_pattern_symmetry: false,
-            ..config_sym
-        };
-        let host = mol_dsl!(r#"{:atoms ["C#c0" "C#c0"] :bonds [[0 1 "1"]]}"#);
-        let fallback_results: Vec<Result<Molecule, ApplyError>> = mismatched_reaction
-            .apply(&host, config_sym)
-            .unwrap()
-            .collect();
-        let raw_results: Vec<Result<Molecule, ApplyError>> = mismatched_reaction
-            .apply(&host, config_raw)
-            .unwrap()
-            .collect();
-        assert_eq!(fallback_results, raw_results);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let config_sym = SubstructureMatchConfig {
+                match_algorithm: SubstructureMatchAlgorithm::GraphAndOverlays,
+                subgraph_isomorphism_algorithm: SubgraphIsomorphismAlgorithm::BitsetRi,
+                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                automorphism_algorithm,
+                reduce_pattern_symmetry: true,
+                reduce_host_symmetry: false,
+            };
+            let config_raw = SubstructureMatchConfig {
+                reduce_pattern_symmetry: false,
+                ..config_sym
+            };
+            let host = mol_dsl!(r#"{:atoms ["C#c0" "C#c0"] :bonds [[0 1 "1"]]}"#);
+            let fallback_results: Vec<Result<Molecule, ApplyError>> = mismatched_reaction
+                .apply(&host, config_sym)
+                .unwrap()
+                .collect();
+            let raw_results: Vec<Result<Molecule, ApplyError>> = mismatched_reaction
+                .apply(&host, config_raw)
+                .unwrap()
+                .collect();
+            assert_eq!(fallback_results, raw_results);
 
-        let coupling = Reaction::new(
-            mol_dsl!(r#"{:atoms ["C" "C"] :bonds []}"#),
-            Deltas::from_iter([Delta::Bond(BondDelta::Add {
-                id: BondId(0),
-                atoms: [AtomId(0), AtomId(1)],
-                attributes: BondForm::from_order(1),
-            })]),
-        );
-        let reactants = [mol_dsl!(r#"{:atoms ["C"]}"#), mol_dsl!(r#"{:atoms ["C"]}"#)];
-        let reacted_raw: Vec<Vec<Molecule>> = reactants
-            .as_slice()
-            .react(&coupling, config_raw)
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        let reacted_sym: Vec<Vec<Molecule>> = reactants
-            .as_slice()
-            .react(&coupling, config_sym)
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(reacted_raw.len(), 2);
-        assert_eq!(reacted_sym.len(), 1);
-
-        let combined = Molecule::combine_all(&reactants);
-        assert_eq!(
-            coupling
-                .tracked_apply(&combined, config_sym)
+            let coupling = Reaction::new(
+                mol_dsl!(r#"{:atoms ["C" "C"] :bonds []}"#),
+                Deltas::from_iter([Delta::Bond(BondDelta::Add {
+                    id: BondId(0),
+                    atoms: [AtomId(0), AtomId(1)],
+                    attributes: BondForm::from_order(1),
+                })]),
+            );
+            let reactants = [mol_dsl!(r#"{:atoms ["C"]}"#), mol_dsl!(r#"{:atoms ["C"]}"#)];
+            let reacted_raw: Vec<Vec<Molecule>> = reactants
+                .as_slice()
+                .react(&coupling, config_raw)
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            coupling
-                .apply_to_reaction(&combined, config_sym)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            coupling
-                .apply_to_reaction_span(&combined, config_sym)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            combined
+                .unwrap();
+            let reacted_sym: Vec<Vec<Molecule>> = reactants
+                .as_slice()
                 .react(&coupling, config_sym)
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
-                .unwrap()
-                .len(),
-            1
-        );
+                .unwrap();
+            assert_eq!(reacted_raw.len(), 2);
+            assert_eq!(reacted_sym.len(), 1);
+
+            let combined = Molecule::combine_all(&reactants);
+            assert_eq!(
+                coupling
+                    .tracked_apply(&combined, config_sym)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                coupling
+                    .apply_to_reaction(&combined, config_sym)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                coupling
+                    .apply_to_reaction_span(&combined, config_sym)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                combined
+                    .react(&coupling, config_sym)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
     }
 
     #[rstest]
@@ -10525,9 +10535,6 @@ mod tests {
         #[case] expected_counts: (usize, usize, usize, usize),
         #[case] expected_unique_products: usize,
     ) {
-        let canon_ctx = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-        };
         let modes = [
             (false, false, expected_counts.0),
             (true, false, expected_counts.1),
@@ -10536,6 +10543,9 @@ mod tests {
         ];
 
         for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let canon_ctx = CanonicalizeContext {
+                automorphism_algorithm: auto_alg,
+            };
             let prepared_host = PreparedSubstructureHost::new(&host);
             for strategy in [
                 SubstructureMatchAlgorithm::GraphAndOverlays,
@@ -10592,110 +10602,112 @@ mod tests {
 
     #[rstest]
     fn test_reaction_apply_to_host_outputs_isolation_and_preconditions() {
-        let mut host = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
-        let snapshot = host.clone();
-        let prepared_host = PreparedSubstructureHost::new(&host);
-        // Mutating the original molecule after preparing the host must not affect applications.
-        host.atom_mut(AtomId(0)).attributes_mut().charge = NumForm::Lit(5);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let mut host = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
+            let snapshot = host.clone();
+            let prepared_host = PreparedSubstructureHost::new(&host);
+            // Mutating the original molecule after preparing the host must not affect applications.
+            host.atom_mut(AtomId(0)).attributes_mut().charge = NumForm::Lit(5);
 
-        let reaction = Reaction::new(
-            mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
-            Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
-                id: AtomId(0),
-                change: AtomFieldChange::Charge {
-                    old: NumForm::Undetermined,
-                    new: NumForm::Lit(1),
-                },
-            })]),
-        );
-        let config = SubstructureMatchConfig {
-            match_algorithm: SubstructureMatchAlgorithm::GraphAndOverlays,
-            subgraph_isomorphism_algorithm: SubgraphIsomorphismAlgorithm::BitsetRi,
-            relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-            reduce_pattern_symmetry: true,
-            reduce_host_symmetry: true,
-        };
+            let reaction = Reaction::new(
+                mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+                Deltas::from_iter([Delta::Atom(AtomDelta::ModifyField {
+                    id: AtomId(0),
+                    change: AtomFieldChange::Charge {
+                        old: NumForm::Undetermined,
+                        new: NumForm::Lit(1),
+                    },
+                })]),
+            );
+            let config = SubstructureMatchConfig {
+                match_algorithm: SubstructureMatchAlgorithm::GraphAndOverlays,
+                subgraph_isomorphism_algorithm: SubgraphIsomorphismAlgorithm::BitsetRi,
+                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
+                automorphism_algorithm,
+                reduce_pattern_symmetry: true,
+                reduce_host_symmetry: true,
+            };
 
-        assert_eq!(
-            reaction
-                .apply_to_host(&prepared_host, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            reaction
-                .apply(&snapshot, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-        );
-        assert_eq!(
-            reaction
-                .tracked_apply_to_host(&prepared_host, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            reaction
-                .tracked_apply(&snapshot, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-        );
-        assert_eq!(
-            reaction
-                .apply_to_host_to_reaction(&prepared_host, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            reaction
-                .apply_to_reaction(&snapshot, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-        );
-        assert_eq!(
-            reaction
-                .apply_to_host_to_reaction_span(&prepared_host, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            reaction
-                .apply_to_reaction_span(&snapshot, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-        );
-        assert_eq!(
-            prepared_host
-                .react(&reaction, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            snapshot
-                .react(&reaction, config)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-        );
+            assert_eq!(
+                reaction
+                    .apply_to_host(&prepared_host, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                reaction
+                    .apply(&snapshot, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+            );
+            assert_eq!(
+                reaction
+                    .tracked_apply_to_host(&prepared_host, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                reaction
+                    .tracked_apply(&snapshot, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+            );
+            assert_eq!(
+                reaction
+                    .apply_to_host_to_reaction(&prepared_host, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                reaction
+                    .apply_to_reaction(&snapshot, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+            );
+            assert_eq!(
+                reaction
+                    .apply_to_host_to_reaction_span(&prepared_host, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                reaction
+                    .apply_to_reaction_span(&snapshot, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+            );
+            assert_eq!(
+                prepared_host
+                    .react(&reaction, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                snapshot
+                    .react(&reaction, config)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+            );
 
-        // Precondition error parity (`ApplyPreconditionError`).
-        let invalid_reaction = Reaction::new(
-            mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
-            Deltas::from_iter([Delta::Atom(AtomDelta::Remove {
-                id: AtomId(0),
-                attributes: AtomForm::from_element(Element::C),
-            })]),
-        );
-        assert_eq!(
-            invalid_reaction
-                .apply_to_host(&prepared_host, config)
-                .unwrap_err(),
-            invalid_reaction.apply(&snapshot, config).unwrap_err(),
-        );
-        assert_eq!(
-            prepared_host.react(&invalid_reaction, config).unwrap_err(),
-            snapshot.react(&invalid_reaction, config).unwrap_err(),
-        );
+            // Precondition error parity (`ApplyPreconditionError`).
+            let invalid_reaction = Reaction::new(
+                mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#),
+                Deltas::from_iter([Delta::Atom(AtomDelta::Remove {
+                    id: AtomId(0),
+                    attributes: AtomForm::from_element(Element::C),
+                })]),
+            );
+            assert_eq!(
+                invalid_reaction
+                    .apply_to_host(&prepared_host, config)
+                    .unwrap_err(),
+                invalid_reaction.apply(&snapshot, config).unwrap_err(),
+            );
+            assert_eq!(
+                prepared_host.react(&invalid_reaction, config).unwrap_err(),
+                snapshot.react(&invalid_reaction, config).unwrap_err(),
+            );
+        }
     }
 
     #[rstest]
@@ -10734,38 +10746,41 @@ mod tests {
                 },
             })]),
         );
-        let config = SubstructureMatchConfig {
-            reduce_pattern_symmetry: true,
-            reduce_host_symmetry: true,
-            ..MATCH_CONFIG
-        };
-        let prepared = PreparedReaction::new(&reaction, config).unwrap();
-        let cloned = prepared.clone();
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let config = SubstructureMatchConfig {
+                reduce_pattern_symmetry: true,
+                reduce_host_symmetry: true,
+                automorphism_algorithm,
+                ..MATCH_CONFIG
+            };
+            let prepared = PreparedReaction::new(&reaction, config).unwrap();
+            let cloned = prepared.clone();
 
-        assert_eq!(prepared.reaction(), &reaction);
-        assert_eq!(cloned.reaction(), &reaction);
-        assert_eq!(prepared.config(), config);
-        assert_eq!(cloned.config(), config);
+            assert_eq!(prepared.reaction(), &reaction);
+            assert_eq!(cloned.reaction(), &reaction);
+            assert_eq!(prepared.config(), config);
+            assert_eq!(cloned.config(), config);
 
-        let mut host = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
-        let snapshot = host.clone();
-        let prepared_host = PreparedSubstructureHost::new(&host);
-        let iter = prepared.apply(&host);
-        host.atom_mut(AtomId(0)).attributes_mut().charge = NumForm::Lit(5);
+            let mut host = mol_dsl!(r#"{:atoms ["C" "C" "O"] :bonds [[0 1 "1"] [1 2 "1"]]}"#);
+            let snapshot = host.clone();
+            let prepared_host = PreparedSubstructureHost::new(&host);
+            let iter = prepared.apply(&host);
+            host.atom_mut(AtomId(0)).attributes_mut().charge = NumForm::Lit(5);
 
-        let expected: Vec<Molecule> = reaction
-            .apply(&snapshot, config)
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(iter.collect::<Result<Vec<_>, _>>().unwrap(), expected);
-        assert_eq!(
-            cloned
-                .apply_to_host(&prepared_host)
+            let expected: Vec<Molecule> = reaction
+                .apply(&snapshot, config)
+                .unwrap()
                 .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected
-        );
+                .unwrap();
+            assert_eq!(iter.collect::<Result<Vec<_>, _>>().unwrap(), expected);
+            assert_eq!(
+                cloned
+                    .apply_to_host(&prepared_host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected
+            );
+        }
     }
 
     #[rstest]
@@ -11058,9 +11073,6 @@ mod tests {
         #[case] expected_counts: (usize, usize, usize, usize),
         #[case] expected_unique_products: usize,
     ) {
-        let canon_ctx = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-        };
         let modes = [
             (false, false, expected_counts.0),
             (true, false, expected_counts.1),
@@ -11069,6 +11081,9 @@ mod tests {
         ];
 
         for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let canon_ctx = CanonicalizeContext {
+                automorphism_algorithm: auto_alg,
+            };
             let prepared_host = PreparedSubstructureHost::new(&host);
             for strategy in [
                 SubstructureMatchAlgorithm::GraphAndOverlays,
@@ -11128,91 +11143,91 @@ mod tests {
                     }
                 }
             }
-        }
 
-        // Verify exact parity across all output variants and `React::react_prepared`.
-        let prepared_host = PreparedSubstructureHost::new(&host);
-        let config = SubstructureMatchConfig {
-            reduce_pattern_symmetry: true,
-            reduce_host_symmetry: true,
-            ..MATCH_CONFIG
-        };
-        let prepared = PreparedReaction::new(&reaction, config).unwrap();
-        let expected_tracked = reaction
-            .tracked_apply(&host, config)
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(
-            prepared
-                .tracked_apply(&host)
+            // Verify exact parity across all output variants and `React::react_prepared`.
+            let config = SubstructureMatchConfig {
+                reduce_pattern_symmetry: true,
+                reduce_host_symmetry: true,
+                automorphism_algorithm: auto_alg,
+                ..MATCH_CONFIG
+            };
+            let prepared = PreparedReaction::new(&reaction, config).unwrap();
+            let expected_tracked = reaction
+                .tracked_apply(&host, config)
+                .unwrap()
                 .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected_tracked
-        );
-        assert_eq!(
-            prepared
-                .tracked_apply_to_host(&prepared_host)
+                .unwrap();
+            assert_eq!(
+                prepared
+                    .tracked_apply(&host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected_tracked
+            );
+            assert_eq!(
+                prepared
+                    .tracked_apply_to_host(&prepared_host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected_tracked
+            );
+            let expected_reactions = reaction
+                .apply_to_reaction(&host, config)
+                .unwrap()
                 .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected_tracked
-        );
-        let expected_reactions = reaction
-            .apply_to_reaction(&host, config)
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(
-            prepared
-                .apply_to_reaction(&host)
+                .unwrap();
+            assert_eq!(
+                prepared
+                    .apply_to_reaction(&host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected_reactions
+            );
+            assert_eq!(
+                prepared
+                    .apply_to_host_to_reaction(&prepared_host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected_reactions
+            );
+            let expected_spans = reaction
+                .apply_to_reaction_span(&host, config)
+                .unwrap()
                 .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected_reactions
-        );
-        assert_eq!(
-            prepared
-                .apply_to_host_to_reaction(&prepared_host)
+                .unwrap();
+            assert_eq!(
+                prepared
+                    .apply_to_reaction_span(&host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected_spans
+            );
+            assert_eq!(
+                prepared
+                    .apply_to_host_to_reaction_span(&prepared_host)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected_spans
+            );
+            let expected_split = host
+                .react(&reaction, config)
+                .unwrap()
                 .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected_reactions
-        );
-        let expected_spans = reaction
-            .apply_to_reaction_span(&host, config)
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(
-            prepared
-                .apply_to_reaction_span(&host)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected_spans
-        );
-        assert_eq!(
-            prepared
-                .apply_to_host_to_reaction_span(&prepared_host)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected_spans
-        );
-        let expected_split = host
-            .react(&reaction, config)
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(
-            host.react_prepared(&prepared)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected_split
-        );
-        assert_eq!(
-            prepared_host
-                .react_prepared(&prepared)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            expected_split
-        );
+                .unwrap();
+            assert_eq!(
+                host.react_prepared(&prepared)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected_split
+            );
+            assert_eq!(
+                prepared_host
+                    .react_prepared(&prepared)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap(),
+                expected_split
+            );
+        }
     }
 
     #[rstest]
@@ -11232,27 +11247,29 @@ mod tests {
         assert!(fallback_reaction.to_reaction_span().is_err());
         let fallback_host = mol_dsl!(r#"{:atoms ["C#c0" "C#c0"] :bonds [[0 1 "1"]]}"#);
         let fallback_prepared_host = PreparedSubstructureHost::new(&fallback_host);
-        let config_sym = SubstructureMatchConfig {
-            reduce_pattern_symmetry: true,
-            reduce_host_symmetry: false,
-            ..MATCH_CONFIG
-        };
-        let prepared_fallback = PreparedReaction::new(&fallback_reaction, config_sym).unwrap();
-        let expected_fallback: Vec<Result<Molecule, ApplyError>> = fallback_reaction
-            .apply(&fallback_host, config_sym)
-            .unwrap()
-            .collect();
-        assert_eq!(
-            prepared_fallback.apply(&fallback_host).collect::<Vec<_>>(),
-            expected_fallback
-        );
-        assert_eq!(
-            prepared_fallback
-                .apply_to_host(&fallback_prepared_host)
-                .collect::<Vec<_>>(),
-            expected_fallback
-        );
-
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let config_sym = SubstructureMatchConfig {
+                reduce_pattern_symmetry: true,
+                reduce_host_symmetry: false,
+                automorphism_algorithm,
+                ..MATCH_CONFIG
+            };
+            let prepared_fallback = PreparedReaction::new(&fallback_reaction, config_sym).unwrap();
+            let expected_fallback: Vec<Result<Molecule, ApplyError>> = fallback_reaction
+                .apply(&fallback_host, config_sym)
+                .unwrap()
+                .collect();
+            assert_eq!(
+                prepared_fallback.apply(&fallback_host).collect::<Vec<_>>(),
+                expected_fallback
+            );
+            assert_eq!(
+                prepared_fallback
+                    .apply_to_host(&fallback_prepared_host)
+                    .collect::<Vec<_>>(),
+                expected_fallback
+            );
+        }
         // Per-match `ApplyError` propagation and early termination when multiple matches exist:
         // `lhs` aromatic electrons are undetermined (matching the host), while the delta requires
         // `old = [1, 2, 3]` against host electrons `[7, 7, 7]`.
