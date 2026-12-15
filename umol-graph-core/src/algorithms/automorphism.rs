@@ -472,22 +472,57 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    pub(super) mod fixtures;
+    mod parity;
+
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::fmt::Debug;
     use std::thread;
 
-    use rstest::*;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+    use rstest::rstest;
+    use strum::VariantArray;
 
-    use super::AutomorphismAlgorithm::{Nauty, TrailIr};
-    use super::*;
+    use self::fixtures::{
+        nucr_complex_fixtures, permute_colored_graph, representative_fixtures,
+        simple_colored_graphs, stabilizer_fixtures, ColoredGraphCase,
+    };
+    use super::{
+        AutomorphismAlgorithm, AutomorphismGroup, AutomorphismGroupOrder, AutomorphismScratch,
+        CanonicalLabeling,
+    };
+    use crate::graph::Graph;
+    use crate::id::{EdgeId, NodeId};
     use crate::union_find::UnionFind;
 
-    fn assert_automorphism_semantics<NC: Debug + Eq, EC: Debug + Eq>(
+    const SUBGROUP_CLOSURE_LIMIT: u128 = 4_096;
+
+    fn generated_subgroup(group: &AutomorphismGroup) -> HashSet<Vec<u32>> {
+        let identity: Vec<u32> = (0..group.node_count() as u32).collect();
+        let mut closure = HashSet::new();
+        let mut queue = VecDeque::new();
+        closure.insert(identity.clone());
+        queue.push_back(identity);
+
+        while let Some(current) = queue.pop_front() {
+            for generator in group.generators() {
+                let next: Vec<u32> = current.iter().map(|&v| generator[v as usize].0).collect();
+                if closure.insert(next.clone()) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        closure
+    }
+
+    pub(super) fn assert_automorphism_semantics<NC: Debug + Eq, EC: Debug + Eq>(
         graph: &Graph,
         node_colors: &[NC],
         edge_colors: &[EC],
         aut: &AutomorphismGroup,
     ) {
+        assert_eq!(aut.node_count(), graph.node_count());
         let expected_nodes: Vec<NodeId> = graph.node_ids().collect();
         let edges: HashMap<(usize, usize), &EC> = graph
             .edge_ids()
@@ -524,6 +559,10 @@ mod tests {
             let root = generated_orbits.find(v);
             min_rep[root] = min_rep[root].min(v);
         }
+        assert_eq!(
+            aut.orbit_count(),
+            min_rep.iter().filter(|&&rep| rep != usize::MAX).count()
+        );
         for a in 0..graph.node_count() {
             assert_eq!(
                 aut.orbit_of(NodeId(a as u32)).index(),
@@ -536,9 +575,20 @@ mod tests {
                 );
             }
         }
+        if let Some(order) = aut.group_order().exact_value() {
+            if order <= SUBGROUP_CLOSURE_LIMIT {
+                assert_eq!(generated_subgroup(aut).len() as u128, order);
+            }
+        }
     }
 
-    fn canonical_colored_adjacency<NC: Clone, EC: Clone + Ord>(
+    pub(super) fn assert_labels(graph: &Graph, labels: &[NodeId]) {
+        let mut sorted = labels.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(sorted, graph.node_ids().collect::<Vec<_>>());
+    }
+
+    pub(super) fn canonical_colored_adjacency<NC: Clone, EC: Clone + Ord>(
         graph: &Graph,
         node_colors: &[NC],
         edge_colors: &[EC],
@@ -566,7 +616,7 @@ mod tests {
 
     #[rstest]
     fn test_automorphism_algorithm_variants() {
-        let expected = [Nauty, TrailIr];
+        let expected = [AutomorphismAlgorithm::Nauty, AutomorphismAlgorithm::TrailIr];
         let variants = AutomorphismAlgorithm::VARIANTS;
         assert_eq!(variants.len(), expected.len());
         for algorithm in expected {
@@ -667,7 +717,11 @@ mod tests {
         #[case] first: NodeId,
         #[case] second: Option<NodeId>,
     ) {
-        let group = Graph::new(2, &[[0, 1]]).automorphisms(|_| 0u8, |_| 0u8, TrailIr);
+        let group = Graph::new(2, &[[0, 1]]).automorphisms(
+            |_| 0u8,
+            |_| 0u8,
+            AutomorphismAlgorithm::TrailIr,
+        );
         match second {
             None => {
                 let _ = group.orbit_of(first);
@@ -762,36 +816,154 @@ mod tests {
         AutomorphismGroupOrder::Exact(8)
     )]
     fn test_graph_automorphisms(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] graph: Graph,
         #[case] node_colors: Vec<u8>,
         #[case] edge_colors: Vec<u8>,
         #[case] expected_orbits: Vec<u32>,
         #[case] expected_order: AutomorphismGroupOrder,
     ) {
-        let aut = graph.automorphisms(
-            |node| node_colors[node.index()],
-            |edge| edge_colors[edge.index()],
-            alg,
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let aut = graph.automorphisms(
+                |node| node_colors[node.index()],
+                |edge| edge_colors[edge.index()],
+                alg,
+            );
+            let expected_orbit_count = expected_orbits
+                .iter()
+                .enumerate()
+                .filter(|&(vertex, &rep)| vertex == rep as usize)
+                .count();
+            assert_eq!(aut.node_count(), graph.node_count());
+            assert_eq!(aut.orbit_count(), expected_orbit_count);
+            assert_eq!(aut.group_order(), expected_order);
+            for (a, &rep_a) in expected_orbits.iter().enumerate() {
+                assert_eq!(aut.orbit_of(NodeId(a as u32)), NodeId(rep_a));
+                for (b, &rep_b) in expected_orbits.iter().enumerate() {
+                    assert_eq!(
+                        aut.same_orbit(NodeId(a as u32), NodeId(b as u32)),
+                        rep_a == rep_b
+                    );
+                }
+            }
+            assert_automorphism_semantics(&graph, &node_colors, &edge_colors, &aut);
+        }
+    }
+
+    fn assert_colored_graph(
+        case: &ColoredGraphCase,
+        alg: AutomorphismAlgorithm,
+        relabelings: usize,
+        rng: &mut ChaCha8Rng,
+    ) {
+        let graph = &case.graph;
+        let node_color = |node: NodeId| case.node_colors[node.index()];
+        let edge_color = |edge: EdgeId| case.edge_colors[edge.index()];
+        let group = graph.automorphisms(node_color, edge_color, alg);
+        let labeling = graph.canonical_labeling(node_color, edge_color, alg);
+        assert_labels(graph, labeling.labels());
+        for result in [&group, labeling.automorphisms()] {
+            assert_automorphism_semantics(graph, &case.node_colors, &case.edge_colors, result);
+        }
+        assert_eq!(
+            group.group_order(),
+            labeling.automorphisms().group_order(),
+            "{alg:?} on {}",
+            case.name
         );
-        let expected_orbit_count = expected_orbits
-            .iter()
-            .enumerate()
-            .filter(|&(vertex, &rep)| vertex == rep as usize)
-            .count();
-        assert_eq!(aut.node_count(), graph.node_count());
-        assert_eq!(aut.orbit_count(), expected_orbit_count);
-        assert_eq!(aut.group_order(), expected_order);
-        for (a, &rep_a) in expected_orbits.iter().enumerate() {
-            assert_eq!(aut.orbit_of(NodeId(a as u32)), NodeId(rep_a));
-            for (b, &rep_b) in expected_orbits.iter().enumerate() {
-                assert_eq!(
-                    aut.same_orbit(NodeId(a as u32), NodeId(b as u32)),
-                    rep_a == rep_b
+        for node in graph.node_ids() {
+            assert_eq!(
+                group.orbit_of(node),
+                labeling.automorphisms().orbit_of(node),
+                "{alg:?} on {}",
+                case.name
+            );
+        }
+
+        if relabelings == 0 {
+            return;
+        }
+        let expected = canonical_colored_adjacency(
+            graph,
+            &case.node_colors,
+            &case.edge_colors,
+            labeling.labels(),
+        );
+        for _ in 0..relabelings {
+            let (permuted, nodes, edges) =
+                permute_colored_graph(graph, &case.node_colors, &case.edge_colors, rng);
+            let relabeled = permuted.canonical_labeling(
+                |node| nodes[node.index()],
+                |edge| edges[edge.index()],
+                alg,
+            );
+            assert_labels(&permuted, relabeled.labels());
+            assert_automorphism_semantics(&permuted, &nodes, &edges, relabeled.automorphisms());
+            assert_eq!(
+                canonical_colored_adjacency(&permuted, &nodes, &edges, relabeled.labels()),
+                expected,
+                "{alg:?} on {}",
+                case.name
+            );
+        }
+    }
+
+    #[rstest]
+    #[case::representative(representative_fixtures(), 6, 0x2540_0006_0000_0001)]
+    #[case::nucr(nucr_complex_fixtures(), 4, 0x2540_000a_0000_0001)]
+    fn test_graph_automorphisms_colored(
+        #[case] cases: Vec<ColoredGraphCase>,
+        #[case] relabelings: usize,
+        #[case] seed: u64,
+    ) {
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            for case in &cases {
+                assert_colored_graph(case, alg, relabelings, &mut rng);
+            }
+        }
+    }
+
+    #[rstest]
+    fn test_graph_automorphisms_simple_through_8() {
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let mut rng = ChaCha8Rng::seed_from_u64(0x2540_0007_0000_0001);
+            let mut checked = 0;
+            for (idx, case) in simple_colored_graphs().enumerate() {
+                let relabel = idx % 10 == 0 && case.graph.node_count() > 1;
+                assert_colored_graph(&case, alg, usize::from(relabel), &mut rng);
+                checked += 1;
+            }
+            assert_eq!(checked, 13_598);
+        }
+    }
+
+    #[rstest]
+    fn test_graph_automorphisms_colored_stabilizer(stabilizer_fixtures: Vec<ColoredGraphCase>) {
+        for case in stabilizer_fixtures {
+            for &alg in AutomorphismAlgorithm::VARIANTS {
+                let labeling = case.graph.canonical_labeling(
+                    |node| case.node_colors[node.index()],
+                    |edge| case.edge_colors[edge.index()],
+                    alg,
+                );
+                assert_labels(&case.graph, labeling.labels());
+                let group = labeling.automorphisms();
+                assert_automorphism_semantics(
+                    &case.graph,
+                    &case.node_colors,
+                    &case.edge_colors,
+                    group,
+                );
+                assert!(
+                    group
+                        .generators()
+                        .iter()
+                        .all(|generator| generator[0] == NodeId(0)),
+                    "{alg:?} on {}",
+                    case.name
                 );
             }
         }
-        assert_automorphism_semantics(&graph, &node_colors, &edge_colors, &aut);
     }
 
     #[rstest]
@@ -815,42 +987,41 @@ mod tests {
         vec![]
     )]
     fn test_graph_automorphisms_generators(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] graph: Graph,
         #[case] node_colors: Vec<u8>,
         #[case] edge_colors: Vec<u8>,
         #[case] expected: Vec<Vec<NodeId>>,
     ) {
-        let aut = graph.automorphisms(
-            |node| node_colors[node.index()],
-            |edge| edge_colors[edge.index()],
-            alg,
-        );
-        assert_eq!(aut.generators(), expected);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let aut = graph.automorphisms(
+                |node| node_colors[node.index()],
+                |edge| edge_colors[edge.index()],
+                alg,
+            );
+            assert_eq!(aut.generators(), expected);
+        }
     }
 
     #[rstest]
     #[case::complete_13(13, 6_227_020_800)]
-    fn test_graph_automorphisms_large_order(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
-        #[case] nodes: usize,
-        #[case] expected: u128,
-    ) {
-        let mut edges = Vec::new();
-        for a in 0..nodes as u32 {
-            for b in a + 1..nodes as u32 {
-                edges.push([a, b]);
+    fn test_graph_automorphisms_large_order(#[case] nodes: usize, #[case] expected: u128) {
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let mut edges = Vec::new();
+            for a in 0..nodes as u32 {
+                for b in a + 1..nodes as u32 {
+                    edges.push([a, b]);
+                }
             }
+            let graph = Graph::new(nodes, &edges);
+            let aut = graph.automorphisms(|_| 0u8, |_| 0u8, alg);
+            assert_eq!(aut.group_order(), AutomorphismGroupOrder::Exact(expected));
+            assert_automorphism_semantics(
+                &graph,
+                &vec![0u8; nodes],
+                &vec![0u8; graph.edge_count()],
+                &aut,
+            );
         }
-        let graph = Graph::new(nodes, &edges);
-        let aut = graph.automorphisms(|_| 0u8, |_| 0u8, alg);
-        assert_eq!(aut.group_order(), AutomorphismGroupOrder::Exact(expected));
-        assert_automorphism_semantics(
-            &graph,
-            &vec![0u8; nodes],
-            &vec![0u8; graph.edge_count()],
-            &aut,
-        );
     }
 
     #[rstest]
@@ -873,24 +1044,25 @@ mod tests {
         AutomorphismGroupOrder::Exact(1)
     )]
     fn test_graph_automorphisms_stabilizer(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] graph: Graph,
         #[case] edge_colors: Vec<u8>,
         #[case] site: NodeId,
         #[case] expected_order: AutomorphismGroupOrder,
     ) {
-        let node_colors: Vec<bool> = graph.node_ids().map(|node| node == site).collect();
-        let aut = graph.automorphisms(
-            |node| node_colors[node.index()],
-            |edge| edge_colors[edge.index()],
-            alg,
-        );
-        assert_eq!(aut.group_order(), expected_order);
-        assert!(aut
-            .generators()
-            .iter()
-            .all(|generator| generator[site.index()] == site));
-        assert_automorphism_semantics(&graph, &node_colors, &edge_colors, &aut);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let node_colors: Vec<bool> = graph.node_ids().map(|node| node == site).collect();
+            let aut = graph.automorphisms(
+                |node| node_colors[node.index()],
+                |edge| edge_colors[edge.index()],
+                alg,
+            );
+            assert_eq!(aut.group_order(), expected_order);
+            assert!(aut
+                .generators()
+                .iter()
+                .all(|generator| generator[site.index()] == site));
+            assert_automorphism_semantics(&graph, &node_colors, &edge_colors, &aut);
+        }
     }
 
     #[rstest]
@@ -909,111 +1081,119 @@ mod tests {
         AutomorphismGroupOrder::Exact(2)
     )]
     fn test_graph_automorphisms_non_copy_colors(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] graph: Graph,
         #[case] node_colors: Vec<String>,
         #[case] edge_colors: Vec<Vec<u8>>,
         #[case] expected_orbits: usize,
         #[case] expected_order: AutomorphismGroupOrder,
     ) {
-        let aut = graph.automorphisms(
-            |node| node_colors[node.index()].clone(),
-            |edge| edge_colors[edge.index()].clone(),
-            alg,
-        );
-        assert_eq!(aut.orbit_count(), expected_orbits);
-        assert_eq!(aut.group_order(), expected_order);
-        assert_automorphism_semantics(&graph, &node_colors, &edge_colors, &aut);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let aut = graph.automorphisms(
+                |node| node_colors[node.index()].clone(),
+                |edge| edge_colors[edge.index()].clone(),
+                alg,
+            );
+            assert_eq!(aut.orbit_count(), expected_orbits);
+            assert_eq!(aut.group_order(), expected_order);
+            assert_automorphism_semantics(&graph, &node_colors, &edge_colors, &aut);
+        }
     }
 
     #[rstest]
     fn test_graph_automorphisms_with_scratch() {
-        let sequence: Vec<(Graph, Vec<u8>, Vec<u8>, AutomorphismAlgorithm)> = vec![
-            (Graph::default(), vec![], vec![], TrailIr),
-            (Graph::new(1, &[]), vec![0], vec![], Nauty),
-            (
-                Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
-                vec![0, 0, 0, 0],
-                vec![1, 0, 1, 0],
-                TrailIr,
-            ),
-            (
-                Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
-                vec![0, 0, 0, 0],
-                vec![1, 0, 0, 0],
-                Nauty,
-            ),
-            (
-                Graph::new(6, &[[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]),
-                vec![0, 0, 1, 0, 0, 0],
-                vec![1, 0, 0, 1, 0, 0],
-                TrailIr,
-            ),
-            (Graph::new(2, &[[0, 1]]), vec![0, 0], vec![3], Nauty),
-            (Graph::default(), vec![], vec![], Nauty),
-        ];
+        for &first in AutomorphismAlgorithm::VARIANTS {
+            for &second in AutomorphismAlgorithm::VARIANTS {
+                let sequence: Vec<(Graph, Vec<u8>, Vec<u8>, AutomorphismAlgorithm)> = vec![
+                    (Graph::default(), vec![], vec![], first),
+                    (Graph::new(1, &[]), vec![0], vec![], second),
+                    (
+                        Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+                        vec![0, 0, 0, 0],
+                        vec![1, 0, 1, 0],
+                        first,
+                    ),
+                    (
+                        Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+                        vec![0, 0, 0, 0],
+                        vec![1, 0, 0, 0],
+                        second,
+                    ),
+                    (
+                        Graph::new(6, &[[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]),
+                        vec![0, 0, 1, 0, 0, 0],
+                        vec![1, 0, 0, 1, 0, 0],
+                        first,
+                    ),
+                    (Graph::new(2, &[[0, 1]]), vec![0, 0], vec![3], second),
+                    (Graph::default(), vec![], vec![], second),
+                ];
 
-        let mut scratch = AutomorphismScratch::new();
-        for (graph, node_colors, edge_colors, alg) in &sequence {
-            let expected = graph.automorphisms(
-                |node| node_colors[node.index()],
-                |edge| edge_colors[edge.index()],
-                *alg,
-            );
-            let actual = graph.automorphisms_with_scratch(
-                |node| node_colors[node.index()],
-                |edge| edge_colors[edge.index()],
-                *alg,
-                &mut scratch,
-            );
-            assert_eq!(actual, expected);
+                let mut scratch = AutomorphismScratch::new();
+                for (graph, node_colors, edge_colors, alg) in &sequence {
+                    let expected = graph.automorphisms(
+                        |node| node_colors[node.index()],
+                        |edge| edge_colors[edge.index()],
+                        *alg,
+                    );
+                    let actual = graph.automorphisms_with_scratch(
+                        |node| node_colors[node.index()],
+                        |edge| edge_colors[edge.index()],
+                        *alg,
+                        &mut scratch,
+                    );
+                    assert_eq!(actual, expected);
+                }
+            }
         }
     }
 
     #[rstest]
     #[case::parallel_cycles(8)]
-    fn test_graph_automorphisms_concurrency(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
-        #[case] thread_count: usize,
-    ) {
-        let handles: Vec<_> = (0..thread_count)
-            .map(|worker| {
-                thread::spawn(move || {
-                    let graph = Graph::new(6, &[[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]);
-                    let site = NodeId((worker % graph.node_count()) as u32);
-                    let node_colors: Vec<bool> =
-                        graph.node_ids().map(|node| node == site).collect();
-                    let edge_a = ((site.index() + 1) % 6, (site.index() + 2) % 6);
-                    let edge_b = ((site.index() + 4) % 6, (site.index() + 5) % 6);
-                    let edge_colors: Vec<u8> = graph
-                        .edge_ids()
-                        .map(|edge| {
-                            let [u, v] = graph.edge_endpoints(edge);
-                            let pair = (u.index(), v.index());
-                            let rev = (v.index(), u.index());
-                            u8::from(
-                                pair == edge_a || rev == edge_a || pair == edge_b || rev == edge_b,
-                            )
-                        })
-                        .collect();
-                    let aut = graph.automorphisms(
-                        |node| node_colors[node.index()],
-                        |edge| edge_colors[edge.index()],
-                        alg,
-                    );
-                    assert_automorphism_semantics(&graph, &node_colors, &edge_colors, &aut);
-                    (site, aut)
+    fn test_graph_automorphisms_concurrency(#[case] thread_count: usize) {
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let handles: Vec<_> = (0..thread_count)
+                .map(|worker| {
+                    thread::spawn(move || {
+                        let graph =
+                            Graph::new(6, &[[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]);
+                        let site = NodeId((worker % graph.node_count()) as u32);
+                        let node_colors: Vec<bool> =
+                            graph.node_ids().map(|node| node == site).collect();
+                        let edge_a = ((site.index() + 1) % 6, (site.index() + 2) % 6);
+                        let edge_b = ((site.index() + 4) % 6, (site.index() + 5) % 6);
+                        let edge_colors: Vec<u8> = graph
+                            .edge_ids()
+                            .map(|edge| {
+                                let [u, v] = graph.edge_endpoints(edge);
+                                let pair = (u.index(), v.index());
+                                let rev = (v.index(), u.index());
+                                u8::from(
+                                    pair == edge_a
+                                        || rev == edge_a
+                                        || pair == edge_b
+                                        || rev == edge_b,
+                                )
+                            })
+                            .collect();
+                        let aut = graph.automorphisms(
+                            |node| node_colors[node.index()],
+                            |edge| edge_colors[edge.index()],
+                            alg,
+                        );
+                        assert_automorphism_semantics(&graph, &node_colors, &edge_colors, &aut);
+                        (site, aut)
+                    })
                 })
-            })
-            .collect();
+                .collect();
 
-        for handle in handles {
-            let (site, aut) = handle.join().expect("automorphism worker succeeds");
-            assert_eq!(aut.group_order(), AutomorphismGroupOrder::Exact(2));
-            assert!(aut
-                .generators()
-                .iter()
-                .all(|generator| generator[site.index()] == site));
+            for handle in handles {
+                let (site, aut) = handle.join().expect("automorphism worker succeeds");
+                assert_eq!(aut.group_order(), AutomorphismGroupOrder::Exact(2));
+                assert!(aut
+                    .generators()
+                    .iter()
+                    .all(|generator| generator[site.index()] == site));
+            }
         }
     }
 
@@ -1036,38 +1216,41 @@ mod tests {
         vec![0u8, 1, 2]
     )]
     fn test_graph_canonical_labeling(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] graph: Graph,
         #[case] node_colors: Vec<u8>,
         #[case] edge_colors: Vec<u8>,
     ) {
-        let labeling = graph.canonical_labeling(
-            |node| node_colors[node.index()],
-            |edge| edge_colors[edge.index()],
-            alg,
-        );
-        let expected_nodes: Vec<NodeId> = graph.node_ids().collect();
-        let mut sorted = labeling.labels().to_vec();
-        sorted.sort_unstable();
-        assert_eq!(sorted, expected_nodes);
-
-        let group = graph.automorphisms(
-            |node| node_colors[node.index()],
-            |edge| edge_colors[edge.index()],
-            alg,
-        );
-        assert_eq!(labeling.automorphisms().orbit_count(), group.orbit_count());
-        assert_eq!(labeling.automorphisms().group_order(), group.group_order());
-        for node in graph.node_ids() {
-            assert_eq!(
-                labeling.automorphisms().orbit_of(node),
-                group.orbit_of(node)
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let labeling = graph.canonical_labeling(
+                |node| node_colors[node.index()],
+                |edge| edge_colors[edge.index()],
+                alg,
             );
-        }
-        assert_automorphism_semantics(&graph, &node_colors, &edge_colors, labeling.automorphisms());
+            assert_labels(&graph, labeling.labels());
 
-        let expected_group = labeling.automorphisms().clone();
-        assert_eq!(labeling.into_automorphisms(), expected_group);
+            let group = graph.automorphisms(
+                |node| node_colors[node.index()],
+                |edge| edge_colors[edge.index()],
+                alg,
+            );
+            assert_eq!(labeling.automorphisms().orbit_count(), group.orbit_count());
+            assert_eq!(labeling.automorphisms().group_order(), group.group_order());
+            for node in graph.node_ids() {
+                assert_eq!(
+                    labeling.automorphisms().orbit_of(node),
+                    group.orbit_of(node)
+                );
+            }
+            assert_automorphism_semantics(
+                &graph,
+                &node_colors,
+                &edge_colors,
+                labeling.automorphisms(),
+            );
+
+            let expected_group = labeling.automorphisms().clone();
+            assert_eq!(labeling.into_automorphisms(), expected_group);
+        }
     }
 
     #[rstest]
@@ -1088,7 +1271,6 @@ mod tests {
         vec![0u8, 1, 2]
     )]
     fn test_graph_canonical_labeling_relabeling(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] a: Graph,
         #[case] a_nodes: Vec<u8>,
         #[case] a_edges: Vec<u8>,
@@ -1096,53 +1278,59 @@ mod tests {
         #[case] b_nodes: Vec<u8>,
         #[case] b_edges: Vec<u8>,
     ) {
-        let la = a.canonical_labeling(|n| a_nodes[n.index()], |e| a_edges[e.index()], alg);
-        let lb = b.canonical_labeling(|n| b_nodes[n.index()], |e| b_edges[e.index()], alg);
-        assert_eq!(
-            canonical_colored_adjacency(&a, &a_nodes, &a_edges, la.labels()),
-            canonical_colored_adjacency(&b, &b_nodes, &b_edges, lb.labels())
-        );
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let la = a.canonical_labeling(|n| a_nodes[n.index()], |e| a_edges[e.index()], alg);
+            let lb = b.canonical_labeling(|n| b_nodes[n.index()], |e| b_edges[e.index()], alg);
+            assert_eq!(
+                canonical_colored_adjacency(&a, &a_nodes, &a_edges, la.labels()),
+                canonical_colored_adjacency(&b, &b_nodes, &b_edges, lb.labels())
+            );
+        }
     }
 
     #[rstest]
     fn test_graph_canonical_labeling_with_scratch() {
-        let sequence: Vec<(Graph, Vec<u8>, Vec<u8>, AutomorphismAlgorithm)> = vec![
-            (Graph::default(), vec![], vec![], Nauty),
-            (
-                Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
-                vec![0, 0, 0, 0],
-                vec![1, 0, 1, 0],
-                TrailIr,
-            ),
-            (
-                Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
-                vec![0, 0, 0, 0],
-                vec![1, 0, 0, 0],
-                Nauty,
-            ),
-            (
-                Graph::new(3, &[[0, 1], [1, 2]]),
-                vec![0, 1, 0],
-                vec![2, 0],
-                TrailIr,
-            ),
-            (Graph::new(1, &[]), vec![5], vec![], TrailIr),
-        ];
+        for &first in AutomorphismAlgorithm::VARIANTS {
+            for &second in AutomorphismAlgorithm::VARIANTS {
+                let sequence: Vec<(Graph, Vec<u8>, Vec<u8>, AutomorphismAlgorithm)> = vec![
+                    (Graph::default(), vec![], vec![], first),
+                    (
+                        Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+                        vec![0, 0, 0, 0],
+                        vec![1, 0, 1, 0],
+                        second,
+                    ),
+                    (
+                        Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+                        vec![0, 0, 0, 0],
+                        vec![1, 0, 0, 0],
+                        first,
+                    ),
+                    (
+                        Graph::new(3, &[[0, 1], [1, 2]]),
+                        vec![0, 1, 0],
+                        vec![2, 0],
+                        second,
+                    ),
+                    (Graph::new(1, &[]), vec![5], vec![], second),
+                ];
 
-        let mut scratch = AutomorphismScratch::default();
-        for (graph, node_colors, edge_colors, alg) in &sequence {
-            let expected = graph.canonical_labeling(
-                |node| node_colors[node.index()],
-                |edge| edge_colors[edge.index()],
-                *alg,
-            );
-            let actual = graph.canonical_labeling_with_scratch(
-                |node| node_colors[node.index()],
-                |edge| edge_colors[edge.index()],
-                *alg,
-                &mut scratch,
-            );
-            assert_eq!(actual, expected);
+                let mut scratch = AutomorphismScratch::default();
+                for (graph, node_colors, edge_colors, alg) in &sequence {
+                    let expected = graph.canonical_labeling(
+                        |node| node_colors[node.index()],
+                        |edge| edge_colors[edge.index()],
+                        *alg,
+                    );
+                    let actual = graph.canonical_labeling_with_scratch(
+                        |node| node_colors[node.index()],
+                        |edge| edge_colors[edge.index()],
+                        *alg,
+                        &mut scratch,
+                    );
+                    assert_eq!(actual, expected);
+                }
+            }
         }
     }
 
@@ -1181,7 +1369,6 @@ mod tests {
         vec![vec![3u8], vec![4], vec![1], vec![2]]
     )]
     fn test_graph_canonical_key_isomorphic(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] a: Graph,
         #[case] a_nodes: Vec<Vec<u8>>,
         #[case] a_edges: Vec<Vec<u8>>,
@@ -1189,17 +1376,19 @@ mod tests {
         #[case] b_nodes: Vec<Vec<u8>>,
         #[case] b_edges: Vec<Vec<u8>>,
     ) {
-        let key_a = a.canonical_key(
-            |node| a_nodes[node.index()].clone(),
-            |edge| a_edges[edge.index()].clone(),
-            alg,
-        );
-        let key_b = b.canonical_key(
-            |node| b_nodes[node.index()].clone(),
-            |edge| b_edges[edge.index()].clone(),
-            alg,
-        );
-        assert_eq!(key_a, key_b);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let key_a = a.canonical_key(
+                |node| a_nodes[node.index()].clone(),
+                |edge| a_edges[edge.index()].clone(),
+                alg,
+            );
+            let key_b = b.canonical_key(
+                |node| b_nodes[node.index()].clone(),
+                |edge| b_edges[edge.index()].clone(),
+                alg,
+            );
+            assert_eq!(key_a, key_b);
+        }
     }
 
     #[rstest]
@@ -1236,7 +1425,6 @@ mod tests {
         vec![vec![1u8], vec![0], vec![1], vec![0]]
     )]
     fn test_graph_canonical_key_distinct(
-        #[values(Nauty, TrailIr)] alg: AutomorphismAlgorithm,
         #[case] a: Graph,
         #[case] a_nodes: Vec<Vec<u8>>,
         #[case] a_edges: Vec<Vec<u8>>,
@@ -1244,16 +1432,18 @@ mod tests {
         #[case] b_nodes: Vec<Vec<u8>>,
         #[case] b_edges: Vec<Vec<u8>>,
     ) {
-        let key_a = a.canonical_key(
-            |node| a_nodes[node.index()].clone(),
-            |edge| a_edges[edge.index()].clone(),
-            alg,
-        );
-        let key_b = b.canonical_key(
-            |node| b_nodes[node.index()].clone(),
-            |edge| b_edges[edge.index()].clone(),
-            alg,
-        );
-        assert_ne!(key_a, key_b);
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let key_a = a.canonical_key(
+                |node| a_nodes[node.index()].clone(),
+                |edge| a_edges[edge.index()].clone(),
+                alg,
+            );
+            let key_b = b.canonical_key(
+                |node| b_nodes[node.index()].clone(),
+                |edge| b_edges[edge.index()].clone(),
+                alg,
+            );
+            assert_ne!(key_a, key_b);
+        }
     }
 }

@@ -132,13 +132,14 @@ Keep both backends enabled throughout S1. Run the affected unit and integration
 tests and the `proptest` suites after each migration. Preserve generated domains,
 case counts and independent expected results.
 
-- **S1a** (graph-core automorphism and `trail_ir` tests) — **additive (green)**
-  [dep: S0a, S0b]. Split the existing parity tests by assertion as above.
-  Remove the test-only `solve_weighted_nauty` and direct native imports.
-  Preserve the colored fixtures, stabilizers and mixed scratch sequences.
-  Keep standalone checks on all 13,598 simple graph topologies through eight
-  vertices. Check parity on the same corpus with the existing fixed
-  coloring for each graph.
+- **S1a** *(done)* (graph-core automorphism and `trail_ir` tests) — **additive (green)**
+  [dep: S0a, S0b]. The 66 standalone tests and four `automorphism::tests::parity`
+  tests passed separately. Both suites exercise the public graph operations on
+  the same colored fixtures, stabilizers and 13,598 simple graph topologies
+  through eight vertices. Each backend also checked 1,359 corpus relabelings.
+  The scratch tests cover every ordered pair of compiled algorithms, including
+  both original mixed sequences. TrailIr retains its internal checks. The
+  test-only nauty adapter and native imports are gone.
 - **S1b** (graph-core `subgraph_isomorphism` unit and property tests) —
   **additive (green)** [dep: S0b]. Separate comparisons of constraints and
   orbits from per-algorithm checks. Keep exhaustive and prepared-query checks
