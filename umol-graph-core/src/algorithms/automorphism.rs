@@ -17,11 +17,10 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use umol_nauty_sys::{run_weighted as run_weighted_nauty, WeightedNautyInput};
-
 use crate::graph::Graph;
 use crate::id::{EdgeId, NodeId};
 
+mod nauty;
 mod trail_ir;
 
 use trail_ir::TrailIrWorkspace;
@@ -396,53 +395,7 @@ impl Graph {
         }
 
         match alg {
-            AutomorphismAlgorithm::Nauty => {
-                let mut offsets = Vec::with_capacity(node_count + 1);
-                let mut neighbors = Vec::with_capacity(2 * edge_count);
-                let mut weights = Vec::with_capacity(2 * edge_count);
-                offsets.push(0);
-                for node in self.node_ids() {
-                    for neighbor in self.neighbors(node) {
-                        neighbors.push(neighbor.node.0);
-                        weights.push(scratch.edge_ranks[neighbor.edge.index()]);
-                    }
-                    offsets.push(neighbors.len());
-                }
-
-                let input = WeightedNautyInput::try_new(
-                    node_count,
-                    offsets,
-                    neighbors,
-                    weights,
-                    scratch.node_ranks.clone(),
-                    scratch.node_order.clone(),
-                )
-                .expect("Graph produces valid weighted nauty input");
-                let output = run_weighted_nauty(&input, get_canon)
-                    .expect("weighted vendored nauty succeeds");
-                let orbit_count = output
-                    .orbits
-                    .iter()
-                    .enumerate()
-                    .filter(|&(vertex, &rep)| vertex == rep as usize)
-                    .count();
-                let group = AutomorphismGroup {
-                    orbits: output.orbits.into_iter().map(NodeId).collect(),
-                    node_count,
-                    orbit_count,
-                    group_order: AutomorphismGroupOrder::from_scientific(
-                        output.group_order.mantissa,
-                        output.group_order.exponent,
-                    ),
-                    generators: output
-                        .generators
-                        .into_iter()
-                        .map(|generator| generator.into_iter().map(NodeId).collect())
-                        .collect(),
-                };
-                let labels = output.canonical_labels.into_iter().map(NodeId).collect();
-                (group, labels)
-            }
+            AutomorphismAlgorithm::Nauty => nauty::solve(self, scratch, get_canon),
             AutomorphismAlgorithm::TrailIr => {
                 scratch
                     .trail_ir
