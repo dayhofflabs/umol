@@ -17,20 +17,23 @@ use ::serde::de::{Deserialize, Deserializer, Error as SerdeDeError, SeqAccess, V
 #[cfg(feature = "serde")]
 use ::serde::ser::{Serialize, SerializeTupleStruct, Serializer};
 
+#[cfg(feature = "serde")]
+use super::TAGGED_TOKEN;
 use crate::edn::Edn;
 use crate::error::DeError;
-#[cfg(feature = "serde")]
-use crate::serde::TAGGED_TOKEN;
 use crate::traits::{FromEdn, ToEdn};
 
 /// An owned EDN tagged literal `#tag value`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdnTagged<T> {
+    /// Tag name without the leading `#`.
     pub tag: String,
+    /// Value following the tag.
     pub value: T,
 }
 
 impl<T> EdnTagged<T> {
+    /// Pair a tag name without `#` with its payload. Neither is validated.
     pub fn new(tag: impl Into<String>, value: T) -> Self {
         Self {
             tag: tag.into(),
@@ -119,6 +122,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for EdnTagged<T> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
     use crate::read_string;
     #[cfg(feature = "serde")]
@@ -126,22 +131,21 @@ mod tests {
     #[cfg(feature = "serde")]
     use crate::ParseConfig;
 
-    /// Unknown-tag config needed for `EdnTagged<T>` with caller-chosen tag
-    /// names that have no registered reader.
+    /// Permit unqualified user tags in `EdnTagged<T>`.
     #[cfg(feature = "serde")]
     fn from_str_permissive<'a, T: ::serde::Deserialize<'a>>(s: &'a str) -> T {
         let config = ParseConfig {
-            allow_unknown_tags: true,
+            allow_unqualified_user_tags: true,
             ..Default::default()
         };
         from_str_with(s, &config).unwrap()
     }
 
-    #[test]
+    #[rstest]
     fn test_edn_tagged_from_edn() {
-        let edn = read_string("#inst \"2026-04-08T00:00:00Z\"").unwrap();
+        let edn = read_string(r#"#app/time "2026-04-08T00:00:00Z""#).unwrap();
         let tagged: EdnTagged<String> = EdnTagged::from_edn(&edn).unwrap();
-        assert_eq!(tagged.tag, "inst");
+        assert_eq!(tagged.tag, "app/time");
         assert_eq!(tagged.value, "2026-04-08T00:00:00Z");
     }
 
@@ -197,10 +201,10 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_tagged_deserialize_string_membership_value() {
-        let tagged: EdnTagged<String> = from_str("#inst \"2026-04-08T00:00:00Z\"").unwrap();
-        assert_eq!(tagged.tag, "inst");
+    #[rstest]
+    fn test_edn_tagged_deserialize_string() {
+        let tagged: EdnTagged<String> = from_str(r#"#app/time "2026-04-08T00:00:00Z""#).unwrap();
+        assert_eq!(tagged.tag, "app/time");
         assert_eq!(tagged.value, "2026-04-08T00:00:00Z");
     }
 
@@ -221,17 +225,17 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    #[test]
-    fn test_edn_tagged_serialize_in_struct() {
+    #[rstest]
+    fn test_edn_tagged_serialize_struct() {
         #[derive(::serde::Serialize, ::serde::Deserialize, Debug, PartialEq)]
         struct Wrapper {
             stamp: EdnTagged<String>,
         }
         let w = Wrapper {
-            stamp: EdnTagged::new("inst", "2026-04-08T00:00:00Z".to_string()),
+            stamp: EdnTagged::new("app/time", "2026-04-08T00:00:00Z".to_string()),
         };
         let edn = to_string(&w).unwrap();
-        assert_eq!(edn, "{:stamp #inst \"2026-04-08T00:00:00Z\"}");
+        assert_eq!(edn, r#"{:stamp #app/time "2026-04-08T00:00:00Z"}"#);
         let parsed: Wrapper = from_str(&edn).unwrap();
         assert_eq!(parsed, w);
     }

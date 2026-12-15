@@ -16,7 +16,12 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "O#c+#n"
         "C#c-"
         "O#c+#n"]
-      :bonds [[0 1 :single] [2 3 :triple] [4 5 :triple] [6 7 :triple] [8 9 :triple]]
+      :bonds [
+        [0 1 :single]
+        [2 3 :triple]
+        [4 5 :triple]
+        [6 7 :triple]
+        [8 9 :triple]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
         {:acceptor 0 :attrs :single :donors [4]}
@@ -37,7 +42,12 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "O#c+#n"
         "C#c-"
         "O#c+#n"]
-      :bonds [[0 1 :single] [2 3 :triple] [4 5 :triple] [6 7 :triple] [8 9 :triple]]
+      :bonds [
+        [0 1 :single]
+        [2 3 :triple]
+        [4 5 :triple]
+        [6 7 :triple]
+        [8 9 :triple]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
         {:acceptor 0 :attrs :single :donors [4]}
@@ -58,7 +68,12 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "O#c+#n"
         "C#c-"
         "O#c+#n"]
-      :bonds [[0 1 :single] [2 3 :triple] [4 5 :triple] [6 7 :triple] [8 9 :triple]]
+      :bonds [
+        [0 1 :single]
+        [2 3 :triple]
+        [4 5 :triple]
+        [6 7 :triple]
+        [8 9 :triple]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
         {:acceptor 0 :attrs :single :donors [4]}
@@ -79,7 +94,12 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "O#c+#n"
         "C#c-"
         "O#c+#n"]
-      :bonds [[0 1 :single] [2 3 :triple] [4 5 :triple] [6 7 :triple] [8 9 :triple]]
+      :bonds [
+        [0 1 :single]
+        [2 3 :triple]
+        [4 5 :triple]
+        [6 7 :triple]
+        [8 9 :triple]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
         {:acceptor 0 :attrs :single :donors [4]}

@@ -6,7 +6,15 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :atoms ["Al#c+" "Al#c+" "Cl#c-#n2" "Cl#c-#n2" "Cl#n3" "Cl#n3" "Cl#n3" "Cl#n3"]
+      :atoms [
+        "Al#c+"
+        "Al#c+"
+        "Cl#c-#n2"
+        "Cl#c-#n2"
+        "Cl#n3"
+        "Cl#n3"
+        "Cl#n3"
+        "Cl#n3"]
       :bonds [[0 4 :single] [0 5 :single] [1 6 :single] [1 7 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
@@ -17,7 +25,15 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :atom-typing-strict {
     :output {
-      :atoms ["Al#c+" "Al#c+" "Cl#c-#n2" "Cl#c-#n2" "Cl#n3" "Cl#n3" "Cl#n3" "Cl#n3"]
+      :atoms [
+        "Al#c+"
+        "Al#c+"
+        "Cl#c-#n2"
+        "Cl#c-#n2"
+        "Cl#n3"
+        "Cl#n3"
+        "Cl#n3"
+        "Cl#n3"]
       :bonds [[0 4 :single] [0 5 :single] [1 6 :single] [1 7 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
@@ -28,7 +44,15 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-most-saturated {
     :output {
-      :atoms ["Al#c+" "Al#c+" "Cl#c-#n2" "Cl#c-#n2" "Cl#n3" "Cl#n3" "Cl#n3" "Cl#n3"]
+      :atoms [
+        "Al#c+"
+        "Al#c+"
+        "Cl#c-#n2"
+        "Cl#c-#n2"
+        "Cl#n3"
+        "Cl#n3"
+        "Cl#n3"
+        "Cl#n3"]
       :bonds [[0 4 :single] [0 5 :single] [1 6 :single] [1 7 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
@@ -39,7 +63,15 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-strict {
     :output {
-      :atoms ["Al#c+" "Al#c+" "Cl#c-#n2" "Cl#c-#n2" "Cl#n3" "Cl#n3" "Cl#n3" "Cl#n3"]
+      :atoms [
+        "Al#c+"
+        "Al#c+"
+        "Cl#c-#n2"
+        "Cl#c-#n2"
+        "Cl#n3"
+        "Cl#n3"
+        "Cl#n3"
+        "Cl#n3"]
       :bonds [[0 4 :single] [0 5 :single] [1 6 :single] [1 7 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}

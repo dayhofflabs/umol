@@ -8,14 +8,16 @@
 //! Groups mirror the type hierarchy: entity-string DSLs, tree-shaped
 //! constraint DSLs, and the full molecule map DSL at a few sizes.
 
+use std::fmt::Debug;
 use std::hint::black_box;
 
 use criterion::measurement::WallTime;
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use umol_edn::{read_string, FromEdn};
+use umol_edn::{read_string, FromEdn, ToEdn};
 use umol_graph_ir::dsl::{
-    AromaticSystemDsl, AtomDsl, BondDsl, ConstraintDsl, ConstraintsDsl, DativeBondDsl, MoleculeDsl,
-    MulticenterBondDsl, NoncovalentBondDsl,
+    AromaticSystemDsl, AtomDefaults, AtomDsl, BondDsl, ConstraintDsl, ConstraintsDsl,
+    DativeBondDsl, IsotopeDefault, MoleculeDefaults, MoleculeDsl, MulticenterBondDsl,
+    NoncovalentBondDsl,
 };
 
 #[path = "fixtures.rs"]
@@ -28,11 +30,8 @@ use fixtures::{
 };
 use stereo_fixtures::{MOL_CIS_TRANS_EXPLICIT, MOL_TETRAHEDRAL_EXPLICIT};
 
-fn bench_pair<T>(
-    group: &mut criterion::BenchmarkGroup<'_, WallTime>,
-    label: &str,
-    source: &'static str,
-) where
+fn bench_pair<T>(group: &mut criterion::BenchmarkGroup<'_, WallTime>, label: &str, source: &str)
+where
     T: for<'de> FromEdn<'de>,
 {
     group.throughput(Throughput::Bytes(source.len() as u64));
@@ -45,6 +44,24 @@ fn bench_pair<T>(
     group.bench_function(format!("{label}/stream"), |b| {
         b.iter(|| T::from_edn_str(black_box(source)).unwrap())
     });
+}
+
+fn bench_defaults(c: &mut Criterion) {
+    fn compare<T>(group: &mut criterion::BenchmarkGroup<'_, WallTime>, label: &str, value: T)
+    where
+        T: for<'de> FromEdn<'de> + ToEdn + PartialEq + Debug,
+    {
+        let source = value.to_edn().to_string();
+        assert_eq!(T::from_edn(&read_string(&source).unwrap()).unwrap(), value);
+        assert_eq!(T::from_edn_str(&source).unwrap(), value);
+        bench_pair::<T>(group, label, &source);
+    }
+
+    let mut group = c.benchmark_group("edn_defaults");
+    compare(&mut group, "isotope", IsotopeDefault::Natural);
+    compare(&mut group, "atom", AtomDefaults::concrete());
+    compare(&mut group, "molecule", MoleculeDefaults::concrete());
+    group.finish();
 }
 
 // -- Entity DSLs --------------------
@@ -163,6 +180,7 @@ fn bench_molecule_dsl(c: &mut Criterion) {
 
 criterion_group!(
     entity,
+    bench_defaults,
     bench_atom_dsl,
     bench_bond_dsl,
     bench_dative_dsl,

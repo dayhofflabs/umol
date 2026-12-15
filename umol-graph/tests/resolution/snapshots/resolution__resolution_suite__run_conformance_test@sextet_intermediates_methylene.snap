@@ -3,7 +3,10 @@ source: umol-graph/tests/resolution/resolution_suite.rs
 expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 ---
 {
-  :atom-typing-most-saturated {:output {:atoms ["C#h2#n"] :bonds []} :success true :tie-breaks [0]}
+  :atom-typing-most-saturated {
+    :output {:atoms ["C#h2#n"] :bonds []}
+    :success true
+    :tie-breaks [0]}
   :atom-typing-strict {
     :success false
     :tie-breaks []
@@ -12,5 +15,11 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "C#h2#u2#v0#d0#t0#a!#m!"
         "C#h2#u2#s#v0#d0#t0#a!#m!"
         "C#h2#n#v0#d0#t0#a!#m!"]}}
-  :counts-most-saturated {:output {:atoms ["C#h2#n"] :bonds []} :success true :tie-breaks []}
-  :counts-strict {:output {:atoms ["C#h2#n"] :bonds []} :success true :tie-breaks []}}
+  :counts-most-saturated {
+    :output {:atoms ["C#h2#n"] :bonds []}
+    :success true
+    :tie-breaks []}
+  :counts-strict {
+    :output {:atoms ["C#h2#n"] :bonds []}
+    :success true
+    :tie-breaks []}}

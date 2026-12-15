@@ -14,7 +14,7 @@ use winnow::Parser;
 use super::boolean::{boolean, BooleanDsl};
 use super::config::{BondDefaults, NumDefault, StereoDefault};
 use super::constraint::RingMembershipDsl;
-use super::edn_utils::{eof_err, single_key_map};
+use super::edn_utils::{read_entity, read_subgrammar_or_keyword, single_key_map};
 use super::error::{PResult, ParseError};
 use super::num::{fmt_num, num};
 use super::predicate::{
@@ -89,7 +89,7 @@ impl<'de> FromEdn<'de> for BondDsl {
     }
 
     fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
-        EdnStreamDeserializer::new(input).read_subgrammar_all("bond")
+        read_entity(input, read_bond_dsl)
     }
 }
 
@@ -116,19 +116,7 @@ pub(crate) fn expand_bond_keyword(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn read_bond_dsl(de: &mut EdnStreamDeserializer<'_>) -> Result<BondDsl, EdnError> {
-    let byte = de.peek_byte()?.ok_or_else(eof_err)?;
-    let text: Cow<'_, str> = match byte {
-        b':' => {
-            let name = de.read_keyword_name()?;
-            let expanded = expand_bond_keyword(name.as_ref())
-                .ok_or_else(|| DeError::Custom(format!("unknown bond keyword :{}", name)))?;
-            Cow::Borrowed(expanded)
-        }
-        _ => de.read_string()?,
-    };
-    text.as_ref()
-        .parse()
-        .map_err(|e| DeError::subgrammar("bond", e).into())
+    read_subgrammar_or_keyword(de, "bond", "string or bond-keyword", expand_bond_keyword)
 }
 
 impl ToEdn for BondDsl {
@@ -655,7 +643,7 @@ mod tests {
 
     use pretty_assertions::assert_eq;
     use rstest::*;
-    use umol_edn::read_string;
+    use umol_edn::{read_string, ParseError as EdnParseError};
 
     use super::*;
     use crate::bond_dsl;
@@ -924,24 +912,47 @@ mod tests {
         assert_eq!(via_stream, via_tree);
     }
 
-    #[rustfmt::skip]
     #[rstest]
-    #[case::single(":single", BondForm { order: NumForm::Lit(1), charge: NumForm::Undetermined, unpaired_electrons: UnpairedElectronsForm::default(), constraints: BondConstraintsForm::new() })]
-    #[case::double(":double", BondForm { order: NumForm::Lit(2), charge: NumForm::Undetermined, unpaired_electrons: UnpairedElectronsForm::default(), constraints: BondConstraintsForm::new() })]
-    #[case::triple(":triple", BondForm { order: NumForm::Lit(3), charge: NumForm::Undetermined, unpaired_electrons: UnpairedElectronsForm::default(), constraints: BondConstraintsForm::new() })]
-    #[case::quadruple(":quadruple", BondForm { order: NumForm::Lit(4), charge: NumForm::Undetermined, unpaired_electrons: UnpairedElectronsForm::default(), constraints: BondConstraintsForm::new() })]
-    #[case::aromatic(":aromatic", BondForm { order: NumForm::Lit(1), charge: NumForm::Undetermined, unpaired_electrons: UnpairedElectronsForm::default(), constraints: BondConstraintsForm::from_iter([BondConstraintForm::Aromatic(BooleanForm::Lit(true))]) })]
-    fn test_bond_dsl_keyword_shorthand(#[case] input: &str, #[case] expected: BondForm) {
-        let edn = read_string(input).unwrap();
-        let dsl = BondDsl::from_edn(&edn).unwrap();
-        assert_eq!(dsl.0, expected);
+    #[case::single(":single", BondForm::from_order(1))]
+    #[case::double(":double", BondForm::from_order(2))]
+    #[case::triple(":triple", BondForm::from_order(3))]
+    #[case::quadruple(":quadruple", BondForm::from_order(4))]
+    #[case::aromatic(":aromatic", BondForm {
+        constraints: BondConstraintsForm::from_iter([BondConstraintForm::Aromatic(BooleanForm::Lit(true))]),
+        ..BondForm::from_order(1)
+    })]
+    fn test_bond_dsl_from_edn_str_roundtrip(#[case] input: &str, #[case] expected: BondForm) {
+        let tree = read_string(input).unwrap();
+        let expected = BondDsl(expected);
+        assert_eq!(BondDsl::from_edn(&tree), Ok(expected.clone()));
+        assert_eq!(BondDsl::from_edn_str(input), Ok(expected.clone()));
+        let output = expected.to_edn();
+        assert_eq!(output, tree);
+        assert_eq!(output.to_string(), input);
     }
 
     #[rstest]
-    fn test_bond_dsl_keyword_shorthand_error() {
-        let edn = read_string(":bogus").unwrap();
-        let err = BondDsl::from_edn(&edn).unwrap_err();
-        assert!(matches!(err, DeError::Custom(_)));
+    #[case::integer("7", DeError::TypeMismatch {
+        expected: "string or bond-keyword", got: "int", path: vec![]
+    })]
+    #[case::keyword(":bogus", DeError::Custom("unknown bond keyword :bogus".into()))]
+    #[case::qualified(":ns/single", DeError::Custom("unknown bond keyword :ns/single".into()))]
+    fn test_bond_dsl_from_edn_str_error(#[case] input: &str, #[case] expected: DeError) {
+        let tree = read_string(input).unwrap();
+        assert_eq!(BondDsl::from_edn(&tree), Err(expected.clone()));
+        assert_eq!(BondDsl::from_edn_str(input), Err(EdnError::De(expected)));
+    }
+
+    #[rstest]
+    #[case::integer("7 8", EdnParseError::TrailingContent { offset: 2 })]
+    #[case::keyword(":single 8", EdnParseError::TrailingContent { offset: 8 })]
+    #[case::unknown(":other 8", EdnParseError::TrailingContent { offset: 7 })]
+    #[case::discard(":double #_ [", EdnParseError::UnexpectedEof { offset: 12 })]
+    #[case::invalid(":0", EdnParseError::UnexpectedToken { offset: 1, found: '0' })]
+    fn test_bond_dsl_from_edn_str_syntax(#[case] input: &str, #[case] error: EdnParseError) {
+        let expected = EdnError::Parse(error);
+        assert_eq!(read_string(input), Err(expected.clone()));
+        assert_eq!(BondDsl::from_edn_str(input), Err(expected));
     }
 
     #[rustfmt::skip]

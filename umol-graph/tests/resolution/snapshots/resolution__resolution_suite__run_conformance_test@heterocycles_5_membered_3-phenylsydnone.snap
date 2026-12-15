@@ -8,7 +8,19 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :aromatic-systems [
         {:atoms [1 2 3 10 11] :attrs "[1,1,1,1,2]"}
         {:atoms [4 5 6 7 8 9] :attrs "[1,1,1,1,1,1]"}]
-      :atoms ["O#c-#n3" "C" "C#h" "N#c+" "C" "C#h" "C#h" "C#h" "C#h" "C#h" "N#n" "O#n"]
+      :atoms [
+        "O#c-#n3"
+        "C"
+        "C#h"
+        "N#c+"
+        "C"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "N#n"
+        "O#n"]
       :bonds [
         [0 1 :single]
         [1 11 :single]
@@ -40,7 +52,19 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :aromatic-systems [
         {:atoms [1 2 3 10 11] :attrs "[1,1,1,1,2]"}
         {:atoms [4 5 6 7 8 9] :attrs "[1,1,1,1,1,1]"}]
-      :atoms ["O#c-#n3" "C" "C#h" "N#c+" "C" "C#h" "C#h" "C#h" "C#h" "C#h" "N#n" "O#n"]
+      :atoms [
+        "O#c-#n3"
+        "C"
+        "C#h"
+        "N#c+"
+        "C"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "N#n"
+        "O#n"]
       :bonds [
         [0 1 :single]
         [1 11 :single]

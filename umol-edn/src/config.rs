@@ -5,32 +5,34 @@ use std::sync::Arc;
 
 use crate::edn::Edn;
 use crate::error::ParseError;
-#[cfg(feature = "chrono")]
-use crate::tags::read_inst;
-#[cfg(feature = "uuid")]
-use crate::tags::read_uuid;
 
-/// Behavior on duplicate map keys.
+/// How the tree reader handles equal map keys. Sets always reject duplicates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DuplicateKeyPolicy {
+    /// Reject the repeated key at its starting byte.
     #[default]
     Error,
+    /// Keep the first key and replace its value on each repetition.
     LastWins,
 }
 
 /// A tag reader transforms the parsed value after a tag into an `Edn` value.
 ///
-/// Stored as `Arc<dyn Fn>` so closures capturing external state (e.g. a
-/// registry of allowed tags) can be registered, and so that `ParseConfig`
-/// can keep its `Clone` impl.
+/// The reader returns callback errors unchanged, including any byte offset
+/// supplied by the callback. Skipping a form never invokes a callback.
+///
+/// The callback receives the payload alone and its result replaces the
+/// entire tagged form. Cloned configurations share callbacks.
 pub type TagFn = Arc<dyn for<'a> Fn(Edn<'a>) -> Result<Edn<'a>, ParseError> + Send + Sync>;
 
-/// Registry of tag readers.
+/// Custom tag readers, initially empty.
 ///
-/// When the parser encounters `#tag value`, it looks up `tag` in this registry.
-/// If found, the handler is called with the parsed value. If not found, the
-/// value is wrapped as `Edn::Tagged(tag, value)`.
-#[derive(Clone)]
+/// Reading `#inst` requires `jiff` and reading `#uuid` requires `uuid`,
+/// even with a registered reader. For these tags the parser validates
+/// the string before calling the reader with the original payload.
+/// Without a reader it preserves the tag and payload in [`Edn::Tagged`].
+/// Discarded forms never invoke these readers.
+#[derive(Clone, Default)]
 pub struct TagReaders {
     readers: Vec<(Box<str>, TagFn)>,
 }
@@ -49,12 +51,10 @@ impl fmt::Debug for TagReaders {
 impl TagReaders {
     /// Create a registry with no readers.
     pub fn empty() -> Self {
-        Self {
-            readers: Vec::new(),
-        }
+        Self::default()
     }
 
-    /// Register a tag reader. The tag should not include `#`.
+    /// Register or replace the reader for a tag name without `#`.
     pub fn insert(&mut self, tag: impl Into<String>, f: TagFn) {
         let tag: String = tag.into();
         if let Some(entry) = self.readers.iter_mut().find(|(k, _)| **k == *tag) {
@@ -64,24 +64,13 @@ impl TagReaders {
         }
     }
 
-    /// Look up a reader for the given tag.
+    /// Return `None` if the name has no registered reader. Built-in validation
+    /// runs independently of this registry.
     pub fn get(&self, tag: &str) -> Option<&TagFn> {
         self.readers
             .iter()
             .find(|(k, _)| &**k == tag)
             .map(|(_, f)| f)
-    }
-}
-
-impl Default for TagReaders {
-    #[allow(unused_mut)]
-    fn default() -> Self {
-        let mut r = Self::empty();
-        #[cfg(feature = "chrono")]
-        r.insert("inst", Arc::new(read_inst));
-        #[cfg(feature = "uuid")]
-        r.insert("uuid", Arc::new(read_uuid));
-        r
     }
 }
 
@@ -91,12 +80,13 @@ impl Default for TagReaders {
 /// see [`crate::FormatConfig`].
 #[derive(Clone, Debug, Default)]
 pub struct ParseConfig {
+    /// Policy for repeated keys in a map. Defaults to rejection.
     pub duplicate_keys: DuplicateKeyPolicy,
+    /// Callbacks for interpreted tagged forms. Empty by default.
     pub tag_readers: TagReaders,
-    /// When `true`, bare tags that are neither registered in `tag_readers` nor
-    /// built-in pass through as `Edn::Tagged(tag, inner)` instead of erroring.
-    /// The serde compatibility path enables this so foreign types using `#Tag`
-    /// for enum variants round-trip without forcing every variant into the tag
-    /// reader registry. Native EDN consumers stay strict by default.
-    pub allow_unknown_tags: bool,
+    /// Allow unqualified user tags such as `#Variant`. By default, only
+    /// `#inst` and `#uuid` may omit a namespace, even with a registered
+    /// reader. This option leaves feature requirements and built-in
+    /// validation unchanged.
+    pub allow_unqualified_user_tags: bool,
 }

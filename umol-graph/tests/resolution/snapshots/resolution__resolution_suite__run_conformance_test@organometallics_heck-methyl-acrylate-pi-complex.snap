@@ -89,7 +89,31 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 0 :attrs :single :donors [11]}
         {:acceptor 0 :attrs :single :donors [30 31]}]}
     :success true
-    :tie-breaks [2 3 4 5 6 7 13 14 15 16 17 19 20 21 22 23 25 26 27 28 29 30 31 35]}
+    :tie-breaks [
+      2
+      3
+      4
+      5
+      6
+      7
+      13
+      14
+      15
+      16
+      17
+      19
+      20
+      21
+      22
+      23
+      25
+      26
+      27
+      28
+      29
+      30
+      31
+      35]}
   :atom-typing-strict {
     :success false
     :tie-breaks []
@@ -220,7 +244,31 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 0 :attrs :single :donors [11]}
         {:acceptor 0 :attrs :single :donors [30 31]}]}
     :success true
-    :tie-breaks [2 3 4 5 6 7 13 14 15 16 17 19 20 21 22 23 25 26 27 28 29 30 31 35]}
+    :tie-breaks [
+      2
+      3
+      4
+      5
+      6
+      7
+      13
+      14
+      15
+      16
+      17
+      19
+      20
+      21
+      22
+      23
+      25
+      26
+      27
+      28
+      29
+      30
+      31
+      35]}
   :counts-strict {
     :success false
     :tie-breaks []

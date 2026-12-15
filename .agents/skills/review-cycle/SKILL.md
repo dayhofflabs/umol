@@ -1,6 +1,6 @@
 ---
 name: review-cycle
-description: Apply when asked to run a review cycle — a structured review-and-refutation pass over a named crate, module group, or type family that produces a dated review document and changes no code. Trigger on "review cycle", "adversarial review", or a request to audit construction and fallibility, nomenclature, module structure, tests and generators, or documentation against the repository guides. Covers the pinned-snapshot and worktree isolation rules, the review and refutation roles with their weighted stance, per-area agent obligations, and the review-document output.
+description: Apply when asked to run a review cycle — a structured review-and-refutation pass over a named crate, module group, or type family that produces a dated review document and changes no code. Trigger on "review cycle", "adversarial review", or a request to audit construction and fallibility, nomenclature, module structure, tests and generators, or documentation against the repository guides. Covers the review checkout and pinned commit, the review and refutation roles with their weighted stance, per-area agent obligations, and the review-document output.
 ---
 
 # Review cycle
@@ -13,23 +13,20 @@ living guides and skills relevant to the reviewed area.
 
 - One cycle covers one named target: a crate, a module group, or a cross-module type family. The
   invoker names the target; this skill does not select one.
-- Pin one commit for the whole cycle and record it in the review document. Create each agent's
-  worktree explicitly with `git worktree add --detach <path> <pinned-commit>` and pass the path
-  in the agent's instructions; do not rely on tooling that snapshots the current working state,
-  which in a concurrently developed checkout is not the pinned commit. Remove the worktrees once
-  the review document is written.
+- Use the current checkout for the whole cycle unless the user designates another. Give all
+  agents the same path and pinned commit. Record the commit in the review document.
+- If the review cannot run in place, ask the user how to proceed before creating another
+  worktree or copying the repository.
 - Precondition: verify that every normative source the cycle will cite — the guides, the
   relevant skills, and this skill — exists at the pinned commit. If any is missing, stop and
   have it committed before launching agents.
-- Never build, edit, or sample in the primary checkout; concurrent development there must remain
-  untouched.
 
 ## Roles
 
 - One review agent per review area of the guide (construction/integrity/fallibility,
   nomenclature, module structure and visibility, tests and generators, documentation); a small
-  target may merge areas. Review agents read code, run tests, and sample generators in their own
-  worktree only.
+  target may merge areas. Review agents read code, run tests, and sample generators in the
+  shared review checkout.
 - Assign the production-use and method-boundary checks below to the structure/visibility area,
   and the name/behavior checks to nomenclature. Include their evidence in refutation; these
   checks do not require additional agents.
@@ -108,7 +105,6 @@ staged implementation plan.
 
 ## Prohibitions
 
-- No code edits anywhere, including the review worktrees; generator-sampling instrumentation is
-  discarded with its worktree.
+- Leave the reviewed source untouched. Keep temporary generator instrumentation in each
+  agent's own scratch directory and discard it after use.
 - No finding without its recorded defense argument and deferral check.
-- No builds or test runs in the primary checkout.

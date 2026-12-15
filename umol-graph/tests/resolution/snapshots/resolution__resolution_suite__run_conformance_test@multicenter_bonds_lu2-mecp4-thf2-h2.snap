@@ -91,7 +91,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 1 :attrs :triple :donors [19 20 21 22 23]}
         {:acceptor 1 :attrs :triple :donors [25 26 27 28 29]}
         {:acceptor 1 :attrs :single :donors [31]}]
-      :multicenter-bonds [{:atoms [0 36 1] :attrs "[0,2,0]"} {:atoms [0 37 1] :attrs "[0,2,0]"}]}
+      :multicenter-bonds [
+        {:atoms [0 36 1] :attrs "[0,2,0]"}
+        {:atoms [0 37 1] :attrs "[0,2,0]"}]}
     :success true
     :tie-breaks []}
   :atom-typing-strict {
@@ -182,7 +184,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 1 :attrs :triple :donors [19 20 21 22 23]}
         {:acceptor 1 :attrs :triple :donors [25 26 27 28 29]}
         {:acceptor 1 :attrs :single :donors [31]}]
-      :multicenter-bonds [{:atoms [0 36 1] :attrs "[0,2,0]"} {:atoms [0 37 1] :attrs "[0,2,0]"}]}
+      :multicenter-bonds [
+        {:atoms [0 36 1] :attrs "[0,2,0]"}
+        {:atoms [0 37 1] :attrs "[0,2,0]"}]}
     :success true
     :tie-breaks []}
   :counts-most-saturated {
@@ -273,7 +277,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 1 :attrs :triple :donors [19 20 21 22 23]}
         {:acceptor 1 :attrs :triple :donors [25 26 27 28 29]}
         {:acceptor 1 :attrs :single :donors [31]}]
-      :multicenter-bonds [{:atoms [0 36 1] :attrs "[0,2,0]"} {:atoms [0 37 1] :attrs "[0,2,0]"}]}
+      :multicenter-bonds [
+        {:atoms [0 36 1] :attrs "[0,2,0]"}
+        {:atoms [0 37 1] :attrs "[0,2,0]"}]}
     :success true
     :tie-breaks []}
   :counts-strict {
@@ -364,6 +370,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 1 :attrs :triple :donors [19 20 21 22 23]}
         {:acceptor 1 :attrs :triple :donors [25 26 27 28 29]}
         {:acceptor 1 :attrs :single :donors [31]}]
-      :multicenter-bonds [{:atoms [0 36 1] :attrs "[0,2,0]"} {:atoms [0 37 1] :attrs "[0,2,0]"}]}
+      :multicenter-bonds [
+        {:atoms [0 36 1] :attrs "[0,2,0]"}
+        {:atoms [0 37 1] :attrs "[0,2,0]"}]}
     :success true
     :tie-breaks []}}

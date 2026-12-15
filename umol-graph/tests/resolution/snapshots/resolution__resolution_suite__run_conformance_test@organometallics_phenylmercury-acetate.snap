@@ -6,7 +6,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :atom-typing-most-saturated {
     :output {
       :aromatic-systems [{:atoms [5 6 7 8 9 10] :attrs "[1,1,1,1,1,1]"}]
-      :atoms ["C#h3" "C" "O#n2" "O#n2" "Hg#n5" "C" "C#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "C#h3"
+        "C"
+        "O#n2"
+        "O#n2"
+        "Hg#n5"
+        "C"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :single]
         [1 2 :double]
@@ -40,7 +51,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :counts-most-saturated {
     :output {
       :aromatic-systems [{:atoms [5 6 7 8 9 10] :attrs "[1,1,1,1,1,1]"}]
-      :atoms ["C#h3" "C" "O#n2" "O#n2" "Hg#n5" "C" "C#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "C#h3"
+        "C"
+        "O#n2"
+        "O#n2"
+        "Hg#n5"
+        "C"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :single]
         [1 2 :double]

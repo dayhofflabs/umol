@@ -19,4 +19,7 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :bonds [[0 1 :single] [0 2 :single] [0 3 :single]]}
     :success true
     :tie-breaks [0]}
-  :counts-strict {:success false :tie-breaks [] :unresolved {0 ["C#u#v3#a!" "C#h#v3#a!"]}}}
+  :counts-strict {
+    :success false
+    :tie-breaks []
+    :unresolved {0 ["C#u#v3#a!" "C#h#v3#a!"]}}}

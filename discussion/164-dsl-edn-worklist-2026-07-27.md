@@ -6,7 +6,9 @@ Relates: [105](105-dsl-fixes-2026-06-06.md),
 [115](115-variable-facility-2026-06-16.md),
 [153](153-format-parsing-outstanding-tasks-2026-07-18.md),
 [169](169-dsl-metadata-context-2026-07-27.md),
-[197](197-deferred-dsl-features-2026-08-16.md)
+[197](197-deferred-dsl-features-2026-08-16.md),
+[271](271-edn-conformance-2026-12-12.md),
+[273](273-molecular-dsl-parsing-2026-12-13.md)
 
 ## Scope
 
@@ -83,6 +85,10 @@ indexed by doc 197; they are not redesigned here.
 
 External SMILES, MOL, and SDF entry points remain in umol-io and are tracked by
 docs 112 and 153.
+
+[273](273-molecular-dsl-parsing-2026-12-13.md) tracks the molecular DSL
+reader issues identified during the EDN review, including embedded grammar
+locations, reader costs and integer representation.
 
 ## Source-preserving EDN
 

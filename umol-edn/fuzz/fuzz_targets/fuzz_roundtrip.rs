@@ -10,9 +10,9 @@ fuzz_target!(|data: &str| {
         assert_eq!(val, reparsed, "roundtrip mismatch: {displayed}");
     }
 
-    // Permissive config: unknown tags allowed, duplicate keys last-wins.
+    // Permissive config: unqualified user tags allowed, duplicate keys last-wins.
     let permissive = ParseConfig {
-        allow_unknown_tags: true,
+        allow_unqualified_user_tags: true,
         duplicate_keys: DuplicateKeyPolicy::LastWins,
         ..Default::default()
     };
@@ -20,6 +20,9 @@ fuzz_target!(|data: &str| {
         let displayed = val.to_string();
         let reparsed =
             read_string_with(&displayed, &permissive).expect("display produced unparseable EDN");
-        assert_eq!(val, reparsed, "roundtrip mismatch (permissive): {displayed}");
+        assert_eq!(
+            val, reparsed,
+            "roundtrip mismatch (permissive): {displayed}"
+        );
     }
 });

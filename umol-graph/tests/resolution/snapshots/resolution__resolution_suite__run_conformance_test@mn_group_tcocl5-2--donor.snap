@@ -5,7 +5,14 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :atoms ["Tc#c+3#n" "O#n2" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3"]
+      :atoms [
+        "Tc#c+3#n"
+        "O#n2"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"]
       :bonds [[0 1 :double]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
@@ -17,7 +24,14 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :atom-typing-strict {
     :output {
-      :atoms ["Tc#c+3#n" "O#n2" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3"]
+      :atoms [
+        "Tc#c+3#n"
+        "O#n2"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"]
       :bonds [[0 1 :double]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
@@ -29,7 +43,14 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-most-saturated {
     :output {
-      :atoms ["Tc#c+3#n" "O#n2" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3"]
+      :atoms [
+        "Tc#c+3#n"
+        "O#n2"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"]
       :bonds [[0 1 :double]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}
@@ -41,7 +62,14 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-strict {
     :output {
-      :atoms ["Tc#c+3#n" "O#n2" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3" "Cl#c-#n3"]
+      :atoms [
+        "Tc#c+3#n"
+        "O#n2"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"
+        "Cl#c-#n3"]
       :bonds [[0 1 :double]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [2]}

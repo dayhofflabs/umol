@@ -9,6 +9,10 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["edn", "parser", "data-format", "clojure"]
 description = "EDN (Extensible Data Notation) parser, formatter, and serde integration."
+autobenches = false
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lib]
 bench = false
@@ -19,13 +23,14 @@ zmij = "1.0"
 memchr = "2.7"
 hashbrown = { version = "0.17", features = ["default-hasher"] }
 thiserror = "2.0"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 winnow = "1.0"
 
 indexmap = { version = "2", optional = true }
-serde = { version = "1.0", features = ["derive"], optional = true }
+serde = { version = "1.0", optional = true }
 num-bigint = { version = "0.4", optional = true }
 bigdecimal = { version = "0.4", optional = true }
-chrono = { version = "0.4", optional = true }
+jiff = { version = "1", default-features = false, features = ["perf-inline"], optional = true }
 uuid = { version = "1.0", optional = true }
 umol-edn-macros = { path = "../umol-edn-macros", version = "0.12.0", optional = true }
 
@@ -33,7 +38,7 @@ umol-edn-macros = { path = "../umol-edn-macros", version = "0.12.0", optional = 
 serde = ["dep:serde"]
 indexmap = ["dep:indexmap"]
 bignum = ["dep:num-bigint", "dep:bigdecimal"]
-chrono = ["dep:chrono"]
+jiff = ["dep:jiff"]
 uuid = ["dep:uuid"]
 macros = ["dep:umol-edn-macros"]
 
@@ -46,16 +51,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 [[test]]
-name = "conformance"
-required-features = ["serde"]
-
-[[test]]
 name = "derives"
 required-features = ["macros"]
-
-[[test]]
-name = "import_paths"
-required-features = ["serde", "macros"]
 
 [[test]]
 name = "macros"

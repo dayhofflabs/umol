@@ -6,7 +6,19 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :atoms ["Be#h" "Be#h" "H" "H" "N" "C#h3" "C#h3" "C#h3" "N" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "Be#h"
+        "Be#h"
+        "H"
+        "H"
+        "N"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "N"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [4 5 :single]
         [4 6 :single]
@@ -17,12 +29,26 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [4]}
         {:acceptor 1 :attrs :single :donors [8]}]
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[1,1,0]"} {:atoms [0 3 1] :attrs "[0,1,1]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[1,1,0]"}
+        {:atoms [0 3 1] :attrs "[0,1,1]"}]}
     :success true
     :tie-breaks []}
   :atom-typing-strict {
     :output {
-      :atoms ["Be#h" "Be#h" "H" "H" "N" "C#h3" "C#h3" "C#h3" "N" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "Be#h"
+        "Be#h"
+        "H"
+        "H"
+        "N"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "N"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [4 5 :single]
         [4 6 :single]
@@ -33,12 +59,26 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [4]}
         {:acceptor 1 :attrs :single :donors [8]}]
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[1,1,0]"} {:atoms [0 3 1] :attrs "[0,1,1]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[1,1,0]"}
+        {:atoms [0 3 1] :attrs "[0,1,1]"}]}
     :success true
     :tie-breaks []}
   :counts-most-saturated {
     :output {
-      :atoms ["Be#h" "Be#h" "H" "H" "N" "C#h3" "C#h3" "C#h3" "N" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "Be#h"
+        "Be#h"
+        "H"
+        "H"
+        "N"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "N"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [4 5 :single]
         [4 6 :single]
@@ -49,12 +89,26 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [4]}
         {:acceptor 1 :attrs :single :donors [8]}]
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[1,1,0]"} {:atoms [0 3 1] :attrs "[0,1,1]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[1,1,0]"}
+        {:atoms [0 3 1] :attrs "[0,1,1]"}]}
     :success true
     :tie-breaks []}
   :counts-strict {
     :output {
-      :atoms ["Be#h" "Be#h" "H" "H" "N" "C#h3" "C#h3" "C#h3" "N" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "Be#h"
+        "Be#h"
+        "H"
+        "H"
+        "N"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "N"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [4 5 :single]
         [4 6 :single]
@@ -65,6 +119,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [4]}
         {:acceptor 1 :attrs :single :donors [8]}]
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[1,1,0]"} {:atoms [0 3 1] :attrs "[0,1,1]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[1,1,0]"}
+        {:atoms [0 3 1] :attrs "[0,1,1]"}]}
     :success true
     :tie-breaks []}}

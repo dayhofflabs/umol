@@ -1186,12 +1186,24 @@ def test_edits_parse_render_defaults():
     assert parsed.render(defaults=defaults) == source
 
 
-def test_edits_parse_error():
-    with pytest.raises(
-        ParseError,
-        match="^EDN parse: trailing content at byte 4$",
-    ):
-        Edits.parse("not edn")
+@pytest.mark.parametrize(
+    "source,message",
+    [
+        pytest.param(
+            "not",
+            "^EDN parse: type mismatch at <root>: expected vector of edits, got symbol$",
+            id="type-mismatch",
+        ),
+        pytest.param(
+            "[] []",
+            "^EDN parse: trailing content at byte 3$",
+            id="trailing-content",
+        ),
+    ],
+)
+def test_edits_parse_error(source, message):
+    with pytest.raises(ParseError, match=message):
+        Edits.parse(source)
 
 
 @pytest.mark.parametrize(

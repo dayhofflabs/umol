@@ -1296,7 +1296,7 @@ mod tests {
     use pretty_assertions::assert_eq;
     use rstest::*;
     use umol_chem::element::Element;
-    use umol_edn::read_string;
+    use umol_edn::{read_string, ParseError as EdnParseError};
 
     use super::*;
     use crate::ir::constraint::RingScope;
@@ -1845,6 +1845,59 @@ mod tests {
         let tree = read_string(input).unwrap();
         let via_tree = AtomDsl::from_edn(&tree).unwrap();
         assert_eq!(via_stream, via_tree);
+    }
+
+    #[rstest]
+    #[case::integer("7", "int")]
+    #[case::keyword("#_ 3 :carbon", "keyword")]
+    #[case::vector("[1 2]", "vector")]
+    fn test_atom_dsl_from_edn_str_error(#[case] input: &str, #[case] got: &'static str) {
+        let expected = DeError::TypeMismatch {
+            expected: "string",
+            got,
+            path: vec![],
+        };
+        let tree = read_string(input).unwrap();
+        assert_eq!(AtomDsl::from_edn(&tree), Err(expected.clone()));
+        assert_eq!(AtomDsl::from_edn_str(input), Err(EdnError::De(expected)));
+    }
+
+    #[rstest]
+    #[case::bare(r#""C#z""#, "@0")]
+    #[case::comment(";é\r\n \"C#z\"", "@6")]
+    #[case::discard("#_ \"é\",\u{2003}\"C#z\" #_ 3", "@11")]
+    fn test_atom_dsl_from_edn_str_subgrammar(#[case] input: &str, #[case] path: &str) {
+        let tree = read_string(input).unwrap();
+        let message = "unknown atom predicate: #z";
+        assert_eq!(
+            AtomDsl::from_edn(&tree),
+            Err(DeError::subgrammar("atom", message))
+        );
+        assert_eq!(
+            AtomDsl::from_edn_str(input),
+            Err(EdnError::De(DeError::Subgrammar {
+                grammar: "atom",
+                message: message.into(),
+                path: vec![path.into()],
+            }))
+        );
+    }
+
+    #[rstest]
+    #[case::non_string("7 8", DeError::TypeMismatch { expected: "string", got: "int", path: vec![] })]
+    #[case::subgrammar(r#""C#z" 8"#, DeError::Subgrammar { grammar: "atom", message: "unknown atom predicate: #z".into(), path: vec!["@0".into()] })]
+    #[case::discard("7 #_ [", DeError::TypeMismatch { expected: "string", got: "int", path: vec![] })]
+    fn test_atom_dsl_from_edn_str_conversion(#[case] input: &str, #[case] error: DeError) {
+        assert_eq!(AtomDsl::from_edn_str(input), Err(EdnError::De(error)));
+    }
+
+    #[rstest]
+    #[case::trailing(r#""C" 8"#, EdnParseError::TrailingContent { offset: 4 })]
+    #[case::escape(r#""\q""#, EdnParseError::InvalidEscape { offset: 1 })]
+    fn test_atom_dsl_from_edn_str_syntax(#[case] input: &str, #[case] error: EdnParseError) {
+        let expected = EdnError::Parse(error);
+        assert_eq!(read_string(input), Err(expected.clone()));
+        assert_eq!(AtomDsl::from_edn_str(input), Err(expected));
     }
 
     #[rustfmt::skip]

@@ -1,189 +1,350 @@
-//! EDN (Extensible Data Notation) reader, writer, and Rust type bindings.
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+//! Read, convert and write EDN (Extensible Data Notation).
 //!
-//! # Data flow
+//! The [crate specification](https://github.com/dayhofflabs/umol/blob/0e30add06aca805c11c3c2b092fdd120c37e03d6/umol-edn/spec/edn-spec.md)
+//! describes the supported grammar, extensions, equality rules and reader limits.
 //!
-//! ```text
-//! EDN text ── read_string ──▶ Edn tree ── FromEdn ──▶ Rust value
-//! Rust value ── ToEdn ──────▶ Edn tree ── to_string_with ──▶ EDN text
-//! ```
+//! # Choosing a reader
 //!
-//! [`FromEdn`] / [`ToEdn`] are the primary conversion traits and cover
-//! the full EDN data model: keywords, symbols, lists, sets, tagged literals,
-//! and arbitrary-precision numbers. [`FormatConfig`] drives the
-//! pretty-printer.
+//! | Goal | Entry point | What it builds |
+//! | --- | --- | --- |
+//! | Inspect one form | [`read_string`] or [`read_string_with`] | One [`Edn`] tree |
+//! | Read several forms | [`Reader`], [`read_all`] or [`read_all_with`] | One tree at a time or a vector of trees |
+//! | Convert an existing tree | [`FromEdn::from_edn`] | A Rust value, borrowing from the input where supported |
+//! | Convert one complete input | [`FromEdn::from_edn_str`] | A Rust value via the type's cursor reader |
+//! | Read part of an input | [`FromEdn::from_edn_stream`] or [`EdnStreamDeserializer`] | One value or a slice, leaving the cursor at the next boundary |
+//! | Use an existing `Deserialize` implementation | `serde::from_str` or `serde::EdnStreamDeserializer` | A tree per form, then the Rust value |
 //!
-//! Hot types may override [`FromEdn::from_edn_str`] to fuse parsing and
-//! construction in a single pass, bypassing the intermediate tree.
-//!
-//! # Choosing the right entry point
-//!
-//! ## Parsing (EDN text → Rust)
-//!
-//! | Function | Input | Output | Notes |
-//! |---|---|---|---|
-//! | [`read_string`] | `&str` | `Edn<'a>` | Zero-copy tree; borrows from input |
-//! | [`read_string_with`] | `&str`, [`ParseConfig`] | `Edn<'a>` | Custom tag readers, dup-key policy |
-//! | [`read_all`] | `&str` | `Vec<Edn<'a>>` | Multiple top-level forms |
-//! | [`read_all_with`] | `&str`, [`ParseConfig`] | `Vec<Edn<'a>>` | Multiple forms + config |
-//! | `T::from_edn(&edn)` | `&Edn` | `T` | Tree → typed value via [`FromEdn`] |
-//! | `T::from_edn_str(s)` | `&str` | `T` | Fused parse+deserialize (overridable) |
-//! | [`serde::from_str`] | `&str` | `T: Deserialize` | serde path (requires `serde` feature) |
-//! | [`serde::from_value`] | `Edn` (owned) | `T: Deserialize` | serde path from tree |
-//! | [`serde::from_value_ref`] | `&Edn` | `T: Deserialize` | serde path, borrows tree |
-//!
-//! ## Output (Rust → EDN text)
-//!
-//! | Function | Input | Output | Notes |
-//! |---|---|---|---|
-//! | `val.to_edn()` | `&T` | `Edn<'_>` | Tree via [`ToEdn`], borrows from value |
-//! | `edn.to_string()` | `&Edn` | `String` | Compact one-line format |
-//! | `edn.to_string_with(cfg)` | `&Edn`, [`FormatConfig`] | `String` | Pretty-printed |
-//! | [`serde::to_string`] | `&T: Serialize` | `String` | serde path (requires `serde` feature) |
-//! | [`serde::to_string_pretty`] | `&T: Serialize` | `String` | serde path, default pretty config |
-//! | [`serde::to_string_with`] | `&T`, [`FormatConfig`] | `String` | serde path + custom format |
-//! | [`serde::to_value`] | `&T: Serialize` | `Edn<'static>` | serde → owned tree |
-//!
-//! # Type families
-//!
-//! **Core types** — always available, no feature flags:
-//!
-//! - [`Edn<'a>`](Edn) — parsed value tree. Borrows string data from the
-//!   input buffer via `'a`. Call [`Edn::into_owned`] to get an `Edn<'static>`
-//!   when the tree must outlive the source.
-//! - [`EdnKeyword<'a>`](EdnKeyword), [`EdnSymbol<'a>`](EdnSymbol) — EDN `:keyword`
-//!   and `symbol` values.
-//! - [`EdnMap<'a>`](EdnMap), [`EdnSet<'a>`](EdnSet),
-//!   [`EdnSeq<'a>`](EdnSeq) — map, set, and ordered-sequence containers.
-//! - [`EdnKeyRef`] — borrow-friendly lookup key for maps and sets without
-//!   allocating an `Edn` node.
-//! - [`FromEdn`], [`ToEdn`] — conversion traits.
-//! - [`ParseConfig`], [`FormatConfig`] — reader and writer configuration.
-//! - [`Reader`] — streaming pull parser.
-//! - [`EdnMapHelper`] — keyword-keyed map reader with required/optional
-//!   field tracking and unknown-key detection.
-//! - [`EdnStreamDeserializer`] — byte-level streaming parser for fused
-//!   `FromEdn::from_edn_str` overrides.
-//!
-//! **[`serde`] module** — wrapper types and serde-feature functions:
-//!
-//! Wrapper types ([`EdnKeyword`], [`EdnSymbol`], [`serde::EdnList`],
-//! [`serde::EdnSet`], [`serde::EdnTagged`],
-//! [`serde::DynEdn`]) carry EDN-only constructs through any serialization
-//! format. Through the EDN serializer they preserve full fidelity; through
-//! JSON or other formats they degrade to the closest equivalent.
-//!
-//! With the `serde` feature enabled, the module also re-exports
-//! [`serde::from_str`], [`serde::to_string`], [`serde::EdnDeserializer`],
-//! [`serde::EdnSerializer`], and related functions.
-//!
-//! # Lifetimes
-//!
-//! `Edn<'a>` borrows string data from the input buffer. This avoids
-//! allocation for the common parse-inspect-discard pattern:
+//! A tree can borrow names and unescaped strings. Escapes require decoding
+//! into owned text and collections have their own storage. [`Edn::into_owned`]
+//! detaches the tree from the input.
 //!
 //! ```rust
-//! # use umol_edn::{read_string, Edn};
-//! let input = r#"{:name "water" :atoms ["H" "H" "O"]}"#;
-//! let edn = read_string(input).unwrap();
-//! // `edn` borrows from `input` — no heap copies for string values.
+//! use std::borrow::Cow;
+//! use umol_edn::{read_string, Edn};
+//!
+//! let row = read_string(r#"{:city "Lyon" :address "Rue du Port\nLyon"}"#).unwrap();
+//! assert!(matches!(row["city"], Edn::Str(Cow::Borrowed("Lyon"))));
+//! assert!(matches!(row["address"], Edn::Str(Cow::Owned(_))));
 //! ```
 //!
-//! When the tree must outlive the input, call [`Edn::into_owned`] to get
-//! an `Edn<'static>`.
+//! # Native conversion
 //!
-//! For [`FromEdn`] implementations: types that own all their data implement
-//! `FromEdn<'de>` for any `'de`. Types that borrow strings tie `'de` to
-//! their own lifetime. See the [`FromEdn`] trait docs for details.
+//! The default [`FromEdn::from_edn_stream`] builds a tree for one value.
+//! Native derives, common scalars and sequences read directly. Each nested
+//! type chooses its own implementation. The cursor can also skip a form
+//! after checking just its [readability](EdnStreamDeserializer::read_value_slice).
+//!
+//! ```rust
+//! use umol_edn::{EdnStreamDeserializer, FromEdn};
+//!
+//! let mut input = EdnStreamDeserializer::new("[7 9] :end");
+//! let pair = <(i64, i64)>::from_edn_stream(&mut input).unwrap();
+//! assert_eq!(pair, (7, 9));
+//! assert_eq!(input.read_keyword_name().unwrap(), "end");
+//! input.expect_eof().unwrap();
+//! ```
+//!
+//! [`ToEdn::to_edn`] returns an `Edn<'static>` tree that can outlive the
+//! receiver. It copies dynamic strings and can borrow static names.
+//! Use `to_string()` for compact output with sorted maps and sets or
+//! [`Edn::to_string_with`] for configurable layout. For values constructed
+//! directly, see [`Edn`] for the requirements on names, payloads and floats.
+//!
+//! # Serde
+//!
+//! The [`serde`] module provides wrappers such as [`serde::DynEdn`] in every
+//! build. The `serde` feature adds Serde conversions. `serde::from_value`
+//! consumes a tree and `serde::from_value_ref` clones it. `serde::to_string`
+//! writes compact EDN directly. `serde::to_string_pretty` and
+//! `serde::to_string_with` build a tree with `serde::to_value` before layout.
+//! Other formats can lose EDN type distinctions or reject a value, for
+//! example a map with a vector key in JSON.
 //!
 //! # Features
 //!
+//! No optional features are enabled by default.
+//!
 //! | Feature | Adds |
-//! |---|---|
-//! | `serde` | [`serde::from_str`], [`serde::to_string`], [`serde::EdnDeserializer`], [`serde::EdnSerializer`] |
-//! | `bignum` | `Edn::BigInt`, `Edn::BigDecimal`, [`serde::EdnBigInt`], [`serde::EdnBigDecimal`] |
-//! | `chrono` | [`inst_to_edn`] — tag reader for `#inst` → `chrono::DateTime` |
-//! | `uuid` | [`uuid_to_edn`] — tag reader for `#uuid` → `uuid::Uuid` |
-//! | `macros` | `#[derive(FromEdn, ToEdn)]`, `edn!` literal macro, field/container attributes |
+//! | --- | --- |
+//! | `macros` | Native derives and the `edn!` literal constructor |
+//! | `serde` | Serde traits, adapters and conversion functions in [`serde`] |
+//! | `indexmap` | Native `IndexMap` conversions. [`EdnMap`] still has unspecified iteration order. |
+//! | `bignum` | `N` integers, `M` decimals, integer promotion beyond `i64` and the corresponding wrappers |
+//! | `jiff` | Read `#inst`, compare by timestamp and convert `jiff::Timestamp` with `inst_to_edn` |
+//! | `uuid` | Read `#uuid`, compare by UUID and convert `uuid::Uuid` with `uuid_to_edn` |
+//!
+//! If you rename `umol-edn` in Cargo.toml, `edn!` and both derives use the
+//! new name automatically. For example, a dependency named `edn` lets you
+//! write `use edn::{edn, FromEdn, ToEdn};`.
 //!
 //! # Derive attributes
 //!
 //! The `macros` feature enables `#[derive(FromEdn)]` and `#[derive(ToEdn)]`.
+//! The derives support types without generic parameters. Implement the
+//! traits directly for types with lifetime, type or const parameters.
+//!
+//! ```rust
+//! # #[cfg(feature = "macros")]
+//! # {
+//! use umol_edn::{FromEdn, ToEdn};
+//!
+//! #[derive(FromEdn, ToEdn)]
+//! struct City {
+//!     city_name: String,
+//!     population: Option<u32>,
+//! }
+//!
+//! let city = City::from_edn_str(r#"{:city-name "Lyon"}"#).unwrap();
+//! assert_eq!(city.population, None);
+//! assert_eq!(city.to_edn().to_string(), r#"{:city-name "Lyon"}"#);
+//! # }
+//! ```
 //!
 //! ## Container attributes (`#[edn(...)]` on the type)
 //!
 //! | Attribute | Derives | Effect |
 //! |---|---|---|
 //! | `transparent` | Both | Single-field struct delegates to inner type |
-//! | `deny_unknown_fields` | `FromEdn` | Error on unrecognized map keys |
-//! | `default` | `FromEdn` | All fields optional via `Default::default()` |
+//! | `deny_unknown_fields` | `FromEdn` | Reject unrecognized map keys on a named struct |
+//! | `default` | `FromEdn` | Default missing named fields on structs and enum variants |
+//!
+//! `transparent` requires a single named or tuple field. For `FromEdn` it
+//! cannot be combined with other container attributes.
 //!
 //! ## Field attributes (`#[edn(...)]` on a field)
+//!
+//! Both derives check field and variant names at compile time. Use a valid
+//! keyword name without the leading colon, such as `#[edn(rename = "app/é")]`.
+//! Within a struct or named variant, keys must be distinct after renaming or
+//! kebab-case conversion. Only `skip` exempts a field.
 //!
 //! | Attribute | Derives | Effect |
 //! |---|---|---|
 //! | `rename = "key"` | Both | Override the EDN keyword for this field |
 //! | `default` | `FromEdn` | Use `Default::default()` when key is missing |
-//! | `skip` | Both | Omit from ser; use `Default::default()` on deser |
-//! | `skip_if = "path"` | `ToEdn` | Omit from ser when `path(&field)` is true |
+//! | `skip` | Both | Omit the key or tuple position and use `Default::default()` on input |
+//! | `skip_if = "path"` | `ToEdn` | Omit the field when `path(&field)` is true. The predicate may share the field's name. |
+//!
+//! A missing named `Option<T>` field becomes `None`. A present value,
+//! including `nil`, is read as `T`. On output `None` omits the field unless
+//! `skip_if` supplies a predicate, in which case that predicate decides.
+//! A newtype variant with its only field skipped uses the unit spelling.
+//! A transparent wrapper with its field skipped writes `nil` and consumes
+//! one ignored input form.
 //!
 //! ## Variant attributes (`#[edn(...)]` on an enum variant)
+//!
+//! Each variant must have a distinct EDN name. For a unit variant named
+//! `DarkBlue`, `FromEdn` accepts `:dark-blue`, `"dark-blue"` and
+//! `{:dark-blue nil}`. `ToEdn` always writes `:dark-blue`. Data variants use
+//! a single-entry map such as `{:count 3}`, `{:point [3 5]}` or
+//! `{:size {:width 3 :height 5}}`.
 //!
 //! | Attribute | Derives | Effect |
 //! |---|---|---|
 //! | `rename = "key"` | Both | Override the variant's kebab-case name |
 //!
-//! # ParseConfig / FormatConfig
+//! # Reader settings
 //!
-//! [`ParseConfig`] controls the reader: duplicate-key policy, tag reader
-//! registry, unknown-tag behavior. [`FormatConfig`] controls output:
-//! indentation, line width, map key sorting. Both have sensible defaults
-//! via `Default::default()`.
+//! [`read_string`], [`read_all`] and [`Reader`] reject duplicate map keys
+//! and set members by default.
+//! [`DuplicateKeyPolicy::LastWins`] applies only to maps.
+//! [`ParseConfig`] also controls custom tag readers and whether user tags
+//! may omit a namespace. Reading `#inst` requires `jiff` and reading
+//! `#uuid` requires `uuid`. A missing feature produces [`ParseError::UnsupportedFeature`]
+//! before the reader processes the payload. With the feature enabled,
+//! the reader validates the string before calling a custom reader.
+//! Skipping, slicing, direct construction and writing work with either
+//! feature disabled. For equality of directly constructed tags, see [`Edn`].
 //!
 //! ```rust
 //! # use umol_edn::{read_string_with, ParseConfig, DuplicateKeyPolicy};
 //! let mut cfg = ParseConfig::default();
 //! cfg.duplicate_keys = DuplicateKeyPolicy::LastWins;
-//! let edn = read_string_with(r#"{:a 1 :a 2}"#, &cfg).unwrap();
+//! let edn = read_string_with("{:a 1 :a 2}", &cfg).unwrap();
+//! assert_eq!(edn["a"].as_i64(), Some(2));
 //! ```
 
 #[cfg(feature = "bignum")]
-pub(crate) mod bigdecimal;
-#[cfg(feature = "bignum")]
-pub(crate) mod bigint;
-pub(crate) mod collections;
-pub(crate) mod config;
-mod display;
-pub(crate) mod dyn_edn;
-pub(crate) mod edn;
-pub(crate) mod error;
-pub(crate) mod formatter;
-pub(crate) mod list;
-pub(crate) mod parser;
-pub(crate) mod reader;
-pub(crate) mod set;
-pub(crate) mod streaming;
-pub(crate) mod tagged;
-pub(crate) mod tags;
-pub(crate) mod traits;
-
-#[cfg(feature = "serde")]
-pub(crate) mod de;
-#[cfg(feature = "serde")]
-pub(crate) mod ser;
+mod bigdecimal;
+mod collections;
+mod config;
+mod edn;
+mod error;
+mod format;
+mod parser;
+mod tags;
+mod traits;
 
 pub use collections::{EdnKeyRef, EdnMap, EdnMapHelper, EdnSeq, EdnSet};
 pub use config::{DuplicateKeyPolicy, ParseConfig, TagFn, TagReaders};
 pub use edn::{Edn, EdnKeyword, EdnSymbol};
 pub use error::{DeError, EdnError, ParseError, SerError};
-pub use formatter::FormatConfig;
-pub use reader::{read_all, read_all_with, read_string, read_string_with, Reader};
-pub use streaming::EdnStreamDeserializer;
-#[cfg(feature = "chrono")]
+pub use format::FormatConfig;
+pub use parser::tree::{read_all, read_all_with, read_string, read_string_with, Reader};
+pub use parser::EdnStreamDeserializer;
+#[cfg(feature = "jiff")]
 pub use tags::inst_to_edn;
 #[cfg(feature = "uuid")]
 pub use tags::uuid_to_edn;
 pub use traits::{FromEdn, ToEdn};
 #[cfg(feature = "macros")]
-pub use umol_edn_macros::{edn, FromEdn, ToEdn};
+/// Exactly one value must survive all discards. Joint punctuation such as
+/// `...` and `>=` forms a single symbol. Commas separate ambiguous tokens.
+///
+/// ```rust
+/// use umol_edn::{edn, Edn};
+/// assert_eq!(edn!(1 #_ 2), Edn::Int(1));
+/// assert_eq!(edn!(first-name), Edn::symbol("first-name"));
+/// assert_eq!(edn!("[1 2]"), Edn::string("[1 2]"));
+/// ```
+///
+/// A second value, an incomplete discard or an invalid name fails to compile.
+///
+/// ```compile_fail
+/// use umol_edn::edn;
+/// let _ = edn!(1 2);
+/// ```
+///
+/// ```compile_fail
+/// use umol_edn::edn;
+/// let _ = edn!(1 #_);
+/// ```
+///
+/// ```compile_fail
+/// use umol_edn::edn;
+/// let _ = edn!(:0);
+/// ```
+///
+/// Construction panics on duplicate keys or members. Rust normalizes
+/// `Å` and `Å` to the same identifier. Lists and vectors with equal
+/// elements also collide. Use [`read_string`] for exact name spellings.
+pub use umol_edn_macros::edn;
+#[cfg(feature = "macros")]
+/// Implement [`FromEdn`](trait@FromEdn) to read a struct or enum from an EDN tree or cursor.
+///
+/// # Field names
+///
+/// Read a map by giving each field a distinct keyword name.
+///
+/// ```rust
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// struct Range {
+///     start: i64,
+///     #[edn(rename = "end")]
+///     stop: i64,
+/// }
+///
+/// let range = Range::from_edn_str("{:start 2 :end 5}").unwrap();
+/// assert_eq!((range.start, range.stop), (2, 5));
+/// ```
+///
+/// Omit the leading colon in a rename.
+///
+/// ```compile_fail
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// struct Range {
+///     start: i64,
+///     #[edn(rename = ":end")]
+///     stop: i64,
+/// }
+/// ```
+///
+/// Here both fields would read `:start`.
+///
+/// ```compile_fail
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// struct Range {
+///     start: i64,
+///     #[edn(rename = "start")]
+///     stop: i64,
+/// }
+/// ```
+///
+/// # Transparent wrappers
+///
+/// A transparent wrapper reads its field directly.
+///
+/// ```rust
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// #[edn(transparent)]
+/// struct Count { value: i64 }
+///
+/// assert_eq!(Count::from_edn_str("8").unwrap().value, 8);
+/// ```
+///
+/// The container attribute `default` supplies missing fields when reading
+/// a map. It cannot be combined with `transparent`.
+///
+/// ```compile_fail
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// #[edn(transparent, default)]
+/// struct Count { value: i64 }
+/// ```
+///
+/// # Supported types and attributes
+pub use umol_edn_macros::FromEdn;
+#[cfg(feature = "macros")]
+/// Implement [`ToEdn`](trait@ToEdn) to write a struct or enum as an [`Edn`] value.
+///
+/// # Variant names
+///
+/// Write each unit variant as a distinct keyword. A rename can include
+/// a namespace.
+///
+/// ```rust
+/// use umol_edn::{Edn, ToEdn};
+///
+/// #[derive(ToEdn)]
+/// enum Color {
+///     Red,
+///     #[edn(rename = "paint/crimson")]
+///     Crimson,
+/// }
+///
+/// assert_eq!(Color::Red.to_edn(), Edn::keyword("red"));
+/// assert_eq!(Color::Crimson.to_edn(), Edn::keyword("paint/crimson"));
+/// ```
+///
+/// The name after the slash cannot start with a digit.
+///
+/// ```compile_fail
+/// use umol_edn::ToEdn;
+///
+/// #[derive(ToEdn)]
+/// enum Color {
+///     Red,
+///     #[edn(rename = "paint/1")]
+///     Crimson,
+/// }
+/// ```
+///
+/// Here both variants would write `:red`.
+///
+/// ```compile_fail
+/// use umol_edn::ToEdn;
+///
+/// #[derive(ToEdn)]
+/// enum Color {
+///     Red,
+///     #[edn(rename = "red")]
+///     Crimson,
+/// }
+/// ```
+///
+/// # Supported types and attributes
+pub use umol_edn_macros::ToEdn;
 
 pub mod serde;

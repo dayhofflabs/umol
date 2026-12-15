@@ -1,15 +1,41 @@
 # umol-edn Specification
 
-This document clarifies the
-[EDN specification](https://github.com/edn-format/edn) for the purposes of the
-umol-edn implementation, resolving points where the original specification is
-ambiguous.
+This document describes the EDN forms that umol-edn reads and writes.
+It distinguishes the [informal EDN specification](https://github.com/edn-format/edn)
+from the crate's interpretations, extensions and implementation limits.
 
-## 0. Encoding
+## 0. Encoding and reader limits
 
 EDN input is UTF-8. In Rust this is enforced by the `&str` type — all public
 parsing entry points accept `&str`, which is guaranteed valid UTF-8 by the
 language. There is no encoding detection or BOM handling.
+
+Parse offsets count UTF-8 bytes from zero in the original input, including
+preceding forms and separators. An unexpected end of input is at the byte
+length of the input. Errors returned by a custom tag reader pass through
+unchanged. The callback supplies its own offset.
+
+Single-value readers require one complete form followed only by separators,
+comments and [discards](#3-discard). On well-formed input supported by
+both readers, native conversion from text and conversion from the parsed
+tree produce the same value. A native reader can skip [ignored fields](#13-maps)
+that a tree reader must interpret.
+
+Readers can stop at the first error they detect. They can report different
+errors or locations on invalid input. For example, if `n` expects an integer,
+either the type mismatch on `:n` or the invalid escape in `:text` can
+explain rejection of `{:n [] :text "é\u0041"}`.
+
+The umol-edn readers allow up to 128 simultaneously open forms. Each list,
+vector, map, set, tag or discard counts once. Scalars add no depth. A tag or
+discard stays open until its value is complete. For example, `#_ a #_ b c`
+reaches depth one and `#_ #_ a b c` reaches depth two. Both yield `c`.
+
+Opening a 129th form produces `RecursionLimit` at its first byte. For a set,
+tag or discard this is the `#`. Skipped values count toward the same limit.
+The enclosing map counts as one level while a derived struct reader reads
+or skips each field. The limit places no restriction on constructing
+`Edn` values directly.
 
 ## 1. Whitespace and commas
 
@@ -22,6 +48,12 @@ whitespace.
 Whitespace separates tokens and is otherwise insignificant. Leading and trailing
 whitespace around values is ignored.
 
+A number, character literal or identifier ends at whitespace, a collection
+delimiter (`(`, `)`, `[`, `]`, `{`, `}`), a comment (`;`), or end of input.
+The reader also treats an opening double quote (`"`) and a character-literal
+backslash (`\`) as delimiters. Neither `#` nor `:` ends a token.
+For example, `[1 #_ 2]` yields `[1]`, while `[1#_ 2]` is invalid.
+
 **Ambiguity resolution:** The informal EDN specification does not enumerate
 whitespace. The narrow ASCII set in the
 [proposed grammar](https://github.com/edn-format/edn/issues/56) excluded form feed;
@@ -31,15 +63,51 @@ backslash. Rust's `char::is_whitespace` supplies the Unicode property.
 
 ## 2. Comments
 
-Line comments begin with `;` and extend to the end of the line (or end of
-input). They are equivalent to whitespace.
+Line comments begin with `;` and end at CR, LF, CRLF or end of input.
+CRLF counts as one line ending. Comments are equivalent to whitespace.
+NEL (U+0085), LINE SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029)
+separate tokens outside comments and remain part of the text inside a comment.
 
 ## 3. Discard
 
-`#_` followed by a value discards that value. The discarded value must be
-syntactically valid. `#_ #_ a b` discards both `a` and `b`. `#_` applied to a
-tagged literal discards the entire tagged form (e.g., `#_ #inst "2024"` discards
-the whole `#inst` form).
+`#_` discards the next element. The [EDN discard rule](https://github.com/edn-format/edn#discard)
+requires that element to be readable. In umol-edn, a **readable form** is
+one syntactically complete EDN element. Readability depends only on the text.
+
+- Tokens must follow the spelling and boundary rules, including numeric
+  grammar, identifier syntax and escape sequences.
+- Collection delimiters must match. A map must contain complete key-value
+  pairs after discards.
+- A tag must have a syntactically correct name and one readable payload.
+  Each `#_` must have a readable operand. A discard contributes no element
+  to its enclosing form. For example, `#_ #_ a b c` yields `c`.
+
+Skipping checks readability throughout the form and observes the
+[nesting limit](#0-encoding-and-reader-limits). It performs no semantic
+validation. The reader skips numeric conversion, duplicate checks,
+tag resolution and tag-specific payload checks. It never invokes a
+custom reader inside a skipped form. A readable form can therefore
+fail when interpreted as a value.
+
+| Input | Result | Reason |
+| --- | --- | --- |
+| `#_ #{(1) [1]} 7` | `7` | Equal members matter only when constructing the set. |
+| `#_ #inst 7 :ok` | `:ok` | The tag has a payload. Interpreting `#inst` would require a string. |
+| `#_ 1N 7` | `7` in every build | Skipping the integer requires no `bignum` support. |
+| `#_ 1e+ 7` | Error | The exponent has no digits. |
+| `#_ {:a #_ 1} 7` | Error | The remaining key has no value. |
+
+The same rule applies to `#_`, `read_skip_value`, `read_value_slice` and
+entries skipped by a lenient native reader. `read_value_slice` returns
+the source text of one readable form after leading separators, comments
+and discards. Interpreting that slice applies the usual value rules.
+
+Whitespace, comments and complete discards yield no values. When they exhaust
+the input, `read_all` and the iterators finish normally. The single-value
+reader requires one value and rejects any additional value. A dangling `#_`
+is an error even after a complete value. Both `Reader` and the Serde iterator
+report a parse error once and then stop. A Serde conversion error consumes
+a complete form and leaves the next one available.
 
 ## 4. Nil, booleans
 
@@ -50,52 +118,76 @@ These are case-sensitive. `Nil`, `TRUE`, etc. are symbols, not literals.
 
 ## 5. Integers
 
-Grammar: `[+-]? digit+`
+At the start of a value, an ASCII digit or a sign immediately followed by an
+ASCII digit starts a number. The entire token must match the numeric grammar
+before the reader yields a value. For example, `123abc`, `1-2`, `1:foo` and
+`1e+` each produce `InvalidNumber` at the start of the token, even inside a
+collection or when reading one value at a time.
 
-Parsed as signed 64-bit integer (`i64`). Overflow is an error without the
-`bignum` feature; with `bignum`, overflow silently promotes to
-`Edn::BigInt(num_bigint::BigInt)`.
+An integer matches `[+-]?(0|[1-9][0-9]*)` with an optional `N` suffix.
+The same leading-zero rule applies to the integer part of every number.
+`0`, `-0` and `0e1` are valid. `007`, `007N`, `007M` and `00.5M` are invalid.
 
-The `N` suffix (`42N`) requests arbitrary-precision. Without the `bignum`
-feature this is an error. With `bignum`, parsed as `Edn::BigInt`. The `N`
-suffix is only valid on integers; `3.14N` is rejected.
+Interpreting a number with an `N` or `M` suffix requires the `bignum`
+feature. Without it, the reader returns `UnsupportedFeature`. An invalid
+suffix such as the `N` in `3.14N` or `1e2N` produces `InvalidNumber` in
+either build, even when [skipping](#3-discard).
 
-No integer other than 0 may begin with 0. Leading zeros (`007`) are rejected.
+The tree reader represents unsuffixed integers as `i64`. Overflow is an error
+unless `bignum` is enabled, in which case it promotes the value to `Edn::BigInt`.
+An `N` suffix always selects `Edn::BigInt` with that feature. The native stream's
+`read_i64` accepts only unsuffixed integers in the `i64` range.
+
+Compact, pretty and tree Serde writers use the `i64` range for ordinary
+integers. For a `u64` above `i64::MAX` all three return `SerError::OutOfRange`
+with target `i64`. With `bignum`, use `serde::EdnBigInt` explicitly for
+larger integers. Native `ToEdn` for `usize` panics above `i64::MAX`.
 
 ## 6. Floating-point numbers
 
-Grammar: `[+-]? digit+ ('.' digit+)? ([eE] [+-]? digit+)?`
+After the signed integer part, a number may have a fraction (`\.[0-9]+`),
+an exponent (`[eE][+-]?[0-9]+`), or both in that order. Each requires at least
+one ASCII digit. Leading zeros are permitted in the fraction and exponent.
 
-A number containing `.` or `e`/`E` is a float. Parsed as `f64`.
+When interpreted as a value, an unsuffixed number with a fraction or
+exponent must parse to a finite `f64`.
+`-0.0` and `-0E+2` both preserve the sign bit of negative zero.
+The finite range applies to the EDN value. Conversion to Rust `f32`
+uses the ordinary cast and can round or overflow to infinity.
 
-The `M` suffix (`3.14M`) requests arbitrary-precision decimal. Without the
-`bignum` feature this is an error. With `bignum`, parsed as
-`Edn::BigDecimal(EdnBigDecimal)`, a newtype over `bigdecimal::BigDecimal`
-that adds `Eq`. The `M` suffix is valid on both floats and integers (`42M`
-produces a `BigDecimal` with integer value).
-
-`-0.0` is valid and distinct from `0.0` at the bit level.
+With `bignum`, an `M` suffix selects an arbitrary-precision decimal for any
+of these forms, including integers. For example, `3M`, `3.0M` and `3e0M` all
+produce `Edn::BigDecimal` values. The payload type `EdnBigDecimal` wraps
+`bigdecimal::BigDecimal`.
 
 ## 7. Strings
 
-Delimited by `"`. Supports escape sequences:
+Double quotes delimit a string on both sides. Whitespace is optional next
+to either quote. For example, `{:name"Ada"}` and `{:name "Ada"}` represent the
+same map. Both `["a""b"]` and `[1"x"]` contain two values.
 
-| Escape   | Character                         |
-| -------- | --------------------------------- |
-| `\\`     | backslash                         |
-| `\"`     | double quote                      |
-| `\n`     | newline (0x0A)                    |
-| `\r`     | carriage return (0x0D)            |
-| `\t`     | tab (0x09)                        |
-| `\uNNNN` | unicode code point (4 hex digits) |
+The reader accepts only the five escapes listed in the
+[EDN string rules](https://github.com/edn-format/edn#strings).
 
-Unterminated strings are an error. Unknown escape sequences are an error.
-Literal whitespace and commas inside strings are preserved as content.
+| Escape | Character              |
+| ------ | ---------------------- |
+| `\\`   | backslash              |
+| `\"`   | double quote           |
+| `\n`   | newline (0x0A)         |
+| `\r`   | carriage return (0x0D) |
+| `\t`   | tab (0x09)             |
 
-**Ambiguity resolution:** The EDN spec lists "standard C/Java escape characters
-`\t, \r, \n, \\ and \"`" — exactly five. `\uNNNN` is not explicitly listed but
-is universally expected. umol-edn accepts `\uNNNN` because rejecting it would
-break real-world EDN files.
+Write Unicode characters directly in strings. For example, `"é"` is valid
+and `"\u00E9"` is invalid. The string `"\\u00E9"` contains a literal backslash
+followed by `u00E9`. Outside a string, `\u00E9` denotes the character `é`
+under section 8.
+
+Literal whitespace and commas inside strings are preserved. Writers escape
+only the five characters above. For example, a literal form feed is valid
+string content, whereas `\f` is an invalid escape. An invalid escape reports
+the byte offset of its backslash. If the reader reaches the end of input
+while waiting for a closing quote or an escape code, it reports that byte
+position.
 
 ## 8. Characters
 
@@ -110,9 +202,15 @@ Preceded by `\`. Forms:
 | Named: `\tab`     | tab (0x09)             |
 | Unicode: `\uNNNN` | 4 hex digits           |
 
-A character literal must be followed by a non-symbol character, whitespace, or
-end of input. `\abc` is an error (multi-character sequence that isn't a named
-character).
+A single character is one Unicode scalar, including a delimiter such as
+`\]` or `\;`. The literal `\u` denotes the letter `u`. A Unicode escape
+requires exactly four ASCII hexadecimal digits and must denote a scalar,
+so `\uD800` is invalid.
+
+All three forms require a token boundary as defined in section 1.
+`\ab`, `\λb`, `\spaceb` and `\u0061b` are invalid. In `[\a b]` the space
+separates the character from the symbol. In `[foo\a]`, `[1\a]`, `[:k\space]`
+and `[\a\b]` the backslash introducing the second value ends the first.
 
 A backslash followed directly by any whitespace character defined in section 1
 is invalid, including `\ ` and `\,`. These values use the named forms above or
@@ -124,31 +222,56 @@ for other whitespace characters, comma, ASCII control characters, and DEL.
 
 ## 9. Keywords
 
-Grammar: `:` followed by a symbol name.
+A keyword starts with `:` followed immediately by a name or a qualified
+name as defined in section 10. Examples include `:name`, `:café`, `:mol/Δ`
+and `:nil`. The standalone slash exception is specific to symbols.
+`:`, `::foo`, `:/`, `:/foo`, `:0` and `:-2` are invalid keywords.
 
-The name follows symbol rules: must start with a letter or permitted
-punctuation. Digit-starting keywords (`:0`, `:1`) are not valid.
+The Serde reader accepts keywords and strings for `EdnKeyword`. The
+caller is responsible for the spelling of a name supplied as a string.
+A symbol, character or tagged keyword is a different EDN type and fails
+this conversion. Native `FromEdn` requires a keyword.
 
-Keywords may be namespace-qualified: `:ns/name`. The `/` separates the namespace
-from the name. A bare `:` with no following name is an error.
+**Native Rust enums.** For a unit variant named `DarkBlue`, the derived
+`FromEdn` accepts `:dark-blue`, `"dark-blue"` and `{:dark-blue nil}`.
+The map must contain exactly one entry with a keyword key and a `nil`
+value. The derived `ToEdn` always writes `:dark-blue`. These rules apply
+whether or not the enum also has data-carrying variants.
+
+Both derives use the variant's kebab-case name unless
+`#[edn(rename = "...")]` supplies the name verbatim. At compile time
+they require valid, distinct keyword names within the enum. Renames omit
+the leading `:`. For example, `app/é` is valid and `id/1` is invalid.
 
 ## 10. Symbols
 
-Grammar: starts with a letter or one of `. * ! _ ? $ % & = < > /`, followed by
-any of those characters plus digits, `+`, `-`, `#`, `:`, `'`.
+A symbol is a single name, a namespace and name separated by one `/`,
+or the standalone symbol `/`. Both components of a qualified symbol must
+be nonempty. The following rules apply independently to each component.
 
-If `-`, `+` or `.` are the first character, the second character (if any) must
-be non-numeric.
+- The first character must be a letter or one of `. * + ! - _ ? $ % & = < >`.
+- Later characters may also be numbers, `:`, `#` or the combining marks
+  described below.
+- A number cannot immediately follow an initial `+`, `-` or `.`. This rules
+  out `.5`, `+Ⅳ` and `ns/-2`. At the start of a value, `+2` and `-2` are numbers
+  under section 5.
+- The ASCII apostrophe (U+0027) is invalid anywhere in an identifier.
+  For example, `x'` and `:name'` are errors. The character `\'` and the
+  string `"don't"` remain valid.
 
-Reserved symbols: `nil`, `true`, `false` are parsed as their respective
-literals, not as symbols.
+The reader checks the complete token before returning a value. The unqualified
+spellings `nil`, `true` and `false` denote the literals in section 4.
 
-`/` alone is a valid symbol (the division symbol in Clojure).
+**Unicode interpretation.** The [EDN symbol rules](https://github.com/edn-format/edn#symbols)
+leave the extent of “alphanumeric” open. The reader uses the Unicode
+`General_Category` property. The workspace currently uses
+[Unicode 18.0 data](https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedGeneralCategory.txt).
+Letters comprise `Lu`, `Ll`, `Lt`, `Lm` and `Lo`. Numbers comprise `Nd`, `Nl` and
+`No`, including the final characters in `x٢`, `xⅣ` and `x½`. Numeric literals
+still use only ASCII digits.
 
-Symbols may be namespace-qualified: `ns/name`. `/` can be used once only in the
-middle of a symbol. Neither the prefix nor the name part can be empty when `/`
-is present. The name after `/` must follow first-character restrictions for
-symbols.
+As an extension, nonspacing marks (`Mn`) and spacing combining marks (`Mc`)
+may follow the first character, as in `कि`. Enclosing marks (`Me`) are excluded.
 
 ## 11. Lists
 
@@ -160,6 +283,14 @@ list.
 Delimited by `[` `]`. Ordered sequence of zero or more values. `[]` is an empty
 vector.
 
+Native arrays and tuples accept a list or vector of exactly the declared
+length. Native tuples support one through eight elements and write a vector.
+
+Serde tuples, tuple structs and fixed-length arrays also require an exact
+length. For example, a pair accepts `[1 2]` and rejects `[1]` and `[1 2 3]`.
+Lists and sets are accepted too. A set gives no positional guarantee, so
+`#{1 2}` can yield either `(1, 2)` or `(2, 1)`.
+
 ## 13. Maps
 
 Delimited by `{` `}`. Sequence of key-value pairs. Keys and values are arbitrary
@@ -167,106 +298,311 @@ EDN values. `{}` is an empty map.
 
 An odd number of elements (key without value) is an error.
 
-**Duplicate key handling:** Configurable via `DuplicateKeyPolicy`:
+[EDN maps](https://github.com/edn-format/edn#maps) have unique keys under
+the [equality rules](#16-equality). The reader checks uniqueness when
+constructing a map, after reading each key and its value. With
+`DuplicateKeyPolicy::Error` (the default), it reports `DuplicateKey` at
+the first byte of the repeated key. With
+`DuplicateKeyPolicy::LastWins`, the reader keeps the first key and the
+last value. For example, `{(1) :a [1] :b}` becomes `{(1) :b}`.
 
-- `Error` (default) — duplicate keys are rejected
-- `LastWins` — last value for a given key is kept
+Map iteration order is unspecified. Display sorts entries by key.
 
-**Ambiguity resolution:** The EDN spec is silent on duplicate keys. Clojure's
-reader allows them (last wins). umol-edn defaults to error because silent
-overwrites mask data bugs.
+**Key conversion.** Callers who need every entry must choose conversions
+that keep the keys distinct. Native `FromEdn` and `ToEdn` insert converted
+keys directly. Collisions can silently lose an entry, with no guarantee
+which value survives. For example, `{:a 2 "a" 3}` has distinct EDN keys.
+A derived unit enum `K { A }` reads both as `K::A`, leaving one entry in
+`BTreeMap<K, i64>`. The duplicate key policy applies before conversion.
 
-**Ordering:** Maps use hash-based storage (`FxHashMap`). Iteration order is not
-guaranteed. Display output sorts keys for deterministic formatting.
+On output, `None::<Option<u8>>` and `Some(None)` both encode as `nil`.
+Compact Serde output can then contain `{nil 1 nil 2}`, which the default
+reader rejects. Serde tree and pretty output can silently replace an entry.
 
-**Non-string keys in struct deserialization:** EDN maps allow arbitrary keys, but
-Rust structs have string field names. When deserializing a map into a struct,
-non-string keys (integers, booleans, vectors, etc.) are stringified via their
-Display representation and passed to serde as field names. Serde then applies its
-standard unknown-field handling: ignored by default, rejected with
-`#[serde(deny_unknown_fields)]`.
+**Native Rust structs.** The derived `FromEdn` matches fields by keyword,
+including names given by `#[edn(rename = "...")]`. It ignores other entries
+by default. For a required field `n`, `{:n 3 "n" 8}` supplies `3` and
+`{"n" 8}` leaves the field missing. Named enum variants use the same rules.
+The derived text reader converts fields in input order. It rejects a
+repeated recognized key before reading its value, including for optional
+and defaulted fields. It checks ignored entries only for
+[readability](#3-discard). For example, a record with only `n` reads
+`{:n 3 :x #{1 1}}` as `n = 3`. Reading the entire map as an `Edn`
+would fail on the duplicate set member.
+
+Within a struct or named variant, `FromEdn` and `ToEdn` require valid,
+distinct [keyword names](#9-keywords) at compile time, after applying
+renames or the default kebab-case conversion. A field with `#[edn(skip)]`
+claims no key. Optional fields and fields with `skip_if` still require
+valid, distinct keys.
+
+On named structs, `#[edn(deny_unknown_fields)]` rejects every unrecognized
+key, including non-keywords and keys matching only skipped fields. The
+cursor can reject an unknown key before reading its value. Either reader
+can report any unrecognized key through `UnknownField`. It gives the
+keyword name without `:`. For other keys the cursor uses the source
+spelling and the tree uses EDN display. If display fails, for example
+on a key containing a nonfinite float, `EdnMapHelper::finalize` reports
+`<unprintable>` as the key in `UnknownField`.
+
+**Native Rust enums.** For a variant carrying data, the derives read and
+write a single-entry map keyed by the variant keyword. A newtype carries
+its value directly, as in `{:count 3}`. A tuple carries a vector of the
+declared length, as in `{:point [3 5]}`. A named variant carries a field
+map, as in `{:size {:width 3 :height 5}}`. Unit variants also accept a map
+on input as described in [section 9](#9-keywords).
+
+A skipped field uses `Default::default()` on input and has no key or tuple
+position. For example, skipping the middle field of a three-field tuple
+variant leaves a two-element vector. Skipping the only field of a newtype
+variant gives the unit representation. A transparent wrapper with its sole
+field skipped writes `nil` and ignores the input form. On an enum,
+`#[edn(default)]` supplies defaults for missing fields of named variants.
+
+**Serde structs.** The deserializer passes keyword and symbol names and
+string contents to Serde as field names. It uses the `Display` representation
+for other keys. For example, the integer key in `{12 9}` matches a field
+with `#[serde(rename = "12")]`. Serde ignores unknown fields by default
+and rejects them with `#[serde(deny_unknown_fields)]`. In either case, if
+display fails, the deserializer returns
+`DeError::Unsupported("unprintable map key")` before field selection.
+
+### Serde enum mapping
+
+For serde's default enum representation, the writer emits a keyword for
+a unit variant and a single-entry map for a variant carrying data. The
+map key is the variant keyword. Compact text, pretty text and `to_value`
+use the same representation.
+
+| Variant | Output | Payload |
+| --- | --- | --- |
+| Unit | `:Empty` | None |
+| Newtype | `{:Circle 5}` | The inner value |
+| Tuple | `{:Rect [3 5]}` | A vector of the declared length |
+| Struct | `{:Named {:width 3 :height 5}}` | A field map using the serde struct rules above |
+
+The writer uses serde's names verbatim. For example, a newtype variant
+with `#[serde(rename = "geom/Disc")]` and value 5 produces `{:geom/Disc 5}`.
+For both fields and variants, use valid, distinct
+[keyword names](#9-keywords) without the leading `:`.
+The serde writer does not check these names. A newtype variant renamed
+`"bad key"` with payload `5` produces `{:bad key 5}`. This map is
+[unreadable](#3-discard) because its last key has no value.
+
+The reader also accepts a symbol, string or single-entry map with a
+`nil` value for a unit variant. It accepts tagged variants subject to
+the [tag rules](#15-tagged-literals). Reading `#Circle 5` requires
+`allow_unqualified_user_tags = true`. A tagged unit variant requires a
+`nil` payload. A tuple variant requires the declared length in either
+representation. A single-entry map requires a vector. A tagged tuple can
+also carry a list or set, with the positional rules in section 12.
 
 ## 14. Sets
 
 Introduced by `#{`, closed by `}`. Unordered collection of unique values. `#{}`
 is an empty set.
 
-Duplicate elements in a set are not currently detected at parse time. Sets use
-hash-based storage (`FxHashSet`). Iteration order is not guaranteed. Display
-output sorts elements for deterministic formatting.
+When constructing a set, the reader reports `DuplicateSetMember` at the
+first byte of the repeated member, even with `DuplicateKeyPolicy::LastWins`.
+Under the [EDN equality rules](https://github.com/edn-format/edn#equality),
+`#{(1) [1]}` has a duplicate at byte 6. The values in `#{1 1.0}` have
+distinct numeric types.
+
+Discarded forms never enter a collection, so `#{1 #_1 2}` yields `#{1 2}`.
+The [readability rule](#3-discard) allows `#_ #{1 1} 2` to yield `2`.
+In `#{1 #_ 2 1}` both copies of `1` remain, so the reader reports a duplicate.
+
+Set iteration order is unspecified. Display sorts members. Inserting an
+equal value directly into an `EdnSet` returns `false` and leaves the set unchanged.
+
+Callers must preserve distinct members under EDN equality for lossless
+output. For example, a `serde::EdnSet` containing `None::<Option<u8>>` and
+`Some(None)` can yield `#{nil nil}` in compact text, which the reader
+rejects. Tree and pretty output merge the members. Native `ToEdn` also
+merges members that become equal during conversion.
 
 ## 15. Tagged literals
 
-Grammar: `#` followed by a symbol (the tag), then a value.
+A tagged literal consists of `#` followed immediately by a tag name, then a
+value. The first character after `#` must be a letter as defined in section 10.
+The remaining spelling follows the symbol rules, including the component
+rules after `/`. For example, `#例/type 1` and `#ex/+α 2` are valid. `#+ns/t 2`
+and `#/ 1` are invalid. The dispatches `#{` and `#_` introduce sets and
+discards respectively.
 
-The tag symbol must follow symbol rules. Unqualified tags are reserved for
-built-in use; user-defined tags must be namespace-qualified
-(`#myapp/Person {...}`). Unqualified tags that are neither built-in nor
-registered in `TagReaders` are rejected.
+The remaining rules in this section apply when interpreting a tagged value.
+[Skipping](#3-discard) checks the tag spelling and the readability of its
+payload.
 
-Built-in tags:
+EDN reserves unqualified tags for built-ins. User tags require a namespace,
+as in `#myapp/Person {...}`, even when a reader is registered for the name.
+The extension `ParseConfig::allow_unqualified_user_tags = true` also admits unqualified
+user tags such as `#Person`. Both modes enforce the same tag syntax and
+built-in payload rules.
 
-| Tag     | Feature  | Rust type               |
-| ------- | -------- | ----------------------- |
-| `#inst` | `chrono` | `chrono::DateTime<Utc>` |
-| `#uuid` | `uuid`   | `uuid::Uuid`            |
+### Built-in validation and custom readers
 
-With the corresponding feature, the tag reader validates the payload at parse
-time (e.g. rejects `#inst "not-a-date"`) and returns
-`Tagged(tag_string, Box<Edn>)`. Conversion to the native Rust type happens
-during serde deserialization. Without the feature, built-in tags still parse as
-`Tagged(tag_string, Box<Edn>)` but without validation.
+Reading `#inst` requires the `jiff` feature. Reading `#uuid` requires the
+`uuid` feature. If the feature is disabled, the reader returns
+`UnsupportedFeature` at the first byte of the tag name after `#`, before
+reading the payload. The same rule applies with a registered reader or
+with `allow_unqualified_user_tags` enabled. [Skipping](#3-discard) either
+tag requires no feature.
 
-**Serde enum mapping:** Rust enums serialize/deserialize using tagged literals
-for data-carrying variants (`#Circle 3.14`, `#Rect [1.0 2.0]`,
-`#Named {:width 5.0 :height 10.0}`). Unit variants use keyword syntax
-(`:red`). A tagged literal `#Tag value` deserialized as a unit variant requires
-the payload to be `nil`; non-nil payloads are rejected.
+With the feature enabled, the payload must be a string literal. The reader
+validates the decoded string. `InvalidInst` and `InvalidUuid` point to the
+first byte of the payload after separators and discards, including the
+opening quote for an invalid string value. A missing payload at end of
+input produces `UnexpectedEof`.
+
+`TagReaders::default` and `TagReaders::empty` both start empty.
+`TagReaders::get` returns only explicitly registered readers. Built-in
+validation runs before dispatch, independently of the registry. A custom
+reader receives the original parsed payload and its result replaces the
+whole tagged form. For example, a reader for `inst` receives an `Edn::Str`
+with the original timestamp spelling. Without a custom reader, the result
+is `Edn::Tagged` with the original tag and payload.
+
+### Instants
+
+With `jiff`, the `#inst` payload must follow the
+[RFC 3339 grammar](https://www.rfc-editor.org/rfc/rfc3339#section-5.6).
+The date and time are separated by `T` or `t`. Seconds are required. A
+fraction starts with a period. The offset is `Z`, `z` or a signed `HH:MM`
+with hours through 23. Time zone annotations are invalid.
+
+The instant must fit in a [Jiff timestamp](https://docs.rs/jiff/1.1.1/jiff/struct.Timestamp.html#associatedconstant.MAX).
+This excludes some late dates in year `9999`. Jiff accepts at most nine
+fractional digits, including trailing zeros, and interprets second `60` as
+`59`. The EDN value preserves the original spelling, including the offset,
+fractional digits and any leap second. For example, reading and printing
+`#inst "2016-12-31T23:59:60.250Z"` retains that text.
+
+The `jiff` feature leaves Jiff's serde integration disabled.
+To obtain a native value, parse the string payload as `jiff::Timestamp`.
+Conversely, `umol_edn::inst_to_edn` writes a timestamp in UTC with a `Z`
+suffix. It returns `None` if the UTC year falls outside `0000` through `9999`.
+For example, the timestamp of the leap second above converts to
+`#inst "2016-12-31T23:59:59.25Z"`.
+
+### UUIDs
+
+With `uuid`, the `#uuid` payload must use the
+[canonical UUID representation](https://www.rfc-editor.org/rfc/rfc9562#section-4).
+The five groups contain 8, 4, 4, 4 and 12 hexadecimal digits separated by
+hyphens. Uppercase, lowercase and mixed case are accepted and preserved.
+For example, `#uuid "f81D4FAe-7dEc-11d0-a765-00a0C91E6bF6"` is valid.
+Forms without hyphens, with braces or with a `urn:uuid:` prefix are invalid.
+
+To obtain a native value, parse the string payload as `uuid::Uuid`.
+Conversely, `umol_edn::uuid_to_edn` writes a UUID in lowercase with hyphens.
+
+### Serde tagged literals
+
+Use `EdnTagged<T>` to retain the tag name alongside a typed payload or
+`DynEdn` to retain the whole EDN value. For example, `#geom/shape {:Circle 5}`
+combines an explicit tag with a [serde enum](#serde-enum-mapping).
 
 ## 16. Equality
 
-Per the EDN spec, equality is defined per type:
+The reader and collections use the following equality rules.
 
-- `nil`, booleans, strings, characters, symbols: equal when same type and same
+- `nil`, booleans, strings and characters are equal for the same type and
   representation.
-- Integers and floats: equal only when same magnitude, type, and precision.
-  `Int(1)` is never equal to `Float(1.0)`.
+- Symbols and keywords each compare the exact Unicode scalar sequence of
+  the full name, including the namespace. Tag lookup uses the same rule.
+  The text reader applies no Unicode normalization. For example, `:café`
+  ending in U+00E9 and `:café` ending in U+0065 U+0301 remain distinct
+  as map keys and set members.
+- Numeric variants are distinct. `Int(1)` is never equal to `Float(1.0)`
+  or `BigInt(1)`. Floats compare by bit pattern for equality, so `-0.0`
+  and `0.0` are distinct keys or set members.
+- With `bignum`, decimals compare by numeric value regardless of scale.
+  `1M`, `1.00M` and `100e-2M` denote the same map key or set member.
 - **Sequences:** Lists and vectors are equal to other sequences with the same
   elements in the same order, regardless of container type. `(1 2 3)` equals
   `[1 2 3]`. Both use `EdnSeq` internally and share the same `Hash`
   discriminant.
 - Sets: equal when they contain the same elements.
 - Maps: equal when they have the same key-value entries.
-- Tagged elements: equal when the tag and inner value are equal.
+- Tagged elements require identical tag names. User tags compare their
+  payloads as EDN values.
 
-**`#inst` equality:** The EDN spec requires `#inst` elements to be equal when
-they designate the same timestamp per RFC-3339 (e.g., `Z` and `+00:00` are
-equivalent). umol-edn compares the string representation of the inner value, not
-the parsed timestamp. This means `#inst "2024-01-01T00:00:00Z"` is not equal to
-`#inst "2024-01-01T00:00:00+00:00"`. This is a known minor deviation; semantic
-comparison would require the `chrono` feature to influence equality, which would
-make `PartialEq` behavior depend on a feature flag.
+**Built-in tags.** With the corresponding feature enabled, the crate applies
+the [EDN equality rules](https://github.com/edn-format/edn#equality) to the
+values described in section 15.
 
-## 17. Ambiguity resolutions
+- With `jiff`, `#inst` compares by timestamp. For example,
+  `#inst "2026-02-01T00:00:00Z"` equals `#inst "2026-02-01T01:00:00+01:00"`.
+- With `uuid`, `#uuid` compares by UUID. The case of hexadecimal digits
+  makes no difference.
 
-Summary of decisions on underspecified areas of the EDN spec:
+Hashing, ordering, map keys and set membership follow the same rules.
+Printing preserves the stored string.
 
-| Topic                                 | Decision                                      | Section |
-| ------------------------------------- | --------------------------------------------- | ------- |
-| Integer overflow                      | Error without `bignum`; promote with `bignum` | 5       |
-| String escapes beyond the listed five | `\uNNNN` accepted                             | 7       |
-| Duplicate map keys                    | Configurable; error by default                | 13      |
-| `#_` nesting (`#_ #_ a b`)            | Each `#_` discards next form                  | 3       |
-| Whitespace definition                 | Unicode `White_Space` plus comma              | 1, 8    |
-| `#_` + tagged literal                 | Discards entire tagged form                   | 3       |
-| Leading zeros (`007`)                 | Rejected                                      | 5       |
-| `-0` / `-0.0`                         | Valid                                         | 5, 6    |
-| `/` as symbol                         | Valid                                         | 10      |
-| Non-string map keys in structs        | Stringified; serde handles as unknown fields  | 13      |
-| `#inst` equality                      | String comparison, not semantic timestamp      | 16      |
+**Rust construction.** `Edn::Tagged` and [`edn!`](#rust-literal-macro) can
+construct built-in tags without validating their payloads. Construction
+and writing require neither `jiff` nor `uuid`. Without the corresponding
+feature, payloads compare structurally, so two strings must match exactly.
+Enabling a feature can therefore make two directly constructed map keys or
+set members equal. With the feature enabled, valid values sort before
+malformed values of the same tag. Malformed payloads compare structurally
+with each other.
+
+## 17. Scope of the rules
+
+| Source | Examples | Sections |
+| --- | --- | --- |
+| EDN requirements | No leading zeros in the integer part, unique map keys and set members, sequence equality across lists and vectors | 5, 13, 14, 16 |
+| Interpretation of EDN | Unicode whitespace, CR/LF/CRLF comment endings, syntactic readability of discarded forms, exact identifier spelling | 1–3, 10, 16 |
+| Extensions | Combining marks after the first character, optional last-value handling for repeated keys, optional unqualified user tags | 10, 13, 15 |
+| Implementation limits | Nesting depth, numeric ranges and features, supported timestamp range and precision, built-in tag features | 0, 5, 6, 15 |
+| Rust conventions | Keyword field names, enum representations and typed collection conversion | 9, 12–15 |
+
+## Rust literal macro
+
+With the `macros` feature, `edn!` constructs one value from Rust tokens.
+The macro consumes all tokens and requires exactly one surviving form.
+For example, `edn!(1 #_ 2)` produces `Int(1)`. Both `edn!(1 2)` and
+`edn!(1 #_)` fail to compile.
+
+Rust keeps the spacing between punctuation tokens in `...` and `>=`, so
+each is one symbol. The separated forms `. . .` and `> =` produce three
+and two symbols respectively. Other boundaries disappear before expansion.
+Commas separate forms explicitly.
+
+| Rust tokens | Macro reading | Separate forms |
+| --- | --- | --- |
+| `ns / name` | `ns/name` | `ns, /, name` |
+| `+ 1` or `- 1` | Signed integer | `+, 1` or `-, 1` |
+| `first -name` | `first-name` | `first, -name` |
+| `? id` | `?id` | `?, id` |
+
+Rust normalizes identifiers to NFC. Construction panics on duplicate
+map keys and set members, including `{:Å 1 :Å 2}` and `#{(1) [1]}`.
+Each insertion uses the equality rules of section 16 for the enabled
+features. A panic identifies the one-based entry number. Discarded
+forms must have complete macro syntax and are never constructed.
+
+Ordinary and raw Rust string literals become EDN strings. String contents
+and tag names borrow static data. Numbers are limited to `i64` and finite
+`f64`. Tags are constructed directly without invoking readers or validating
+payloads. Use `read_string` for EDN text, including character literals,
+`N` and `M` suffixes with `bignum`, and names whose exact spelling or
+punctuation matters.
 
 ## Round-tripping
 
-Semantic round-trip is guaranteed: parse → display → parse produces an equal
-`Edn` value. Lossless round-trip (preserving whitespace, comments, formatting)
-is not a goal; that requires a CST representation.
+Given a tree read from EDN text, displaying the tree and reading the
+result yields an equal `Edn` value under the same features and reader
+settings, with no transforming tag callbacks. This includes the default
+reader and the optional last-value and unqualified-tag policies.
+
+A callback that increments the payload of `#app/t` and retains the tag
+would turn `#app/t 0` into `#app/t 1` on the first read and `#app/t 2`
+on the second. Values constructed directly in Rust can also fall outside
+the reader's domain. For example, `Edn::symbol("true")` prints as `true`,
+which reads back as a boolean.
+
+Display need not preserve whitespace, comments, map order or the original
+numeric spelling.

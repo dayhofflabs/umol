@@ -62,7 +62,7 @@ pub(super) fn read_num_dsl(de: &mut EdnStreamDeserializer<'_>) -> Result<NumDsl,
         }
         b':' => {
             let name = de.read_keyword_name()?;
-            if name.as_ref() == "undetermined" {
+            if name == "undetermined" {
                 Ok(NumDsl(NumForm::Undetermined))
             } else {
                 Err(
@@ -106,7 +106,7 @@ pub(super) fn read_aromatic_valence_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            match name.as_ref() {
+            match name {
                 "undetermined" => Ok(AromaticValenceDsl(AromaticValenceForm::Undetermined)),
                 "not-aromatic" => Ok(AromaticValenceDsl(AromaticValenceForm::NotAromatic)),
                 other => Err(DeError::Custom(format!(
@@ -118,7 +118,7 @@ pub(super) fn read_aromatic_valence_dsl(
         }
         b'{' => {
             let key = read_single_key_map_header(de)?;
-            match key.as_str() {
+            match key.as_ref() {
                 "aromatic" => {
                     let v = read_num_dsl(de)?.into_ir(&());
                     consume_single_key_map_close(de, "aromatic-valence")?;
@@ -146,7 +146,7 @@ pub(super) fn read_multicenter_valence_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            match name.as_ref() {
+            match name {
                 "undetermined" => Ok(MulticenterValenceDsl(MulticenterValenceForm::Undetermined)),
                 "not-multicenter" => Ok(MulticenterValenceDsl(
                     MulticenterValenceForm::NotMulticenter,
@@ -160,7 +160,7 @@ pub(super) fn read_multicenter_valence_dsl(
         }
         b'{' => {
             let key = read_single_key_map_header(de)?;
-            match key.as_str() {
+            match key.as_ref() {
                 "multicenter" => {
                     let v = read_num_dsl(de)?.into_ir(&());
                     consume_single_key_map_close(de, "multicenter-valence")?;
@@ -284,7 +284,7 @@ macro_rules! read_stereo_site_dsl {
             match de.peek_byte()?.ok_or_else(eof_err)? {
                 b':' => {
                     let name = de.read_keyword_name()?;
-                    match name.as_ref() {
+                    match name {
                         "undetermined" => Ok($form::Undetermined),
                         "not-stereo" => Ok($form::NotStereo),
                         "stereo" => Ok($form::Stereo),
@@ -314,7 +314,7 @@ pub(super) fn read_atom_constraint_dsl(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<AtomConstraintDsl, EdnError> {
     let key = read_single_key_map_header(de)?;
-    let c = match key.as_str() {
+    let c = match key.as_ref() {
         "valence" => AtomConstraintForm::Valence(read_num_dsl(de)?.into_ir(&())),
         "total-valence" => AtomConstraintForm::TotalValence(read_num_dsl(de)?.into_ir(&())),
         "aromatic-valence" => {
@@ -352,7 +352,7 @@ pub(super) fn read_bond_constraint_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b'{' => {
             let key = read_single_key_map_header(de)?;
-            let c = match key.as_str() {
+            let c = match key.as_ref() {
                 "aromatic" => BondConstraintForm::Aromatic(read_boolean_dsl(de)?.0),
                 "ring-membership" => {
                     BondConstraintForm::RingMembership(read_ring_membership_dsl(de)?)
@@ -386,7 +386,7 @@ pub(super) fn read_dative_bond_constraint_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b'{' => {
             let key = read_single_key_map_header(de)?;
-            let c = match key.as_str() {
+            let c = match key.as_ref() {
                 "aromatic" => DativeBondConstraintDsl::Aromatic(read_boolean_dsl(de)?.0),
                 "ring-membership" => {
                     DativeBondConstraintDsl::RingMembership(read_ring_membership_dsl(de)?)
@@ -415,7 +415,7 @@ pub(super) fn read_aromatic_system_constraint_dsl(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<AromaticSystemConstraintDsl, EdnError> {
     let key = read_single_key_map_header(de)?;
-    let c = match key.as_str() {
+    let c = match key.as_ref() {
         "electron-count" => {
             AromaticSystemConstraintDsl::ElectronCount(read_num_dsl(de)?.into_ir(&()))
         }
@@ -435,7 +435,7 @@ pub(super) fn read_multicenter_bond_constraint_dsl(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<MulticenterBondConstraintDsl, EdnError> {
     let key = read_single_key_map_header(de)?;
-    let c = match key.as_str() {
+    let c = match key.as_ref() {
         "electron-count" => {
             MulticenterBondConstraintDsl::ElectronCount(read_num_dsl(de)?.into_ir(&()))
         }
@@ -455,7 +455,7 @@ pub(super) fn read_noncovalent_bond_constraint_dsl(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<NoncovalentBondConstraintDsl, EdnError> {
     let key = read_single_key_map_header(de)?;
-    let c = match key.as_str() {
+    let c = match key.as_ref() {
         "intramolecular" => NoncovalentBondConstraintDsl::Intramolecular(read_boolean_dsl(de)?.0),
         other => {
             return Err(DeError::UnknownField {
@@ -501,7 +501,7 @@ fn read_permutation(
 fn read_relation_value(de: &mut EdnStreamDeserializer<'_>) -> Result<RelationValue, EdnError> {
     match de.peek_byte()? {
         Some(b'[') => Ok(RelationValue::Many(read_vec(de, |de| {
-            Ok(de.read_keyword_name()?.into_owned())
+            Ok(de.read_keyword_name()?.to_owned())
         })?)),
         Some(b'{') => {
             let mut complement = None;
@@ -509,7 +509,7 @@ fn read_relation_value(de: &mut EdnStreamDeserializer<'_>) -> Result<RelationVal
                 match key {
                     "not-in" => {
                         complement =
-                            Some(read_vec(de, |de| Ok(de.read_keyword_name()?.into_owned()))?);
+                            Some(read_vec(de, |de| Ok(de.read_keyword_name()?.to_owned()))?);
                     }
                     other => {
                         return Err(DeError::UnknownField {
@@ -527,11 +527,11 @@ fn read_relation_value(de: &mut EdnStreamDeserializer<'_>) -> Result<RelationVal
             Ok(RelationValue::NotIn(complement))
         }
         _ => {
-            let kw = de.read_keyword_name()?.into_owned();
+            let kw = de.read_keyword_name()?;
             Ok(if kw == "undetermined" {
                 RelationValue::Undetermined
             } else {
-                RelationValue::One(kw)
+                RelationValue::One(kw.to_owned())
             })
         }
     }
@@ -548,7 +548,7 @@ fn read_ligand_symmetry(
         match key {
             "permutation" => permutation = Some(read_permutation(de, kind.degree())?),
             "orientation" => {
-                orientation = match de.read_keyword_name()?.as_ref() {
+                orientation = match de.read_keyword_name()? {
                     "proper" => Orientation::Proper,
                     "improper" => Orientation::Improper,
                     other => {
@@ -587,14 +587,12 @@ fn read_topicity(de: &mut EdnStreamDeserializer<'_>) -> Result<TopicityForm, Edn
     read_map(de, |de, key| {
         match key {
             "pair" => {
-                let v = read_vec(de, |de| Ok(de.read_i64()?))?;
-                let [a, b]: [i64; 2] = v[..].try_into().map_err(|_| {
-                    DeError::Custom("topicity :pair must have 2 positions".to_string())
-                })?;
+                de.consume_byte(b'[')?;
                 pair = Some(StereoLigandPair::new(
-                    StereoLigandPosition(a as u32),
-                    StereoLigandPosition(b as u32),
+                    StereoLigandPosition(de.read_i64()? as u32),
+                    StereoLigandPosition(de.read_i64()? as u32),
                 ));
+                de.consume_byte(b']')?;
             }
             "relation" => value = Some(read_relation_value(de)?),
             other => {
@@ -642,9 +640,9 @@ macro_rules! read_stereo_constraint_dsl {
     ($name:ident, $constraint:ident, $dsl:ident, $context:literal) => {
         fn $name(de: &mut EdnStreamDeserializer<'_>) -> Result<$dsl, EdnError> {
             de.consume_byte(b'[')?;
-            let kind = stereo_kind_from_name(de.read_keyword_name()?.as_ref())?;
+            let kind = stereo_kind_from_name(de.read_keyword_name()?)?;
             let key = read_single_key_map_header(de)?;
-            let constraint = match key.as_str() {
+            let constraint = match key.as_ref() {
                 "ligand-symmetry" => $constraint::LigandSymmetry(read_ligand_symmetry(de, kind)?),
                 "topicity" => $constraint::Topicity(read_topicity(de)?),
                 "stereogenicity" => $constraint::Stereogenicity(read_stereogenicity(de)?),
@@ -852,7 +850,7 @@ pub(super) fn read_path_expr_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b'{' => {
             let key = read_single_key_map_header(de)?;
-            let expr = match key.as_str() {
+            let expr = match key.as_ref() {
                 "bond" => PathExpr::Bond(read_bond_dsl(de)?.into_ir(&BondDefaults::new())),
                 "repeat" => {
                     let mut expr = None;
@@ -1024,7 +1022,7 @@ pub(super) fn read_molecule_constraint_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            match name.as_ref() {
+            match name {
                 "connected" => Ok(MoleculeConstraintDsl::Connected),
                 other => Err(DeError::Custom(format!(
                     "unknown molecule-constraint keyword :{}",
@@ -1035,12 +1033,12 @@ pub(super) fn read_molecule_constraint_dsl(
         }
         b'{' => {
             let key = read_single_key_map_header(de)?;
-            let c = match key.as_str() {
+            let c = match key.as_ref() {
                 "charge-sum"
                 | "unpaired-electron-coupling"
                 | "bond-order-sum"
                 | "intramolecular"
-                | "path" => read_molecule_constraint_body(de, key.as_str())?,
+                | "path" => read_molecule_constraint_body(de, &key)?,
                 other => {
                     return Err(DeError::UnknownField {
                         key: other.to_string(),
@@ -1067,7 +1065,7 @@ pub(super) fn read_constraint_dsl(
     match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            match name.as_ref() {
+            match name {
                 "connected" => Ok(ConstraintDsl::Molecule(MoleculeConstraintDsl::Connected)),
                 other => {
                     Err(DeError::Custom(format!("unknown constraint keyword :{}", other)).into())
@@ -1076,7 +1074,7 @@ pub(super) fn read_constraint_dsl(
         }
         b'{' => {
             let key = read_single_key_map_header(de)?;
-            let c = match key.as_str() {
+            let c = match key.as_ref() {
                 "atom" => {
                     let (r, inner) =
                         read_entity_leaf(de, read_atom_ref, read_atom_constraint_dsl, "atom")?;
@@ -1148,9 +1146,7 @@ pub(super) fn read_constraint_dsl(
                 | "unpaired-electron-coupling"
                 | "bond-order-sum"
                 | "intramolecular"
-                | "path" => {
-                    ConstraintDsl::Molecule(read_molecule_constraint_body(de, key.as_str())?)
-                }
+                | "path" => ConstraintDsl::Molecule(read_molecule_constraint_body(de, &key)?),
                 k if RELATIONAL_KEYS.contains(&k) => {
                     ConstraintDsl::Relational(read_relational_constraint_dsl(de, k)?)
                 }
@@ -2318,6 +2314,7 @@ mod tests {
         let dsl = ConstraintDsl::from_ir(&input, &meta).unwrap();
         let edn = dsl.to_edn();
         assert_eq!(edn, read_string(edn_source).unwrap(), "render mismatch");
+        assert_eq!(ConstraintDsl::from_edn_str(edn_source), Ok(dsl));
         let back = ConstraintDsl::from_edn(&edn)
             .unwrap()
             .into_ir(&namespace)
@@ -2473,12 +2470,31 @@ mod tests {
         assert_eq!(back, wrapped);
     }
 
+    #[rstest]
+    #[case::zero(0)]
+    #[case::maximum(255)]
+    fn test_constraint_dsl_from_edn_str_ring_size(#[case] size: u8) {
+        let input = format!("{{:atom [0 {{:ring-membership {{:size {size} :count 1}}}}]}}");
+        let expected = ConstraintDsl::Atom(
+            AtomRef::Index(0),
+            AtomConstraintDsl(AtomConstraintForm::RingMembership(RingMembershipForm::new(
+                RingScope::Size(size),
+                NumForm::Lit(1),
+            ))),
+        );
+        assert_eq!(
+            ConstraintDsl::from_edn(&read_string(&input).unwrap()),
+            Ok(expected.clone())
+        );
+        assert_eq!(ConstraintDsl::from_edn_str(&input), Ok(expected));
+    }
+
     #[rustfmt::skip]
     #[rstest]
     #[case::atom_unknown_key("{:atom [0 {:bogus 1}]}")]
     #[case::bond_unknown_key("{:bond [0 {:bogus 1}]}")]
     #[case::bond_unknown_keyword("{:bond [0 :bogus]}")]
-    #[case::bond_wrong_type("{:bond [0 42]}")]
+    #[case::bond_wrong_type("{:bond [0 7]}")]
     #[case::dative_unknown_key("{:dative-bond [0 {:bogus 1}]}")]
     #[case::aromatic_system_unknown_key("{:aromatic-system [0 {:bogus 1}]}")]
     #[case::multicenter_unknown_key("{:multicenter-bond [0 {:bogus 1}]}")]
@@ -2487,10 +2503,12 @@ mod tests {
     #[case::aromatic_valence_unknown_key("{:atom [0 {:aromatic-valence {:bogus 1}}]}")]
     #[case::multicenter_valence_unknown_keyword("{:atom [0 {:multicenter-valence :bogus}]}")]
     #[case::multicenter_valence_unknown_key("{:atom [0 {:multicenter-valence {:bogus 1}}]}")]
-    fn test_constraint_dsl_rejects_invalid_subvariant(#[case] source: &str) {
+    #[case::short_pair("{:stereo-atom [0 [:tetrahedral {:topicity {:pair [0] :relation :homotopic}}]]}")]
+    #[case::long_pair("{:stereo-atom [0 [:tetrahedral {:topicity {:pair [0 1 2] :relation :homotopic}}]]}")]
+    fn test_constraint_dsl_from_edn_subvariant_error(#[case] source: &str) {
         let edn = read_string(source).unwrap();
         let err = ConstraintDsl::from_edn(&edn).unwrap_err();
-        // Every case must fail; the specific error variant varies.
+        assert!(ConstraintDsl::from_edn_str(source).is_err());
         assert!(
             matches!(
                 err,

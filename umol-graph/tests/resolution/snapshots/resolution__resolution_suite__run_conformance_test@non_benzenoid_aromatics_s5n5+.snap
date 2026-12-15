@@ -6,7 +6,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :aromatic-systems [{:atoms [0 1 2 3 4 5 6 7 8 9] :attrs "[1,1,2,1,2,1,2,1,2,1]"}]
+      :aromatic-systems [
+        {:atoms [0 1 2 3 4 5 6 7 8 9] :attrs "[1,1,2,1,2,1,2,1,2,1]"}]
       :atoms ["S#c+#n" "N#n" "S#n" "N#n" "S#n" "N#n" "S#n" "N#n" "S#n" "N#n"]
       :bonds [
         [0 1 :single]
@@ -23,7 +24,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks [0 1 2 3 4 5 6 7 8 9]}
   :atom-typing-strict {
     :output {
-      :aromatic-systems [{:atoms [0 1 2 3 4 5 6 7 8 9] :attrs "[1,1,2,1,2,1,2,1,2,1]"}]
+      :aromatic-systems [
+        {:atoms [0 1 2 3 4 5 6 7 8 9] :attrs "[1,1,2,1,2,1,2,1,2,1]"}]
       :atoms ["S#c+#n" "N#n" "S#n" "N#n" "S#n" "N#n" "S#n" "N#n" "S#n" "N#n"]
       :bonds [
         [0 1 :single]
@@ -40,7 +42,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks [0 1 2 3 4 5 6 7 8 9]}
   :counts-most-saturated {
     :output {
-      :aromatic-systems [{:atoms [0 1 2 3 4 5 6 7 8 9] :attrs "[1,1,2,1,2,1,2,1,2,1]"}]
+      :aromatic-systems [
+        {:atoms [0 1 2 3 4 5 6 7 8 9] :attrs "[1,1,2,1,2,1,2,1,2,1]"}]
       :atoms ["S#c+#n" "N#n" "S#n" "N#n" "S#n" "N#n" "S#n" "N#n" "S#n" "N#n"]
       :bonds [
         [0 1 :single]
@@ -57,7 +60,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks [0 1 2 3 4 5 6 7 8 9]}
   :counts-strict {
     :output {
-      :aromatic-systems [{:atoms [0 1 2 3 4 5 6 7 8 9] :attrs "[1,1,2,1,2,1,2,1,2,1]"}]
+      :aromatic-systems [
+        {:atoms [0 1 2 3 4 5 6 7 8 9] :attrs "[1,1,2,1,2,1,2,1,2,1]"}]
       :atoms ["S#c+#n" "N#n" "S#n" "N#n" "S#n" "N#n" "S#n" "N#n" "S#n" "N#n"]
       :bonds [
         [0 1 :single]

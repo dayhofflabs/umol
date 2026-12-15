@@ -1,6 +1,7 @@
 #![no_main]
-use libfuzzer_sys::fuzz_target;
 use std::collections::HashMap;
+
+use libfuzzer_sys::fuzz_target;
 use umol_edn::serde::from_str;
 
 fuzz_target!(|data: &str| {

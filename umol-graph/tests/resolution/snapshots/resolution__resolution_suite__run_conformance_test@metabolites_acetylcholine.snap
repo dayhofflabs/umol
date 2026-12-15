@@ -5,7 +5,17 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :atoms ["C#h3" "C" "O#n2" "O#n2" "C#h2" "C#h2" "N#c+" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "C#h3"
+        "C"
+        "O#n2"
+        "O#n2"
+        "C#h2"
+        "C#h2"
+        "N#c+"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [0 1 :single]
         [1 2 :double]
@@ -62,7 +72,17 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "C#u3#v#d0#t0#a!#m!"]}}
   :counts-most-saturated {
     :output {
-      :atoms ["C#h3" "C" "O#n2" "O#n2" "C#h2" "C#h2" "N#c+" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "C#h3"
+        "C"
+        "O#n2"
+        "O#n2"
+        "C#h2"
+        "C#h2"
+        "N#c+"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [0 1 :single]
         [1 2 :double]

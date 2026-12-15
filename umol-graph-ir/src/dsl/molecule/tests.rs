@@ -807,6 +807,24 @@ fn test_molecule_dsl_from_edn_map_keys(
 }
 
 #[rstest]
+#[case::aromatic(r#"{:aromatic-systems [{:atoms [0 1] :attrs :value}]}"#)]
+#[case::multicenter(r#"{:multicenter-bonds [{:atoms [0 1] :attrs :value}]}"#)]
+#[case::noncovalent(r#"{:atoms ["N" "H"] :noncovalent-bonds [{:atoms [0 1] :attrs :Hbd}]}"#)]
+fn test_molecule_dsl_from_edn_str_attributes(#[case] input: &str) {
+    let expected = DeError::TypeMismatch {
+        expected: "string",
+        got: "keyword",
+        path: vec![],
+    };
+    let tree = read_string(input).unwrap();
+    assert_eq!(MoleculeDsl::from_edn(&tree), Err(expected.clone()));
+    assert_eq!(
+        MoleculeDsl::from_edn_str(input),
+        Err(EdnError::De(expected))
+    );
+}
+
+#[rstest]
 #[case::molecule(r#"{:atoms [] :atoms ["C"]}"#, ":atoms")]
 #[case::bond_entry(
     r#"{:atoms ["C" "C"] :bonds [{:atoms [0 1] :attrs "1" :attrs "2"}]}"#,
@@ -828,6 +846,36 @@ fn test_molecule_dsl_from_edn_str_duplicate_keys(#[case] source: &str, #[case] k
 }
 
 #[rstest]
+#[case::atoms("{:atoms [#_ ", "]}", 125)]
+#[case::bonds("{:bonds [;é\r\n #_ ", "]}", 125)]
+fn test_molecule_dsl_from_edn_str_depth(
+    #[case] prefix: &str,
+    #[case] suffix: &str,
+    #[case] levels: usize,
+) {
+    let input = format!(
+        "{prefix}{}nil{}{suffix}",
+        "[".repeat(levels),
+        "]".repeat(levels)
+    );
+    let expected = MoleculeDsl::new(Molecule::new(), MoleculeMetadata::new()).unwrap();
+    let tree = read_string(&input).unwrap();
+    assert_eq!(MoleculeDsl::from_edn(&tree), Ok(expected.clone()));
+    assert_eq!(MoleculeDsl::from_edn_str(&input), Ok(expected));
+
+    let input = format!(
+        "{prefix}{}nil{}{suffix}",
+        "[".repeat(levels + 1),
+        "]".repeat(levels + 1)
+    );
+    let error = EdnError::Parse(EdnParseError::RecursionLimit {
+        offset: prefix.len() + levels,
+    });
+    assert_eq!(read_string(&input), Err(error.clone()));
+    assert_eq!(MoleculeDsl::from_edn_str(&input), Err(error));
+}
+
+#[rstest]
 #[case::atom(r#"{:atoms [[:01 "C"]]}"#)]
 #[case::stereo_atom(r#"{:atoms ["N" "C" "C" "C"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] :stereo-atoms [{:id :01 :site 0 :ligands [1 2 3 [:lp 0]] :attrs "Th1"}]}"#)]
 fn test_molecule_dsl_from_edn_str_keyword_error(#[case] source: &str) {
@@ -840,7 +888,7 @@ fn test_molecule_dsl_from_edn_str_keyword_error(#[case] source: &str) {
 }
 
 #[rstest]
-fn test_molecule_dsl_from_edn_map_key_regression() {
+fn test_molecule_dsl_from_edn_structural_key() {
     let source = r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]] :constraints [{:bond [{:atoms [0 1] [[0 1 "1"]] :cons} {:aromatic true}]}]}"#;
     assert_eq!(
         MoleculeDsl::from_edn(&read_string(source).unwrap()),
@@ -1122,6 +1170,10 @@ fn test_molecule_dsl_streaming_per_variant_parity(#[case] source: &str) {
 #[rstest]
 #[case::missing_key_value(r##"{:atoms}"##)]
 #[case::string_key(r##"{"atoms" []}"##)]
+#[case::section("{:atoms 7}")]
+#[case::entry("{:atoms [7]}")]
+#[case::duplicate(r#"{:atoms ["C#z"] :atoms []}"#)]
+#[case::trailing(r#"{:atoms ["C#z"]} 8"#)]
 #[case::truncated_map(r##"{:atoms ["C""##)]
 #[case::truncated_outer(r##"{:atoms []"##)]
 #[case::unknown_top_key(r##"{:atoms [] :bonds [] :bogus 1}"##)]
@@ -1141,17 +1193,11 @@ fn test_molecule_dsl_streaming_per_variant_parity(#[case] source: &str) {
 #[case::stereo_atom_wrong_arity(
     r##"{:atoms ["C" "F"] :stereo-atoms [{:site 0 :ligands [1] :attrs "Th1"}]}"##
 )]
-fn test_molecule_dsl_streaming_error_parity(#[case] source: &str) {
-    let via_str_err = MoleculeDsl::from_edn_str(source).is_err();
-    let via_tree_err = read_string(source)
-        .map_err(|_| ())
-        .and_then(|edn| MoleculeDsl::from_edn(&edn).map_err(|_| ()))
-        .is_err();
-    assert!(
-        via_str_err,
-        "{source:?}: streaming path should have errored"
-    );
-    assert!(via_tree_err, "{source:?}: tree path should have errored");
+fn test_molecule_dsl_from_edn_str_invalid_input(#[case] source: &str) {
+    let tree =
+        read_string(source).and_then(|edn| MoleculeDsl::from_edn(&edn).map_err(EdnError::De));
+    assert!(tree.is_err(), "{source}");
+    assert!(MoleculeDsl::from_edn_str(source).is_err(), "{source}");
 }
 
 /// Top-level EDN maps are unordered: any permutation of the section keys parses
@@ -1618,12 +1664,19 @@ fn test_molecule_dsl_from_edn_stereo_error(
     payload: &str,
 ) {
     let source = template.replace('@', payload);
-    let expected = DeError::subgrammar(grammar, ParseError::Syntax);
+    let offset = template[..template.find('@').unwrap()].rfind('"').unwrap();
     assert_eq!(
         MoleculeDsl::from_edn(&read_string(&source).unwrap()),
-        Err(expected.clone())
+        Err(DeError::subgrammar(grammar, ParseError::Syntax))
     );
-    assert_eq!(MoleculeDsl::from_edn_str(&source), Err(expected.into()));
+    assert_eq!(
+        MoleculeDsl::from_edn_str(&source),
+        Err(EdnError::De(DeError::Subgrammar {
+            grammar,
+            message: ParseError::Syntax.to_string(),
+            path: vec![format!("@{offset}")],
+        }))
+    );
 }
 
 #[rstest]

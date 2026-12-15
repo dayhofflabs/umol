@@ -6,7 +6,16 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :atoms ["Ni#n5" "C#c-" "O#c+#n" "C#c-" "O#c+#n" "C#c-" "O#c+#n" "C#c-" "O#c+#n"]
+      :atoms [
+        "Ni#n5"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"]
       :bonds [[1 2 :triple] [3 4 :triple] [5 6 :triple] [7 8 :triple]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
@@ -17,7 +26,16 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :atom-typing-strict {
     :output {
-      :atoms ["Ni#n5" "C#c-" "O#c+#n" "C#c-" "O#c+#n" "C#c-" "O#c+#n" "C#c-" "O#c+#n"]
+      :atoms [
+        "Ni#n5"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"]
       :bonds [[1 2 :triple] [3 4 :triple] [5 6 :triple] [7 8 :triple]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
@@ -28,7 +46,16 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-most-saturated {
     :output {
-      :atoms ["Ni#n5" "C#c-" "O#c+#n" "C#c-" "O#c+#n" "C#c-" "O#c+#n" "C#c-" "O#c+#n"]
+      :atoms [
+        "Ni#n5"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"]
       :bonds [[1 2 :triple] [3 4 :triple] [5 6 :triple] [7 8 :triple]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
@@ -39,7 +66,16 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-strict {
     :output {
-      :atoms ["Ni#n5" "C#c-" "O#c+#n" "C#c-" "O#c+#n" "C#c-" "O#c+#n" "C#c-" "O#c+#n"]
+      :atoms [
+        "Ni#n5"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"
+        "C#c-"
+        "O#c+#n"]
       :bonds [[1 2 :triple] [3 4 :triple] [5 6 :triple] [7 8 :triple]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}

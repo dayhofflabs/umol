@@ -5,7 +5,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :aromatic-systems [{:atoms [17 18 19 20 21 23 24 25 26] :attrs "[2,1,1,1,1,1,1,1,1]"}]
+      :aromatic-systems [
+        {:atoms [17 18 19 20 21 23 24 25 26] :attrs "[2,1,1,1,1,1,1,1,1]"}]
       :atoms [
         "O#c-#n3"
         "P"
@@ -103,7 +104,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       30 ["O#h#n2#v#d0#t0#a!#m!" "O#n2#u#v#d0#t0#a!#m!"]}}
   :counts-most-saturated {
     :output {
-      :aromatic-systems [{:atoms [17 18 19 20 21 23 24 25 26] :attrs "[2,1,1,1,1,1,1,1,1]"}]
+      :aromatic-systems [
+        {:atoms [17 18 19 20 21 23 24 25 26] :attrs "[2,1,1,1,1,1,1,1,1]"}]
       :atoms [
         "O#c-#n3"
         "P"

@@ -1,33 +1,7 @@
 //! Conversion traits between Rust types and [`Edn`] values.
 //!
-//! [`FromEdn`] builds a Rust value from a parsed [`Edn`] tree, and [`ToEdn`]
-//! turns a Rust value into an [`Edn`] tree. Together they are the primary
-//! deserialization and serialization API for umol-edn and support the full
-//! EDN data model — keywords, symbols, sets, tagged literals, and
-//! arbitrary-precision numbers.
-//!
-//! ## The two traits
-//!
-//! - [`FromEdn`] takes a borrowed `&Edn<'de>` and produces a value. It
-//!   carries a `'de` lifetime parameter so implementations can borrow
-//!   string and key references from the source buffer when zero-copy is
-//!   wanted.
-//! - [`ToEdn`] takes `&self` and produces an owned `Edn<'static>`.
-//!
-//! ## Parsing from a string
-//!
-//! [`FromEdn::from_edn_str`] has a default implementation that calls
-//! [`read_string`] to build a tree and then dispatches to `from_edn`. This
-//! is correct for every type. Hot types may override `from_edn_str` to fuse
-//! parsing and deserialization in a single pass; the override must produce
-//! the same value and the same errors as the default for every input.
-//!
-//! ## Lifetimes
-//!
-//! `'de` is the lifetime of the source the implementation is allowed to
-//! borrow from. A type that borrows string slices declares
-//! `MyType<'a>: FromEdn<'a>`. A type that always owns its strings is
-//! `MyType: for<'de> FromEdn<'de>`.
+//! [`FromEdn`] reads an EDN tree or a value from a cursor. [`ToEdn`]
+//! builds a tree that can outlive the source.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -38,26 +12,37 @@ use bigdecimal::BigDecimal;
 #[cfg(feature = "bignum")]
 use num_bigint::BigInt;
 
-use crate::collections::{EdnMap, EdnSeq, EdnSet};
 #[cfg(feature = "bignum")]
-use crate::edn::EdnBigDecimal;
+use crate::bigdecimal::EdnBigDecimal;
+use crate::collections::{EdnMap, EdnSeq, EdnSet};
 use crate::edn::{Edn, EdnKeyword, EdnSymbol};
-use crate::error::{DeError, EdnError};
-use crate::reader::read_string;
-
-// Variant discriminator strings come from `Edn::kind()`.
+use crate::error::{DeError, EdnError, ParseError};
+use crate::EdnStreamDeserializer;
 
 /// Build `Self` from an EDN value.
 ///
 /// # Implementing
 ///
-/// At minimum, implementations must provide [`from_edn`]. The default
-/// [`from_edn_str`] parses EDN source to a tree and dispatches through
-/// `from_edn`, which is correct for all types.
+/// Implement [`Self::from_edn`] to support all three entry points.
+/// Override [`Self::from_edn_stream`] to read directly from a cursor,
+/// including when nested in a derived record. A `from_edn_str` override
+/// applies only to whole inputs. Successful conversions must agree on
+/// well-formed input. Diagnostics and the order of failures can differ.
 ///
-/// Performance-critical types may override [`from_edn_str`] to fuse parsing
-/// and deserialization in a single pass. The override must be observationally
-/// equivalent to the default — same value, same errors — for every input.
+/// Supported primitive integer types require an `Int` in the target range.
+/// With `bignum`, `num_bigint::BigInt` accepts either `Int` or `BigInt`.
+/// The `serde::EdnBigInt` wrapper accepts only `BigInt`.
+///
+/// Native `f64` and `f32` conversions require a `Float`. Casting to `f32`
+/// can round or overflow to infinity. [`Edn::as_f64`] also accepts integers.
+///
+/// Native sequences accept vectors and lists. Arrays and tuples require
+/// the exact length. Tuple implementations cover arities one through eight.
+///
+/// Map and set conversions can silently merge keys or members. Choose a
+/// target type that keeps them distinct to preserve all entries. For
+/// example, a derived unit enum can read `:a` and `"a"` as the same key.
+/// There is no guarantee which map value survives.
 ///
 /// # Lifetime
 ///
@@ -67,52 +52,75 @@ use crate::reader::read_string;
 /// `impl<'de> FromEdn<'de> for MyType`. Borrowing types
 /// (`Cow<'a, str>` fields, `&'a str` fields) parameterize on `'de`:
 /// `impl<'de> FromEdn<'de> for MyType<'de>`.
-///
-/// [`from_edn`]: FromEdn::from_edn
-/// [`from_edn_str`]: FromEdn::from_edn_str
 pub trait FromEdn<'de>: Sized {
-    /// Build `Self` by walking a pre-parsed `Edn` tree.
+    /// Build a value by walking a parsed EDN tree.
     ///
-    /// Implementations should inspect the tree and report a precise
-    /// `EdnError` on shape mismatch. Borrowing string fields from the
-    /// tree is permitted via the `'de` lifetime.
+    /// # Errors
+    ///
+    /// Returns [`DeError`] if the value is incompatible with the target type.
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError>;
 
-    /// Build `Self` directly from EDN source text.
+    /// Read one value from a shared cursor.
     ///
-    /// The default implementation calls [`read_string`] to materialize a
-    /// tree, then dispatches to [`from_edn`]. This is the canonical path
-    /// and supports the full EDN data model uniformly.
+    /// The default reads a tree for that value and calls [`Self::from_edn`].
+    /// Common scalars, `Option`, vectors, arrays, tuples and native derives
+    /// specialize this method. Each nested value uses its own implementation.
+    /// Standard Rust maps and sets use the tree default.
     ///
-    /// Override this method when single-pass parser-deserializer fusion is
-    /// required for latency reasons. The override must be observationally
-    /// equivalent to the default — same return value, same error variant —
-    /// for every input.
+    /// # Establishes
     ///
-    /// [`from_edn`]: FromEdn::from_edn
+    /// On success every implementation must consume exactly one value,
+    /// leaving the next form or enclosing delimiter unread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdnError`] on a reading or conversion failure. The cursor
+    /// may remain inside the value.
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        let value = stream.read_value()?;
+        Ok(Self::from_edn(&value)?)
+    }
+
+    /// Read one complete input. The default calls [`Self::from_edn_stream`]
+    /// on a fresh cursor and then checks for the end of input.
+    ///
+    /// Overrides must consume the whole input on success. Report offsets
+    /// relative to `input`. For a subslice, [`EdnError::shift_offset`] can
+    /// translate errors back to the original positions.
+    ///
+    /// # Errors
+    ///
+    /// Returns a reading or conversion error as soon as it is detected.
+    /// After successful conversion, rejects any trailing input other
+    /// than separators, comments and readable discards.
     fn from_edn_str(input: &'de str) -> Result<Self, EdnError> {
-        let tree = read_string(input)?;
-        Ok(Self::from_edn(&tree)?)
+        let mut stream = EdnStreamDeserializer::new(input);
+        let value = Self::from_edn_stream(&mut stream)?;
+        stream.expect_eof()?;
+        Ok(value)
     }
 }
 
-/// Convert `&self` into an owned EDN value.
+/// Build an [`Edn`] tree that can outlive the receiver.
 ///
-/// # Ownership
+/// The result can borrow static data, such as derived variant names.
+/// Converting a `String` copies its contents. Tuples of one through eight
+/// elements produce vectors.
 ///
-/// `to_edn` returns `Edn<'static>` — a fully owned tree with no
-/// borrows. This allows callers to delegate through temporaries
-/// (e.g. converting through a temporary and then calling `to_edn()`) without lifetime issues.
+/// # Assumes
 ///
-/// # Infallibility
+/// To preserve every map entry and set member, keep distinct keys and
+/// members distinct under EDN equality. For example, `None::<Option<u8>>`
+/// and `Some(None)` both encode as `nil`. Insertion can silently merge
+/// members or replace a map entry without specifying which value survives.
 ///
-/// `to_edn` is infallible. Types whose serialized form depends on
-/// validation should perform that validation at construction time so that
-/// every reachable `&self` is serializable. Types that need fallible
-/// serialization should add their own `try_to_edn` method until a concrete
-/// need establishes a trait-level contract for it.
+/// A `usize` must fit in `i64`.
 pub trait ToEdn {
-    /// Produce a fully owned `Edn` value representing `self`.
+    /// Produce a tree independent of the lifetime of `self`.
+    ///
+    /// # Panics
+    ///
+    /// Converting a `usize` above `i64::MAX` panics even with `bignum`.
     fn to_edn(&self) -> Edn<'static>;
 }
 
@@ -127,6 +135,19 @@ impl<'de> FromEdn<'de> for bool {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        match stream.read_symbol()? {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            name => Err(DeError::TypeMismatch {
+                expected: "bool",
+                got: if name == "nil" { "nil" } else { "symbol" },
+                path: Vec::new(),
+            }
+            .into()),
+        }
+    }
 }
 
 impl ToEdn for bool {
@@ -137,9 +158,9 @@ impl ToEdn for bool {
 
 /// FromEdn/ToEdn for integer types that round-trip through `i64`.
 ///
-/// `i128`/`u128` are omitted (would need bignum). `u64`, `usize`, and `isize`
-/// are included: values > `i64::MAX` panic in `to_edn`, and negative or
-/// out-of-range EDN ints return `OutOfRange` in `from_edn`.
+/// `u64`, `i128` and `u128` have no native implementation. Input must
+/// fit the target type. Unsigned targets also reject negative integers.
+/// On output `usize` must fit in `i64`.
 macro_rules! impl_int {
     ($($t:ty),* $(,)?) => {
         $(
@@ -159,6 +180,15 @@ macro_rules! impl_int {
                             path: Vec::new(),
                         }),
                     }
+                }
+
+                fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+                    let n = stream.read_i64()?;
+                    Self::try_from(n).map_err(|_| DeError::OutOfRange {
+                        value: n.to_string(),
+                        target: stringify!($t),
+                        path: Vec::new(),
+                    }.into())
                 }
             }
 
@@ -186,6 +216,10 @@ impl<'de> FromEdn<'de> for f64 {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_f64()?)
+    }
 }
 
 impl ToEdn for f64 {
@@ -204,6 +238,10 @@ impl<'de> FromEdn<'de> for f32 {
                 path: Vec::new(),
             }),
         }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_f64()? as f32)
     }
 }
 
@@ -224,6 +262,10 @@ impl<'de> FromEdn<'de> for char {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_char()?)
+    }
 }
 
 impl ToEdn for char {
@@ -242,6 +284,10 @@ impl<'de> FromEdn<'de> for String {
                 path: Vec::new(),
             }),
         }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_string()?.into_owned())
     }
 }
 
@@ -270,6 +316,10 @@ impl<'de> FromEdn<'de> for Cow<'de, str> {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_string()?)
+    }
 }
 
 impl<'a> ToEdn for Cow<'a, str> {
@@ -285,6 +335,14 @@ impl<'de, T: FromEdn<'de>> FromEdn<'de> for Option<T> {
             other => T::from_edn(other).map(Some),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        if stream.try_consume_nil()? {
+            Ok(None)
+        } else {
+            T::from_edn_stream(stream).map(Some)
+        }
+    }
 }
 
 impl<T: ToEdn> ToEdn for Option<T> {
@@ -293,6 +351,15 @@ impl<T: ToEdn> ToEdn for Option<T> {
             Some(t) => t.to_edn(),
             None => Edn::Nil,
         }
+    }
+}
+
+fn read_sequence_start(stream: &mut EdnStreamDeserializer<'_>) -> Result<u8, ParseError> {
+    if stream.try_consume_byte(b'[')? {
+        Ok(b']')
+    } else {
+        stream.consume_byte(b'(')?;
+        Ok(b')')
     }
 }
 
@@ -309,6 +376,15 @@ impl<'de, T: FromEdn<'de>> FromEdn<'de> for Vec<T> {
             }
         };
         seq.iter().map(T::from_edn).collect()
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        let end = read_sequence_start(stream)?;
+        let mut values = Vec::new();
+        while !stream.try_consume_byte(end)? {
+            values.push(T::from_edn_stream(stream)?);
+        }
+        Ok(values)
     }
 }
 
@@ -340,9 +416,25 @@ impl<'de, T: FromEdn<'de>, const N: usize> FromEdn<'de> for [T; N] {
             });
         }
         let parsed: Vec<T> = seq.iter().map(T::from_edn).collect::<Result<_, _>>()?;
-        parsed
-            .try_into()
-            .map_err(|_| DeError::Custom("array length conversion failed".into()))
+        Ok(parsed.try_into().unwrap_or_else(|_| unreachable!()))
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        let end = read_sequence_start(stream)?;
+        let mut values = Vec::with_capacity(N);
+        for _ in 0..N {
+            if stream.try_consume_byte(end)? {
+                return Err(DeError::OutOfRange {
+                    value: values.len().to_string(),
+                    target: "fixed-length array",
+                    path: Vec::new(),
+                }
+                .into());
+            }
+            values.push(T::from_edn_stream(stream)?);
+        }
+        stream.consume_byte(end)?;
+        Ok(values.try_into().unwrap_or_else(|_| unreachable!()))
     }
 }
 
@@ -379,6 +471,13 @@ macro_rules! impl_tuple {
                 }
                 Ok(($($t::from_edn(&seq[$n])?,)+))
             }
+
+            fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+                let end = read_sequence_start(stream)?;
+                let value = ($($t::from_edn_stream(stream)?,)+);
+                stream.consume_byte(end)?;
+                Ok(value)
+            }
         }
 
         impl<$($t: ToEdn),+> ToEdn for ($($t,)+) {
@@ -389,9 +488,11 @@ macro_rules! impl_tuple {
     };
 }
 
+impl_tuple!(0 A);
 impl_tuple!(0 A, 1 B);
 impl_tuple!(0 A, 1 B, 2 C);
 impl_tuple!(0 A, 1 B, 2 C, 3 D);
+impl_tuple!(0 A, 1 B, 2 C, 3 D, 4 E);
 impl_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F);
 impl_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G);
 impl_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G, 7 H);
@@ -568,11 +669,42 @@ impl<'de> FromEdn<'de> for Edn<'de> {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
         Ok(edn.clone())
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(stream.read_value()?)
+    }
 }
 
+/// Copy an EDN tree into owned storage.
+///
+/// # Semantic properties
+///
+/// The copy is equal to the source and preserves the variant at every node,
+/// including the distinction between lists and vectors.
 impl<'a> ToEdn for Edn<'a> {
     fn to_edn(&self) -> Edn<'static> {
-        self.clone().into_owned()
+        match self {
+            Edn::Nil => Edn::Nil,
+            Edn::Bool(b) => Edn::Bool(*b),
+            Edn::Int(n) => Edn::Int(*n),
+            Edn::Float(f) => Edn::Float(*f),
+            Edn::Char(c) => Edn::Char(*c),
+            #[cfg(feature = "bignum")]
+            Edn::BigInt(n) => n.to_edn(),
+            #[cfg(feature = "bignum")]
+            Edn::BigDecimal(d) => d.to_edn(),
+            Edn::Str(s) => s.to_edn(),
+            Edn::Keyword(k) => k.to_edn(),
+            Edn::Symbol(s) => s.to_edn(),
+            Edn::List(items) => Edn::List(items.iter().map(ToEdn::to_edn).collect()),
+            Edn::Vector(items) => items.to_edn(),
+            Edn::Map(map) => map.to_edn(),
+            Edn::Set(set) => set.to_edn(),
+            Edn::Tagged(tag, value) => Edn::Tagged(
+                Cow::Owned(tag.as_ref().to_owned()),
+                Box::new(value.to_edn()),
+            ),
+        }
     }
 }
 
@@ -586,6 +718,10 @@ impl<'de> FromEdn<'de> for EdnKeyword<'static> {
                 path: Vec::new(),
             }),
         }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        Ok(Self::owned(stream.read_keyword_name()?.to_owned()))
     }
 }
 
@@ -606,6 +742,21 @@ impl<'de> FromEdn<'de> for EdnSymbol<'static> {
             }),
         }
     }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        let symbol = stream.read_symbol()?;
+        let got = match symbol {
+            "nil" => "nil",
+            "true" | "false" => "bool",
+            _ => return Ok(Self::owned(symbol.to_owned())),
+        };
+        Err(DeError::TypeMismatch {
+            expected: "symbol",
+            got,
+            path: Vec::new(),
+        }
+        .into())
+    }
 }
 
 impl<'a> ToEdn for EdnSymbol<'a> {
@@ -614,22 +765,33 @@ impl<'a> ToEdn for EdnSymbol<'a> {
     }
 }
 
+fn type_mismatch(expected: &'static str, value: &Edn<'_>) -> DeError {
+    DeError::TypeMismatch {
+        expected,
+        got: value.kind(),
+        path: Vec::new(),
+    }
+}
+
 impl<'de> FromEdn<'de> for EdnMap<'de> {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
         match edn {
             Edn::Map(m) => Ok(m.clone()),
-            other => Err(DeError::TypeMismatch {
-                expected: "map",
-                got: other.kind(),
-                path: Vec::new(),
-            }),
+            other => Err(type_mismatch("map", other)),
+        }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        match stream.read_value()? {
+            Edn::Map(map) => Ok(map),
+            other => Err(type_mismatch("map", &other).into()),
         }
     }
 }
 
 impl<'a> ToEdn for EdnMap<'a> {
     fn to_edn(&self) -> Edn<'static> {
-        Edn::Map(self.clone().into_owned())
+        Edn::Map(self.iter().map(|(k, v)| (k.to_edn(), v.to_edn())).collect())
     }
 }
 
@@ -637,41 +799,49 @@ impl<'de> FromEdn<'de> for EdnSet<'de> {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
         match edn {
             Edn::Set(s) => Ok(s.clone()),
-            other => Err(DeError::TypeMismatch {
-                expected: "set",
-                got: other.kind(),
-                path: Vec::new(),
-            }),
+            other => Err(type_mismatch("set", other)),
+        }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        match stream.read_value()? {
+            Edn::Set(set) => Ok(set),
+            other => Err(type_mismatch("set", &other).into()),
         }
     }
 }
 
 impl<'a> ToEdn for EdnSet<'a> {
     fn to_edn(&self) -> Edn<'static> {
-        Edn::Set(self.clone().into_owned())
+        Edn::Set(self.iter().map(ToEdn::to_edn).collect())
     }
 }
 
-/// `EdnSeq` deserializes from either a `Vector` or a `List` — same convention
-/// as `Vec<T>`. Round-tripping a `List` source through `EdnSeq` and back via
-/// `to_edn` produces a `Vector`; consumers that need to preserve list-vs-vector
-/// distinction should match on `Edn` directly.
+/// Read either a list or a vector into an ordered sequence.
+///
+/// # Semantic properties
+///
+/// [`EdnSeq::to_edn`] writes a vector for either input, preserving element order.
+/// Use [`Edn`] to retain the original sequence kind.
 impl<'de> FromEdn<'de> for EdnSeq<'de> {
     fn from_edn(edn: &Edn<'de>) -> Result<Self, DeError> {
         match edn {
             Edn::Vector(s) | Edn::List(s) => Ok(s.clone()),
-            other => Err(DeError::TypeMismatch {
-                expected: "vector",
-                got: other.kind(),
-                path: Vec::new(),
-            }),
+            other => Err(type_mismatch("vector", other)),
+        }
+    }
+
+    fn from_edn_stream(stream: &mut EdnStreamDeserializer<'de>) -> Result<Self, EdnError> {
+        match stream.read_value()? {
+            Edn::Vector(items) | Edn::List(items) => Ok(items),
+            other => Err(type_mismatch("vector", &other).into()),
         }
     }
 }
 
 impl<'a> ToEdn for EdnSeq<'a> {
     fn to_edn(&self) -> Edn<'static> {
-        Edn::Vector(self.clone().into_owned())
+        Edn::Vector(self.iter().map(ToEdn::to_edn).collect())
     }
 }
 
@@ -740,459 +910,4 @@ impl ToEdn for EdnBigDecimal {
 }
 
 #[cfg(test)]
-mod tests {
-    use rstest::rstest;
-
-    use super::*;
-
-    #[rstest]
-    #[case::bool_true(true)]
-    #[case::bool_false(false)]
-    fn test_bool_roundtrip(#[case] v: bool) {
-        let e = v.to_edn();
-        assert_eq!(bool::from_edn(&e).unwrap(), v);
-    }
-
-    #[rstest]
-    #[case::zero(0i32)]
-    #[case::pos(1234i32)]
-    #[case::neg(-77i32)]
-    fn test_i32_roundtrip(#[case] v: i32) {
-        let e = v.to_edn();
-        assert_eq!(i32::from_edn(&e).unwrap(), v);
-    }
-
-    #[rstest]
-    #[case::pos(1.618f64)]
-    #[case::neg(-1.5f64)]
-    #[case::zero(0.0f64)]
-    fn test_f64_roundtrip(#[case] v: f64) {
-        let e = v.to_edn();
-        assert_eq!(f64::from_edn(&e).unwrap(), v);
-    }
-
-    #[rstest]
-    #[case::ascii('z')]
-    #[case::unicode('λ')]
-    fn test_char_roundtrip(#[case] v: char) {
-        let e = v.to_edn();
-        assert_eq!(char::from_edn(&e).unwrap(), v);
-    }
-
-    #[test]
-    fn test_string_roundtrip() {
-        let s = "carbon".to_string();
-        let e = s.to_edn();
-        assert_eq!(String::from_edn(&e).unwrap(), s);
-    }
-
-    #[test]
-    fn test_cow_str_borrows_from_source() {
-        let edn = Edn::Str(Cow::Borrowed("oxygen"));
-        let cow = <Cow<'_, str>>::from_edn(&edn).unwrap();
-        assert!(matches!(cow, Cow::Borrowed("oxygen")));
-    }
-
-    #[test]
-    fn test_bool_from_edn_error() {
-        let edn = Edn::Int(1);
-        let err = bool::from_edn(&edn).unwrap_err();
-        assert!(matches!(
-            err,
-            DeError::TypeMismatch {
-                expected: "bool",
-                got: "int",
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn test_i32_from_edn_error_out_of_range() {
-        let edn = Edn::Int(i64::MAX);
-        let err = i32::from_edn(&edn).unwrap_err();
-        assert!(matches!(err, DeError::OutOfRange { target: "i32", .. }));
-    }
-
-    #[test]
-    fn test_vec_roundtrip() {
-        let v = vec![1i32, 2, 3];
-        let e = v.to_edn();
-        assert_eq!(Vec::<i32>::from_edn(&e).unwrap(), v);
-    }
-
-    #[test]
-    fn test_vec_accepts_list_and_vector() {
-        let vector = Edn::Vector(EdnSeq::from(vec![Edn::Int(1), Edn::Int(2)]));
-        let list = Edn::List(EdnSeq::from(vec![Edn::Int(1), Edn::Int(2)]));
-        assert_eq!(Vec::<i32>::from_edn(&vector).unwrap(), vec![1, 2]);
-        assert_eq!(Vec::<i32>::from_edn(&list).unwrap(), vec![1, 2]);
-    }
-
-    #[rstest]
-    #[case::some(Some(7))]
-    #[case::none(None)]
-    fn test_option_roundtrip(#[case] v: Option<i32>) {
-        let e = v.to_edn();
-        assert_eq!(<Option<i32>>::from_edn(&e).unwrap(), v);
-    }
-
-    #[test]
-    fn test_array_fixed_length() {
-        let arr = [1i32, 2, 3];
-        let e = arr.to_edn();
-        assert_eq!(<[i32; 3]>::from_edn(&e).unwrap(), arr);
-    }
-
-    #[test]
-    fn test_array_wrong_length_errors() {
-        let edn = Edn::Vector(EdnSeq::from(vec![Edn::Int(1), Edn::Int(2)]));
-        let err = <[i32; 3]>::from_edn(&edn).unwrap_err();
-        assert!(matches!(err, DeError::OutOfRange { .. }));
-    }
-
-    #[test]
-    fn test_tuple3_roundtrip() {
-        let t = (1.0f64, 2.0f64, 3.0f64);
-        let e = t.to_edn();
-        assert_eq!(<(f64, f64, f64)>::from_edn(&e).unwrap(), t);
-    }
-
-    #[test]
-    fn test_btreemap_roundtrip() {
-        let mut m = BTreeMap::new();
-        m.insert("a".to_string(), 1i32);
-        m.insert("b".to_string(), 2i32);
-        let e = m.to_edn();
-        assert_eq!(<BTreeMap<String, i32>>::from_edn(&e).unwrap(), m);
-    }
-
-    #[test]
-    fn test_btreeset_roundtrip() {
-        let mut s = BTreeSet::new();
-        s.insert(1i32);
-        s.insert(2i32);
-        let e = s.to_edn();
-        assert_eq!(<BTreeSet<i32>>::from_edn(&e).unwrap(), s);
-    }
-
-    #[test]
-    fn test_edn_passthrough() {
-        let edn = Edn::Vector(EdnSeq::from(vec![
-            Edn::Keyword(EdnKeyword::new("atoms")),
-            Edn::Int(2),
-        ]));
-        let parsed = <Edn<'_>>::from_edn(&edn).unwrap();
-        assert_eq!(parsed, edn);
-    }
-
-    #[test]
-    fn test_keyword_roundtrip() {
-        let k = EdnKeyword::new("atoms");
-        let e = k.to_edn();
-        assert_eq!(EdnKeyword::from_edn(&e).unwrap(), k);
-    }
-
-    #[test]
-    fn test_from_edn_str_default() {
-        let v: Vec<i32> = Vec::<i32>::from_edn_str("[1 2 3]").unwrap();
-        assert_eq!(v, vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn test_from_edn_str_error() {
-        let err = Vec::<i32>::from_edn_str("[1 2").unwrap_err();
-        assert!(matches!(err, EdnError::Parse(_)));
-    }
-
-    #[rstest]
-    #[case::int_as_bool(Edn::Int(1), "bool")]
-    #[case::str_as_bool(Edn::Str(Cow::Borrowed("x")), "bool")]
-    fn test_bool_from_edn_type_mismatch(#[case] edn: Edn, #[case] expected: &str) {
-        let err = bool::from_edn(&edn).unwrap_err();
-        assert!(matches!(err, DeError::TypeMismatch { expected: e, .. } if e == expected));
-    }
-
-    #[rstest]
-    #[case::bool_as_int(Edn::Bool(true))]
-    #[case::str_as_int(Edn::Str(Cow::Borrowed("3")))]
-    #[case::float_as_int(Edn::Float(1.0))]
-    fn test_int_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(i32::from_edn(&edn).is_err());
-        assert!(i64::from_edn(&edn).is_err());
-        assert!(u8::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::bool(Edn::Bool(true))]
-    #[case::int(Edn::Int(1))]
-    #[case::str(Edn::Str(Cow::Borrowed("1.0")))]
-    fn test_f64_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(f64::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::bool(Edn::Bool(true))]
-    #[case::int(Edn::Int(1))]
-    fn test_f32_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(f32::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(65))]
-    #[case::str(Edn::Str(Cow::Borrowed("a")))]
-    fn test_char_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(char::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::bool(Edn::Bool(true))]
-    fn test_string_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(String::from_edn(&edn).is_err());
-        assert!(<Cow<'_, str>>::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::str(Edn::Str(Cow::Borrowed("a")))]
-    fn test_vec_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(Vec::<i32>::from_edn(&edn).is_err());
-    }
-
-    #[test]
-    fn test_array_from_edn_type_mismatch() {
-        assert!(<[i32; 2]>::from_edn(&Edn::Int(1)).is_err());
-    }
-
-    #[test]
-    fn test_tuple_from_edn_type_mismatch() {
-        assert!(<(i32, i32)>::from_edn(&Edn::Int(1)).is_err());
-    }
-
-    #[rstest]
-    #[case::too_few(1)]
-    #[case::too_many(3)]
-    fn test_tuple2_from_edn_wrong_arity(#[case] len: usize) {
-        let items: Vec<Edn> = (0..len as i64).map(Edn::Int).collect();
-        let edn = Edn::Vector(EdnSeq::from(items));
-        assert!(<(i32, i32)>::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::vector(Edn::Vector(EdnSeq::from(vec![Edn::Int(1)])))]
-    fn test_hashmap_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(HashMap::<String, i32>::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::vector(Edn::Vector(EdnSeq::from(vec![Edn::Int(1)])))]
-    fn test_btreemap_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(BTreeMap::<String, i32>::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::vector(Edn::Vector(EdnSeq::from(vec![Edn::Int(1)])))]
-    fn test_hashset_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(HashSet::<i32>::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::vector(Edn::Vector(EdnSeq::from(vec![Edn::Int(1)])))]
-    fn test_btreeset_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(BTreeSet::<i32>::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::str(Edn::Str(Cow::Borrowed("kw")))]
-    fn test_keyword_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(EdnKeyword::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::str(Edn::Str(Cow::Borrowed("sym")))]
-    fn test_symbol_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(EdnSymbol::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::vector(Edn::Vector(EdnSeq::from(vec![])))]
-    fn test_edn_map_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(EdnMap::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::vector(Edn::Vector(EdnSeq::from(vec![])))]
-    fn test_edn_set_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(EdnSet::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::int(Edn::Int(1))]
-    #[case::map(Edn::Map(EdnMap::new()))]
-    fn test_edn_seq_from_edn_type_mismatch(#[case] edn: Edn) {
-        assert!(EdnSeq::from_edn(&edn).is_err());
-    }
-
-    #[rstest]
-    #[case::i8_over(Edn::Int(200), "i8")]
-    #[case::i16_over(Edn::Int(100_000), "i16")]
-    #[case::u8_over(Edn::Int(300), "u8")]
-    #[case::u16_over(Edn::Int(100_000), "u16")]
-    #[case::u32_over(Edn::Int(i64::MAX), "u32")]
-    #[case::u8_neg(Edn::Int(-1), "u8")]
-    fn test_int_from_edn_out_of_range(#[case] edn: Edn, #[case] target: &str) {
-        match target {
-            "i8" => assert!(i8::from_edn(&edn).is_err()),
-            "i16" => assert!(i16::from_edn(&edn).is_err()),
-            "u8" => assert!(u8::from_edn(&edn).is_err()),
-            "u16" => assert!(u16::from_edn(&edn).is_err()),
-            "u32" => assert!(u32::from_edn(&edn).is_err()),
-            _ => unreachable!(),
-        }
-    }
-
-    #[test]
-    fn test_symbol_roundtrip() {
-        let s = EdnSymbol::new("foo/bar");
-        let e = s.to_edn();
-        assert_eq!(EdnSymbol::from_edn(&e).unwrap(), s);
-    }
-
-    #[test]
-    fn test_str_to_edn() {
-        let e = "hello".to_edn();
-        assert_eq!(e, Edn::Str(Cow::Owned("hello".to_owned())));
-    }
-
-    #[test]
-    fn test_cow_str_to_edn() {
-        let cow: Cow<'_, str> = Cow::Borrowed("test");
-        let e = cow.to_edn();
-        assert_eq!(e, Edn::Str(Cow::Owned("test".to_owned())));
-    }
-
-    #[test]
-    fn test_hashmap_roundtrip() {
-        let mut m = HashMap::new();
-        m.insert("x".to_string(), 10i32);
-        let e = m.to_edn();
-        assert_eq!(HashMap::<String, i32>::from_edn(&e).unwrap(), m);
-    }
-
-    #[test]
-    fn test_hashset_roundtrip() {
-        let mut s = HashSet::new();
-        s.insert(5i32);
-        s.insert(10i32);
-        let e = s.to_edn();
-        assert_eq!(HashSet::<i32>::from_edn(&e).unwrap(), s);
-    }
-
-    #[test]
-    fn test_edn_seq_roundtrip() {
-        let seq = EdnSeq::from(vec![Edn::Int(1), Edn::Int(2)]);
-        let e = seq.to_edn();
-        assert_eq!(EdnSeq::from_edn(&e).unwrap(), seq);
-    }
-
-    #[test]
-    fn test_edn_seq_from_list() {
-        let list = Edn::List(EdnSeq::from(vec![Edn::Int(1)]));
-        assert!(EdnSeq::from_edn(&list).is_ok());
-    }
-
-    #[test]
-    fn test_edn_map_roundtrip() {
-        let mut m = EdnMap::new();
-        m.insert(Edn::Keyword(EdnKeyword::new("a")), Edn::Int(1));
-        let e = m.to_edn();
-        assert_eq!(EdnMap::from_edn(&e).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn test_edn_set_roundtrip() {
-        let mut s = EdnSet::new();
-        s.insert(Edn::Int(1));
-        let e = s.to_edn();
-        assert_eq!(EdnSet::from_edn(&e).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn test_edn_passthrough_to_edn() {
-        let edn = Edn::Int(7);
-        let owned = edn.to_edn();
-        assert_eq!(owned, Edn::Int(7));
-    }
-
-    #[test]
-    fn test_option_some_wraps_nil() {
-        let edn = Edn::Nil;
-        assert_eq!(<Option<i32>>::from_edn(&edn).unwrap(), None);
-    }
-
-    #[test]
-    fn test_option_none_to_edn() {
-        assert_eq!(None::<i32>.to_edn(), Edn::Nil);
-    }
-
-    #[test]
-    fn test_f32_roundtrip() {
-        let v = 2.5f32;
-        let e = v.to_edn();
-        let back = f32::from_edn(&e).unwrap();
-        assert!((back - v).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_tuple2_roundtrip() {
-        let t = (1i32, 2i32);
-        let e = t.to_edn();
-        assert_eq!(<(i32, i32)>::from_edn(&e).unwrap(), t);
-    }
-
-    #[test]
-    fn test_tuple4_roundtrip() {
-        let t = (1i32, 2i32, 3i32, 4i32);
-        let e = t.to_edn();
-        assert_eq!(<(i32, i32, i32, i32)>::from_edn(&e).unwrap(), t);
-    }
-
-    #[test]
-    fn test_array_to_edn() {
-        let arr = [10i32, 20];
-        let e = arr.to_edn();
-        assert_eq!(Vec::<i32>::from_edn(&e).unwrap(), vec![10, 20]);
-    }
-
-    #[test]
-    fn test_vec_to_edn_empty() {
-        let v: Vec<i32> = vec![];
-        let e = v.to_edn();
-        assert!(matches!(e, Edn::Vector(s) if s.is_empty()));
-    }
-
-    #[test]
-    fn test_btreeset_to_edn() {
-        let mut s = BTreeSet::new();
-        s.insert(3i32);
-        let e = s.to_edn();
-        assert!(matches!(e, Edn::Set(_)));
-    }
-
-    #[test]
-    fn test_hashset_to_edn() {
-        let mut s = HashSet::new();
-        s.insert(3i32);
-        let e = s.to_edn();
-        assert!(matches!(e, Edn::Set(_)));
-    }
-}
+mod tests;

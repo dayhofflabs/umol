@@ -92,7 +92,31 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 0 :attrs :single :donors [29 30]}]
       :stereo-bonds [{:attrs :e :ligands [27 [:h 29] 31 [:h 30]] :site 28}]}
     :success true
-    :tie-breaks [2 8 9 10 11 12 14 15 16 17 18 20 21 22 23 24 25 29 30 32 33 34 35 36]}
+    :tie-breaks [
+      2
+      8
+      9
+      10
+      11
+      12
+      14
+      15
+      16
+      17
+      18
+      20
+      21
+      22
+      23
+      24
+      25
+      29
+      30
+      32
+      33
+      34
+      35
+      36]}
   :atom-typing-strict {
     :success false
     :tie-breaks []
@@ -222,7 +246,31 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 0 :attrs :single :donors [29 30]}]
       :stereo-bonds [{:attrs :e :ligands [27 [:h 29] 31 [:h 30]] :site 28}]}
     :success true
-    :tie-breaks [2 8 9 10 11 12 14 15 16 17 18 20 21 22 23 24 25 29 30 32 33 34 35 36]}
+    :tie-breaks [
+      2
+      8
+      9
+      10
+      11
+      12
+      14
+      15
+      16
+      17
+      18
+      20
+      21
+      22
+      23
+      24
+      25
+      29
+      30
+      32
+      33
+      34
+      35
+      36]}
   :counts-strict {
     :success false
     :tie-breaks []

@@ -1,0 +1,10 @@
+[package]
+name = "edn-renamed"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+edn = { package = "umol-edn", path = "../..", default-features = false, features = ["macros"] }

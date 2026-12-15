@@ -88,7 +88,31 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         [5 16 :single]]
       :dative-bonds [{:acceptor 5 :attrs :single :donors [17]}]}
     :success true
-    :tie-breaks [0 4 6 8 9 10 11 12 13 19 20 21 22 23 25 26 27 28 29 31 32 33 34 35]}
+    :tie-breaks [
+      0
+      4
+      6
+      8
+      9
+      10
+      11
+      12
+      13
+      19
+      20
+      21
+      22
+      23
+      25
+      26
+      27
+      28
+      29
+      31
+      32
+      33
+      34
+      35]}
   :atom-typing-strict {
     :success false
     :tie-breaks []
@@ -218,7 +242,31 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         [5 16 :single]]
       :dative-bonds [{:acceptor 5 :attrs :single :donors [17]}]}
     :success true
-    :tie-breaks [0 4 6 8 9 10 11 12 13 19 20 21 22 23 25 26 27 28 29 31 32 33 34 35]}
+    :tie-breaks [
+      0
+      4
+      6
+      8
+      9
+      10
+      11
+      12
+      13
+      19
+      20
+      21
+      22
+      23
+      25
+      26
+      27
+      28
+      29
+      31
+      32
+      33
+      34
+      35]}
   :counts-strict {
     :success false
     :tie-breaks []

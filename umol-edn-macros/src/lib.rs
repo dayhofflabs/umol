@@ -4,23 +4,40 @@
 mod derive_from_edn;
 mod derive_to_edn;
 
-use proc_macro2::{Delimiter, TokenStream as TokenStream2, TokenTree};
-use quote::quote;
-use syn::{parse_macro_input, DeriveInput};
+use std::collections::HashMap;
 
+use proc_macro2::{Delimiter, Group, Ident, Spacing, Span, TokenStream as TokenStream2, TokenTree};
+use proc_macro_crate::{crate_name, FoundCrate};
+use quote::{quote, quote_spanned};
+use syn::{parse_macro_input, DeriveInput};
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+
+/// Constructs one EDN value from Rust tokens. Use the `macros` feature of
+/// `umol-edn` to import this macro. A Rust string literal yields an EDN string.
+///
+/// # Panics
+///
+/// Construction panics on a duplicate map key or set member under the
+/// enabled EDN equality rules. Discarded forms are checked for syntax only.
 #[proc_macro]
 pub fn edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let input2: TokenStream2 = input.into();
-    let tokens: Vec<TokenTree> = input2.into_iter().collect();
-    match parse_value(&mut tokens.as_slice()) {
-        Ok(code) => code.into(),
-        Err(msg) => {
-            let err = format!("invalid EDN: {msg}");
-            quote! { compile_error!(#err) }.into()
-        }
-    }
+    expand_edn(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
+/// Derive native tree and cursor readers for a non-generic named struct,
+/// enum or single-field `#[edn(transparent)]` wrapper.
+///
+/// Fields and variants use kebab-case keyword names. Override a name with
+/// `#[edn(rename = "key")]`. Named `Option<T>` fields may be absent. Use
+/// `#[edn(default)]` to default missing fields and `#[edn(skip)]` to ignore
+/// a field entirely and supply its default.
+///
+/// The cursor calls each field's `from_edn_stream` in input order. It rejects
+/// repeated recognized keys and skips other entries after checking readability.
+/// Use `#[edn(deny_unknown_fields)]` on a named struct to reject extra keys.
+/// Conversion errors propagate through `from_edn` and `from_edn_stream`.
 #[proc_macro_derive(FromEdn, attributes(edn))]
 pub fn derive_from_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -29,6 +46,22 @@ pub fn derive_from_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStrea
         .into()
 }
 
+/// Derive native EDN output for a non-generic named struct, enum or
+/// single-field `#[edn(transparent)]` wrapper.
+///
+/// Named structs produce keyword maps. Unit variants produce a keyword.
+/// Data variants produce a single-entry map containing the newtype value,
+/// tuple vector or named field map. A transparent wrapper delegates to its field.
+///
+/// Names default to kebab case. Use `#[edn(rename = "key")]` to override a
+/// name and `#[edn(skip)]` to omit a field. Named `Option<T>` fields omit
+/// `None` by default. A `#[edn(skip_if = "path")]` predicate on a named field
+/// controls omission instead.
+///
+/// # Panics
+///
+/// The generated method inherits the panics of the field conversions,
+/// including a `usize` above `i64::MAX`.
 #[proc_macro_derive(ToEdn, attributes(edn))]
 pub fn derive_to_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -37,293 +70,419 @@ pub fn derive_to_edn(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
         .into()
 }
 
-fn parse_value(tokens: &mut &[TokenTree]) -> Result<TokenStream2, String> {
-    skip_discards(tokens)?;
-    let tt = tokens.first().ok_or("unexpected end of input")?;
-    match tt {
-        TokenTree::Literal(lit) => {
-            let lit = lit.clone();
-            *tokens = &tokens[1..];
-            parse_literal(&lit)
-        }
-        TokenTree::Ident(id) => {
-            let id = id.clone();
-            *tokens = &tokens[1..];
-            parse_ident(&id, tokens)
-        }
-        TokenTree::Group(g) => {
-            let g = g.clone();
-            *tokens = &tokens[1..];
-            parse_group(&g)
-        }
-        TokenTree::Punct(_) => parse_punct(tokens),
+fn edn_crate() -> Ident {
+    match crate_name("umol-edn") {
+        Ok(FoundCrate::Name(name)) => Ident::new_raw(&name, Span::call_site()),
+        // Doctests in the package also use the library's external name.
+        Ok(FoundCrate::Itself) | Err(_) => Ident::new("umol_edn", Span::call_site()),
     }
 }
 
-fn skip_discards(tokens: &mut &[TokenTree]) -> Result<(), String> {
-    loop {
-        if tokens.len() < 2 {
-            return Ok(());
+fn is_keyword_name(name: &str) -> bool {
+    let component = |s: &str| {
+        let mut number_allowed = false;
+        for (i, c) in s.char_indices() {
+            let valid = match c {
+                '.' | '*' | '+' | '!' | '-' | '_' | '?' | '$' | '%' | '&' | '=' | '<' | '>' => true,
+                ':' | '#' => i != 0,
+                _ => match c.general_category() {
+                    GeneralCategory::UppercaseLetter
+                    | GeneralCategory::LowercaseLetter
+                    | GeneralCategory::TitlecaseLetter
+                    | GeneralCategory::ModifierLetter
+                    | GeneralCategory::OtherLetter => true,
+                    GeneralCategory::DecimalNumber
+                    | GeneralCategory::LetterNumber
+                    | GeneralCategory::OtherNumber => number_allowed,
+                    GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark => i != 0,
+                    _ => false,
+                },
+            };
+            if !valid {
+                return false;
+            }
+            number_allowed = i != 0 || !matches!(c, '+' | '-' | '.');
         }
-        let is_discard = matches!(&tokens[0], TokenTree::Punct(p) if p.as_char() == '#')
-            && matches!(&tokens[1], TokenTree::Ident(id) if id == "_");
-        if !is_discard {
-            return Ok(());
-        }
-        *tokens = &tokens[2..];
-        // Consume and discard the next value
-        parse_value(tokens)?;
+        !s.is_empty()
+    };
+    match name.split_once('/') {
+        Some((namespace, local)) => component(namespace) && component(local),
+        None => component(name),
     }
 }
 
-fn parse_literal(lit: &proc_macro2::Literal) -> Result<TokenStream2, String> {
-    let s = lit.to_string();
-    if s.starts_with('"') {
-        // String literal — let Rust handle escape parsing
-        Ok(quote! { umol_edn::Edn::Str(::std::borrow::Cow::Owned(#lit.to_string())) })
-    } else if s.contains('.') || s.contains('e') || s.contains('E') {
-        // Float
-        let f: f64 = s.parse().map_err(|_| format!("invalid float: {s}"))?;
-        Ok(quote! { umol_edn::Edn::Float(#f) })
+fn check_keys<'a>(
+    kind: &str,
+    keys: impl Iterator<Item = (&'a syn::Ident, &'a str)>,
+) -> syn::Result<()> {
+    let mut seen = HashMap::new();
+    for (ident, key) in keys {
+        if !is_keyword_name(key) {
+            return Err(syn::Error::new(
+                ident.span(),
+                format!("invalid EDN keyword name {key:?} for `{ident}`"),
+            ));
+        }
+        if let Some(first) = seen.insert(key, ident) {
+            return Err(syn::Error::new(
+                ident.span(),
+                format!("{kind} `{first}` and `{ident}` both map to `:{key}`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct Literal {
+    span: Span,
+    code: TokenStream2,
+}
+
+fn expand_edn(input: TokenStream2) -> syn::Result<TokenStream2> {
+    let edn = edn_crate();
+    let input = input.into_iter().collect::<Vec<_>>();
+    let mut tokens = input.as_slice();
+    let value = parse_value(&mut tokens, &edn)?
+        .ok_or_else(|| syn::Error::new(Span::call_site(), "expected one EDN value"))?;
+    if let Some(extra) = parse_value(&mut tokens, &edn)? {
+        return Err(syn::Error::new(extra.span, "unexpected trailing EDN value"));
+    }
+    Ok(value.code)
+}
+
+fn parse_value(tokens: &mut &[TokenTree], edn: &Ident) -> syn::Result<Option<Literal>> {
+    while let Some((first, rest)) = tokens.split_first() {
+        let span = first.span();
+        let code = match first {
+            TokenTree::Punct(p) if p.as_char() == ',' => {
+                *tokens = rest;
+                continue;
+            }
+            TokenTree::Punct(p) if p.as_char() == '#' => {
+                *tokens = rest;
+                if matches!(rest.first(), Some(TokenTree::Ident(id)) if id == "_") {
+                    *tokens = &rest[1..];
+                    parse_value(tokens, edn)?
+                        .ok_or_else(|| syn::Error::new(span, "missing value after #_"))?;
+                    continue;
+                }
+                parse_hash(tokens, span, edn)?
+            }
+            TokenTree::Punct(p) if p.as_char() == ':' => {
+                *tokens = rest;
+                let name = parse_name(tokens, span)?;
+                quote! { ::#edn::Edn::keyword(#name) }
+            }
+            TokenTree::Punct(p) if p.as_char() == '/' => {
+                *tokens = rest;
+                quote! { ::#edn::Edn::symbol("/") }
+            }
+            TokenTree::Punct(p) if matches!(p.as_char(), '+' | '-') && starts_number(rest) => {
+                *tokens = &rest[1..];
+                parse_number(&format!("{p}{}", rest[0]), span, edn)?
+            }
+            TokenTree::Literal(lit) => {
+                *tokens = rest;
+                let text = lit.to_string();
+                if text.starts_with(|c: char| c.is_ascii_digit()) {
+                    parse_number(&text, span, edn)?
+                } else {
+                    let string = syn::parse2::<syn::LitStr>(quote! { #lit })?;
+                    if !string.suffix().is_empty() {
+                        return Err(syn::Error::new(span, "unexpected string suffix"));
+                    }
+                    quote! { ::#edn::Edn::string(#lit) }
+                }
+            }
+            TokenTree::Group(group) => {
+                *tokens = rest;
+                parse_group(group, false, edn)?
+            }
+            TokenTree::Ident(_) | TokenTree::Punct(_) => {
+                let name = parse_name(tokens, span)?;
+                match name.as_str() {
+                    "nil" => quote! { ::#edn::Edn::Nil },
+                    "true" | "false" => {
+                        let value = name == "true";
+                        quote! { ::#edn::Edn::Bool(#value) }
+                    }
+                    _ => {
+                        quote! { ::#edn::Edn::symbol(#name) }
+                    }
+                }
+            }
+        };
+        return Ok(Some(Literal { span, code }));
+    }
+    Ok(None)
+}
+
+fn starts_number(tokens: &[TokenTree]) -> bool {
+    let Some(TokenTree::Literal(lit)) = tokens.first() else {
+        return false;
+    };
+    lit.to_string().starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn parse_number(text: &str, span: Span, edn: &Ident) -> syn::Result<TokenStream2> {
+    let invalid = || syn::Error::new(span, format!("invalid EDN number {text}"));
+    let unsigned = text.trim_start_matches(['+', '-']);
+    if matches!(unsigned.as_bytes(), [b'0', b'0'..=b'9', ..]) || unsigned.ends_with('.') {
+        return Err(invalid());
+    }
+    if text.contains(['.', 'e', 'E']) {
+        let n: f64 = text.parse().map_err(|_| invalid())?;
+        if !n.is_finite() {
+            return Err(invalid());
+        }
+        Ok(quote! { ::#edn::Edn::Float(#n) })
     } else {
-        // Integer — try i64
-        let n: i64 = s.parse().map_err(|_| format!("invalid integer: {s}"))?;
-        Ok(quote! { umol_edn::Edn::Int(#n) })
+        let n: i64 = text.parse().map_err(|_| invalid())?;
+        Ok(quote! { ::#edn::Edn::Int(#n) })
     }
 }
 
-fn parse_ident(id: &proc_macro2::Ident, tokens: &mut &[TokenTree]) -> Result<TokenStream2, String> {
-    let name = id.to_string();
-    match name.as_str() {
-        "nil" => Ok(quote! { umol_edn::Edn::Nil }),
-        "true" => Ok(quote! { umol_edn::Edn::Bool(true) }),
-        "false" => Ok(quote! { umol_edn::Edn::Bool(false) }),
-        _ => {
-            let full = maybe_slashed_name(&name, tokens);
-            Ok(quote! { umol_edn::Edn::Symbol(umol_edn::EdnSymbol::new(#full)) })
+fn parse_name(tokens: &mut &[TokenTree], span: Span) -> syn::Result<String> {
+    let mut name = name_component(tokens);
+    if matches!(tokens.first(), Some(TokenTree::Punct(p)) if p.as_char() == '/') {
+        *tokens = &tokens[1..];
+        name.push('/');
+        name += &name_component(tokens);
+    }
+    let local = name.rsplit('/').next().unwrap();
+    if !is_keyword_name(&name) || (matches!(local, "." | "+" | "-") && starts_number(tokens)) {
+        return Err(syn::Error::new(span, "invalid EDN identifier"));
+    }
+    Ok(name)
+}
+
+fn name_component(tokens: &mut &[TokenTree]) -> String {
+    let mut name = String::new();
+    while let Some((TokenTree::Punct(p), rest)) = tokens.split_first() {
+        if !".*+!-_?$%&=<>".contains(p.as_char()) {
+            break;
+        }
+        name.push(p.as_char());
+        *tokens = rest;
+        if p.spacing() == Spacing::Alone {
+            break;
         }
     }
-}
-
-fn parse_group(g: &proc_macro2::Group) -> Result<TokenStream2, String> {
-    let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-    let mut rest = inner.as_slice();
-    match g.delimiter() {
-        Delimiter::Bracket => {
-            // Vector: [1 2 3]
-            let mut elems = Vec::new();
-            while !rest.is_empty() {
-                elems.push(parse_value(&mut rest)?);
+    if name.len() > 1 {
+        return name;
+    }
+    if let Some((TokenTree::Ident(id), rest)) = tokens.split_first() {
+        name += &id.to_string();
+        *tokens = rest;
+        while let [TokenTree::Punct(p), TokenTree::Ident(id), rest @ ..] = *tokens {
+            if p.as_char() != '-' {
+                break;
             }
-            Ok(quote! { umol_edn::Edn::Vector(vec![#(#elems),*].into()) })
+            name.push('-');
+            name += &id.to_string();
+            *tokens = rest;
         }
-        Delimiter::Parenthesis => {
-            // List: (1 2 3)
+    }
+    name
+}
+
+fn parse_hash(tokens: &mut &[TokenTree], span: Span, edn: &Ident) -> syn::Result<TokenStream2> {
+    if let Some((TokenTree::Group(group), rest)) = tokens.split_first() {
+        if group.delimiter() == Delimiter::Brace {
+            *tokens = rest;
+            return parse_group(group, true, edn);
+        }
+    }
+    let tag = parse_name(tokens, span)?;
+    if !tag.starts_with(char::is_alphabetic) {
+        return Err(syn::Error::new(span, "EDN tag must start with a letter"));
+    }
+    let value =
+        parse_value(tokens, edn)?.ok_or_else(|| syn::Error::new(span, "missing EDN tag value"))?;
+    let inner = value.code;
+    let code = quote! {
+        ::#edn::Edn::Tagged(::std::borrow::Cow::Borrowed(#tag), ::std::boxed::Box::new(#inner))
+    };
+    Ok(code)
+}
+
+fn parse_group(group: &Group, set: bool, edn: &Ident) -> syn::Result<TokenStream2> {
+    let input = group.stream().into_iter().collect::<Vec<_>>();
+    let mut tokens = input.as_slice();
+    match group.delimiter() {
+        Delimiter::Bracket | Delimiter::Parenthesis => {
             let mut elems = Vec::new();
-            while !rest.is_empty() {
-                elems.push(parse_value(&mut rest)?);
+            while let Some(item) = parse_value(&mut tokens, edn)? {
+                elems.push(item.code);
             }
-            Ok(quote! { umol_edn::Edn::List(vec![#(#elems),*].into()) })
+            let code = if group.delimiter() == Delimiter::Bracket {
+                quote! { ::#edn::Edn::Vector(::std::vec![#(#elems),*].into()) }
+            } else {
+                quote! { ::#edn::Edn::List(::std::vec![#(#elems),*].into()) }
+            };
+            Ok(code)
         }
-        Delimiter::Brace => {
-            // Map: {:a 1 :b 2}
-            parse_map(&mut rest)
+        Delimiter::Brace if set => {
+            let mut elems = Vec::new();
+            while let Some(item) = parse_value(&mut tokens, edn)? {
+                let code = item.code;
+                let insert = quote! { set.insert(#code) };
+                let message = format!("duplicate EDN set member at entry {}", elems.len() + 1);
+                elems.push(quote_spanned! {item.span=> ::core::assert!(#insert, #message); });
+            }
+            Ok(quote! {{
+                let mut set = ::#edn::EdnSet::new();
+                #(#elems)*
+                ::#edn::Edn::Set(set)
+            }})
         }
-        Delimiter::None => Err("unexpected token group".into()),
+        Delimiter::Brace => parse_map(&mut tokens, edn),
+        Delimiter::None => Err(syn::Error::new(group.span(), "unexpected token group")),
     }
 }
 
-fn parse_map(tokens: &mut &[TokenTree]) -> Result<TokenStream2, String> {
+fn parse_map(tokens: &mut &[TokenTree], edn: &Ident) -> syn::Result<TokenStream2> {
     let mut pairs = Vec::new();
-    while !tokens.is_empty() {
-        let key = parse_value(tokens)?;
-        let val = parse_value(tokens).map_err(|_| "map has odd number of elements")?;
-        pairs.push(quote! { map.insert(#key, #val); });
+    while let Some(entry) = parse_value(tokens, edn)? {
+        let value = parse_value(tokens, edn)?
+            .ok_or_else(|| syn::Error::new(entry.span, "missing EDN map value"))?;
+        let key = entry.code;
+        let value = value.code;
+        let insert = quote! { map.insert(#key, #value) };
+        let message = format!("duplicate EDN map key at entry {}", pairs.len() + 1);
+        pairs.push(quote_spanned! {entry.span=> ::core::assert!(#insert.is_none(), #message); });
     }
     let len = pairs.len();
     Ok(quote! {{
-        let mut map = umol_edn::EdnMap::with_capacity(#len);
+        let mut map = ::#edn::EdnMap::with_capacity(#len);
         #(#pairs)*
-        umol_edn::Edn::Map(map)
+        ::#edn::Edn::Map(map)
     }})
 }
 
-fn parse_punct(tokens: &mut &[TokenTree]) -> Result<TokenStream2, String> {
-    let p = match &tokens[0] {
-        TokenTree::Punct(p) => p.clone(),
-        _ => unreachable!(),
-    };
-    match p.as_char() {
-        ':' => {
-            // Keyword: :foo or :ns/name
-            *tokens = &tokens[1..];
-            let name = parse_keyword_name(tokens)?;
-            Ok(quote! { umol_edn::Edn::keyword(#name) })
-        }
-        '#' => {
-            *tokens = &tokens[1..];
-            parse_hash(tokens)
-        }
-        '+' | '-' => {
-            // Signed number: +1, -3.14
-            *tokens = &tokens[1..];
-            let sign = p.as_char();
-            match tokens.first() {
-                Some(TokenTree::Literal(lit)) => {
-                    *tokens = &tokens[1..];
-                    let s = lit.to_string();
-                    if s.contains('.') || s.contains('e') || s.contains('E') {
-                        let f: f64 = format!("{sign}{s}")
-                            .parse()
-                            .map_err(|_| format!("invalid float: {sign}{s}"))?;
-                        Ok(quote! { umol_edn::Edn::Float(#f) })
-                    } else {
-                        let n: i64 = format!("{sign}{s}")
-                            .parse()
-                            .map_err(|_| format!("invalid integer: {sign}{s}"))?;
-                        Ok(quote! { umol_edn::Edn::Int(#n) })
-                    }
-                }
-                Some(TokenTree::Ident(id)) => {
-                    // Symbol like -foo or +bar
-                    *tokens = &tokens[1..];
-                    let name = format!("{sign}{}", id);
-                    // Check for ns/name continuation
-                    let full = maybe_slashed_name(&name, tokens);
-                    Ok(quote! { umol_edn::Edn::Symbol(umol_edn::EdnSymbol::new(#full)) })
-                }
-                _ => {
-                    // Bare symbol / or +
-                    let name = sign.to_string();
-                    Ok(quote! { umol_edn::Edn::Symbol(umol_edn::EdnSymbol::new(#name)) })
-                }
-            }
-        }
-        '/' => {
-            // The division symbol
-            *tokens = &tokens[1..];
-            Ok(quote! { umol_edn::Edn::Symbol(umol_edn::EdnSymbol::new("/")) })
-        }
-        '\\' => {
-            // Character literal: \a, \newline, \u0041
-            *tokens = &tokens[1..];
-            parse_char_literal(tokens)
-        }
-        '.' | '*' | '!' | '_' | '?' | '$' | '%' | '&' | '=' | '<' | '>' => {
-            // Symbol starting with punctuation
-            *tokens = &tokens[1..];
-            let start = p.as_char().to_string();
-            let name = if let Some(TokenTree::Ident(id)) = tokens.first() {
-                let combined = format!("{start}{id}");
-                *tokens = &tokens[1..];
-                maybe_slashed_name(&combined, tokens)
-            } else {
-                start
-            };
-            Ok(quote! { umol_edn::Edn::Symbol(umol_edn::EdnSymbol::new(#name)) })
-        }
-        _ => Err(format!("unexpected punctuation: '{}'", p.as_char())),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use syn::DeriveInput;
 
-fn parse_keyword_name(tokens: &mut &[TokenTree]) -> Result<String, String> {
-    match tokens.first() {
-        Some(TokenTree::Ident(id)) => {
-            *tokens = &tokens[1..];
-            let name = id.to_string();
-            Ok(maybe_slashed_name(&name, tokens))
-        }
-        Some(TokenTree::Literal(lit)) => {
-            // Digit-start keyword like :0 or :123abc
-            *tokens = &tokens[1..];
-            let s = lit.to_string();
-            Ok(maybe_slashed_name(&s, tokens))
-        }
-        _ => Err("expected keyword name after ':'".into()),
-    }
-}
+    use super::{derive_from_edn, derive_to_edn, expand_edn, is_keyword_name};
 
-fn maybe_slashed_name(prefix: &str, tokens: &mut &[TokenTree]) -> String {
-    // Check for /name continuation
-    if tokens.len() >= 2 {
-        if let Some(TokenTree::Punct(slash)) = tokens.first() {
-            if slash.as_char() == '/' {
-                if let Some(TokenTree::Ident(name)) = tokens.get(1) {
-                    let full = format!("{prefix}/{name}");
-                    *tokens = &tokens[2..];
-                    return full;
-                }
-            }
-        }
+    #[rstest]
+    #[case::qualified("app/é", true)]
+    #[case::marks("कि/e\u{301}", true)]
+    #[case::numbers("H₂O/αⅣ", true)]
+    #[case::punctuation(".*+!-_?$%&=<>:#", true)]
+    #[case::empty("", false)]
+    #[case::prefix(":x", false)]
+    #[case::slash("/", false)]
+    #[case::empty_namespace("/y", false)]
+    #[case::empty_local("x/", false)]
+    #[case::two_slashes("x/y/z", false)]
+    #[case::numeric_local("id/1", false)]
+    #[case::signed_number("id/+Ⅳ", false)]
+    #[case::dot_number(".₂", false)]
+    #[case::initial_mark("id/\u{301}a", false)]
+    #[case::enclosing_mark("x\u{20dd}", false)]
+    #[case::comment("x;ignored", false)]
+    #[case::separator("x,", false)]
+    fn test_is_keyword_name(#[case] name: &str, #[case] expected: bool) {
+        assert_eq!(is_keyword_name(name), expected);
     }
-    prefix.to_string()
-}
 
-fn parse_hash(tokens: &mut &[TokenTree]) -> Result<TokenStream2, String> {
-    match tokens.first() {
-        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
-            // Set: #{ ... }
-            *tokens = &tokens[1..];
-            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-            let mut rest = inner.as_slice();
-            let mut elems = Vec::new();
-            while !rest.is_empty() {
-                elems.push(parse_value(&mut rest)?);
-            }
-            Ok(quote! {{
-                let mut set = umol_edn::EdnSet::new();
-                #(set.insert(#elems);)*
-                umol_edn::Edn::Set(set)
-            }})
-        }
-        Some(TokenTree::Punct(p)) if p.as_char() == '#' => {
-            Err("## special floats (NaN, Inf, -Inf) are not supported in EDN".into())
-        }
-        Some(TokenTree::Ident(id)) if id == "_" => {
-            // #_ discard — already handled in skip_discards, but can appear mid-value
-            *tokens = &tokens[1..];
-            parse_value(tokens)?; // discard
-            parse_value(tokens) // return next
-        }
-        Some(TokenTree::Ident(id)) => {
-            // Tagged literal: #tag value or #ns/tag value
-            *tokens = &tokens[1..];
-            let tag_name = id.to_string();
-            let tag = maybe_slashed_name(&tag_name, tokens);
-            let val = parse_value(tokens)?;
-            Ok(
-                quote! { umol_edn::Edn::Tagged(std::borrow::Cow::Owned(#tag.to_string()), Box::new(#val)) },
-            )
-        }
-        _ => Err("unexpected token after #".into()),
+    #[rstest]
+    #[case::empty("", "expected one EDN value")]
+    #[case::discard_only("#_ 1", "expected one EDN value")]
+    #[case::trailing("1 2", "unexpected trailing EDN value")]
+    #[case::after_discard("1 #_ 2 3", "unexpected trailing EDN value")]
+    #[case::incomplete("1 #_", "missing value after #_")]
+    #[case::nested("[#_ #_ 1]", "missing value after #_")]
+    #[case::key("{:n #_ 1}", "missing EDN map value")]
+    #[case::tag("#app/n #_ 1", "missing EDN tag value")]
+    #[case::number(":0", "invalid EDN identifier")]
+    #[case::local("[:app/1]", "invalid EDN identifier")]
+    #[case::signed("[:app/-2]", "invalid EDN identifier")]
+    #[case::start("[:Ⅳ]", "invalid EDN identifier")]
+    #[case::tag_start("#+ns/t 3", "EDN tag must start with a letter")]
+    #[case::leading_zero("00", "invalid EDN number 00")]
+    #[case::overflow("1e999", "invalid EDN number 1e999")]
+    #[case::discarded_pair("#_ {:x 1 :x} 3", "missing EDN map value")]
+    fn test_expand_edn_error(#[case] input: &str, #[case] expected: &str) {
+        let error = expand_edn(input.parse().unwrap()).unwrap_err();
+        assert_eq!(error.to_string(), expected);
     }
-}
 
-fn parse_char_literal(tokens: &mut &[TokenTree]) -> Result<TokenStream2, String> {
-    match tokens.first() {
-        Some(TokenTree::Ident(id)) => {
-            *tokens = &tokens[1..];
-            let name = id.to_string();
-            match name.as_str() {
-                "newline" => Ok(quote! { umol_edn::Edn::Char('\n') }),
-                "return" => Ok(quote! { umol_edn::Edn::Char('\r') }),
-                "space" => Ok(quote! { umol_edn::Edn::Char(' ') }),
-                "tab" => Ok(quote! { umol_edn::Edn::Char('\t') }),
-                s if s.len() == 1 => {
-                    let ch = s.chars().next().unwrap();
-                    Ok(quote! { umol_edn::Edn::Char(#ch) })
-                }
-                s if s.starts_with('u') && s.len() == 5 => {
-                    let hex = &s[1..];
-                    let cp = u32::from_str_radix(hex, 16)
-                        .map_err(|_| format!("invalid unicode escape: \\{s}"))?;
-                    let ch =
-                        char::from_u32(cp).ok_or_else(|| format!("invalid code point: \\{s}"))?;
-                    Ok(quote! { umol_edn::Edn::Char(#ch) })
-                }
-                _ => Err(format!("invalid character literal: \\{name}")),
-            }
-        }
-        _ => Err("expected character name after '\\'".into()),
+    #[rstest]
+    #[case::default("#[edn(transparent, default)] struct Count { value: i64 }")]
+    #[case::deny_unknown_fields(
+        "#[edn(deny_unknown_fields)] #[edn(transparent)] struct Count { value: i64 }"
+    )]
+    fn test_expand_container_error(#[case] input: &str) {
+        let item = syn::parse_str::<DeriveInput>(input).unwrap();
+        let error = derive_from_edn::expand(item).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "transparent cannot be combined with other container attributes"
+        );
+    }
+
+    #[rstest]
+    #[case::field_name("struct Row { _1: i64 }", r#"invalid EDN keyword name "1" for `_1`"#)]
+    #[case::variant_name("enum Data { _1 }", r#"invalid EDN keyword name "1" for `_1`"#)]
+    #[case::field_rename(
+        r#"struct Row { #[edn(rename = "bad key")] count: Option<i64> }"#,
+        r#"invalid EDN keyword name "bad key" for `count`"#
+    )]
+    #[case::variant_rename(
+        r#"enum Data { #[edn(rename = "id/1")] Item(i64) }"#,
+        r#"invalid EDN keyword name "id/1" for `Item`"#
+    )]
+    #[case::variant_field_rename(
+        r#"enum Data { Row { #[edn(rename = ":n", skip_if = "is_zero")] count: i64 } }"#,
+        r#"invalid EDN keyword name ":n" for `count`"#
+    )]
+    #[case::rename(
+        r#"struct Row { n: i64, #[edn(rename = "n")] count: i64 }"#,
+        "fields `n` and `count` both map to `:n`"
+    )]
+    #[case::kebab_case(
+        "struct Row { batch_id: i64, batch__id: i64 }",
+        "fields `batch_id` and `batch__id` both map to `:batch-id`"
+    )]
+    #[case::conditional(
+        r#"struct Row { n: Option<i64>, #[edn(rename = "n", skip_if = "is_zero")] count: i64 }"#,
+        "fields `n` and `count` both map to `:n`"
+    )]
+    #[case::variant_fields(
+        r#"enum Data { Row { #[edn(rename = "item-id")] id: i64, item_id: i64 } }"#,
+        "fields `id` and `item_id` both map to `:item-id`"
+    )]
+    #[case::units(
+        r#"enum Color { Red, #[edn(rename = "red")] Crimson }"#,
+        "variants `Red` and `Crimson` both map to `:red`"
+    )]
+    #[case::mixed(
+        r#"enum Value { Red, #[edn(rename = "red")] Count(i64) }"#,
+        "variants `Red` and `Count` both map to `:red`"
+    )]
+    #[case::data(
+        r#"enum Data { #[edn(rename = "row")] Entry { n: i64 }, Row(i64, i64) }"#,
+        "variants `Entry` and `Row` both map to `:row`"
+    )]
+    #[case::initials(
+        "enum Format { HttpStatus, HTTPStatus }",
+        "variants `HttpStatus` and `HTTPStatus` both map to `:http-status`"
+    )]
+    fn test_expand_error(#[case] input: &str, #[case] expected: &str) {
+        let item = syn::parse_str::<DeriveInput>(input).unwrap();
+        assert_eq!(
+            derive_from_edn::expand(item.clone())
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            derive_to_edn::expand(item).unwrap_err().to_string(),
+            expected
+        );
     }
 }

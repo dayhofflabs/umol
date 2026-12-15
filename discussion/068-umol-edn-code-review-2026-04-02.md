@@ -1,6 +1,7 @@
 # umol-edn Code Review (Adversarial)
 
 Date: 2026-04-02
+Relates: [271](271-edn-conformance-2026-12-12.md)
 
 ## Scope
 

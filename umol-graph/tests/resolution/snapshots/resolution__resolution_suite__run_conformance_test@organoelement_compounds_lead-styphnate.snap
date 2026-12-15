@@ -91,4 +91,7 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         [15 17 :single]]}
     :success true
     :tie-breaks [7]}
-  :counts-strict {:success false :tie-breaks [] :unresolved {7 ["C#u#v2#a" "C#h#v2#a"]}}}
+  :counts-strict {
+    :success false
+    :tie-breaks []
+    :unresolved {7 ["C#u#v2#a" "C#h#v2#a"]}}}

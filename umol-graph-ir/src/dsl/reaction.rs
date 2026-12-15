@@ -1203,7 +1203,7 @@ fn parse_reaction_input(edn: &Edn<'_>) -> Result<ReactionInput, DeError> {
 
 fn read_delta_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, EdnError> {
     let entity = read_single_key_map_header(de)?;
-    let input = match entity.as_str() {
+    let input = match entity.as_ref() {
         "atom" => read_delta_atom_input(de)?,
         "bond" => read_delta_bond_input(de)?,
         "dative-bond" => read_delta_dative_bond_input(de)?,
@@ -1221,17 +1221,13 @@ fn read_delta_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, Ed
 
 fn read_delta_atom_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::AtomAdd(read_atom_entry(de)?),
         "remove" => DeltaInput::AtomRemove(read_atom_ref(de)?),
         "modify" => {
             de.consume_byte(b'[')?;
             let r = read_atom_ref(de)?;
-            let s = de.read_string()?;
-            let dsl: AtomUpdateDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("atom-update", e))?;
+            let dsl: AtomUpdateDsl = de.read_subgrammar("atom-update")?;
             if !de.try_consume_byte(b']')? {
                 return Err(DeError::Custom("atom :modify expects [ref dsl]".into()).into());
             }
@@ -1245,17 +1241,13 @@ fn read_delta_atom_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInpu
 
 fn read_delta_bond_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::BondAdd(read_bond_entry(de)?),
         "remove" => DeltaInput::BondRemove(read_bond_ref(de)?),
         "modify" => {
             de.consume_byte(b'[')?;
             let r = read_bond_ref(de)?;
-            let s = de.read_string()?;
-            let dsl: BondUpdateDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("bond-update", e))?;
+            let dsl: BondUpdateDsl = de.read_subgrammar("bond-update")?;
             if !de.try_consume_byte(b']')? {
                 return Err(DeError::Custom("bond :modify expects [ref dsl]".into()).into());
             }
@@ -1271,17 +1263,13 @@ fn read_delta_dative_bond_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::DativeBondAdd(read_dative_bond_entry(de)?),
         "remove" => DeltaInput::DativeBondRemove(read_dative_bond_ref(de)?),
         "modify" => {
             de.consume_byte(b'[')?;
             let r = read_dative_bond_ref(de)?;
-            let s = de.read_string()?;
-            let dsl: DativeBondUpdateDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("dative-bond-update", e))?;
+            let dsl: DativeBondUpdateDsl = de.read_subgrammar("dative-bond-update")?;
             if !de.try_consume_byte(b']')? {
                 return Err(DeError::Custom("dative-bond :modify expects [ref dsl]".into()).into());
             }
@@ -1297,17 +1285,13 @@ fn read_delta_aromatic_system_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::AromaticSystemAdd(read_aromatic_system_entry(de)?),
         "remove" => DeltaInput::AromaticSystemRemove(read_aromatic_system_ref(de)?),
         "modify" => {
             de.consume_byte(b'[')?;
             let r = read_aromatic_system_ref(de)?;
-            let s = de.read_string()?;
-            let dsl: AromaticSystemUpdateDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("aromatic-system-update", e))?;
+            let dsl: AromaticSystemUpdateDsl = de.read_subgrammar("aromatic-system-update")?;
             if !de.try_consume_byte(b']')? {
                 return Err(
                     DeError::Custom("aromatic-system :modify expects [ref dsl]".into()).into(),
@@ -1325,17 +1309,13 @@ fn read_delta_multicenter_bond_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::MulticenterBondAdd(read_multicenter_bond_entry(de)?),
         "remove" => DeltaInput::MulticenterBondRemove(read_multicenter_bond_ref(de)?),
         "modify" => {
             de.consume_byte(b'[')?;
             let r = read_multicenter_bond_ref(de)?;
-            let s = de.read_string()?;
-            let dsl: MulticenterBondUpdateDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("multicenter-bond-update", e))?;
+            let dsl: MulticenterBondUpdateDsl = de.read_subgrammar("multicenter-bond-update")?;
             if !de.try_consume_byte(b']')? {
                 return Err(
                     DeError::Custom("multicenter-bond :modify expects [ref dsl]".into()).into(),
@@ -1353,17 +1333,13 @@ fn read_delta_noncovalent_bond_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::NoncovalentBondAdd(read_noncovalent_bond_entry(de)?),
         "remove" => DeltaInput::NoncovalentBondRemove(read_noncovalent_bond_ref(de)?),
         "modify" => {
             de.consume_byte(b'[')?;
             let r = read_noncovalent_bond_ref(de)?;
-            let s = de.read_string()?;
-            let dsl: NoncovalentBondUpdateDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("noncovalent-bond-update", e))?;
+            let dsl: NoncovalentBondUpdateDsl = de.read_subgrammar("noncovalent-bond-update")?;
             if !de.try_consume_byte(b']')? {
                 return Err(
                     DeError::Custom("noncovalent-bond :modify expects [ref dsl]".into()).into(),
@@ -1381,17 +1357,13 @@ fn read_delta_stereo_atom_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::StereoAtomAdd(read_stereo_atom_entry(de)?),
         "remove" => DeltaInput::StereoAtomRemove(read_stereo_atom_ref(de)?),
         "modify" => {
             de.consume_byte(b'[')?;
             let r = read_stereo_atom_ref(de)?;
-            let s = de.read_string()?;
-            let dsl: StereoAtomUpdateDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("stereo-atom-update", e))?;
+            let dsl: StereoAtomUpdateDsl = de.read_subgrammar("stereo-atom-update")?;
             if !de.try_consume_byte(b']')? {
                 return Err(DeError::Custom("stereo-atom :modify expects [ref dsl]".into()).into());
             }
@@ -1407,17 +1379,13 @@ fn read_delta_stereo_bond_input(
     de: &mut EdnStreamDeserializer<'_>,
 ) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::StereoBondAdd(read_stereo_bond_entry(de)?),
         "remove" => DeltaInput::StereoBondRemove(read_stereo_bond_ref(de)?),
         "modify" => {
             de.consume_byte(b'[')?;
             let r = read_stereo_bond_ref(de)?;
-            let s = de.read_string()?;
-            let dsl: StereoBondUpdateDsl = s
-                .as_ref()
-                .parse()
-                .map_err(|e| DeError::subgrammar("stereo-bond-update", e))?;
+            let dsl: StereoBondUpdateDsl = de.read_subgrammar("stereo-bond-update")?;
             if !de.try_consume_byte(b']')? {
                 return Err(DeError::Custom("stereo-bond :modify expects [ref dsl]".into()).into());
             }
@@ -1431,7 +1399,7 @@ fn read_delta_stereo_bond_input(
 
 fn read_delta_constraint_input(de: &mut EdnStreamDeserializer<'_>) -> Result<DeltaInput, EdnError> {
     let op = read_single_key_map_header(de)?;
-    let input = match op.as_str() {
+    let input = match op.as_ref() {
         "add" => DeltaInput::ConstraintAdd(read_constraint_dsl(de)?),
         "remove" => DeltaInput::ConstraintRemove(read_constraint_dsl(de)?),
         o => return Err(DeError::Custom(format!("unknown constraint delta op :{o}")).into()),
@@ -3868,12 +3836,19 @@ mod tests {
         payload: &str,
     ) {
         let source = template.replace('@', payload);
-        let expected = DeError::subgrammar(grammar, ParseError::Syntax);
+        let offset = template[..template.find('@').unwrap()].rfind('"').unwrap();
         assert_eq!(
             ReactionDsl::from_edn(&read_string(&source).unwrap()),
-            Err(expected.clone())
+            Err(DeError::subgrammar(grammar, ParseError::Syntax))
         );
-        assert_eq!(ReactionDsl::from_edn_str(&source), Err(expected.into()));
+        assert_eq!(
+            ReactionDsl::from_edn_str(&source),
+            Err(EdnError::De(DeError::Subgrammar {
+                grammar,
+                message: ParseError::Syntax.to_string(),
+                path: vec![format!("@{offset}")],
+            }))
+        );
     }
 
     #[rstest]
@@ -3916,6 +3891,19 @@ mod tests {
     }
 
     #[rstest]
+    #[case::key(r#"{:lhs {"atoms" []}}"#)]
+    #[case::section(r#"{:lhs {:atoms 7}}"#)]
+    #[case::entry(r#"{:lhs {:atoms [7]}}"#)]
+    #[case::duplicate(r#"{:lhs {:atoms ["C#z"] :atoms []}}"#)]
+    #[case::trailing(r#"{:lhs {:atoms ["C#z"]}} 8"#)]
+    fn test_reaction_dsl_from_edn_str_invalid_input(#[case] input: &str) {
+        let tree =
+            read_string(input).and_then(|edn| ReactionDsl::from_edn(&edn).map_err(EdnError::De));
+        assert!(tree.is_err(), "{input}");
+        assert!(ReactionDsl::from_edn_str(input).is_err(), "{input}");
+    }
+
+    #[rstest]
     #[case::lhs("{:lhs {} :lhs {}}", ":lhs")]
     #[case::deltas("{:lhs {} :deltas [] :deltas []}", ":deltas")]
     #[case::nested_molecule("{:lhs {:atoms [] :atoms []}}", ":atoms")]
@@ -3925,6 +3913,40 @@ mod tests {
         });
         assert_eq!(read_string(source), Err(expected.clone()));
         assert_eq!(ReactionDsl::from_edn_str(source), Err(expected));
+    }
+
+    #[rstest]
+    #[case::lhs("{:lhs {:atoms [#_ ", "]}}", 124)]
+    #[case::deltas("{:lhs {} :deltas [#_ ", "]}", 125)]
+    fn test_reaction_dsl_from_edn_str_depth(
+        #[case] prefix: &str,
+        #[case] suffix: &str,
+        #[case] levels: usize,
+    ) {
+        let input = format!(
+            "{prefix}{}nil{}{suffix}",
+            "[".repeat(levels),
+            "]".repeat(levels)
+        );
+        let expected = ReactionDsl::new(
+            Reaction::new(Molecule::new(), Deltas::new()),
+            ReactionMetadata::default(),
+        )
+        .unwrap();
+        let tree = read_string(&input).unwrap();
+        assert_eq!(ReactionDsl::from_edn(&tree), Ok(expected.clone()));
+        assert_eq!(ReactionDsl::from_edn_str(&input), Ok(expected));
+
+        let input = format!(
+            "{prefix}{}nil{}{suffix}",
+            "[".repeat(levels + 1),
+            "]".repeat(levels + 1)
+        );
+        let error = EdnError::Parse(umol_edn::ParseError::RecursionLimit {
+            offset: prefix.len() + levels,
+        });
+        assert_eq!(read_string(&input), Err(error.clone()));
+        assert_eq!(ReactionDsl::from_edn_str(&input), Err(error));
     }
 
     #[rstest]

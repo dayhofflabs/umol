@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme.workspace = true
+readme = "README.md"
 keywords = ["edn", "macros", "parser", "data-format"]
 description = "Procedural macros for the umol EDN parser."
 
@@ -15,6 +15,11 @@ proc-macro = true
 
 [dependencies]
 heck = "0.5"
+proc-macro-crate = "3.3"
 proc-macro2 = "1.0"
 quote = "1.0"
 syn = { version = "2", features = ["full"] }
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+
+[dev-dependencies]
+rstest = "0.26.1"

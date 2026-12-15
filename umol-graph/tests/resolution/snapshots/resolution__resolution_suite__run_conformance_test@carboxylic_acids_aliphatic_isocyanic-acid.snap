@@ -15,4 +15,7 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :output {:atoms ["N#h#n" "C" "O#n2"] :bonds [[0 1 :double] [1 2 :double]]}
     :success true
     :tie-breaks [0]}
-  :counts-strict {:success false :tie-breaks [] :unresolved {0 ["N#n#u#v2#a!" "N#h#n#v2#a!"]}}}
+  :counts-strict {
+    :success false
+    :tie-breaks []
+    :unresolved {0 ["N#n#u#v2#a!" "N#h#n#v2#a!"]}}}

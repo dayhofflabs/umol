@@ -7,7 +7,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :atom-typing-most-saturated {
     :output {
       :aromatic-systems [{:atoms [1 2 3 4 5] :attrs "[2,1,1,1,1]"}]
-      :atoms ["Al#c+#n" "C#c-" "C" "C" "C" "C" "C#h3" "C#h3" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "Al#c+#n"
+        "C#c-"
+        "C"
+        "C"
+        "C"
+        "C"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [1 2 :single]
         [2 3 :single]
@@ -25,7 +36,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :atom-typing-strict {
     :output {
       :aromatic-systems [{:atoms [1 2 3 4 5] :attrs "[2,1,1,1,1]"}]
-      :atoms ["Al#c+#n" "C#c-" "C" "C" "C" "C" "C#h3" "C#h3" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "Al#c+#n"
+        "C#c-"
+        "C"
+        "C"
+        "C"
+        "C"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [1 2 :single]
         [2 3 :single]
@@ -43,7 +65,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :counts-most-saturated {
     :output {
       :aromatic-systems [{:atoms [1 2 3 4 5] :attrs "[2,1,1,1,1]"}]
-      :atoms ["Al#c+#n" "C#c-" "C" "C" "C" "C" "C#h3" "C#h3" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "Al#c+#n"
+        "C#c-"
+        "C"
+        "C"
+        "C"
+        "C"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [1 2 :single]
         [2 3 :single]
@@ -61,7 +94,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :counts-strict {
     :output {
       :aromatic-systems [{:atoms [1 2 3 4 5] :attrs "[2,1,1,1,1]"}]
-      :atoms ["Al#c+#n" "C#c-" "C" "C" "C" "C" "C#h3" "C#h3" "C#h3" "C#h3" "C#h3"]
+      :atoms [
+        "Al#c+#n"
+        "C#c-"
+        "C"
+        "C"
+        "C"
+        "C"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "C#h3"
+        "C#h3"]
       :bonds [
         [1 2 :single]
         [2 3 :single]

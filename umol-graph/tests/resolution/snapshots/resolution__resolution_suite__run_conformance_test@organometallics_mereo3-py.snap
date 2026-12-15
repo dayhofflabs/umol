@@ -5,7 +5,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :atoms ["Re" "O#n2" "O#n2" "O#n2" "C#h3" "N" "C#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "Re"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "C#h3"
+        "N"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :double]
         [0 2 :double]
@@ -22,7 +33,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :atom-typing-strict {
     :output {
-      :atoms ["Re" "O#n2" "O#n2" "O#n2" "C#h3" "N" "C#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "Re"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "C#h3"
+        "N"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :double]
         [0 2 :double]
@@ -39,7 +61,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-most-saturated {
     :output {
-      :atoms ["Re" "O#n2" "O#n2" "O#n2" "C#h3" "N" "C#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "Re"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "C#h3"
+        "N"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :double]
         [0 2 :double]
@@ -56,7 +89,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-strict {
     :output {
-      :atoms ["Re" "O#n2" "O#n2" "O#n2" "C#h3" "N" "C#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "Re"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "C#h3"
+        "N"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :double]
         [0 2 :double]

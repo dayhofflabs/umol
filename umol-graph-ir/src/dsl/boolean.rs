@@ -52,7 +52,7 @@ pub(crate) fn read_boolean_dsl(de: &mut EdnStreamDeserializer<'_>) -> Result<Boo
     let b = match de.peek_byte()?.ok_or_else(eof_err)? {
         b':' => {
             let name = de.read_keyword_name()?;
-            if name.as_ref() == "undetermined" {
+            if name == "undetermined" {
                 BooleanForm::Undetermined
             } else {
                 return Err(DeError::Custom(format!("unknown boolean keyword :{name}")).into());
