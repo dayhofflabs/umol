@@ -12,4 +12,4 @@ keywords = ["chemistry", "symmetry", "ffi", "libmsym"]
 links = "msym"
 
 [build-dependencies]
-cc.workspace = true
+cc = "1.2.60"

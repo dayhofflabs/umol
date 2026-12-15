@@ -12,7 +12,7 @@ keywords = ["graph", "isomorphism", "canonicalization", "nauty", "ffi"]
 links = "umol_nauty"
 
 [build-dependencies]
-cc.workspace = true
+cc = "1.2.60"
 
 [dev-dependencies]
 rstest = "0.26.1"

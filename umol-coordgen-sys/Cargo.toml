@@ -15,7 +15,7 @@ links = "umol_coordgen"
 native = []
 
 [build-dependencies]
-cc.workspace = true
+cc = "1.2.60"
 
 [dev-dependencies]
 rstest = "0.26.1"
