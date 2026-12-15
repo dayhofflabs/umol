@@ -1620,15 +1620,21 @@ to distinguish a law from the inputs sampled to exercise it.
   The property suite passed with defaults, `serde` alone and all features.
   Clippy passed for the property target with defaults and all features.
 
-- **S1o · Additive** [dep: none] **Run grammar conformance with defaults.**
-  Remove the target-wide `serde` requirement for [conformance](../umol-edn/Cargo.toml).
-  Gate Serde-specific imports, cases and assertions in the
-  [suite](../umol-edn/tests/conformance.rs). Choose representative numbers,
-  names, strings and character literals. Check every pair with direct
-  adjacency, separators, comments and discards. Include collection
-  delimiters and cases where `#` and `:` continue a name. Specify expected
-  tokens or rejection from the [grammar](../umol-edn/spec/edn-spec.md#1-whitespace-and-commas).
-  Run with defaults and with Serde enabled.
+- **S1o · Additive** [dep: none] **Completed.** The [conformance suite](../umol-edn/tests/conformance.rs)
+  runs with defaults. Only Serde imports, cases and assertions require
+  `serde`. Mixed cases still exercise the tree reader and native cursor.
+
+  The [boundary cases](../umol-edn/tests/conformance/boundaries.rs) check
+  all 144 ordered pairs of 12 forms in 10 arrangements. They cover direct
+  adjacency, space, comma, thin space, comments ending in CR, LF or CRLF
+  and three discard placements. Expected values, collection variants and
+  rejections follow the [grammar](../umol-edn/spec/edn-spec.md#1-whitespace-and-commas).
+  For example, `λ:k` is one symbol and `:k#{}` is the keyword `:k#`
+  followed by an empty map.
+
+  The suite passed with defaults (268 tests), `serde` alone (286),
+  `bignum` alone (279) and all features (297). Clippy passed for the
+  conformance target with defaults and all features.
 
 - **S1p · Additive** [dep: none] **Check derive failures at the public
   import.** Extend the [macro doctests](../umol-edn/src/lib.rs) with

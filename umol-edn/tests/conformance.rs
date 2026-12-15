@@ -1,5 +1,8 @@
-//! EDN conformance for the tree reader and Serde. The whitespace and
-//! character cases also exercise the native cursor directly.
+//! EDN conformance for the tree reader and, when enabled, Serde.
+//! The whitespace and character cases also exercise the native cursor directly.
+
+#[path = "conformance/boundaries.rs"]
+mod boundaries;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -11,6 +14,7 @@ use bigdecimal::BigDecimal;
 #[cfg(feature = "bignum")]
 use num_bigint::BigInt;
 use rstest::{fixture, rstest};
+#[cfg(feature = "serde")]
 use umol_edn::serde::{self, DynEdn};
 use umol_edn::{
     read_all, read_string, read_string_with, DuplicateKeyPolicy, Edn, EdnError, EdnMap, EdnSet,
@@ -49,6 +53,7 @@ fn test_read_string_whitespace(#[case] whitespace: &str) {
     let input = format!("{whitespace}[1{whitespace}2]{whitespace}");
     let tree = read_string(&input).unwrap();
     assert_eq!(tree.as_vector().unwrap(), &[Edn::Int(1), Edn::Int(2)]);
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<Vec<i64>>(&input).unwrap(), vec![1, 2]);
 
     let mut reader = EdnStreamDeserializer::new(&input);
@@ -110,11 +115,13 @@ fn test_read_string_literals(#[case] input: &str, #[case] expected: Edn<'_>) {
     assert_eq!(read_string(input).unwrap(), expected);
 }
 
+#[cfg(feature = "serde")]
 #[rstest]
 fn test_serde_from_str_option() {
     assert_eq!(serde::from_str::<Option<i64>>("nil").unwrap(), None);
 }
 
+#[cfg(feature = "serde")]
 #[rstest]
 #[case::true_val("true", true)]
 #[case::false_val("false", false)]
@@ -134,6 +141,7 @@ fn test_serde_from_str_bool(#[case] input: &str, #[case] expected: bool) {
 #[case::accent(r#""é""#, "é")]
 fn test_read_string_escapes(#[case] input: &str, #[case] expected: &str) {
     assert_eq!(read_string(input).unwrap(), Edn::string(expected));
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<String>(input).unwrap(), expected);
 }
 
@@ -147,6 +155,7 @@ fn test_read_string_quoted_whitespace(#[case] contents: &str) {
         read_string(&input).unwrap(),
         Edn::Str(Cow::Borrowed(contents))
     );
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<String>(&input).unwrap(), contents);
     let mut reader = EdnStreamDeserializer::new(&input);
     assert_eq!(reader.read_string().unwrap(), contents);
@@ -170,7 +179,8 @@ fn test_read_string_quoted_whitespace(#[case] contents: &str) {
 #[case::multibyte("\"\\u2\0`\u{07a0}")]
 fn test_read_string_escape_error(#[case] input: &str) {
     let error = EdnError::Parse(ParseError::InvalidEscape { offset: 1 });
-    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(read_string(input).unwrap_err(), error);
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<String>(input), Err(error));
 }
 
@@ -181,7 +191,8 @@ fn test_read_string_quoted_eof(#[case] input: &str) {
     let error = EdnError::Parse(ParseError::UnexpectedEof {
         offset: input.len(),
     });
-    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(read_string(input).unwrap_err(), error);
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<String>(input), Err(error));
 }
 
@@ -232,6 +243,7 @@ fn test_read_string_character_whitespace_error(#[case] input: &str) {
         read_string(input).unwrap_err(),
         EdnError::Parse(expected.clone())
     );
+    #[cfg(feature = "serde")]
     assert_eq!(
         serde::from_str::<char>(input).unwrap_err(),
         EdnError::Parse(expected.clone())
@@ -301,6 +313,7 @@ fn test_read_string_keyword(#[case] input: &str, #[case] name: &str) {
     assert_eq!(read_string(input).unwrap(), Edn::keyword(name));
 }
 
+#[cfg(feature = "serde")]
 #[rstest]
 #[case::bare(":foo", "foo")]
 #[case::namespaced(":ns/name", "ns/name")]
@@ -351,6 +364,7 @@ fn test_read_string_integer(#[case] input: &str, #[case] expected: i64) {
     assert_eq!(read_string(input).unwrap(), Edn::Int(expected));
 }
 
+#[cfg(feature = "serde")]
 #[rstest]
 #[case::zero("0", 0i64)]
 #[case::positive("1", 1)]
@@ -408,6 +422,7 @@ fn test_read_string_float(#[case] input: &str, #[case] expected: f64) {
     assert_eq!(value.to_bits(), expected.to_bits());
 }
 
+#[cfg(feature = "serde")]
 #[rstest]
 #[case::one("1.0", 1.0)]
 #[case::negative("-2.5", -2.5)]
@@ -420,12 +435,13 @@ fn test_serde_from_str_float(#[case] input: &str, #[case] expected: f64) {
 #[case::nan("##NaN")]
 #[case::inf("##Inf")]
 #[case::negative_inf("##-Inf")]
-fn test_serde_from_str_float_error(#[case] input: &str) {
+fn test_read_string_float_error(#[case] input: &str) {
     let error = EdnError::Parse(ParseError::UnexpectedToken {
         offset: 1,
         found: '#',
     });
-    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(read_string(input).unwrap_err(), error);
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<f64>(input), Err(error));
 }
 
@@ -476,6 +492,7 @@ fn test_read_string_sequence(
     assert_eq!(list, vector);
 }
 
+#[cfg(feature = "serde")]
 #[rstest]
 #[case::integers("[1 2 3]", vec![1, 2, 3])]
 #[case::commas("[1, 2, 3]", vec![1, 2, 3])]
@@ -497,15 +514,18 @@ fn test_read_string_nested() {
 }
 
 #[rstest]
-fn test_serde_from_str_map() {
+fn test_read_string_map() {
     let input = "{:a 1 :b 2}";
     let expected = EdnMap::from_iter([
         (Edn::keyword("a"), Edn::Int(1)),
         (Edn::keyword("b"), Edn::Int(2)),
     ]);
     assert_eq!(read_string(input).unwrap(), Edn::Map(expected));
-    let map = serde::from_str::<HashMap<String, i64>>(input).unwrap();
-    assert_eq!(map, HashMap::from([("a".into(), 1), ("b".into(), 2)]));
+    #[cfg(feature = "serde")]
+    {
+        let map = serde::from_str::<HashMap<String, i64>>(input).unwrap();
+        assert_eq!(map, HashMap::from([("a".into(), 1), ("b".into(), 2)]));
+    }
 }
 
 #[rstest]
@@ -537,12 +557,15 @@ fn test_read_string_with_duplicate_key(
     last_wins: ParseConfig,
 ) {
     let error = EdnError::Parse(ParseError::DuplicateKey { offset });
-    assert_eq!(read_string(input), Err(error.clone()));
-    assert_eq!(serde::from_str::<DynEdn>(input), Err(error));
+    assert_eq!(read_string(input).unwrap_err(), error);
     let map = read_string_with(input, &last_wins).unwrap();
     assert_eq!(map.to_string(), expected);
-    let value = serde::from_str_with::<DynEdn>(input, &last_wins).unwrap();
-    assert_eq!(value.to_string(), expected);
+    #[cfg(feature = "serde")]
+    {
+        assert_eq!(serde::from_str::<DynEdn>(input), Err(error));
+        let value = serde::from_str_with::<DynEdn>(input, &last_wins).unwrap();
+        assert_eq!(value.to_string(), expected);
+    }
 }
 
 #[rstest]
@@ -579,12 +602,15 @@ fn test_read_string_duplicate_set_member(
         error.to_string(),
         format!("duplicate set member at byte {offset}")
     );
-    assert_eq!(serde::from_str::<DynEdn>(input), Err(expected.clone()));
-    assert_eq!(read_string_with(input, &last_wins), Err(expected.clone()));
-    assert_eq!(
-        serde::from_str_with::<DynEdn>(input, &last_wins),
-        Err(expected)
-    );
+    assert_eq!(read_string_with(input, &last_wins).unwrap_err(), expected);
+    #[cfg(feature = "serde")]
+    {
+        assert_eq!(serde::from_str::<DynEdn>(input).unwrap_err(), expected);
+        assert_eq!(
+            serde::from_str_with::<DynEdn>(input, &last_wins),
+            Err(expected)
+        );
+    }
 }
 
 #[rstest]
@@ -600,12 +626,13 @@ fn test_read_string_tag() {
 #[rstest]
 #[case::scalar("#foo 1", "foo")]
 #[case::collection("#bar [1 2]", "bar")]
-fn test_serde_from_str_tag_error(#[case] input: &str, #[case] tag: &str) {
+fn test_read_string_tag_error(#[case] input: &str, #[case] tag: &str) {
     let error = EdnError::Parse(ParseError::InvalidTag {
         offset: 1,
         tag: tag.into(),
     });
-    assert_eq!(read_string(input), Err(error.clone()));
+    assert_eq!(read_string(input).unwrap_err(), error);
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<i64>(input), Err(error));
 }
 
@@ -617,6 +644,7 @@ fn unqualified_tags() -> ParseConfig {
     }
 }
 
+#[cfg(feature = "serde")]
 #[rstest]
 fn test_serde_from_str_with_unqualified_tag(unqualified_tags: ParseConfig) {
     assert_eq!(
@@ -640,7 +668,7 @@ fn test_read_string_with_tag_payload_error(#[case] input: &str, unqualified_tags
 #[case::one(r#"#app/lookup "one""#, 1)]
 #[case::two(r#"#app/lookup "two""#, 2)]
 #[case::other(r#"#app/lookup "other""#, -1)]
-fn test_serde_from_str_with_registry(#[case] input: &str, #[case] expected: i64) {
+fn test_read_string_with_registry(#[case] input: &str, #[case] expected: i64) {
     let registry: HashMap<_, _> = [("one", 1), ("two", 2)].into_iter().collect();
     let mut config = ParseConfig::default();
     config.tag_readers.insert(
@@ -654,6 +682,7 @@ fn test_serde_from_str_with_registry(#[case] input: &str, #[case] expected: i64)
         }),
     );
     assert_eq!(read_string_with(input, &config), Ok(Edn::Int(expected)));
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str_with::<i64>(input, &config), Ok(expected));
 }
 
@@ -661,8 +690,9 @@ fn test_serde_from_str_with_registry(#[case] input: &str, #[case] expected: i64)
 #[case::leading("; comment\n1")]
 #[case::trailing("1 ; trailing")]
 #[case::multiple("; full line comment\n; another\n1")]
-fn test_serde_from_str_comments(#[case] input: &str) {
+fn test_read_string_comments(#[case] input: &str) {
     assert_eq!(read_string(input).unwrap(), Edn::Int(1));
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<i64>(input).unwrap(), 1);
 }
 
@@ -780,9 +810,10 @@ fn test_edn_fmt_roundtrip(#[case] edn: Edn<'static>) {
 }
 
 #[rstest]
-fn test_serde_from_str_trailing_content() {
+fn test_read_string_trailing_content() {
     let error = EdnError::Parse(ParseError::TrailingContent { offset: 2 });
-    assert_eq!(read_string("1 2"), Err(error.clone()));
+    assert_eq!(read_string("1 2").unwrap_err(), error);
+    #[cfg(feature = "serde")]
     assert_eq!(serde::from_str::<i64>("1 2"), Err(error));
 }
 
@@ -820,10 +851,11 @@ fn test_read_string_depth() {
 #[rstest]
 #[case::malformed_discard("#_(#!V(\0\0\0\0\u{00ff}##")]
 #[case::unterminated_string("#_\"\\")]
-fn test_serde_from_str_discard_error(#[case] input: &str) {
+fn test_read_all_discard_error(#[case] input: &str) {
+    assert!(matches!(read_all(input), Err(EdnError::Parse(_))));
+    #[cfg(feature = "serde")]
     assert!(matches!(
         serde::from_str::<Vec<i64>>(input),
         Err(EdnError::Parse(_))
     ));
-    assert!(matches!(read_all(input), Err(EdnError::Parse(_))));
 }
