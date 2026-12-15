@@ -213,7 +213,7 @@ case counts and independent expected results.
   Names describing mathematical laws, equivalent input representations
   and domain checks such as cis/trans agreement are unchanged.
 
-### S2 — Switch Rust defaults and preserve Python
+### S2 — Switch Rust defaults and preserve Python *(done)*
 
 - **S2a** *(done)* (graph-core manifest, selector, dispatch and tests) —
   **breaking (red → green)** [dep: S1a, S1b, S1c, S1d, S1e, S1f]. The `nauty`
@@ -227,11 +227,21 @@ case counts and independent expected results.
   Graph-core passed 2,510 tests with TrailIr alone and 2,532 with both
   backends, including the property target. Only the 22 parity cases differed.
   All targets, Clippy and rustdoc passed in both builds.
-- **S2b** (graph-ir, graph and Python manifests and test modules) —
-  **breaking migration (red → green)** [dep: S2a]. Apply the forwarding
-  table and gate remaining comparisons at module boundaries. Run native
-  tests in both configurations. Verify both Python constructors, conversions
-  and the `TrailIr` defaults.
+- **S2b** *(done)* (graph-ir, graph and Python manifests and modules) —
+  **breaking migration (red → green)** [dep: S2a]. `umol-graph` forwards
+  `nauty` through graph-ir to graph-core. The default normal and build
+  dependencies of all four Rust libraries exclude `umol-nauty-sys` and
+  `cc`. Graph-ir passed 14,781 tests by default
+  and 14,788 with nauty. Only the seven tests in four private `parity`
+  modules differed. Enabling nauty only in graph-core kept the default
+  graph-ir unit test list and passed the cache test with both algorithms.
+  Graph passed 9,750 tests in each build and I/O passed 17,125 by default.
+
+  Python requests `nauty` on its optional graph dependency. Gating `remap`
+  with its consumers restored compilation without `graph`. Both constructors
+  round-trip through Rust and both backends ran symmetry and canonicalization
+  in the rebuilt extension. The defaults remain `TrailIr`. The binding suite
+  passed 1,808 Rust tests (2 ignored) and 3,926 Python tests (2 skipped).
 
 ### S3 — Build coverage and documentation
 

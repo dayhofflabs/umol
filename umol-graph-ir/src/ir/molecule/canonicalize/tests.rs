@@ -1,5 +1,6 @@
 //! Unit and bounded-exhaustive tests for molecule canonicalization.
 
+#[cfg(feature = "nauty")]
 mod parity;
 
 use std::ops::RangeInclusive;

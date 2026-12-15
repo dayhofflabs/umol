@@ -1,5 +1,6 @@
 //! Unit tests for the colors and the remapping checks of a reaction span.
 
+#[cfg(feature = "nauty")]
 mod parity;
 
 use std::cmp::Ordering;

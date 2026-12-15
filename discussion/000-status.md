@@ -324,4 +324,4 @@ the statuses recorded here remain authoritative.
 | [272-aromaticity-kekule-fixes-2026-12-13.md](272-aromaticity-kekule-fixes-2026-12-13.md)                         | Proposed      | 2026-12-13   | |
 | [273-molecular-dsl-parsing-2026-12-13.md](273-molecular-dsl-parsing-2026-12-13.md)                               | Proposed      | 2026-12-13   | Review integer representation, embedded grammar locations, reader costs and graph-IR verification. |
 | [274-edn-adversarial-review-2026-12-13.md](274-edn-adversarial-review-2026-12-13.md)                             | Completed     | 2026-12-14   | |
-| [275-optional-nauty-2026-12-15.md](275-optional-nauty-2026-12-15.md)                                             | In Progress   | 2026-12-15   | Forward nauty through graph-ir and graph and preserve both Python backends in S2b. |
+| [275-optional-nauty-2026-12-15.md](275-optional-nauty-2026-12-15.md)                                             | In Progress   | 2026-12-15   | Add Rust feature and WASM checks to CI in S3a, then document the feature policy in S3b. |

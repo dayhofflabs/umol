@@ -1,5 +1,6 @@
 //! Unit tests for reaction-span and reaction canonicalization.
 
+#[cfg(feature = "nauty")]
 mod parity;
 
 use std::ops::RangeInclusive;

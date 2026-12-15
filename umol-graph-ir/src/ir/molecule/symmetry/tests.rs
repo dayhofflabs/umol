@@ -2,6 +2,7 @@
 //! Exhaustive enumeration uses dense, simple constraint-free graphs, literal binary
 //! configurations and literal incidence weights, independently of production colors and search.
 
+#[cfg(feature = "nauty")]
 mod parity;
 
 use std::cmp::Ordering;
