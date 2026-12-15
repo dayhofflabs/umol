@@ -67,9 +67,9 @@ match them exhaustively, as the Python binding's Rust conversion does.
 ### Prepared host symmetry
 
 Both algorithms compute the same subgroup even when their generators differ.
-Replace the per-algorithm slots from [269](269-stabilized-target-symmetry-2026-12-11.md)
-with one `symmetry: OnceLock<HostSymmetry>` in `HostCaches`. The algorithm
-argument selects the backend on a cache miss. Subsequent calls reuse the
+`HostCaches` now holds one `symmetry: OnceLock<HostSymmetry>` in place of the
+per-algorithm slots from [269](269-stabilized-target-symmetry-2026-12-11.md).
+The algorithm argument selects the backend on a cache miss. Subsequent calls reuse the
 result across algorithms, matching strategies and clones of the prepared host.
 An attached symmetry still bypasses the cache. No public signature changes
 or cache-clearing API are needed.
@@ -103,7 +103,7 @@ Cloning a host shares its cache.
 
 Each stage ends with passing tests.
 
-### S0 — Isolate the backends with both still enabled
+### S0 — Isolate the backends with both still enabled *(done)*
 
 - **S0a** *(done)* (`umol-graph-core/src/algorithms/automorphism.rs` and
   `automorphism/nauty.rs`) — **additive (green)** [dep: none].
@@ -116,15 +116,15 @@ Each stage ends with passing tests.
   [dep: none]. Graph-core enables the `derive` feature of `strum`. The selector
   test checks that `VARIANTS` contains `Nauty` and `TrailIr` exactly once each,
   in either order.
-- **S0c** (graph-ir `substructure/prepared.rs`, related tests and
+- **S0c** *(done)* (graph-ir `substructure/prepared.rs`, related tests and
   `docs/development/operations.md`) — **additive (green)** [dep: S0b].
-  Use a single symmetry cache, remove `symmetry_slot` and drop the algorithm
-  argument from the test-only `has_cached_symmetry`. Update the host rustdoc
-  and prepared carrier guidance. Let each compiled algorithm initialize a
-  fresh host and verify reuse of the same cached result across algorithms,
-  clones and both matching strategies. Check override bypass and that
-  `symmetry` leaves the incidence cache empty. Preserve independent backend
-  coverage in substructure and reaction tests, including property tests.
+  Removed `symmetry_slot` and the algorithm argument to the test-only
+  `has_cached_symmetry`. The cache test lets each backend initialize a fresh
+  host and checks shared identity across clones and algorithms, both matching
+  strategies, override bypass and independent incidence caching. Substructure
+  and reaction comparisons prepare separate hosts for each backend. Graph-ir
+  passed 14,205 unit tests (3 ignored) and all 75 selected substructure and
+  reaction application tests in the property target.
 
 ### S1 — Separate per-algorithm checks from parity tests
 

@@ -3527,6 +3527,7 @@ fn reframe_deltas(
 #[cfg(test)]
 mod tests {
     use rstest::*;
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_graph_core::{
         AutomorphismAlgorithm, RelevantCycleEnumerationAlgorithm, SubgraphIsomorphismAlgorithm,
@@ -10524,7 +10525,6 @@ mod tests {
         #[case] expected_counts: (usize, usize, usize, usize),
         #[case] expected_unique_products: usize,
     ) {
-        let prepared_host = PreparedSubstructureHost::new(&host);
         let canon_ctx = CanonicalizeContext {
             automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
         };
@@ -10535,12 +10535,13 @@ mod tests {
             (true, true, expected_counts.3),
         ];
 
-        for strategy in [
-            SubstructureMatchAlgorithm::GraphAndOverlays,
-            SubstructureMatchAlgorithm::Incidence,
-        ] {
-            for (reduce_pattern_symmetry, reduce_host_symmetry, expected_count) in modes {
-                for auto_alg in [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty] {
+        for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let prepared_host = PreparedSubstructureHost::new(&host);
+            for strategy in [
+                SubstructureMatchAlgorithm::GraphAndOverlays,
+                SubstructureMatchAlgorithm::Incidence,
+            ] {
+                for (reduce_pattern_symmetry, reduce_host_symmetry, expected_count) in modes {
                     for subiso in [
                         SubgraphIsomorphismAlgorithm::Vf2Rdkit,
                         SubgraphIsomorphismAlgorithm::RayKirsch,
@@ -11057,7 +11058,6 @@ mod tests {
         #[case] expected_counts: (usize, usize, usize, usize),
         #[case] expected_unique_products: usize,
     ) {
-        let prepared_host = PreparedSubstructureHost::new(&host);
         let canon_ctx = CanonicalizeContext {
             automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
         };
@@ -11068,12 +11068,13 @@ mod tests {
             (true, true, expected_counts.3),
         ];
 
-        for strategy in [
-            SubstructureMatchAlgorithm::GraphAndOverlays,
-            SubstructureMatchAlgorithm::Incidence,
-        ] {
-            for (reduce_pattern_symmetry, reduce_host_symmetry, expected_count) in modes {
-                for auto_alg in [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty] {
+        for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let prepared_host = PreparedSubstructureHost::new(&host);
+            for strategy in [
+                SubstructureMatchAlgorithm::GraphAndOverlays,
+                SubstructureMatchAlgorithm::Incidence,
+            ] {
+                for (reduce_pattern_symmetry, reduce_host_symmetry, expected_count) in modes {
                     for subiso in [
                         SubgraphIsomorphismAlgorithm::Vf2Rdkit,
                         SubgraphIsomorphismAlgorithm::RayKirsch,
@@ -11130,6 +11131,7 @@ mod tests {
         }
 
         // Verify exact parity across all output variants and `React::react_prepared`.
+        let prepared_host = PreparedSubstructureHost::new(&host);
         let config = SubstructureMatchConfig {
             reduce_pattern_symmetry: true,
             reduce_host_symmetry: true,

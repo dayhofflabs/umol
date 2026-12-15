@@ -304,8 +304,7 @@ struct HostCaches {
     incidence: OnceLock<PreparedIncidenceHost>,
     rings_vismara: OnceLock<RingSet>,
     components: OnceLock<ConnectedComponents>,
-    symmetry_trail_ir: OnceLock<HostSymmetry>,
-    symmetry_nauty: OnceLock<HostSymmetry>,
+    symmetry: OnceLock<HostSymmetry>,
 }
 
 #[derive(Debug)]
@@ -332,7 +331,7 @@ struct PreparedSubstructureHostInner {
 /// element/bond/overlay summary masks, and transparent thread-safe lazy caches for its
 /// constitution incidence graph, relevant rings (through size 22), localized-bond connected
 /// components ([`ConnectedComponentsAlgorithm::Bfs`]), and proper stereo-preserving host symmetry
-/// per [`AutomorphismAlgorithm`].
+/// shared across automorphism algorithms and matching strategies.
 ///
 /// Pattern path constraints evaluate against this host via
 /// [`MoleculeConstraintsView`](super::super::view::MoleculeConstraintsView),
@@ -539,9 +538,10 @@ impl PreparedSubstructureHost {
     /// Proper (`DescriptionLevel::Structure`) constitutional host symmetry subgroup for this
     /// prepared host.
     ///
-    /// Returns the attached symmetry if one was installed via [`Self::with_symmetry`] without
-    /// populating lazy caches; otherwise lazily computes and caches the full constitutional
-    /// symmetry under `automorphism_algorithm` without populating the incidence cache.
+    /// An attached symmetry from [`Self::with_symmetry`] takes precedence and bypasses the cache.
+    /// Otherwise, the first call or match requiring host symmetry selects the algorithm that
+    /// computes it. All clones reuse the result even if a later call requests another algorithm.
+    /// This method leaves the incidence cache unchanged.
     ///
     /// # Semantic properties
     ///
@@ -628,13 +628,6 @@ impl PreparedSubstructureHost {
         })
     }
 
-    fn symmetry_slot(&self, algorithm: AutomorphismAlgorithm) -> &OnceLock<HostSymmetry> {
-        match algorithm {
-            AutomorphismAlgorithm::TrailIr => &self.inner.caches.symmetry_trail_ir,
-            AutomorphismAlgorithm::Nauty => &self.inner.caches.symmetry_nauty,
-        }
-    }
-
     fn compute_symmetry(&self, algorithm: AutomorphismAlgorithm) -> HostSymmetry {
         let counts = self.constitution_counts();
         let gens = self.inner.molecule.proper_generators(
@@ -659,7 +652,9 @@ impl PreparedSubstructureHost {
     }
 
     fn cached_symmetry(&self, algorithm: AutomorphismAlgorithm) -> &HostSymmetry {
-        self.symmetry_slot(algorithm)
+        self.inner
+            .caches
+            .symmetry
             .get_or_init(|| self.compute_symmetry(algorithm))
     }
 
@@ -701,8 +696,8 @@ impl PreparedSubstructureHost {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_cached_symmetry(&self, algorithm: AutomorphismAlgorithm) -> bool {
-        self.symmetry_slot(algorithm).get().is_some()
+    pub(crate) fn has_cached_symmetry(&self) -> bool {
+        self.inner.caches.symmetry.get().is_some()
     }
 }
 
@@ -2435,10 +2430,12 @@ mod tests {
     use std::collections::{BTreeSet, VecDeque};
     use std::ops::ControlFlow;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::ptr;
     use std::sync::Arc;
 
     use pretty_assertions::assert_eq;
     use rstest::rstest;
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_graph_core::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
     use umol_graph_core::{
@@ -2466,8 +2463,6 @@ mod tests {
 
     const SUBISO_ALGS: [SubgraphIsomorphismAlgorithm; 4] = [Vf2Rdkit, RayKirsch, BitsetRi, Glasgow];
     const STRATEGIES: [SubstructureMatchAlgorithm; 2] = [GraphAndOverlays, Incidence];
-    const AUTO_ALGS: [AutomorphismAlgorithm; 2] =
-        [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty];
 
     fn group_closure(node_count: usize, generators: &[Vec<NodeId>]) -> Vec<Vec<usize>> {
         let identity: Vec<usize> = (0..node_count).collect();
@@ -2545,8 +2540,7 @@ mod tests {
         assert!(!prepared.has_cached_incidence());
         assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
         assert!(!prepared.has_cached_components());
-        assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
-        assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::Nauty));
+        assert!(!prepared.has_cached_symmetry());
 
         // Plain GraphAndOverlays matching populates none of the lazy caches.
         let pat = PreparedSubstructurePattern::new(
@@ -2564,7 +2558,7 @@ mod tests {
         assert!(!prepared.has_cached_incidence());
         assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
         assert!(!prepared.has_cached_components());
-        assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
+        assert!(!prepared.has_cached_symmetry());
 
         // Single-bond path constraint does not populate the component cache.
         let bond_path_pat = PreparedSubstructurePattern::new(
@@ -2601,7 +2595,7 @@ mod tests {
         assert!(cloned.has_cached_components());
         assert!(!prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
         assert!(!prepared.has_cached_incidence());
-        assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
+        assert!(!prepared.has_cached_symmetry());
 
         // Ring constraint populates only the ring cache (and shares it with clones).
         let ring_pat = PreparedSubstructurePattern::new(
@@ -2619,9 +2613,8 @@ mod tests {
         assert!(prepared.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
         assert!(cloned.has_cached_rings(RelevantCycleEnumerationAlgorithm::Vismara));
         assert!(!prepared.has_cached_incidence());
-        assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
+        assert!(!prepared.has_cached_symmetry());
 
-        // Host symmetry populates only the requested automorphism algorithm's cache.
         let sym_pat = PreparedSubstructurePattern::new(
             &mol_dsl!(r#"{:atoms ["C"] :bonds []}"#),
             SubstructureMatchConfig {
@@ -2634,8 +2627,9 @@ mod tests {
             },
         );
         assert_eq!(sym_pat.count_matches_in_host(&prepared), 2);
-        assert!(prepared.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
-        assert!(!prepared.has_cached_symmetry(AutomorphismAlgorithm::Nauty));
+        assert!(prepared.has_cached_symmetry());
+        assert!(cloned.has_cached_symmetry());
+        assert!(!prepared.has_cached_incidence());
 
         // Incidence matching populates the incidence cache.
         let inc_pat = PreparedSubstructurePattern::new(
@@ -2659,84 +2653,68 @@ mod tests {
             r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[1,1,1]"}]}"#
         );
         let two_rings = Molecule::combine_all([&ring, &ring]);
-        let host = PreparedSubstructureHost::new(&two_rings);
-        let cloned = host.clone();
-        assert!(Arc::ptr_eq(&host.inner, &cloned.inner));
+        for &first in AutomorphismAlgorithm::VARIANTS {
+            let host = PreparedSubstructureHost::new(&two_rings);
+            let cloned = host.clone();
+            assert!(Arc::ptr_eq(&host.inner, &cloned.inner));
 
-        // `trivial_symmetry` and `with_symmetry` share `inner` in O(1) and populate no caches.
-        let trivial = host.trivial_symmetry();
-        assert!(trivial.is_trivial());
-        assert_eq!(trivial.atom_count(), 6);
-        assert!(!host.has_cached_incidence());
-        assert!(!host.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
-        assert!(!host.has_cached_symmetry(AutomorphismAlgorithm::Nauty));
+            let trivial = host.trivial_symmetry();
+            assert!(trivial.is_trivial());
+            assert_eq!(trivial.atom_count(), 6);
+            assert!(!host.has_cached_incidence());
+            assert!(!host.has_cached_symmetry());
 
-        let with_trivial = host.clone().with_symmetry(trivial.clone());
-        assert!(Arc::ptr_eq(&host.inner, &with_trivial.inner));
-        assert!(!host.has_cached_incidence());
-        assert!(!host.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
-        assert!(!host.has_cached_symmetry(AutomorphismAlgorithm::Nauty));
+            let with_trivial = host.clone().with_symmetry(trivial);
+            assert!(Arc::ptr_eq(&host.inner, &with_trivial.inner));
+            assert!(with_trivial.symmetry(first).is_trivial());
+            assert!(with_trivial.trivial_symmetry().is_trivial());
 
-        // `symmetry` on an overridden host returns the override without populating lazy caches.
-        assert!(with_trivial
-            .symmetry(AutomorphismAlgorithm::TrailIr)
-            .is_trivial());
-        assert!(!host.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
-        assert!(!host.has_cached_incidence());
-        assert!(with_trivial.trivial_symmetry().is_trivial());
-
-        // `host.symmetry(TrailIr)` populates only `TrailIr` symmetry, shares it with clones, and
-        // does not populate `incidence` even when constitutional overlays are present.
-        let sym = host.symmetry(AutomorphismAlgorithm::TrailIr);
-        assert!(!sym.is_trivial());
-        assert_eq!(sym.atom_count(), 6);
-        assert!(host.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
-        assert!(cloned.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
-        assert!(with_trivial.has_cached_symmetry(AutomorphismAlgorithm::TrailIr));
-        assert!(!host.has_cached_symmetry(AutomorphismAlgorithm::Nauty));
-        assert!(!host.has_cached_incidence());
-
-        // GraphAndOverlays matching with `reduce_host_symmetry: true` reuses the cached symmetry
-        // without populating `incidence` or `Nauty`.
-        let pat_graph = PreparedSubstructurePattern::new(
-            &ring,
-            SubstructureMatchConfig {
+            let config = SubstructureMatchConfig {
                 match_algorithm: GraphAndOverlays,
                 subgraph_isomorphism_algorithm: BitsetRi,
                 relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+                automorphism_algorithm: first,
                 reduce_pattern_symmetry: false,
                 reduce_host_symmetry: true,
-            },
-        );
-        assert_eq!(pat_graph.count_matches_in_host(&host), 1);
-        assert!(!host.has_cached_incidence());
-        assert!(!host.has_cached_symmetry(AutomorphismAlgorithm::Nauty));
+            };
+            let pattern = PreparedSubstructurePattern::new(&ring, config);
+            assert_eq!(pattern.count_matches_in_host(&with_trivial), 12);
+            assert!(!host.has_cached_symmetry());
+            assert!(!host.has_cached_incidence());
 
-        // Incidence matching populates `incidence` while reusing the already-cached `TrailIr`
-        // `HostSymmetry` (and leaving `Nauty` unpopulated).
-        let pat_inc = PreparedSubstructurePattern::new(
-            &ring,
-            SubstructureMatchConfig {
-                match_algorithm: Incidence,
-                subgraph_isomorphism_algorithm: BitsetRi,
-                relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm::Vismara,
-                automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-                reduce_pattern_symmetry: false,
-                reduce_host_symmetry: true,
-            },
-        );
-        assert_eq!(pat_inc.count_matches_in_host(&host), 1);
-        assert!(host.has_cached_incidence());
-        assert!(cloned.has_cached_incidence());
-        assert!(!host.has_cached_symmetry(AutomorphismAlgorithm::Nauty));
+            let symmetry = host.symmetry(first);
+            assert!(!symmetry.is_trivial());
+            assert_eq!(symmetry.atom_count(), 6);
+            assert!(host.has_cached_symmetry());
+            assert!(cloned.has_cached_symmetry());
+            assert!(with_trivial.has_cached_symmetry());
+            assert!(!host.has_cached_incidence());
 
-        // Replacing an attached symmetry affects only the derived host, not the base host.
-        let replaced = with_trivial.with_symmetry(sym);
-        assert!(!replaced
-            .symmetry(AutomorphismAlgorithm::TrailIr)
-            .is_trivial());
-        assert!(!host.symmetry(AutomorphismAlgorithm::TrailIr).is_trivial());
+            let target = symmetry.incidence_target_symmetry().unwrap();
+            for match_algorithm in STRATEGIES {
+                for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+                    let pattern = PreparedSubstructurePattern::new(
+                        &ring,
+                        SubstructureMatchConfig {
+                            match_algorithm,
+                            automorphism_algorithm,
+                            ..config
+                        },
+                    );
+                    assert_eq!(pattern.count_matches_in_host(&cloned), 1);
+                    assert_eq!(pattern.count_matches_in_host(&with_trivial), 12);
+                    assert!(with_trivial.symmetry(automorphism_algorithm).is_trivial());
+                    let reused = cloned.symmetry(automorphism_algorithm);
+                    assert!(ptr::eq(target, reused.incidence_target_symmetry().unwrap()));
+                }
+                assert_eq!(host.has_cached_incidence(), match_algorithm == Incidence);
+                assert_eq!(cloned.has_cached_incidence(), match_algorithm == Incidence);
+            }
+
+            let replaced = with_trivial.with_symmetry(symmetry);
+            assert!(!replaced.symmetry(first).is_trivial());
+            assert!(!host.symmetry(first).is_trivial());
+        }
     }
 
     #[rstest]
@@ -2890,7 +2868,7 @@ mod tests {
 
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for auto_alg in AUTO_ALGS {
+                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
                     for subiso in SUBISO_ALGS {
                         let config_red_h = SubstructureMatchConfig {
                             match_algorithm: strategy,
@@ -4098,7 +4076,6 @@ mod tests {
         #[case] pattern: Molecule,
         #[case] expected_counts: (u64, u64, u64, u64),
     ) {
-        let prepared_host = PreparedSubstructureHost::new(&host);
         let q_gens = pattern.proper_generators(
             DescriptionLevel::Full,
             IncidenceLevel::Topology,
@@ -4139,7 +4116,8 @@ mod tests {
 
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for auto_alg in AUTO_ALGS {
+                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                    let prepared_host = PreparedSubstructureHost::new(&host);
                     for subiso in SUBISO_ALGS {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,

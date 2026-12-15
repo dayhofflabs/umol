@@ -75,6 +75,7 @@ use std::ops::ControlFlow;
 
 use proptest::prelude::*;
 use rstest::rstest;
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
 use umol_graph_core::{
@@ -98,8 +99,6 @@ use crate::strategies::molecule_strategy;
 
 const SUBISO: [SubgraphIsomorphismAlgorithm; 4] = [Vf2Rdkit, RayKirsch, BitsetRi, Glasgow];
 const STRATEGIES: [SubstructureMatchAlgorithm; 2] = [GraphAndOverlays, Incidence];
-const AUTO_ALGS: [AutomorphismAlgorithm; 2] =
-    [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty];
 const SYMMETRY_MODES: [(bool, bool); 4] =
     [(false, false), (true, false), (false, true), (true, true)];
 
@@ -1228,7 +1227,6 @@ fn test_substructure_stereo_symmetry(
     #[case] pattern: Molecule,
     #[case] expected_counts: (u64, u64, u64, u64),
 ) {
-    let prepared_host = PreparedSubstructureHost::new(&host);
     let q_group = exhaustive_proper_automorphisms(&pattern);
     let h_group = exhaustive_proper_automorphisms(&host);
     let trivial_q = vec![(0..pattern.atoms().count()).collect::<Vec<_>>()];
@@ -1247,7 +1245,8 @@ fn test_substructure_stereo_symmetry(
         assert_eq!(expected_orbits.len() as u64, expected);
         for strategy in STRATEGIES {
             let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-            for auto_alg in AUTO_ALGS {
+            for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                let prepared_host = PreparedSubstructureHost::new(&host);
                 for subiso in SUBISO {
                     let config = SubstructureMatchConfig {
                         match_algorithm: strategy,
@@ -1410,7 +1409,6 @@ proptest! {
             }),
     ) {
         let pattern = host.extract(&host.induced_subgraph(&subset));
-        let prepared_host = PreparedSubstructureHost::new(&host);
         let full_set: BTreeSet<Vec<AtomId>> =
             sorted_matches(&pattern, &host, GraphAndOverlays, BitsetRi)
                 .into_iter()
@@ -1420,7 +1418,8 @@ proptest! {
             let mut strategy_count: Option<u64> = None;
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for auto_alg in AUTO_ALGS {
+                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                    let prepared_host = PreparedSubstructureHost::new(&host);
                     for subiso in SUBISO {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
@@ -1485,7 +1484,6 @@ proptest! {
         }),
     ) {
         let pattern = host.extract(&host.induced_subgraph(&subset));
-        let prepared_host = PreparedSubstructureHost::new(&host);
         let full = sorted_matches(&pattern, &host, GraphAndOverlays, BitsetRi);
         let q_group = exhaustive_proper_automorphisms(&pattern);
         let h_group = exhaustive_proper_automorphisms(&host);
@@ -1505,7 +1503,8 @@ proptest! {
 
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for auto_alg in AUTO_ALGS {
+                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                    let prepared_host = PreparedSubstructureHost::new(&host);
                     for subiso in SUBISO {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
@@ -2007,7 +2006,6 @@ proptest! {
     ) {
         let base_pattern = host.extract(&host.induced_subgraph(&subset));
         let pattern = with_molecule_constraint(&base_pattern, constraint.clone());
-        let prepared_host = PreparedSubstructureHost::new(&host);
 
         let rings = constraint
             .has_ring_constraints()
@@ -2041,7 +2039,8 @@ proptest! {
 
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for auto_alg in AUTO_ALGS {
+                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                    let prepared_host = PreparedSubstructureHost::new(&host);
                     for subiso in SUBISO {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
@@ -2116,7 +2115,6 @@ proptest! {
             distinguished_mol.atom_mut(atom).attributes_mut().isotope_mass =
                 IsotopeMassForm::Lit(200 + idx as u32);
         }
-        let distinguished_host = PreparedSubstructureHost::new(&distinguished_mol);
 
         let full = sorted_matches(&pattern, &host, GraphAndOverlays, BitsetRi);
         let q_group = exhaustive_proper_automorphisms(&pattern);
@@ -2145,7 +2143,8 @@ proptest! {
 
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for auto_alg in AUTO_ALGS {
+                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+                    let distinguished_host = PreparedSubstructureHost::new(&distinguished_mol);
                     for subiso in SUBISO {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
@@ -2320,7 +2319,7 @@ proptest! {
 
             for strategy in STRATEGIES {
                 let mut baseline_reps: Option<Vec<Vec<AtomId>>> = None;
-                for auto_alg in AUTO_ALGS {
+                for &auto_alg in AutomorphismAlgorithm::VARIANTS {
                     for subiso in SUBISO {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
