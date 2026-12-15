@@ -240,7 +240,7 @@ fn test_ordered_partition_refine(
         .collect::<Vec<_>>(),
     (0_u32..76).map(|index| (index * 3 + 1) % 5).collect(),
 )]
-fn test_ordered_partition_refine_active_cell_equivalence(
+fn test_ordered_partition_refine_active_cell_parity(
     #[case] atom_count: usize,
     #[case] edges: &[(u32, u32)],
     #[case] edge_colors: Vec<u32>,

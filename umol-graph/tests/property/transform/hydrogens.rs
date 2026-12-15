@@ -9,7 +9,7 @@
 //! subsets, and both selective operations check atom-relabeling equivariance under
 //! transported selections over chain and stereo domains. Stereo cases vary both
 //! atom numbering and stored frames; rejection cases are generated separately from
-//! successful partial inputs, including error agreement between unrestricted
+//! successful partial inputs, including error parity between unrestricted
 //! unfolding and selecting every atom.
 //! Full and partial reconstruction use literal counts on known non-hydrogen partners,
 //! literal localized assertions, compatible stereo, and no initially foldable
@@ -1088,7 +1088,7 @@ proptest! {
     }
 
     #[test]
-    fn test_hydrogen_unfolder_full_selection_error_agreement(
+    fn test_hydrogen_unfolder_full_selection_error_parity(
         (_, source, _) in stereo_cases(),
         negative in -5i64..0,
         mismatch in prop_oneof![Just(0i64), 2i64..5],

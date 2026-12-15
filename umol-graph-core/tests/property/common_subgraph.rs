@@ -1,5 +1,5 @@
-//! Cross-validation and delivery-agreement properties for common-subgraph
-//! enumeration.
+//! Common-subgraph enumeration parity across search algorithms and between
+//! visitors and eager enumeration.
 //!
 //! The modular-product and direct searches use different intermediate
 //! representations but must return the same complete, sorted correspondence
@@ -105,7 +105,7 @@ fn visited(
 
 proptest! {
     #[test]
-    fn test_graph_enumerate_common_subgraphs_cross_validation(
+    fn test_graph_enumerate_common_subgraphs_parity(
         left in labeled_graph(4),
         right in labeled_graph(5),
     ) {
@@ -127,7 +127,7 @@ proptest! {
     }
 
     #[test]
-    fn test_graph_visit_common_subgraphs_agreement(
+    fn test_graph_visit_common_subgraphs_parity(
         left in labeled_graph(4),
         right in labeled_graph(5),
     ) {
@@ -154,7 +154,7 @@ proptest! {
     }
 
     #[test]
-    fn test_graph_visit_maximal_common_subgraphs_agreement(
+    fn test_graph_visit_maximal_common_subgraphs_parity(
         left in labeled_graph(4),
         right in labeled_graph(5),
     ) {

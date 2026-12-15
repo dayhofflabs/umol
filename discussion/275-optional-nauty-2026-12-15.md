@@ -138,7 +138,7 @@ Each stage ends with passing tests.
   passed 14,205 unit tests (3 ignored) and all 75 selected substructure and
   reaction application tests in the property target.
 
-### S1 — Separate per-algorithm checks from parity tests
+### S1 — Separate per-algorithm checks from parity tests *(done)*
 
 Keep both backends enabled throughout S1. Run the affected unit and integration
 tests and the `proptest` suites after each migration. Preserve generated domains,
@@ -192,14 +192,16 @@ case counts and independent expected results.
   passed 4,096 cases each with seeds 275 and 167. The independent property
   also passed 4,096 cases in each temporary single-backend build. All 2,225
   unit tests and 252 tests in the property target passed with both backends.
-- **S1f** (Rust unit and property tests) — **additive (green)** [dep: none].
-  Align the 16 test names below with the
+- **S1f** *(done)* (Rust unit and property tests) — **additive (green)** [dep: none].
+  Aligned 16 test names with the
   [`_parity` convention](../docs/development/nomenclature.md#module-names).
-  Update references in test source documentation. Preserve module placement,
-  assertions, fixtures, generators and case counts. Compare test listings by
-  Cargo target before and after the renames and run the affected tests.
+  All 37 renamed cases passed. The eight Cargo targets listed the same
+  18,764 cases after accounting for the renames. Module placement, assertions,
+  fixtures and generators are unchanged. The graph-ir substructure module
+  now describes its properties and validation methods without a numbered
+  inventory of test functions.
 
-  | Crate | Tests to rename | Count |
+  | Crate | Tests renamed | Count |
   | --- | --- | ---: |
   | `umol-edn` | Map and set borrowed-key lookups, derived struct and renamed-field parsing | 4 |
   | `umol-graph-core` | Common-subgraph enumeration (unit and property), common and maximal common-subgraph visitors, perfect and maximum matching visitors | 6 |
@@ -207,9 +209,9 @@ case counts and independent expected results.
   | `umol-graph` | Hydrogen unfolding errors under full selection | 1 |
   | `umol-io` | Basic and extended SMILES parsing of wildcard chains | 1 |
 
-  The unit and property targets can both use `test_graph_enumerate_common_subgraphs_parity`.
-  Keep names describing mathematical laws, equivalent input representations
-  and domain checks such as cis/trans agreement.
+  The unit and property targets both use `test_graph_enumerate_common_subgraphs_parity`.
+  Names describing mathematical laws, equivalent input representations
+  and domain checks such as cis/trans agreement are unchanged.
 
 ### S2 — Switch Rust defaults and preserve Python
 

@@ -1,74 +1,19 @@
-//! Substructure matching properties across strategies, subgraph-isomorphism algorithms,
-//! automorphism algorithms, prepared carriers, and symmetry-reduction modes.
+//! Substructure matching on independently generated molecules and patterns
+//! induced from a host. Without symmetry reduction, direct and prepared
+//! searches must return the same embeddings across strategies and algorithms.
+//! Stereo fixtures check how ligand permutations, cis/trans endpoint swaps
+//! and virtual ligands affect matches.
 //!
-//! # Validated properties and operational domains
+//! With symmetry reduction, each orbit of embeddings must contribute one
+//! representative. Exhaustive atom permutations on small symmetric molecules
+//! give independent orbit partitions, including when selected host atoms
+//! must stay fixed. Hosts with repeated components exercise symmetry transport
+//! across edits and relabeling. Symmetry from a different host must never
+//! cause a panic.
 //!
-//! 1. **Exact stereo reframing (`test_molecule_substructure_matches_stereo`,
-//!    `test_molecule_substructure_matches_virtual_ligand`):** tetrahedral parity, cis/trans
-//!    endpoint swaps, and virtual-ligand kinds checked against independently computed coset
-//!    actions across both strategies and all four `SubgraphIsomorphismAlgorithm` variants.
-//! 2. **Stereo-preserving symmetry fixtures (`test_substructure_stereo_symmetry`):** named
-//!    achiral, chiral, tetrahedral `A4`, `(R,R)` vs. `meso`, and cis/trans molecules across all
-//!    four `(reduce_pattern_symmetry, reduce_host_symmetry)` modes, both strategies, all four
-//!    `SubgraphIsomorphismAlgorithm` variants, and all compiled `AutomorphismAlgorithm` variants.
-//! 3. **Cross-validation on generated molecules (`test_substructure_cross_validation`,
-//!    `test_substructure_cross_validation_planted`):** arbitrary and induced-subgraph molecules
-//!    from `molecule_strategy()` validating `GraphAndOverlays` == `Incidence`, all four
-//!    algorithms, mode splits (`visit_substructure_embeddings`, `has_substructure_match`,
-//!    `first_substructure_match`, `count_substructure_matches`), and direct vs.
-//!    `PreparedSubstructurePattern`/`PreparedSubstructureHost` parity.
-//! 4. **Symmetry-reduced cross-validation (`test_substructure_symmetry_modes_planted`):**
-//!    planted pairs from `molecule_strategy()` across all four symmetry modes verifying
-//!    canonical-representative invariance across compiled algorithms within each
-//!    strategy, `GraphAndOverlays` == `Incidence` count/existence parity, and direct vs. prepared
-//!    parity.
-//! 5. **Independent definition-level orbit validation (`test_substructure_symmetry_exact_orbits`):**
-//!    small symmetric molecules (`n <= 5`) with elements, bond orders, aromatic overlays, and
-//!    stereo atoms/bonds checked against an independent exhaustive atom-permutation enumeration
-//!    of proper automorphisms and exact `(G_Q x G_H)`-orbit partitions.
-//! 6. **Concrete path-constraint laws & direct simple-path enumeration
-//!    (`test_substructure_path_laws_concrete`):** small concrete molecules (`n = 3..=6`) with
-//!    single-bond, bounded, ranged, set-valued, nested-repeat, and ring-filtered `PathExpr`
-//!    predicates checked against direct `Graph::enumerate_simple_paths_between` evaluation for
-//!    the constrained subset law, `Not(Path)` exact complement, endpoint symmetry, and
-//!    cross-strategy / cross-algorithm / prepared parity.
-//! 7. **Partial-host strong Kleene soundness (`test_substructure_path_partial_host_soundness`):**
-//!    small molecules mixing literal and undetermined bond orders verifying `Path` / `Not(Path)`
-//!    disjointness, subset inclusion, solution-set inclusion across concrete bond realizations,
-//!    and cross-strategy / cross-algorithm / prepared parity.
-//! 8. **Single-bond adjacency equivalence (`test_substructure_path_adjacency_equivalence`):**
-//!    small concrete molecules (`n = 2..=6`) verifying `Path(0, 1, Bond(b))` equals a bonded
-//!    2-atom pattern with edge `b` (wildcard, order-filtered, and ring-filtered), and
-//!    `Not(Path(0, 1, Bond(*)))` equals non-adjacent pairs.
-//! 9. **Edge-perturbation monotonicity (`test_substructure_path_monotonicity`):** small concrete
-//!    molecules (`n = 3..=6`) verifying bond-addition monotonicity for ring-free reachability and
-//!    bounded paths, bond-removal monotonicity for bounded ring-free paths, and dual `Not(Path)`
-//!    antitonicity.
-//! 10. **Path-constrained combinator symmetry & exact orbits
-//!     (`test_substructure_path_symmetry_and_combinators`):** small symmetric molecules (`n = 3..=5`)
-//!     paired with induced patterns carrying `Path` combinator trees (`Path`, `Not`, `And`, `Or`),
-//!     checked against direct `Graph::enumerate_simple_paths_between` evaluation and independent
-//!     exhaustive `(G_Q x G_H)`-orbit partitions across all four symmetry modes, all compiled
-//!     `AutomorphismAlgorithm`s, both strategies, all four `SubgraphIsomorphismAlgorithm`s, and
-//!     prepared carriers.
-//! 11. **Stabilized host symmetry exact orbits (`test_host_symmetry_stabilize_exact_orbits`):**
-//!     small symmetric molecules (`n = 3..=5`, with optional aromatic and tetrahedral overlays)
-//!     paired with induced patterns and random fixed-atom subsets, checking `HostSymmetry::stabilize`
-//!     against both independent exhaustive pointwise stabilizers and atom-distinguished hosts across
-//!     both strategies, all four `SubgraphIsomorphismAlgorithm` variants, all compiled
-//!     `AutomorphismAlgorithm` variants, and both `reduce_pattern_symmetry` modes.
-//! 12. **Multi-copy stabilize + map parity (`test_host_symmetry_multi_copy_stabilize_map_parity`):**
-//!     multi-copy hosts of connected units carrying optional dative, aromatic, multicenter, or
-//!     noncovalent overlays, stabilized on copy 0 and mapped across compaction or in-place editing,
-//!     fresh-component extension (optionally overlay-bearing), and random atom relabeling, checking
-//!     exact `(G_Q x G_H)`-orbit parity with a separately transported `HostSymmetry` for each backend,
-//!     both strategies, all four `SubgraphIsomorphismAlgorithm`s,
-//!     both `reduce_pattern_symmetry` modes, and all six `*_in_host` methods.
-//! 13. **Mismatched host-symmetry provenance (`test_host_symmetry_mismatched_provenance_panic_free`):**
-//!     arbitrary target and foreign hosts from `molecule_strategy()` and
-//!     `small_symmetric_molecule_strategy()` verifying panic-free execution across both strategies,
-//!     all four `SubgraphIsomorphismAlgorithm`s, and all six `*_in_host` methods, plus safe
-//!     degradation to unreduced matching whenever constitutional entity counts disagree.
+//! On concrete hosts, simple-path enumeration checks path constraints and
+//! their negations. On hosts with undetermined bond orders, every accepted
+//! match must survive every concrete realization.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -1284,7 +1229,7 @@ fn test_substructure_stereo_symmetry(
 
 proptest! {
     #[test]
-    fn test_substructure_cross_validation(
+    fn test_substructure_parity(
         host in molecule_strategy(),
         pattern in molecule_strategy(),
     ) {
@@ -1346,7 +1291,7 @@ proptest! {
     }
 
     #[test]
-    fn test_substructure_cross_validation_planted(
+    fn test_substructure_planted_parity(
         (host, subset) in molecule_strategy()
             .prop_filter("non-empty", |m| m.atoms().count() > 0)
             .prop_flat_map(|m| {
@@ -1355,11 +1300,9 @@ proptest! {
                 (Just(m), prop::sample::subsequence(ids, 1..=n))
             }),
     ) {
-        // A pattern induced from `host` shares its structure, so it exercises the
-        // match path far more than independent random pairs. (No `!is_empty` check:
-        // the generator may emit constraints inconsistent with the topology — e.g. a
-        // stored valence differing from the derived one — so a self-match is not
-        // guaranteed; only cross-strategy / cross-algorithm agreement is.)
+        // Inducing the pattern from the host makes matches more likely.
+        // A stored valence can still contradict the topology, so check
+        // parity even when no match exists.
         let pattern = host.extract(&host.induced_subgraph(&subset));
         let prepared_host = PreparedSubstructureHost::new(&host);
         let baseline = sorted_matches(&pattern, &host, GraphAndOverlays, BitsetRi);
