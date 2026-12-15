@@ -1636,13 +1636,18 @@ to distinguish a law from the inputs sampled to exercise it.
   `bignum` alone (279) and all features (297). Clippy passed for the
   conformance target with defaults and all features.
 
-- **S1p · Additive** [dep: none] **Check derive failures at the public
-  import.** Extend the [macro doctests](../umol-edn/src/lib.rs) with
-  small `compile_fail` examples for conflicting attributes, invalid
-  keyword names and duplicate names after renaming. Exercise both
-  derives with `macros` enabled. Confirm the corresponding valid examples
-  compile. Keep specific diagnostic checks in the
-  [expansion tests](../umol-edn-macros/src/lib.rs).
+- **S1p · Additive** [dep: none] **Completed.** The [public derive examples](../umol-edn/src/lib.rs)
+  import each macro separately. `FromEdn` rejects invalid and duplicate
+  field names after renaming, and `ToEdn` rejects the corresponding
+  variant names. A fifth example shows why `FromEdn` rejects `transparent`
+  with `default`. Each produced only the intended error. Three matching
+  valid examples compiled and ran.
+
+  The [expansion tests](../umol-edn-macros/src/lib.rs) check the diagnostic
+  for `transparent` with either `default` or `deny_unknown_fields` alongside
+  the name diagnostics for both derives. All 48 macro tests and 221 derive
+  tests passed. Doctests passed with defaults (5), `macros` alone (17)
+  and all features (18). Clippy and rustdoc passed.
 
 - **S1q · Additive** [dep: none] **Fuzz the native cursor.** Register a
   target in the [fuzz crate](../umol-edn/fuzz/Cargo.toml) for successive

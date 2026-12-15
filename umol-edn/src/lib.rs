@@ -223,6 +223,128 @@ pub use traits::{FromEdn, ToEdn};
 /// elements also collide. Use [`read_string`] for exact name spellings.
 pub use umol_edn_macros::edn;
 #[cfg(feature = "macros")]
-pub use umol_edn_macros::{FromEdn, ToEdn};
+/// Implement [`FromEdn`](trait@FromEdn) to read a struct or enum from an EDN tree or cursor.
+///
+/// # Field names
+///
+/// Read a map by giving each field a distinct keyword name.
+///
+/// ```rust
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// struct Range {
+///     start: i64,
+///     #[edn(rename = "end")]
+///     stop: i64,
+/// }
+///
+/// let range = Range::from_edn_str("{:start 2 :end 5}").unwrap();
+/// assert_eq!((range.start, range.stop), (2, 5));
+/// ```
+///
+/// Omit the leading colon in a rename.
+///
+/// ```compile_fail
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// struct Range {
+///     start: i64,
+///     #[edn(rename = ":end")]
+///     stop: i64,
+/// }
+/// ```
+///
+/// Here both fields would read `:start`.
+///
+/// ```compile_fail
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// struct Range {
+///     start: i64,
+///     #[edn(rename = "start")]
+///     stop: i64,
+/// }
+/// ```
+///
+/// # Transparent wrappers
+///
+/// A transparent wrapper reads its field directly.
+///
+/// ```rust
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// #[edn(transparent)]
+/// struct Count { value: i64 }
+///
+/// assert_eq!(Count::from_edn_str("8").unwrap().value, 8);
+/// ```
+///
+/// The container attribute `default` supplies missing fields when reading
+/// a map. It cannot be combined with `transparent`.
+///
+/// ```compile_fail
+/// use umol_edn::FromEdn;
+///
+/// #[derive(FromEdn)]
+/// #[edn(transparent, default)]
+/// struct Count { value: i64 }
+/// ```
+///
+/// # Supported types and attributes
+pub use umol_edn_macros::FromEdn;
+#[cfg(feature = "macros")]
+/// Implement [`ToEdn`](trait@ToEdn) to write a struct or enum as an [`Edn`] value.
+///
+/// # Variant names
+///
+/// Write each unit variant as a distinct keyword. A rename can include
+/// a namespace.
+///
+/// ```rust
+/// use umol_edn::{Edn, ToEdn};
+///
+/// #[derive(ToEdn)]
+/// enum Color {
+///     Red,
+///     #[edn(rename = "paint/crimson")]
+///     Crimson,
+/// }
+///
+/// assert_eq!(Color::Red.to_edn(), Edn::keyword("red"));
+/// assert_eq!(Color::Crimson.to_edn(), Edn::keyword("paint/crimson"));
+/// ```
+///
+/// The name after the slash cannot start with a digit.
+///
+/// ```compile_fail
+/// use umol_edn::ToEdn;
+///
+/// #[derive(ToEdn)]
+/// enum Color {
+///     Red,
+///     #[edn(rename = "paint/1")]
+///     Crimson,
+/// }
+/// ```
+///
+/// Here both variants would write `:red`.
+///
+/// ```compile_fail
+/// use umol_edn::ToEdn;
+///
+/// #[derive(ToEdn)]
+/// enum Color {
+///     Red,
+///     #[edn(rename = "red")]
+///     Crimson,
+/// }
+/// ```
+///
+/// # Supported types and attributes
+pub use umol_edn_macros::ToEdn;
 
 pub mod serde;

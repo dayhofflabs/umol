@@ -412,6 +412,20 @@ mod tests {
     }
 
     #[rstest]
+    #[case::default("#[edn(transparent, default)] struct Count { value: i64 }")]
+    #[case::deny_unknown_fields(
+        "#[edn(deny_unknown_fields)] #[edn(transparent)] struct Count { value: i64 }"
+    )]
+    fn test_expand_container_error(#[case] input: &str) {
+        let item = syn::parse_str::<DeriveInput>(input).unwrap();
+        let error = derive_from_edn::expand(item).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "transparent cannot be combined with other container attributes"
+        );
+    }
+
+    #[rstest]
     #[case::field_name("struct Row { _1: i64 }", r#"invalid EDN keyword name "1" for `_1`"#)]
     #[case::variant_name("enum Data { _1 }", r#"invalid EDN keyword name "1" for `_1`"#)]
     #[case::field_rename(
