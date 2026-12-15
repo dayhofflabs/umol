@@ -1670,14 +1670,27 @@ to distinguish a law from the inputs sampled to exercise it.
   touched only by rustfmt, `fuzz_deser` and `fuzz_roundtrip`, also
   replayed all 190 inputs. Clippy passed for all three targets.
 
-- **S1r · Additive** [dep: none] **Check fuzz results.** In
-  [`fuzz_dyn_edn`](../umol-edn/fuzz/fuzz_targets/fuzz_dyn_edn.rs), require
-  serialization and rereading of accepted values to succeed with the
-  same settings. Check value and sequence shape. In
-  [`fuzz_parse_all`](../umol-edn/fuzz/fuzz_targets/fuzz_parse_all.rs),
-  compare successful streams with `Reader` and the Serde iterator over
-  `DynEdn`, including empty streams and exhaustion. Check that a parse
-  error ends iteration. Retain the existing robustness targets.
+- **S1r · Additive** [dep: none] **Completed.** [`fuzz_dyn_edn`](../umol-edn/fuzz/fuzz_targets/fuzz_dyn_edn.rs)
+  requires every accepted value to serialize and read back with unqualified
+  user tags allowed on both reads. [`fuzz_parse_all`](../umol-edn/fuzz/fuzz_targets/fuzz_parse_all.rs)
+  checks `Reader` and the Serde iterator over `DynEdn` against `read_all`
+  one form at a time. Both iterators must stop after the last value or
+  the first parse error. Error messages and locations can differ.
+
+  The [shared checks](../umol-edn/fuzz/fuzz_targets/compare.rs) compare
+  values and distinguish lists from vectors recursively. Temporary
+  indexes of borrowed entries and members match unordered collections
+  without scanning the whole collection for each key or member.
+  Separate checks detected seven list/vector swaps and eight incorrect
+  streams, including an extra value or error after a parse error.
+  Reordered map entries and set members passed.
+
+  With `serde` alone, both targets replayed the 190 inputs from S1q and
+  ten more temporary streams. The single-value reader accepted 89 inputs
+  with unqualified tags allowed. The default stream readers accepted 130
+  inputs, including six empty streams, and rejected 70. Each target then
+  completed an AddressSanitizer run (`-runs=10000 -seed=274 -max_len=1024`)
+  without a failure. Clippy passed for both targets.
 
 - **S1s · Additive** [dep: S1o, S1q, S1r] **Exercise the fuzz targets with
   optional features.** Forward `bignum`, `jiff` and `uuid` in the
