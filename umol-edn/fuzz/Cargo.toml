@@ -9,9 +9,17 @@ cargo-fuzz = true
 
 [workspace]
 
+[features]
+bignum = ["umol-edn/bignum"]
+jiff = ["umol-edn/jiff"]
+uuid = ["umol-edn/uuid"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 umol-edn = { path = "..", features = ["serde"] }
+
+[dev-dependencies]
+rstest = { version = "0.26.1", default-features = false }
 
 [[bin]]
 name = "fuzz_parse"

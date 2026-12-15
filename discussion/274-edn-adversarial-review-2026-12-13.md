@@ -1,6 +1,6 @@
 # 274 — Adversarial review of umol-edn
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-13
 Relates: [271](271-edn-conformance-2026-12-12.md),
 [EDN specification](../umol-edn/spec/edn-spec.md),
@@ -16,8 +16,9 @@ The [implementation plan](#implementation-plan) tracks the review fixes
 and checks that a Rust project outside the workspace can use `umol-edn`
 independently. Both EDN crates share the umol release process.
 The [test review after S2e](#test-review-after-s2e) reopened this document
-for [S1k–S1s](#additional-reader-and-writer-tests). The original review
-and completed implementation steps retain their recorded scope.
+for [S1k–S1s](#additional-reader-and-writer-tests), completed on
+2026-12-14. The original review and earlier implementation steps retain
+their recorded scope.
 [Work already in 271](#work-already-in-271) stays there.
 Decisions in 271 cover the
 [native reader interface](271-edn-conformance-2026-12-12.md#native-reading-from-a-shared-cursor),
@@ -1692,21 +1693,31 @@ to distinguish a law from the inputs sampled to exercise it.
   completed an AddressSanitizer run (`-runs=10000 -seed=274 -max_len=1024`)
   without a failure. Clippy passed for both targets.
 
-- **S1s · Additive** [dep: S1o, S1q, S1r] **Exercise the fuzz targets with
-  optional features.** Forward `bignum`, `jiff` and `uuid` in the
-  [fuzz manifest](../umol-edn/fuzz/Cargo.toml). Keep the Serde-only
-  configuration. Select a small checked-in seed set from the S6b inputs
-  and the new boundary cases. Include valid values, readable forms that
-  fail interpretation and malformed inputs. Check their intended outcomes
-  in each configuration before replay. Keep generated corpora separate
-  from the seeds.
+- **S1s · Additive** [dep: S1o, S1q, S1r] **Completed.** The [fuzz crate](../umol-edn/fuzz/Cargo.toml)
+  enables `serde` and forwards `bignum`, `jiff` and `uuid` independently.
+  All six targets share [18 seeds](../umol-edn/fuzz/seeds) from S6b and
+  the S1o boundary cases. The [runner](../scripts/run-fuzz.sh) uses
+  `serde` alone and writes each target's generated corpus separately.
 
-**Verification.** Run the affected targets with each item. S1n uses the
-generators from S1m. S1o, S1q and S1r converge at S1s. The remaining
-items are independent. Finish with the existing [EDN workflow](../.github/workflows/edn.yml)
-checks and a bounded local fuzz run after seed replay, with Serde alone
-and with all three optional features. Record the configurations, run
-limits and results here. Fuzzing stays outside routine CI.
+  Before replay, all 38 [seed checks](../umol-edn/fuzz/tests/seeds.rs)
+  passed with `serde` alone and with `serde,bignum,jiff,uuid`. In both
+  configurations the cursor read 15 streams and rejected three malformed
+  inputs. With default reader settings, `read_all` accepted seven streams
+  with `serde` alone and ten with all three optional features. Enabling
+  the features made the big numbers, instant and UUID available. The two
+  readable tags with invalid payloads then produced `InvalidInst` and
+  `InvalidUuid` in place of `UnsupportedFeature`.
+
+  Each target replayed every seed once in each configuration, then ran
+  under AddressSanitizer with `-runs=10000 -seed=274 -max_len=1024`.
+  All 216 replays and 120,000 fuzz iterations passed. The seed files
+  stayed unchanged. Clippy passed for both fuzz configurations.
+
+**Verification.** All ten [EDN workflow](../.github/workflows/edn.yml)
+test configurations passed locally, including doctests. The default run
+passed 1,366 tests and the all-feature run passed 2,266 across both crates.
+The Rust 1.87 library check, renamed consumer, both Clippy runs and four
+rustdoc checks passed. Fuzzing stays outside routine CI.
 
 ### S2 — Interfaces, tests and documentation
 

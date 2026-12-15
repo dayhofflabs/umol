@@ -1,0 +1,1 @@
+[:find (pull ?e [* {:person/_parent ...}]) :where [?e :person/name _]]

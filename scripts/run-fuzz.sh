@@ -7,7 +7,8 @@ MAX_TOTAL_TIME=600
 
 cd umol-edn
 for target in "${EDN_TARGETS[@]}"; do
-	cargo +nightly fuzz run "$target" -- -max_total_time=$MAX_TOTAL_TIME
+	mkdir -p "fuzz/corpus/$target"
+	cargo +nightly fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds" -- -max_total_time=$MAX_TOTAL_TIME
 	if [ $? -ne 0 ]; then
 		echo "Target $target failed"
 		exit 1
