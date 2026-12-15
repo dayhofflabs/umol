@@ -92,9 +92,10 @@ Use `automorphism::tests::parity` for fixed cases and
 checks in the parent module so they run with `TrailIr` alone. Follow the
 same structure in subgraph isomorphism, graph-ir and graph.
 
-Derive `VariantArray` in graph-core. Shared tests import `strum::VariantArray`
-and iterate over `AutomorphismAlgorithm::VARIANTS` in any order. This includes
-`Nauty` whenever graph-core compiles it, even if graph-ir's own flag is off.
+`AutomorphismAlgorithm` derives `VariantArray` in graph-core. In shared tests,
+import `strum::VariantArray` and iterate over `AutomorphismAlgorithm::VARIANTS`
+without relying on order. This includes `Nauty` whenever graph-core compiles
+it, even if graph-ir's own flag is off.
 Use a separately prepared host for each backend when comparing computations.
 Cloning a host shares its cache.
 
@@ -111,9 +112,10 @@ Each stage ends with passing tests.
   handling, scratch and dispatch. All 100 automorphism and canonical labeling
   tests passed before and after the move, including scratch reuse across
   algorithms. The comparison benchmark built successfully.
-- **S0b** (graph-core manifest and `AutomorphismAlgorithm`) — **additive (green)**
-  [dep: none]. Add `strum` with its `derive` feature and derive `VariantArray`.
-  Check the set of compiled variants. Repeat in both configurations in S2a.
+- **S0b** *(done)* (graph-core manifest and `AutomorphismAlgorithm`) — **additive (green)**
+  [dep: none]. Graph-core enables the `derive` feature of `strum`. The selector
+  test checks that `VARIANTS` contains `Nauty` and `TrailIr` exactly once each,
+  in either order.
 - **S0c** (graph-ir `substructure/prepared.rs`, related tests and
   `docs/development/operations.md`) — **additive (green)** [dep: S0b].
   Use a single symmetry cache, remove `symmetry_slot` and drop the algorithm
@@ -185,6 +187,7 @@ case counts and independent expected results.
   Check from a downstream crate that a lone `TrailIr` arm fails to compile,
   a catch-all works in both builds and two named arms suffice with nauty.
   Require `nauty` for the `automorphism` comparison bench.
+  Check that `VARIANTS` contains exactly the compiled algorithms in each build.
   Check graph-core tests, rustdoc links and all targets with and without nauty.
 - **S2b** (graph-ir, graph and Python manifests and test modules) —
   **breaking migration (red → green)** [dep: S2a]. Apply the forwarding

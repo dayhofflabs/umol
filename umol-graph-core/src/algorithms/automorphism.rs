@@ -17,6 +17,8 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use strum::VariantArray;
+
 use crate::graph::Graph;
 use crate::id::{EdgeId, NodeId};
 
@@ -27,7 +29,9 @@ use trail_ir::TrailIrWorkspace;
 
 /// Algorithm selecting how graph automorphisms and canonical labelings are
 /// computed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// [`VariantArray::VARIANTS`] lists the compiled algorithms in unspecified order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray)]
 pub enum AutomorphismAlgorithm {
     /// Vendored sparse nauty extended with native edge-weighted dispatch over
     /// `sparsegraph.w`.
@@ -558,6 +562,16 @@ mod tests {
             .collect();
         ordered_edges.sort();
         (ordered_nodes, ordered_edges)
+    }
+
+    #[rstest]
+    fn test_automorphism_algorithm_variants() {
+        let expected = [Nauty, TrailIr];
+        let variants = AutomorphismAlgorithm::VARIANTS;
+        assert_eq!(variants.len(), expected.len());
+        for algorithm in expected {
+            assert!(variants.contains(&algorithm));
+        }
     }
 
     #[rstest]

@@ -1922,6 +1922,7 @@ dependencies = [
  "rand_chacha 0.10.0",
  "rstest",
  "serde",
+ "strum",
  "toml",
  "umol-nauty-sys",
  "xxhash-rust",
