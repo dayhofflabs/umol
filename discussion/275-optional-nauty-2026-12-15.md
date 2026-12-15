@@ -96,6 +96,18 @@ same structure in subgraph isomorphism, graph-ir and graph.
 import `strum::VariantArray` and iterate over `AutomorphismAlgorithm::VARIANTS`
 without relying on order. This includes `Nauty` whenever graph-core compiles
 it, even if graph-ir's own flag is off.
+
+Give each backend comparable independent coverage. Run the same inputs and
+assertions for each backend when its output matters. When a test needs a
+specific group or generating set as a fixture, supply it directly. Compare
+backends in addition to checking each one independently.
+
+Combine algorithm choices when the interaction itself matters. For example,
+prepared search uses one automorphism algorithm for both query and target.
+Scratch reuse across algorithms exercises ordered pairs because switching
+algorithms is the behavior under test. Share expensive input generation and
+independent expected results across runs.
+
 Use a separately prepared host for each backend when comparing computations.
 Cloning a host shares its cache.
 
@@ -140,10 +152,15 @@ case counts and independent expected results.
   The scratch tests cover every ordered pair of compiled algorithms, including
   both original mixed sequences. TrailIr retains its internal checks. The
   test-only nauty adapter and native imports are gone.
-- **S1b** (graph-core `subgraph_isomorphism` unit and property tests) —
-  **additive (green)** [dep: S0b]. Separate comparisons of constraints and
-  orbits from per-algorithm checks. Keep exhaustive and prepared-query checks
-  running for a single backend without assuming a second result.
+- **S1b** *(done)* (graph-core `subgraph_isomorphism` unit and property tests) —
+  **additive (green)** [dep: S0b]. Private `parity` modules compare query
+  constraints and target orbits. The four search engines check all 5,512
+  query–target pairs against exhaustive expectations. Each runs once without
+  symmetry and checks all three symmetry reductions for each compiled backend.
+  The same 244 standalone unit tests and 30 tests in the property target
+  passed with both backends and in separate temporary builds with each
+  backend alone. The TrailIr-only build excluded `umol-nauty-sys`. The 17
+  parity tests passed separately with both backends.
 - **S1c** (graph-ir `src/ir`, `tests/integrity.rs` and `tests/property`) —
   **additive (green)** [dep: S0c]. Cover graph views, canonicalization,
   symmetry, stereo, substructure and reactions. Isolate parity cases from

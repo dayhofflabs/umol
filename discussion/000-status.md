@@ -324,4 +324,4 @@ the statuses recorded here remain authoritative.
 | [272-aromaticity-kekule-fixes-2026-12-13.md](272-aromaticity-kekule-fixes-2026-12-13.md)                         | Proposed      | 2026-12-13   | |
 | [273-molecular-dsl-parsing-2026-12-13.md](273-molecular-dsl-parsing-2026-12-13.md)                               | Proposed      | 2026-12-13   | Review integer representation, embedded grammar locations, reader costs and graph-IR verification. |
 | [274-edn-adversarial-review-2026-12-13.md](274-edn-adversarial-review-2026-12-13.md)                             | Completed     | 2026-12-14   | |
-| [275-optional-nauty-2026-12-15.md](275-optional-nauty-2026-12-15.md)                                             | In Progress   | 2026-12-15   | Separate subgraph isomorphism parity tests from per-algorithm checks in S1b. |
+| [275-optional-nauty-2026-12-15.md](275-optional-nauty-2026-12-15.md)                                             | In Progress   | 2026-12-15   | Separate graph-ir parity tests from per-algorithm checks in S1c. |

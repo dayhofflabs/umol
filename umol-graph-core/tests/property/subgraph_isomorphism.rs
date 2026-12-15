@@ -1,25 +1,25 @@
-//! Differential, soundness, completeness, symmetry, and delivery-agreement
-//! properties for subgraph-isomorphism search.
+//! Soundness, completeness, symmetry reduction and delivery parity for
+//! subgraph-isomorphism search. The `parity` tests compare query constraints
+//! and target orbits directly between automorphism algorithms.
 //!
-//! Validation spans four distinct operational domains and methods:
+//! Validation spans five operational domains:
 //!
 //! 1. **Bounded random and planted (possibly non-induced) labeled graphs (`n <= 6`)**:
 //!    compared directly against definition-level exhaustive monomorphism and
 //!    automorphism-group orbit enumeration (`exhaustive`), establishing
-//!    soundness, completeness, delivery agreement (`enumerate`, `visit`, `has`,
+//!    soundness, completeness, delivery parity (`enumerate`, `visit`, `has`,
 //!    `first`, `count`, early `ControlFlow::Break`), anchored `_at` restriction,
-//!    predicate-hook equivalence, `TrailIr` == `Nauty` symmetry invariance, and
-//!    exact canonical orbit representatives across all four `(pattern_sym, host_sym)`
-//!    combinations.
+//!    predicate-hook parity, and exact canonical orbit representatives across
+//!    all four `(pattern_sym, host_sym)` combinations.
 //! 2. **Checked-in simple-graph corpus (`simple-through-8.g6`)**: exhaustively
 //!    checks all 52 × 52 pairs through order 5 and all 18 × 156 pairs of
-//!    order-1..=4 queries in order-6 targets across the four core engines, both
-//!    automorphism algorithms, and all four symmetry modes against `exhaustive`.
+//!    order-1..=4 queries in order-6 targets across the four core engines, each
+//!    compiled automorphism algorithm, and all four symmetry modes against `exhaustive`.
 //! 3. **Medium and wide generated regimes (`65..=128` and `129..=196`)**:
 //!    sparse labeled graphs with repeated symmetric motifs and shuffled vertex
 //!    IDs, checking cross-engine parity (`Vf2Rdkit`, `RayKirsch`, `BitsetRi`,
-//!    `Glasgow`), `TrailIr` == `Nauty`, all four symmetry modes, pointwise vs.
-//!    bitset-hook predicates, direct vs. prepared parity, anchored `_at`, and
+//!    `Glasgow`), all four symmetry modes, pointwise vs. bitset-hook predicates,
+//!    direct vs. prepared parity, anchored `_at`, and
 //!    independent monomorphism validity on every emitted embedding.
 //! 4. **Explicit boundary and lifecycle cases**: empty graphs, exact bitset
 //!    word boundaries (`64`, `65`, `128`, `129`), `n1 > 16` queries, sparse wide
@@ -29,7 +29,7 @@
 //! 5. **`TargetSymmetry` algebraic transformations (`stabilize`, `map`, `restrict`)**:
 //!    generated labeled graphs (`n <= 6`) compared against definition-level
 //!    filtered/conjugated `exhaustive_automorphisms` and distinct-color
-//!    `TargetSymmetry::from_graph` across `TrailIr` and `Nauty`, validating
+//!    `TargetSymmetry::from_graph` for each compiled algorithm, validating
 //!    order/duplicate invariance, composability, identity, `Correspondence::compose`
 //!    compatibility, orbit-invariance characterization, commutativity with
 //!    `stabilize`, exact error boundaries, four-engine `PreparedSubgraphQuery`
@@ -38,13 +38,16 @@
 
 #[path = "subgraph_isomorphism/exhaustive.rs"]
 mod exhaustive;
+#[path = "subgraph_isomorphism/parity.rs"]
+mod parity;
 
 use std::array::from_fn;
 use std::collections::HashMap;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, RangeInclusive};
 
 use proptest::prelude::*;
-use rstest::rstest;
+use rstest::{fixture, rstest};
+use strum::VariantArray;
 use umol_graph_core::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
 use umol_graph_core::{
     AutomorphismAlgorithm, AutomorphismScratch, Correspondence, EdgeId, Graph, NodeId,
@@ -60,9 +63,6 @@ use self::exhaustive::{
 use super::corpus::simple_graphs;
 
 const CORE_ALGORITHMS: [SubgraphIsomorphismAlgorithm; 4] = [Vf2Rdkit, RayKirsch, BitsetRi, Glasgow];
-
-const AUTOMORPHISM_ALGORITHMS: [AutomorphismAlgorithm; 2] =
-    [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty];
 
 const SYMMETRY_MODES: [(bool, bool); 4] =
     [(false, false), (true, false), (false, true), (true, true)];
@@ -476,6 +476,34 @@ fn planted_subgraph(
             edge_masks,
         },
     )
+}
+
+fn planted_masked_query() -> impl Strategy<Value = (MaskedQuery, LabeledGraph, u8)> {
+    labeled_graph(1, 6, 2, 2)
+        .prop_flat_map(|t| {
+            let n = t.graph.node_count();
+            let cap = n.min(4);
+            (
+                Just(t),
+                prop::sample::subsequence((0..n).collect::<Vec<_>>(), 1..=cap),
+                any::<u64>(),
+                prop::collection::vec(0u8..=ALL_EDGE_MASK, cap),
+                prop::collection::vec(0u8..=ALL_EDGE_MASK, 6),
+                0u8..3,
+            )
+        })
+        .prop_map(
+            |(target, nodes, keep_bits, extra_node_masks, extra_edge_masks, hook_idx)| {
+                let (_, query) = planted_subgraph(
+                    &target,
+                    &nodes,
+                    keep_bits,
+                    &extra_node_masks,
+                    &extra_edge_masks,
+                );
+                (query, target, hook_idx)
+            },
+        )
 }
 
 /// Sparse labeled regime case with target size in `min_n..=max_n`, repeated
@@ -940,51 +968,138 @@ fn build_shuffled_correspondence(
     Correspondence::new(pairs, left_count, right_count).unwrap()
 }
 
-/// Checks full cross-engine parity, `TrailIr` == `Nauty`, all four symmetry
-/// modes, pointwise vs. bitset-hook predicates, direct parity, anchored `_at`,
-/// and independent monomorphism validity on a `(query, target)` case.
+fn verify_bounded_prepared_query(
+    query: &MaskedQuery,
+    target: &LabeledGraph,
+    hook_idx: u8,
+    planted: bool,
+) {
+    let hook_mode = match hook_idx {
+        0 => EdgeHookMode::AllSome,
+        1 => EdgeHookMode::Mixed,
+        _ => EdgeHookMode::AllNone,
+    };
+
+    let mut nm = |q: NodeId, t: NodeId| {
+        (query.node_masks[q.index()] & (1u8 << target.node_labels[t.index()])) != 0
+    };
+    let mut em = |qe: EdgeId, te: EdgeId| {
+        (query.edge_masks[qe.index()] & (1u8 << target.edge_labels[te.index()])) != 0
+    };
+    let all_embeddings = exhaustive_monomorphisms(&query.graph, &target.graph, &mut nm, &mut em);
+    if planted {
+        assert!(
+            !all_embeddings.is_empty(),
+            "planted masked query must embed"
+        );
+    }
+
+    let q_exact = exhaustive_automorphisms(
+        &query.graph,
+        |q| query.node_masks[q.index()],
+        |qe| query.edge_masks[qe.index()],
+    );
+    let t_exact = exhaustive_automorphisms(
+        &target.graph,
+        |t| target.node_labels[t.index()],
+        |te| target.edge_labels[te.index()],
+    );
+    let q_trivial = vec![(0..query.graph.node_count()).collect()];
+    let t_trivial = vec![(0..target.graph.node_count()).collect()];
+    let priority = query_priority_order(&query.graph);
+
+    let mut auto_scratch = AutomorphismScratch::new();
+    let prepared_target = PreparedSubgraphTarget::new(&target.graph);
+    let mut scratch = SubgraphIsomorphismScratch::new();
+    for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+        let q_sym = QuerySymmetryConstraints::from_graph_with_scratch(
+            &query.graph,
+            |q| query.node_masks[q.index()],
+            |qe| query.edge_masks[qe.index()],
+            auto_alg,
+            &mut auto_scratch,
+        );
+        let t_sym = TargetSymmetry::from_graph_with_scratch(
+            &target.graph,
+            |t| target.node_labels[t.index()],
+            |te| target.edge_labels[te.index()],
+            auto_alg,
+            &mut auto_scratch,
+        );
+        for &(pattern_sym, host_sym) in &SYMMETRY_MODES {
+            let expected = canonical_orbit_representatives(
+                &all_embeddings,
+                if pattern_sym { &q_exact } else { &q_trivial },
+                if host_sym { &t_exact } else { &t_trivial },
+                &priority,
+            );
+            if planted {
+                assert!(
+                    !expected.is_empty(),
+                    "non-empty embedding set must have canonical reps"
+                );
+            }
+            let target_sym = host_sym.then_some(&t_sym);
+            for &alg in &CORE_ALGORITHMS {
+                let mut prepared_query = PreparedSubgraphQuery::new(&query.graph, alg);
+                if pattern_sym {
+                    prepared_query = prepared_query.with_symmetry(q_sym.clone());
+                }
+                let ctx = format!(
+                    "u64 planted={planted} alg={alg:?} auto={auto_alg:?} sym=({pattern_sym},{host_sym}) hook={hook_mode:?}"
+                );
+                let mut bitset_pred = BitsetMaskPredicate::new(query, target, hook_mode);
+                verify_prepared_modes_against_expected(
+                    &prepared_query,
+                    &prepared_target,
+                    target_sym,
+                    &mut bitset_pred,
+                    &mut scratch,
+                    &expected,
+                    &ctx,
+                );
+                let mut pointwise_pred = PointwiseMaskPredicate {
+                    query_node_masks: &query.node_masks,
+                    query_edge_masks: &query.edge_masks,
+                    target_node_labels: &target.node_labels,
+                    target_edge_labels: &target.edge_labels,
+                };
+                verify_prepared_modes_against_expected(
+                    &prepared_query,
+                    &prepared_target,
+                    target_sym,
+                    &mut pointwise_pred,
+                    &mut scratch,
+                    &expected,
+                    &format!("{ctx} pointwise"),
+                );
+            }
+        }
+    }
+}
+
+/// Checks cross-engine parity across all four symmetry modes, predicate hooks,
+/// direct and anchored search, and independent monomorphism validity.
 fn verify_sparse_regime_case(case: &SparseRegimeCase) {
     let mut auto_scratch = AutomorphismScratch::new();
-    let q_syms: Vec<QuerySymmetryConstraints> = AUTOMORPHISM_ALGORITHMS
-        .iter()
-        .map(|&auto_alg| {
-            QuerySymmetryConstraints::from_graph_with_scratch(
-                &case.query.graph,
-                |q| case.query.node_masks[q.index()],
-                |qe| case.query.edge_masks[qe.index()],
-                auto_alg,
-                &mut auto_scratch,
-            )
-        })
-        .collect();
-    assert_eq!(
-        q_syms[0].constraints(),
-        q_syms[1].constraints(),
-        "TrailIr and Nauty produced different QuerySymmetryConstraints"
-    );
-
-    let t_syms: Vec<TargetSymmetry> = AUTOMORPHISM_ALGORITHMS
-        .iter()
-        .map(|&auto_alg| {
-            TargetSymmetry::from_graph_with_scratch(
-                &case.target.graph,
-                |t| case.target.node_labels[t.index()],
-                |te| case.target.edge_labels[te.index()],
-                auto_alg,
-                &mut auto_scratch,
-            )
-        })
-        .collect();
-    assert_eq!(
-        target_orbits(&t_syms[0]),
-        target_orbits(&t_syms[1]),
-        "TrailIr and Nauty produced different TargetSymmetry orbits"
-    );
-    assert_eq!(
-        t_syms[0].orbit_count(),
-        t_syms[1].orbit_count(),
-        "TrailIr and Nauty produced different TargetSymmetry orbit counts"
-    );
+    let mut symmetries = Vec::new();
+    for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+        let query = QuerySymmetryConstraints::from_graph_with_scratch(
+            &case.query.graph,
+            |q| case.query.node_masks[q.index()],
+            |qe| case.query.edge_masks[qe.index()],
+            auto_alg,
+            &mut auto_scratch,
+        );
+        let target = TargetSymmetry::from_graph_with_scratch(
+            &case.target.graph,
+            |t| case.target.node_labels[t.index()],
+            |te| case.target.edge_labels[te.index()],
+            auto_alg,
+            &mut auto_scratch,
+        );
+        symmetries.push((auto_alg, query, target));
+    }
 
     let prepared_target = PreparedSubgraphTarget::new(&case.target.graph);
     let mut scratch = SubgraphIsomorphismScratch::new();
@@ -992,13 +1107,13 @@ fn verify_sparse_regime_case(case: &SparseRegimeCase) {
     for &(pattern_sym, host_sym) in &SYMMETRY_MODES {
         let mut baseline: Option<Vec<Vec<usize>>> = None;
 
-        for (auto_idx, &auto_alg) in AUTOMORPHISM_ALGORITHMS.iter().enumerate() {
-            let target_sym = host_sym.then_some(&t_syms[auto_idx]);
+        for (auto_alg, q_sym, t_sym) in &symmetries {
+            let target_sym = host_sym.then_some(t_sym);
 
             for &alg in &CORE_ALGORITHMS {
                 let mut prepared_query = PreparedSubgraphQuery::new(&case.query.graph, alg);
                 if pattern_sym {
-                    prepared_query = prepared_query.with_symmetry(q_syms[auto_idx].clone());
+                    prepared_query = prepared_query.with_symmetry(q_sym.clone());
                 }
 
                 let mut bitset_pred =
@@ -1076,24 +1191,21 @@ fn verify_sparse_regime_case(case: &SparseRegimeCase) {
                     &ctx,
                 );
 
-                // Verify pointwise default-hook predicate parity on TrailIr pass.
-                if auto_idx == 0 {
-                    let mut pointwise_pred = PointwiseMaskPredicate {
-                        query_node_masks: &case.query.node_masks,
-                        query_edge_masks: &case.query.edge_masks,
-                        target_node_labels: &case.target.node_labels,
-                        target_edge_labels: &case.target.edge_labels,
-                    };
-                    verify_prepared_modes_against_expected(
-                        &prepared_query,
-                        &prepared_target,
-                        target_sym,
-                        &mut pointwise_pred,
-                        &mut scratch,
-                        expected,
-                        &format!("{ctx} pointwise"),
-                    );
-                }
+                let mut pointwise_pred = PointwiseMaskPredicate {
+                    query_node_masks: &case.query.node_masks,
+                    query_edge_masks: &case.query.edge_masks,
+                    target_node_labels: &case.target.node_labels,
+                    target_edge_labels: &case.target.edge_labels,
+                };
+                verify_prepared_modes_against_expected(
+                    &prepared_query,
+                    &prepared_target,
+                    target_sym,
+                    &mut pointwise_pred,
+                    &mut scratch,
+                    expected,
+                    &format!("{ctx} pointwise"),
+                );
             }
         }
 
@@ -1332,284 +1444,120 @@ fn boundary_case(q_len: usize, n2: usize) -> SparseRegimeCase {
 }
 
 #[rstest]
-fn test_prepared_subgraph_query_corpus_through_order_5() {
-    let graphs: Vec<Graph> = simple_graphs()
-        .take_while(|graph| graph.node_count() <= 5)
+#[case::through_order_5(5, 1..=5, 52, 52)]
+#[case::order_6_targets(4, 6..=6, 18, 156)]
+fn test_prepared_subgraph_query_corpus(
+    #[case] max_query_order: usize,
+    #[case] target_orders: RangeInclusive<usize>,
+    #[case] query_count: usize,
+    #[case] target_count: usize,
+) {
+    let queries: Vec<_> = simple_graphs()
+        .take_while(|g| g.node_count() <= max_query_order)
         .collect();
-    assert_eq!(graphs.len(), 52);
+    let targets: Vec<_> = simple_graphs()
+        .skip_while(|g| g.node_count() < *target_orders.start())
+        .take_while(|g| g.node_count() <= *target_orders.end())
+        .collect();
+    assert_eq!(queries.len(), query_count);
+    assert_eq!(targets.len(), target_count);
 
     let mut auto_scratch = AutomorphismScratch::new();
-    let trivial_groups: Vec<Vec<Vec<usize>>> = graphs
-        .iter()
-        .map(|g| vec![(0..g.node_count()).collect()])
-        .collect();
-    let exact_groups: Vec<Vec<Vec<usize>>> = graphs
-        .iter()
-        .map(|g| exhaustive_automorphisms(g, |_| 0u8, |_| 0u8))
-        .collect();
-    let priority_orders: Vec<Vec<usize>> = graphs.iter().map(query_priority_order).collect();
-
-    let q_syms_trail: Vec<QuerySymmetryConstraints> = graphs
-        .iter()
-        .map(|g| {
-            QuerySymmetryConstraints::from_graph_with_scratch(
-                g,
-                |_| 0u8,
-                |_| 0u8,
-                AutomorphismAlgorithm::TrailIr,
-                &mut auto_scratch,
-            )
-        })
-        .collect();
-    let q_syms_nauty: Vec<QuerySymmetryConstraints> = graphs
-        .iter()
-        .map(|g| {
-            QuerySymmetryConstraints::from_graph_with_scratch(
-                g,
-                |_| 0u8,
-                |_| 0u8,
-                AutomorphismAlgorithm::Nauty,
-                &mut auto_scratch,
-            )
-        })
-        .collect();
-    let t_syms_trail: Vec<TargetSymmetry> = graphs
-        .iter()
-        .map(|g| {
-            let group = g.automorphisms_with_scratch(
-                |_| 0u8,
-                |_| 0u8,
-                AutomorphismAlgorithm::TrailIr,
-                &mut auto_scratch,
-            );
-            TargetSymmetry::from_automorphism_group(&group)
-        })
-        .collect();
-    let t_syms_nauty: Vec<TargetSymmetry> = graphs
-        .iter()
-        .map(|g| {
-            TargetSymmetry::from_graph_with_scratch(
-                g,
-                |_| 0u8,
-                |_| 0u8,
-                AutomorphismAlgorithm::Nauty,
-                &mut auto_scratch,
-            )
-        })
-        .collect();
-
-    for i in 0..graphs.len() {
-        assert_eq!(q_syms_trail[i].constraints(), q_syms_nauty[i].constraints());
-        assert_eq!(
-            target_orbits(&t_syms_trail[i]),
-            target_orbits(&t_syms_nauty[i])
-        );
-        assert_eq!(t_syms_trail[i].orbit_count(), t_syms_nauty[i].orbit_count());
-    }
-
-    let prepared_targets: Vec<PreparedSubgraphTarget> =
-        graphs.iter().map(PreparedSubgraphTarget::new).collect();
-    let prepared_queries_plain: Vec<Vec<PreparedSubgraphQuery>> = graphs
-        .iter()
-        .map(|g| {
-            CORE_ALGORITHMS
-                .iter()
-                .map(|&alg| PreparedSubgraphQuery::new(g, alg))
-                .collect()
-        })
-        .collect();
-    let prepared_queries_sym: Vec<Vec<PreparedSubgraphQuery>> = graphs
-        .iter()
-        .enumerate()
-        .map(|(idx, g)| {
-            CORE_ALGORITHMS
-                .iter()
-                .map(|&alg| {
-                    PreparedSubgraphQuery::new(g, alg).with_symmetry(q_syms_trail[idx].clone())
-                })
-                .collect()
-        })
-        .collect();
-
     let mut scratch = SubgraphIsomorphismScratch::new();
     let mut pred = UnlabeledPredicate;
-
-    for qi in 0..graphs.len() {
-        for ti in 0..graphs.len() {
-            let all_embeddings = exhaustive_monomorphisms(
-                &graphs[qi],
-                &graphs[ti],
-                &mut |_, _| true,
-                &mut |_, _| true,
+    let mut symmetries = Vec::new();
+    for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+        let mut reduced = Vec::new();
+        for query in &queries {
+            let constraints = QuerySymmetryConstraints::from_graph_with_scratch(
+                query,
+                |_| 0u8,
+                |_| 0u8,
+                auto_alg,
+                &mut auto_scratch,
             );
-
-            for &(pattern_sym, host_sym) in &SYMMETRY_MODES {
-                let q_group = if pattern_sym {
-                    &exact_groups[qi]
-                } else {
-                    &trivial_groups[qi]
-                };
-                let t_group = if host_sym {
-                    &exact_groups[ti]
-                } else {
-                    &trivial_groups[ti]
-                };
-                let expected = canonical_orbit_representatives(
-                    &all_embeddings,
-                    q_group,
-                    t_group,
-                    &priority_orders[qi],
-                );
-                let target_sym = host_sym.then_some(&t_syms_trail[ti]);
-                let queries_for_q = if pattern_sym {
-                    &prepared_queries_sym[qi]
-                } else {
-                    &prepared_queries_plain[qi]
-                };
-
-                for (alg_idx, &alg) in CORE_ALGORITHMS.iter().enumerate() {
-                    let ctx = format!(
-                        "corpus<=5 q={qi} t={ti} alg={alg:?} sym=({pattern_sym},{host_sym})"
-                    );
-                    verify_prepared_modes_against_expected(
-                        &queries_for_q[alg_idx],
-                        &prepared_targets[ti],
-                        target_sym,
-                        &mut pred,
-                        &mut scratch,
-                        &expected,
-                        &ctx,
-                    );
-                }
-            }
+            reduced.push(CORE_ALGORITHMS.map(|alg| {
+                PreparedSubgraphQuery::new(query, alg).with_symmetry(constraints.clone())
+            }));
         }
+        let mut target_symmetries = Vec::new();
+        for target in &targets {
+            let group =
+                target.automorphisms_with_scratch(|_| 0u8, |_| 0u8, auto_alg, &mut auto_scratch);
+            let from_group = TargetSymmetry::from_automorphism_group(&group);
+            let direct = TargetSymmetry::from_graph_with_scratch(
+                target,
+                |_| 0u8,
+                |_| 0u8,
+                auto_alg,
+                &mut auto_scratch,
+            );
+            assert_eq!(target_orbits(&from_group), target_orbits(&direct));
+            assert_eq!(from_group.orbit_count(), direct.orbit_count());
+            target_symmetries.push(direct);
+        }
+        symmetries.push((auto_alg, reduced, target_symmetries));
     }
-}
 
-#[rstest]
-fn test_prepared_subgraph_query_corpus_order_6_targets() {
-    let queries: Vec<Graph> = simple_graphs()
-        .take_while(|graph| graph.node_count() <= 4)
-        .collect();
-    let targets: Vec<Graph> = simple_graphs()
-        .skip_while(|graph| graph.node_count() < 6)
-        .take_while(|graph| graph.node_count() == 6)
-        .collect();
-    assert_eq!(queries.len(), 18);
-    assert_eq!(targets.len(), 156);
-
-    let mut auto_scratch = AutomorphismScratch::new();
-    let q_trivial: Vec<Vec<Vec<usize>>> = queries
-        .iter()
-        .map(|g| vec![(0..g.node_count()).collect()])
-        .collect();
-    let q_exact: Vec<Vec<Vec<usize>>> = queries
-        .iter()
-        .map(|g| exhaustive_automorphisms(g, |_| 0u8, |_| 0u8))
-        .collect();
-    let q_priority: Vec<Vec<usize>> = queries.iter().map(query_priority_order).collect();
-    let q_syms: Vec<QuerySymmetryConstraints> = queries
-        .iter()
-        .map(|g| {
-            let trail = QuerySymmetryConstraints::from_graph_with_scratch(
-                g,
-                |_| 0u8,
-                |_| 0u8,
-                AutomorphismAlgorithm::TrailIr,
-                &mut auto_scratch,
-            );
-            let nauty = QuerySymmetryConstraints::from_graph_with_scratch(
-                g,
-                |_| 0u8,
-                |_| 0u8,
-                AutomorphismAlgorithm::Nauty,
-                &mut auto_scratch,
-            );
-            assert_eq!(trail.constraints(), nauty.constraints());
-            trail
-        })
-        .collect();
-
-    let prepared_queries_plain: Vec<Vec<PreparedSubgraphQuery>> = queries
-        .iter()
-        .map(|g| {
-            CORE_ALGORITHMS
-                .iter()
-                .map(|&alg| PreparedSubgraphQuery::new(g, alg))
-                .collect()
-        })
-        .collect();
-    let prepared_queries_sym: Vec<Vec<PreparedSubgraphQuery>> = queries
-        .iter()
-        .enumerate()
-        .map(|(qi, g)| {
-            CORE_ALGORITHMS
-                .iter()
-                .map(|&alg| PreparedSubgraphQuery::new(g, alg).with_symmetry(q_syms[qi].clone()))
-                .collect()
-        })
-        .collect();
-
-    let mut scratch = SubgraphIsomorphismScratch::new();
-    let mut pred = UnlabeledPredicate;
-    let t_trivial = vec![vec![0usize, 1, 2, 3, 4, 5]];
-
+    let mut prepared_targets = Vec::new();
     for (ti, target) in targets.iter().enumerate() {
-        let t_exact = exhaustive_automorphisms(target, |_| 0u8, |_| 0u8);
-        let t_sym_trail = TargetSymmetry::from_graph_with_scratch(
-            target,
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-            &mut auto_scratch,
-        );
-        let t_sym_nauty = TargetSymmetry::from_graph_with_scratch(
-            target,
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::Nauty,
-            &mut auto_scratch,
-        );
-        assert_eq!(target_orbits(&t_sym_trail), target_orbits(&t_sym_nauty));
-        assert_eq!(t_sym_trail.orbit_count(), t_sym_nauty.orbit_count());
-        let prepared_target = PreparedSubgraphTarget::new(target);
+        let exact = exhaustive_automorphisms(target, |_| 0u8, |_| 0u8);
+        let trivial = vec![(0..target.node_count()).collect()];
+        let orbits = orbits_of_perms(target.node_count(), &exact);
+        for (algorithm, _, target_symmetries) in &symmetries {
+            assert_eq!(
+                target_orbits(&target_symmetries[ti]),
+                orbits,
+                "{algorithm:?} target {ti}"
+            );
+        }
+        prepared_targets.push((PreparedSubgraphTarget::new(target), exact, trivial));
+    }
 
-        for (qi, query) in queries.iter().enumerate() {
+    for (qi, query) in queries.iter().enumerate() {
+        let plain = CORE_ALGORITHMS.map(|alg| PreparedSubgraphQuery::new(query, alg));
+        let q_exact = exhaustive_automorphisms(query, |_| 0u8, |_| 0u8);
+        let q_trivial = vec![(0..query.node_count()).collect()];
+        let priority = query_priority_order(query);
+        for (ti, target) in targets.iter().enumerate() {
+            let (prepared_target, t_exact, t_trivial) = &prepared_targets[ti];
             let all_embeddings =
                 exhaustive_monomorphisms(query, target, &mut |_, _| true, &mut |_, _| true);
-
             for &(pattern_sym, host_sym) in &SYMMETRY_MODES {
-                let q_group = if pattern_sym {
-                    &q_exact[qi]
-                } else {
-                    &q_trivial[qi]
-                };
-                let t_group = if host_sym { &t_exact } else { &t_trivial };
                 let expected = canonical_orbit_representatives(
                     &all_embeddings,
-                    q_group,
-                    t_group,
-                    &q_priority[qi],
+                    if pattern_sym { &q_exact } else { &q_trivial },
+                    if host_sym { t_exact } else { t_trivial },
+                    &priority,
                 );
-                let target_sym = host_sym.then_some(&t_sym_trail);
-                let queries_for_q = if pattern_sym {
-                    &prepared_queries_sym[qi]
-                } else {
-                    &prepared_queries_plain[qi]
-                };
-
-                for (alg_idx, &alg) in CORE_ALGORITHMS.iter().enumerate() {
-                    let ctx =
-                        format!("corpus6 q={qi} t={ti} alg={alg:?} sym=({pattern_sym},{host_sym})");
-                    verify_prepared_modes_against_expected(
-                        &queries_for_q[alg_idx],
-                        &prepared_target,
-                        target_sym,
-                        &mut pred,
-                        &mut scratch,
-                        &expected,
-                        &ctx,
-                    );
+                let mut verify =
+                    |auto_alg: Option<AutomorphismAlgorithm>,
+                     prepared: &[PreparedSubgraphQuery],
+                     target_sym: Option<&TargetSymmetry>| {
+                        for (alg, pq) in CORE_ALGORITHMS.iter().zip(prepared) {
+                            let ctx = format!(
+                                "corpus {target_orders:?} q={qi} t={ti} alg={alg:?} \
+                                 auto={auto_alg:?} sym=({pattern_sym},{host_sym})"
+                            );
+                            verify_prepared_modes_against_expected(
+                                pq,
+                                prepared_target,
+                                target_sym,
+                                &mut pred,
+                                &mut scratch,
+                                &expected,
+                                &ctx,
+                            );
+                        }
+                    };
+                if !pattern_sym && !host_sym {
+                    verify(None, &plain, None);
+                    continue;
+                }
+                for (auto_alg, reduced, target_symmetries) in &symmetries {
+                    let target_sym = host_sym.then_some(&target_symmetries[ti]);
+                    let prepared = if pattern_sym { &reduced[qi] } else { &plain };
+                    verify(Some(*auto_alg), prepared, target_sym);
                 }
             }
         }
@@ -1633,83 +1581,88 @@ fn test_subgraph_isomorphism_width_boundaries(#[case] q_len: usize, #[case] n2: 
     verify_sparse_regime_case(&case);
 }
 
-#[rstest]
-#[case::u64_high_degree(64)]
-#[case::u128_high_degree(128)]
-#[case::wide_high_degree(140)]
-fn test_subgraph_isomorphism_high_degree_across_widths(#[case] n2: usize) {
-    // Query: wheel W_17 (1 hub of degree 17 + 17-cycle rim = 18 nodes).
-    // Target: two symmetric copies of W_17 (one ending at vertex `n2 - 1`) plus
-    // a decoy W_16 (hub degree 16, rejected only by exact `deg(q) <= deg(t)`).
-    let wheel_rim = 17usize;
-    let wheel_n = wheel_rim + 1;
-    let decoy_rim = 16usize;
-    let decoy_n = decoy_rim + 1;
+#[fixture]
+fn high_degree_cases() -> [SparseRegimeCase; 3] {
+    [64, 128, 140].map(|n2| {
+        // Query: wheel W_17 (1 hub of degree 17 + 17-cycle rim = 18 nodes).
+        // Target: two symmetric copies of W_17 (one ending at vertex `n2 - 1`) plus
+        // a decoy W_16 (hub degree 16, rejected only by exact `deg(q) <= deg(t)`).
+        let wheel_rim = 17usize;
+        let wheel_n = wheel_rim + 1;
+        let decoy_rim = 16usize;
+        let decoy_n = decoy_rim + 1;
 
-    let mut q_edges = Vec::new();
-    let mut q_edge_masks = Vec::new();
-    for i in 0..wheel_rim {
-        let u = (i + 1) as u32;
-        let v = (((i + 1) % wheel_rim) + 1) as u32;
-        q_edges.push([0, u]);
-        q_edge_masks.push(1u8);
-        q_edges.push([u, v]);
-        q_edge_masks.push(ALL_EDGE_MASK);
-    }
-    let mut q_node_masks = vec![1u8 << 1; wheel_n];
-    q_node_masks[0] = 1u8;
-
-    let mut t_edges = Vec::new();
-    let mut t_edge_labels = Vec::new();
-    let mut t_node_labels = vec![2u8; n2];
-    let copy1_base = n2 - wheel_n;
-    for base in [0usize, copy1_base] {
-        t_node_labels[base] = 0;
+        let mut q_edges = Vec::new();
+        let mut q_edge_masks = Vec::new();
         for i in 0..wheel_rim {
-            t_node_labels[base + 1 + i] = 1;
-            let u = (base + 1 + i) as u32;
-            let v = (base + 1 + ((i + 1) % wheel_rim)) as u32;
-            t_edges.push([base as u32, u]);
+            let u = (i + 1) as u32;
+            let v = (((i + 1) % wheel_rim) + 1) as u32;
+            q_edges.push([0, u]);
+            q_edge_masks.push(1u8);
+            q_edges.push([u, v]);
+            q_edge_masks.push(ALL_EDGE_MASK);
+        }
+        let mut q_node_masks = vec![1u8 << 1; wheel_n];
+        q_node_masks[0] = 1u8;
+
+        let mut t_edges = Vec::new();
+        let mut t_edge_labels = Vec::new();
+        let mut t_node_labels = vec![2u8; n2];
+        let copy1_base = n2 - wheel_n;
+        for base in [0usize, copy1_base] {
+            t_node_labels[base] = 0;
+            for i in 0..wheel_rim {
+                t_node_labels[base + 1 + i] = 1;
+                let u = (base + 1 + i) as u32;
+                let v = (base + 1 + ((i + 1) % wheel_rim)) as u32;
+                t_edges.push([base as u32, u]);
+                t_edge_labels.push(0);
+                t_edges.push([u, v]);
+                t_edge_labels.push(1);
+            }
+        }
+        // Decoy W_16 sits directly after copy 0.
+        let decoy_base = wheel_n;
+        t_node_labels[decoy_base] = 0;
+        for i in 0..decoy_rim {
+            t_node_labels[decoy_base + 1 + i] = 1;
+            let u = (decoy_base + 1 + i) as u32;
+            let v = (decoy_base + 1 + ((i + 1) % decoy_rim)) as u32;
+            t_edges.push([decoy_base as u32, u]);
             t_edge_labels.push(0);
             t_edges.push([u, v]);
             t_edge_labels.push(1);
         }
-    }
-    // Decoy W_16 sits directly after copy 0.
-    let decoy_base = wheel_n;
-    t_node_labels[decoy_base] = 0;
-    for i in 0..decoy_rim {
-        t_node_labels[decoy_base + 1 + i] = 1;
-        let u = (decoy_base + 1 + i) as u32;
-        let v = (decoy_base + 1 + ((i + 1) % decoy_rim)) as u32;
-        t_edges.push([decoy_base as u32, u]);
-        t_edge_labels.push(0);
-        t_edges.push([u, v]);
-        t_edge_labels.push(1);
-    }
-    // Asymmetric tail on remaining unused vertices so `Aut(H)` stays small.
-    let tail_start = decoy_base + decoy_n;
-    for i in (tail_start + 1)..copy1_base {
-        t_edges.push([(i - 1) as u32, i as u32]);
-        t_edge_labels.push(2);
-    }
+        // Asymmetric tail on remaining unused vertices so `Aut(H)` stays small.
+        let tail_start = decoy_base + decoy_n;
+        for i in (tail_start + 1)..copy1_base {
+            t_edges.push([(i - 1) as u32, i as u32]);
+            t_edge_labels.push(2);
+        }
 
-    let case = SparseRegimeCase {
-        target: LabeledGraph {
-            graph: Graph::new(n2, &t_edges),
-            node_labels: t_node_labels,
-            edge_labels: t_edge_labels,
-        },
-        query: MaskedQuery {
-            graph: Graph::new(wheel_n, &q_edges),
-            node_masks: q_node_masks,
-            edge_masks: q_edge_masks,
-        },
-        expect_match: true,
-        hook_mode: EdgeHookMode::Mixed,
-        anchor: (NodeId(0), NodeId(copy1_base as u32)),
-    };
-    verify_sparse_regime_case(&case);
+        SparseRegimeCase {
+            target: LabeledGraph {
+                graph: Graph::new(n2, &t_edges),
+                node_labels: t_node_labels,
+                edge_labels: t_edge_labels,
+            },
+            query: MaskedQuery {
+                graph: Graph::new(wheel_n, &q_edges),
+                node_masks: q_node_masks,
+                edge_masks: q_edge_masks,
+            },
+            expect_match: true,
+            hook_mode: EdgeHookMode::Mixed,
+            anchor: (NodeId(0), NodeId(copy1_base as u32)),
+        }
+    })
+}
+
+#[rstest]
+fn test_subgraph_isomorphism_high_degree_across_widths(high_degree_cases: [SparseRegimeCase; 3]) {
+    for case in high_degree_cases {
+        verify_sparse_regime_case(&case);
+    }
 }
 
 #[rstest]
@@ -1811,64 +1764,66 @@ fn test_prepared_subgraph_query_scratch_reuse_across_regimes() {
         boundary_case(6, 64),
     ];
 
-    let mut shared_scratch = SubgraphIsomorphismScratch::new();
-    for (idx, case) in cases.iter().enumerate() {
-        let prepared_target = PreparedSubgraphTarget::new(&case.target.graph);
-        let q_sym = QuerySymmetryConstraints::from_graph(
-            &case.query.graph,
-            |q| case.query.node_masks[q.index()],
-            |qe| case.query.edge_masks[qe.index()],
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let t_sym = TargetSymmetry::from_graph(
-            &case.target.graph,
-            |t| case.target.node_labels[t.index()],
-            |te| case.target.edge_labels[te.index()],
-            AutomorphismAlgorithm::TrailIr,
-        );
-
-        for &alg in &CORE_ALGORITHMS {
-            let prepared_query =
-                PreparedSubgraphQuery::new(&case.query.graph, alg).with_symmetry(q_sym.clone());
-
-            // Force early termination on the shared scratch before checking full results.
-            let mut pred_early =
-                BitsetMaskPredicate::new(&case.query, &case.target, case.hook_mode);
-            let _: ControlFlow<()> = prepared_query.visit_matches(
-                &prepared_target,
-                Some(&t_sym),
-                &mut pred_early,
-                &mut shared_scratch,
-                |_| ControlFlow::Break(()),
+    for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+        let mut shared_scratch = SubgraphIsomorphismScratch::new();
+        for (idx, case) in cases.iter().enumerate() {
+            let prepared_target = PreparedSubgraphTarget::new(&case.target.graph);
+            let q_sym = QuerySymmetryConstraints::from_graph(
+                &case.query.graph,
+                |q| case.query.node_masks[q.index()],
+                |qe| case.query.edge_masks[qe.index()],
+                auto_alg,
+            );
+            let t_sym = TargetSymmetry::from_graph(
+                &case.target.graph,
+                |t| case.target.node_labels[t.index()],
+                |te| case.target.edge_labels[te.index()],
+                auto_alg,
             );
 
-            let mut pred_fresh =
-                BitsetMaskPredicate::new(&case.query, &case.target, case.hook_mode);
-            let mut fresh_scratch = SubgraphIsomorphismScratch::new();
-            let mut expected: Vec<Vec<usize>> = Vec::new();
-            let _: ControlFlow<()> = prepared_query.visit_matches(
-                &prepared_target,
-                Some(&t_sym),
-                &mut pred_fresh,
-                &mut fresh_scratch,
-                |emb| {
-                    expected.push(emb.iter().map(|n| n.index()).collect());
-                    ControlFlow::Continue(())
-                },
-            );
-            expected.sort();
+            for &alg in &CORE_ALGORITHMS {
+                let prepared_query =
+                    PreparedSubgraphQuery::new(&case.query.graph, alg).with_symmetry(q_sym.clone());
 
-            let mut pred_shared =
-                BitsetMaskPredicate::new(&case.query, &case.target, case.hook_mode);
-            verify_prepared_modes_against_expected(
-                &prepared_query,
-                &prepared_target,
-                Some(&t_sym),
-                &mut pred_shared,
-                &mut shared_scratch,
-                &expected,
-                &format!("scratch_reuse step={idx} alg={alg:?}"),
-            );
+                // Force early termination on the shared scratch before checking full results.
+                let mut pred_early =
+                    BitsetMaskPredicate::new(&case.query, &case.target, case.hook_mode);
+                let _: ControlFlow<()> = prepared_query.visit_matches(
+                    &prepared_target,
+                    Some(&t_sym),
+                    &mut pred_early,
+                    &mut shared_scratch,
+                    |_| ControlFlow::Break(()),
+                );
+
+                let mut pred_fresh =
+                    BitsetMaskPredicate::new(&case.query, &case.target, case.hook_mode);
+                let mut fresh_scratch = SubgraphIsomorphismScratch::new();
+                let mut expected: Vec<Vec<usize>> = Vec::new();
+                let _: ControlFlow<()> = prepared_query.visit_matches(
+                    &prepared_target,
+                    Some(&t_sym),
+                    &mut pred_fresh,
+                    &mut fresh_scratch,
+                    |emb| {
+                        expected.push(emb.iter().map(|n| n.index()).collect());
+                        ControlFlow::Continue(())
+                    },
+                );
+                expected.sort();
+
+                let mut pred_shared =
+                    BitsetMaskPredicate::new(&case.query, &case.target, case.hook_mode);
+                verify_prepared_modes_against_expected(
+                    &prepared_query,
+                    &prepared_target,
+                    Some(&t_sym),
+                    &mut pred_shared,
+                    &mut shared_scratch,
+                    &expected,
+                    &format!("scratch_reuse step={idx} alg={alg:?} auto={auto_alg:?}"),
+                );
+            }
         }
     }
 }
@@ -2034,248 +1989,14 @@ proptest! {
         target in labeled_graph(0, 6, NUM_NODE_LABELS as u8, NUM_EDGE_LABELS as u8),
         hook_idx in 0u8..3,
     ) {
-        let hook_mode = match hook_idx {
-            0 => EdgeHookMode::AllSome,
-            1 => EdgeHookMode::Mixed,
-            _ => EdgeHookMode::AllNone,
-        };
-
-        let mut nm = |q: NodeId, t: NodeId| {
-            (query.node_masks[q.index()] & (1u8 << target.node_labels[t.index()])) != 0
-        };
-        let mut em = |qe: EdgeId, te: EdgeId| {
-            (query.edge_masks[qe.index()] & (1u8 << target.edge_labels[te.index()])) != 0
-        };
-        let all_embeddings = exhaustive_monomorphisms(&query.graph, &target.graph, &mut nm, &mut em);
-
-        let q_exact = exhaustive_automorphisms(
-            &query.graph,
-            |q| query.node_masks[q.index()],
-            |qe| query.edge_masks[qe.index()],
-        );
-        let t_exact = exhaustive_automorphisms(
-            &target.graph,
-            |t| target.node_labels[t.index()],
-            |te| target.edge_labels[te.index()],
-        );
-        let q_trivial = vec![(0..query.graph.node_count()).collect()];
-        let t_trivial = vec![(0..target.graph.node_count()).collect()];
-        let priority = query_priority_order(&query.graph);
-
-        let mut auto_scratch = AutomorphismScratch::new();
-        let q_syms: Vec<QuerySymmetryConstraints> = AUTOMORPHISM_ALGORITHMS
-            .iter()
-            .map(|&auto_alg| {
-                QuerySymmetryConstraints::from_graph_with_scratch(
-                    &query.graph,
-                    |q| query.node_masks[q.index()],
-                    |qe| query.edge_masks[qe.index()],
-                    auto_alg,
-                    &mut auto_scratch,
-                )
-            })
-            .collect();
-        prop_assert_eq!(q_syms[0].constraints(), q_syms[1].constraints());
-
-        let t_syms: Vec<TargetSymmetry> = AUTOMORPHISM_ALGORITHMS
-            .iter()
-            .map(|&auto_alg| {
-                TargetSymmetry::from_graph_with_scratch(
-                    &target.graph,
-                    |t| target.node_labels[t.index()],
-                    |te| target.edge_labels[te.index()],
-                    auto_alg,
-                    &mut auto_scratch,
-                )
-            })
-            .collect();
-        prop_assert_eq!(target_orbits(&t_syms[0]), target_orbits(&t_syms[1]));
-        prop_assert_eq!(t_syms[0].orbit_count(), t_syms[1].orbit_count());
-
-        let prepared_target = PreparedSubgraphTarget::new(&target.graph);
-        let mut scratch = SubgraphIsomorphismScratch::new();
-
-        for &(pattern_sym, host_sym) in &SYMMETRY_MODES {
-            let expected = canonical_orbit_representatives(
-                &all_embeddings,
-                if pattern_sym { &q_exact } else { &q_trivial },
-                if host_sym { &t_exact } else { &t_trivial },
-                &priority,
-            );
-            for (auto_idx, &auto_alg) in AUTOMORPHISM_ALGORITHMS.iter().enumerate() {
-                let target_sym = host_sym.then_some(&t_syms[auto_idx]);
-                for &alg in &CORE_ALGORITHMS {
-                    let mut prepared_query = PreparedSubgraphQuery::new(&query.graph, alg);
-                    if pattern_sym {
-                        prepared_query = prepared_query.with_symmetry(q_syms[auto_idx].clone());
-                    }
-                    let ctx = format!(
-                        "u64 alg={alg:?} auto={auto_alg:?} sym=({pattern_sym},{host_sym}) hook={hook_mode:?}"
-                    );
-                    let mut bitset_pred = BitsetMaskPredicate::new(&query, &target, hook_mode);
-                    verify_prepared_modes_against_expected(
-                        &prepared_query,
-                        &prepared_target,
-                        target_sym,
-                        &mut bitset_pred,
-                        &mut scratch,
-                        &expected,
-                        &ctx,
-                    );
-                    if auto_idx == 0 {
-                        let mut pointwise_pred = PointwiseMaskPredicate {
-                            query_node_masks: &query.node_masks,
-                            query_edge_masks: &query.edge_masks,
-                            target_node_labels: &target.node_labels,
-                            target_edge_labels: &target.edge_labels,
-                        };
-                        verify_prepared_modes_against_expected(
-                            &prepared_query,
-                            &prepared_target,
-                            target_sym,
-                            &mut pointwise_pred,
-                            &mut scratch,
-                            &expected,
-                            &format!("{ctx} pointwise"),
-                        );
-                    }
-                }
-            }
-        }
+        verify_bounded_prepared_query(&query, &target, hook_idx, false);
     }
 
     #[test]
     fn test_prepared_subgraph_query_planted_symmetry_u64(
-        (target, nodes, keep_bits, extra_node_masks, extra_edge_masks, hook_idx) in
-            labeled_graph(1, 6, 2, 2).prop_flat_map(|t| {
-                let n = t.graph.node_count();
-                let cap = n.min(4);
-                (
-                    Just(t),
-                    prop::sample::subsequence((0..n).collect::<Vec<_>>(), 1..=cap),
-                    any::<u64>(),
-                    prop::collection::vec(0u8..=ALL_EDGE_MASK, cap),
-                    prop::collection::vec(0u8..=ALL_EDGE_MASK, 6),
-                    0u8..3,
-                )
-            }),
+        (query, target, hook_idx) in planted_masked_query(),
     ) {
-        let (_, query) = planted_subgraph(
-            &target,
-            &nodes,
-            keep_bits,
-            &extra_node_masks,
-            &extra_edge_masks,
-        );
-        let hook_mode = match hook_idx {
-            0 => EdgeHookMode::AllSome,
-            1 => EdgeHookMode::Mixed,
-            _ => EdgeHookMode::AllNone,
-        };
-
-        let mut nm = |q: NodeId, t: NodeId| {
-            (query.node_masks[q.index()] & (1u8 << target.node_labels[t.index()])) != 0
-        };
-        let mut em = |qe: EdgeId, te: EdgeId| {
-            (query.edge_masks[qe.index()] & (1u8 << target.edge_labels[te.index()])) != 0
-        };
-        let all_embeddings = exhaustive_monomorphisms(&query.graph, &target.graph, &mut nm, &mut em);
-        prop_assert!(!all_embeddings.is_empty(), "planted masked query must embed");
-
-        let q_exact = exhaustive_automorphisms(
-            &query.graph,
-            |q| query.node_masks[q.index()],
-            |qe| query.edge_masks[qe.index()],
-        );
-        let t_exact = exhaustive_automorphisms(
-            &target.graph,
-            |t| target.node_labels[t.index()],
-            |te| target.edge_labels[te.index()],
-        );
-        let q_trivial = vec![(0..query.graph.node_count()).collect()];
-        let t_trivial = vec![(0..target.graph.node_count()).collect()];
-        let priority = query_priority_order(&query.graph);
-
-        let mut auto_scratch = AutomorphismScratch::new();
-        let q_sym = QuerySymmetryConstraints::from_graph_with_scratch(
-            &query.graph,
-            |q| query.node_masks[q.index()],
-            |qe| query.edge_masks[qe.index()],
-            AutomorphismAlgorithm::TrailIr,
-            &mut auto_scratch,
-        );
-        let q_sym_nauty = QuerySymmetryConstraints::from_graph_with_scratch(
-            &query.graph,
-            |q| query.node_masks[q.index()],
-            |qe| query.edge_masks[qe.index()],
-            AutomorphismAlgorithm::Nauty,
-            &mut auto_scratch,
-        );
-        prop_assert_eq!(q_sym.constraints(), q_sym_nauty.constraints());
-
-        let t_sym = TargetSymmetry::from_graph_with_scratch(
-            &target.graph,
-            |t| target.node_labels[t.index()],
-            |te| target.edge_labels[te.index()],
-            AutomorphismAlgorithm::TrailIr,
-            &mut auto_scratch,
-        );
-        let t_sym_nauty = TargetSymmetry::from_graph_with_scratch(
-            &target.graph,
-            |t| target.node_labels[t.index()],
-            |te| target.edge_labels[te.index()],
-            AutomorphismAlgorithm::Nauty,
-            &mut auto_scratch,
-        );
-        prop_assert_eq!(target_orbits(&t_sym), target_orbits(&t_sym_nauty));
-
-        let prepared_target = PreparedSubgraphTarget::new(&target.graph);
-        let mut scratch = SubgraphIsomorphismScratch::new();
-
-        for &(pattern_sym, host_sym) in &SYMMETRY_MODES {
-            let expected = canonical_orbit_representatives(
-                &all_embeddings,
-                if pattern_sym { &q_exact } else { &q_trivial },
-                if host_sym { &t_exact } else { &t_trivial },
-                &priority,
-            );
-            prop_assert!(!expected.is_empty(), "non-empty embedding set must have canonical reps");
-            let target_sym = host_sym.then_some(&t_sym);
-            for &alg in &CORE_ALGORITHMS {
-                let mut prepared_query = PreparedSubgraphQuery::new(&query.graph, alg);
-                if pattern_sym {
-                    prepared_query = prepared_query.with_symmetry(q_sym.clone());
-                }
-                let ctx = format!(
-                    "planted_u64 alg={alg:?} sym=({pattern_sym},{host_sym}) hook={hook_mode:?}"
-                );
-                let mut bitset_pred = BitsetMaskPredicate::new(&query, &target, hook_mode);
-                verify_prepared_modes_against_expected(
-                    &prepared_query,
-                    &prepared_target,
-                    target_sym,
-                    &mut bitset_pred,
-                    &mut scratch,
-                    &expected,
-                    &ctx,
-                );
-                let mut pointwise_pred = PointwiseMaskPredicate {
-                    query_node_masks: &query.node_masks,
-                    query_edge_masks: &query.edge_masks,
-                    target_node_labels: &target.node_labels,
-                    target_edge_labels: &target.edge_labels,
-                };
-                verify_prepared_modes_against_expected(
-                    &prepared_query,
-                    &prepared_target,
-                    target_sym,
-                    &mut pointwise_pred,
-                    &mut scratch,
-                    &expected,
-                    &format!("{ctx} pointwise"),
-                );
-            }
-        }
+        verify_bounded_prepared_query(&query, &target, hook_idx, true);
     }
 }
 
@@ -2331,21 +2052,14 @@ proptest! {
         let exact_orbits_a = orbits_of_perms(n, &exact_stab_a);
 
         let mut scratch = AutomorphismScratch::new();
-        let syms: Vec<TargetSymmetry> = AUTOMORPHISM_ALGORITHMS
-            .iter()
-            .map(|&alg| {
-                TargetSymmetry::from_graph_with_scratch(
-                    &target.graph,
-                    |v| target.node_labels[v.index()],
-                    |e| target.edge_labels[e.index()],
-                    alg,
-                    &mut scratch,
-                )
-            })
-            .collect();
-
-        for (alg_idx, &alg) in AUTOMORPHISM_ALGORITHMS.iter().enumerate() {
-            let sym = &syms[alg_idx];
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let sym = TargetSymmetry::from_graph_with_scratch(
+                &target.graph,
+                |v| target.node_labels[v.index()],
+                |e| target.edge_labels[e.index()],
+                alg,
+                &mut scratch,
+            );
             let stab_a = sym.stabilize(&fixed_a_ids).unwrap();
             let colored_a = TargetSymmetry::from_graph_with_scratch(
                 &target.graph,
@@ -2448,7 +2162,7 @@ proptest! {
         let exact_ac_orbits = orbits_of_perms(ac.right_count(), &exact_ac);
 
         let mut scratch = AutomorphismScratch::new();
-        for &alg in &AUTOMORPHISM_ALGORITHMS {
+        for &alg in AutomorphismAlgorithm::VARIANTS {
             let sym = TargetSymmetry::from_graph_with_scratch(
                 &target.graph,
                 |v| target.node_labels[v.index()],
@@ -2585,7 +2299,7 @@ proptest! {
             .collect();
 
         let mut scratch = AutomorphismScratch::new();
-        for &alg in &AUTOMORPHISM_ALGORITHMS {
+        for &alg in AutomorphismAlgorithm::VARIANTS {
             let sym = TargetSymmetry::from_graph_with_scratch(
                 &target.graph,
                 |v| target.node_labels[v.index()],
@@ -2762,7 +2476,7 @@ proptest! {
         let prepared_target = PreparedSubgraphTarget::new(&m1.graph);
         let mut scratch = SubgraphIsomorphismScratch::new();
 
-        for &auto_alg in &AUTOMORPHISM_ALGORITHMS {
+        for &auto_alg in AutomorphismAlgorithm::VARIANTS {
             let mapped_sym = TargetSymmetry::from_graph_with_scratch(
                 &h0.graph,
                 |v| h0.node_labels[v.index()],
@@ -2820,60 +2534,62 @@ proptest! {
         pattern_sym in any::<bool>(),
     ) {
         let mut auto_scratch = AutomorphismScratch::new();
-        let foreign_sym = TargetSymmetry::from_graph_with_scratch(
-            &foreign.graph,
-            |v| foreign.node_labels[v.index()],
-            |e| foreign.edge_labels[e.index()],
-            AutomorphismAlgorithm::TrailIr,
-            &mut auto_scratch,
-        );
-        let q_sym = pattern_sym.then(|| {
-            QuerySymmetryConstraints::from_graph_with_scratch(
-                &query.graph,
-                |q| query.node_masks[q.index()],
-                |qe| query.edge_masks[qe.index()],
-                AutomorphismAlgorithm::TrailIr,
-                &mut auto_scratch,
-            )
-        });
         let prepared_target = PreparedSubgraphTarget::new(&target.graph);
         let mut scratch = SubgraphIsomorphismScratch::new();
         let size_differs = foreign.graph.node_count() != target.graph.node_count();
 
-        for &alg in &CORE_ALGORITHMS {
-            let mut pq = PreparedSubgraphQuery::new(&query.graph, alg);
-            if let Some(ref sym) = q_sym {
-                pq = pq.with_symmetry(sym.clone());
-            }
-            let mut pred = BitsetMaskPredicate::new(&query, &target, EdgeHookMode::Mixed);
-            let mut visited: Vec<Vec<usize>> = Vec::new();
-            let _: ControlFlow<()> =
-                pq.visit_matches(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch, |emb| {
-                    visited.push(emb.iter().map(|n| n.index()).collect());
-                    ControlFlow::Continue(())
-                });
-            let count = pq.count_matches(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
-            let has = pq.has_match(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
-            let first = pq.first_match(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
-
-            prop_assert_eq!(visited.len() as u64, count);
-            prop_assert_eq!(has, count > 0);
-            prop_assert_eq!(first.is_some(), has);
-
-            if size_differs {
-                let mut unred: Vec<Vec<usize>> = Vec::new();
+        for &auto_alg in AutomorphismAlgorithm::VARIANTS {
+            let foreign_sym = TargetSymmetry::from_graph_with_scratch(
+                &foreign.graph,
+                |v| foreign.node_labels[v.index()],
+                |e| foreign.edge_labels[e.index()],
+                auto_alg,
+                &mut auto_scratch,
+            );
+            let q_sym = pattern_sym.then(|| {
+                QuerySymmetryConstraints::from_graph_with_scratch(
+                    &query.graph,
+                    |q| query.node_masks[q.index()],
+                    |qe| query.edge_masks[qe.index()],
+                    auto_alg,
+                    &mut auto_scratch,
+                )
+            });
+            for &alg in &CORE_ALGORITHMS {
+                let mut pq = PreparedSubgraphQuery::new(&query.graph, alg);
+                if let Some(ref sym) = q_sym {
+                    pq = pq.with_symmetry(sym.clone());
+                }
+                let mut pred = BitsetMaskPredicate::new(&query, &target, EdgeHookMode::Mixed);
+                let mut visited: Vec<Vec<usize>> = Vec::new();
                 let _: ControlFlow<()> =
-                    pq.visit_matches(&prepared_target, None, &mut pred, &mut scratch, |emb| {
-                        unred.push(emb.iter().map(|n| n.index()).collect());
+                    pq.visit_matches(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch, |emb| {
+                        visited.push(emb.iter().map(|n| n.index()).collect());
                         ControlFlow::Continue(())
                     });
-                visited.sort();
-                unred.sort();
-                prop_assert_eq!(visited, unred);
-                prop_assert_eq!(
-                    count,
-                    pq.count_matches(&prepared_target, None, &mut pred, &mut scratch)
-                );
+                let count = pq.count_matches(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+                let has = pq.has_match(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+                let first = pq.first_match(&prepared_target, Some(&foreign_sym), &mut pred, &mut scratch);
+
+                prop_assert_eq!(visited.len() as u64, count);
+                prop_assert_eq!(has, count > 0);
+                prop_assert_eq!(first.is_some(), has);
+
+                if size_differs {
+                    let mut unred: Vec<Vec<usize>> = Vec::new();
+                    let _: ControlFlow<()> =
+                        pq.visit_matches(&prepared_target, None, &mut pred, &mut scratch, |emb| {
+                            unred.push(emb.iter().map(|n| n.index()).collect());
+                            ControlFlow::Continue(())
+                        });
+                    visited.sort();
+                    unred.sort();
+                    prop_assert_eq!(visited, unred);
+                    prop_assert_eq!(
+                        count,
+                        pq.count_matches(&prepared_target, None, &mut pred, &mut scratch)
+                    );
+                }
             }
         }
     }
