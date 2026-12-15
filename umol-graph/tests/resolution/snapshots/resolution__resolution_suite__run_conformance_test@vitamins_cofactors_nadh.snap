@@ -5,7 +5,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :aromatic-systems [{:atoms [30 31 32 33 34 35 36 37 38] :attrs "[2,1,1,1,1,1,1,1,1]"}]
+      :aromatic-systems [
+        {:atoms [30 31 32 33 34 35 36 37 38] :attrs "[2,1,1,1,1,1,1,1,1]"}]
       :atoms [
         "C#h2"
         "C#h"
@@ -110,7 +111,31 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:attrs :ccw :ligands [26 [:h 27] 28 40] :site 27}
         {:attrs :cw :ligands [27 [:h 28] 29 30] :site 28}]}
     :success true
-    :tie-breaks [0 1 2 4 8 9 10 11 12 14 18 22 24 25 26 27 28 31 36 39 40 41 42 43]}
+    :tie-breaks [
+      0
+      1
+      2
+      4
+      8
+      9
+      10
+      11
+      12
+      14
+      18
+      22
+      24
+      25
+      26
+      27
+      28
+      31
+      36
+      39
+      40
+      41
+      42
+      43]}
   :atom-typing-strict {
     :success false
     :tie-breaks []
@@ -161,7 +186,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       43 ["O#h#n2#v#d0#t0#a!#m!" "O#n2#u#v#d0#t0#a!#m!"]}}
   :counts-most-saturated {
     :output {
-      :aromatic-systems [{:atoms [30 31 32 33 34 35 36 37 38] :attrs "[2,1,1,1,1,1,1,1,1]"}]
+      :aromatic-systems [
+        {:atoms [30 31 32 33 34 35 36 37 38] :attrs "[2,1,1,1,1,1,1,1,1]"}]
       :atoms [
         "C#h2"
         "C#h"
@@ -266,7 +292,31 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:attrs :ccw :ligands [26 [:h 27] 28 40] :site 27}
         {:attrs :cw :ligands [27 [:h 28] 29 30] :site 28}]}
     :success true
-    :tie-breaks [0 1 2 4 8 9 10 11 12 14 18 22 24 25 26 27 28 31 36 39 40 41 42 43]}
+    :tie-breaks [
+      0
+      1
+      2
+      4
+      8
+      9
+      10
+      11
+      12
+      14
+      18
+      22
+      24
+      25
+      26
+      27
+      28
+      31
+      36
+      39
+      40
+      41
+      42
+      43]}
   :counts-strict {
     :success false
     :tie-breaks []

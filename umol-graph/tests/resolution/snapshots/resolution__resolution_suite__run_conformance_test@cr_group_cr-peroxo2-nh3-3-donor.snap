@@ -6,7 +6,15 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :atoms ["Cr#c+4#u2" "O#c-#n2" "O#c-#n2" "O#c-#n2" "O#c-#n2" "N#h3" "N#h3" "N#h3"]
+      :atoms [
+        "Cr#c+4#u2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "N#h3"
+        "N#h3"
+        "N#h3"]
       :bonds [[1 2 :single] [3 4 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
@@ -20,7 +28,15 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :atom-typing-strict {
     :output {
-      :atoms ["Cr#c+4#u2" "O#c-#n2" "O#c-#n2" "O#c-#n2" "O#c-#n2" "N#h3" "N#h3" "N#h3"]
+      :atoms [
+        "Cr#c+4#u2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "N#h3"
+        "N#h3"
+        "N#h3"]
       :bonds [[1 2 :single] [3 4 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
@@ -34,7 +50,15 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-most-saturated {
     :output {
-      :atoms ["Cr#c+4#u2" "O#c-#n2" "O#c-#n2" "O#c-#n2" "O#c-#n2" "N#h3" "N#h3" "N#h3"]
+      :atoms [
+        "Cr#c+4#u2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "N#h3"
+        "N#h3"
+        "N#h3"]
       :bonds [[1 2 :single] [3 4 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
@@ -48,7 +72,15 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-strict {
     :output {
-      :atoms ["Cr#c+4#u2" "O#c-#n2" "O#c-#n2" "O#c-#n2" "O#c-#n2" "N#h3" "N#h3" "N#h3"]
+      :atoms [
+        "Cr#c+4#u2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "O#c-#n2"
+        "N#h3"
+        "N#h3"
+        "N#h3"]
       :bonds [[1 2 :single] [3 4 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}

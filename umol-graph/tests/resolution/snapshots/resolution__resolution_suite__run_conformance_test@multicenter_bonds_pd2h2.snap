@@ -8,27 +8,35 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :output {
       :atoms ["Pd#c+#n4#u" "Pd#c+#n4#u" "H#c-" "H#c-"]
       :bonds []
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[0,2,0]"} {:atoms [0 3 1] :attrs "[0,2,0]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[0,2,0]"}
+        {:atoms [0 3 1] :attrs "[0,2,0]"}]}
     :success true
     :tie-breaks []}
   :atom-typing-strict {
     :output {
       :atoms ["Pd#c+#n4#u" "Pd#c+#n4#u" "H#c-" "H#c-"]
       :bonds []
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[0,2,0]"} {:atoms [0 3 1] :attrs "[0,2,0]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[0,2,0]"}
+        {:atoms [0 3 1] :attrs "[0,2,0]"}]}
     :success true
     :tie-breaks []}
   :counts-most-saturated {
     :output {
       :atoms ["Pd#c+#n4#u" "Pd#c+#n4#u" "H#c-" "H#c-"]
       :bonds []
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[0,2,0]"} {:atoms [0 3 1] :attrs "[0,2,0]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[0,2,0]"}
+        {:atoms [0 3 1] :attrs "[0,2,0]"}]}
     :success true
     :tie-breaks []}
   :counts-strict {
     :output {
       :atoms ["Pd#c+#n4#u" "Pd#c+#n4#u" "H#c-" "H#c-"]
       :bonds []
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[0,2,0]"} {:atoms [0 3 1] :attrs "[0,2,0]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[0,2,0]"}
+        {:atoms [0 3 1] :attrs "[0,2,0]"}]}
     :success true
     :tie-breaks []}}

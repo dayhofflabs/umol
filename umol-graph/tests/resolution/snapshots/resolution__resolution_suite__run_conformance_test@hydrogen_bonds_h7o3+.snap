@@ -15,7 +15,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         [1 7 :single]
         [2 8 :single]
         [2 9 :single]]
-      :noncovalent-bonds [{:atoms [3 1] :attrs "Hbd"} {:atoms [4 2] :attrs "Hbd"}]}
+      :noncovalent-bonds [
+        {:atoms [3 1] :attrs "Hbd"}
+        {:atoms [4 2] :attrs "Hbd"}]}
     :success true
     :tie-breaks []}
   :atom-typing-strict {
@@ -29,7 +31,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         [1 7 :single]
         [2 8 :single]
         [2 9 :single]]
-      :noncovalent-bonds [{:atoms [3 1] :attrs "Hbd"} {:atoms [4 2] :attrs "Hbd"}]}
+      :noncovalent-bonds [
+        {:atoms [3 1] :attrs "Hbd"}
+        {:atoms [4 2] :attrs "Hbd"}]}
     :success true
     :tie-breaks []}
   :counts-most-saturated {
@@ -43,7 +47,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         [1 7 :single]
         [2 8 :single]
         [2 9 :single]]
-      :noncovalent-bonds [{:atoms [3 1] :attrs "Hbd"} {:atoms [4 2] :attrs "Hbd"}]}
+      :noncovalent-bonds [
+        {:atoms [3 1] :attrs "Hbd"}
+        {:atoms [4 2] :attrs "Hbd"}]}
     :success true
     :tie-breaks []}
   :counts-strict {
@@ -57,6 +63,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         [1 7 :single]
         [2 8 :single]
         [2 9 :single]]
-      :noncovalent-bonds [{:atoms [3 1] :attrs "Hbd"} {:atoms [4 2] :attrs "Hbd"}]}
+      :noncovalent-bonds [
+        {:atoms [3 1] :attrs "Hbd"}
+        {:atoms [4 2] :attrs "Hbd"}]}
     :success true
     :tie-breaks []}}

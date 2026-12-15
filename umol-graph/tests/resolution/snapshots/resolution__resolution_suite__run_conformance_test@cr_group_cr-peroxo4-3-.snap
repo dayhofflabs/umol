@@ -6,7 +6,16 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 {
   :atom-typing-most-saturated {
     :output {
-      :atoms ["Cr#c-3#u" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2"]
+      :atoms [
+        "Cr#c-3#u"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"]
       :bonds [
         [1 2 :single]
         [0 1 :single]
@@ -24,7 +33,16 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :atom-typing-strict {
     :output {
-      :atoms ["Cr#c-3#u" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2"]
+      :atoms [
+        "Cr#c-3#u"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"]
       :bonds [
         [1 2 :single]
         [0 1 :single]
@@ -42,7 +60,16 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-most-saturated {
     :output {
-      :atoms ["Cr#c-3#u" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2"]
+      :atoms [
+        "Cr#c-3#u"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"]
       :bonds [
         [1 2 :single]
         [0 1 :single]
@@ -60,7 +87,16 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
     :tie-breaks []}
   :counts-strict {
     :output {
-      :atoms ["Cr#c-3#u" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2" "O#n2"]
+      :atoms [
+        "Cr#c-3#u"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"
+        "O#n2"]
       :bonds [
         [1 2 :single]
         [0 1 :single]

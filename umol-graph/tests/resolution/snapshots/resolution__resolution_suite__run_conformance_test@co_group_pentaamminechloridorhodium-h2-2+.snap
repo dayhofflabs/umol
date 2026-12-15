@@ -18,7 +18,12 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "H"
         "H"
         "H"]
-      :bonds [[2 7 :single] [3 8 :single] [4 9 :single] [5 10 :single] [6 11 :single]]
+      :bonds [
+        [2 7 :single]
+        [3 8 :single]
+        [4 9 :single]
+        [5 10 :single]
+        [6 11 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
         {:acceptor 0 :attrs :single :donors [2]}
@@ -43,7 +48,12 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "H"
         "H"
         "H"]
-      :bonds [[2 7 :single] [3 8 :single] [4 9 :single] [5 10 :single] [6 11 :single]]
+      :bonds [
+        [2 7 :single]
+        [3 8 :single]
+        [4 9 :single]
+        [5 10 :single]
+        [6 11 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
         {:acceptor 0 :attrs :single :donors [2]}
@@ -68,7 +78,12 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "H"
         "H"
         "H"]
-      :bonds [[2 7 :single] [3 8 :single] [4 9 :single] [5 10 :single] [6 11 :single]]
+      :bonds [
+        [2 7 :single]
+        [3 8 :single]
+        [4 9 :single]
+        [5 10 :single]
+        [6 11 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
         {:acceptor 0 :attrs :single :donors [2]}
@@ -93,7 +108,12 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "H"
         "H"
         "H"]
-      :bonds [[2 7 :single] [3 8 :single] [4 9 :single] [5 10 :single] [6 11 :single]]
+      :bonds [
+        [2 7 :single]
+        [3 8 :single]
+        [4 9 :single]
+        [5 10 :single]
+        [6 11 :single]]
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [1]}
         {:acceptor 0 :attrs :single :donors [2]}

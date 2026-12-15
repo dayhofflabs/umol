@@ -4,7 +4,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
 ---
 {
   :atom-typing-most-saturated {
-    :output {:atoms ["C#h3" "P#h#n" "C#h3"] :bonds [[0 1 :single] [1 2 :single]]}
+    :output {
+      :atoms ["C#h3" "P#h#n" "C#h3"]
+      :bonds [[0 1 :single] [1 2 :single]]}
     :success true
     :tie-breaks [0 2]}
   :atom-typing-strict {
@@ -26,7 +28,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         "C#n#u#v#d0#t0#a!#m!"
         "C#u3#v#d0#t0#a!#m!"]}}
   :counts-most-saturated {
-    :output {:atoms ["C#h3" "P#h#n" "C#h3"] :bonds [[0 1 :single] [1 2 :single]]}
+    :output {
+      :atoms ["C#h3" "P#h#n" "C#h3"]
+      :bonds [[0 1 :single] [1 2 :single]]}
     :success true
     :tie-breaks [0 2]}
   :counts-strict {

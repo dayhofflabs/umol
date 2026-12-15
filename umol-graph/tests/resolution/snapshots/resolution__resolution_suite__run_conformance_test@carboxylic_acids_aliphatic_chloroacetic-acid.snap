@@ -28,4 +28,6 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :counts-strict {
     :success false
     :tie-breaks []
-    :unresolved {1 ["C#n#v2#a!" "C#h#u#v2#a!" "C#h2#v2#a!"] 3 ["O#n2#u#v#a!" "O#h#n2#v#a!"]}}}
+    :unresolved {
+      1 ["C#n#v2#a!" "C#h#u#v2#a!" "C#h2#v2#a!"]
+      3 ["O#n2#u#v#a!" "O#h#n2#v#a!"]}}}

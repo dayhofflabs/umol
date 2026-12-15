@@ -189,7 +189,32 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
         {:acceptor 25 :attrs :triple :donors [5 6 7 8 9]}]
       :stereo-bonds [{:attrs :e :ligands [15 [:h 17] 19 [:h 18]] :site 18}]}
     :success true
-    :tie-breaks [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24]}
+    :tie-breaks [
+      0
+      1
+      2
+      3
+      4
+      5
+      6
+      7
+      8
+      9
+      10
+      11
+      12
+      13
+      14
+      15
+      16
+      17
+      18
+      19
+      20
+      21
+      22
+      23
+      24]}
   :counts-strict {
     :success false
     :tie-breaks []

@@ -39,7 +39,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [5]}
         {:acceptor 1 :attrs :single :donors [11]}]
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[1,1,0]"} {:atoms [0 3 1] :attrs "[0,1,1]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[1,1,0]"}
+        {:atoms [0 3 1] :attrs "[0,1,1]"}]}
     :success true
     :tie-breaks []}
   :atom-typing-strict {
@@ -77,7 +79,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [5]}
         {:acceptor 1 :attrs :single :donors [11]}]
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[1,1,0]"} {:atoms [0 3 1] :attrs "[0,1,1]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[1,1,0]"}
+        {:atoms [0 3 1] :attrs "[0,1,1]"}]}
     :success true
     :tie-breaks []}
   :counts-most-saturated {
@@ -115,7 +119,9 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [5]}
         {:acceptor 1 :attrs :single :donors [11]}]
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[1,1,0]"} {:atoms [0 3 1] :attrs "[0,1,1]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[1,1,0]"}
+        {:atoms [0 3 1] :attrs "[0,1,1]"}]}
     :success true
     :tie-breaks []}
   :counts-strict {
@@ -153,6 +159,8 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
       :dative-bonds [
         {:acceptor 0 :attrs :single :donors [5]}
         {:acceptor 1 :attrs :single :donors [11]}]
-      :multicenter-bonds [{:atoms [0 2 1] :attrs "[1,1,0]"} {:atoms [0 3 1] :attrs "[0,1,1]"}]}
+      :multicenter-bonds [
+        {:atoms [0 2 1] :attrs "[1,1,0]"}
+        {:atoms [0 3 1] :attrs "[0,1,1]"}]}
     :success true
     :tie-breaks []}}

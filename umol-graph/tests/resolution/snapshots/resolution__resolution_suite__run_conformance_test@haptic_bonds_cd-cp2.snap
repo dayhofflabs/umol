@@ -7,7 +7,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :atom-typing-most-saturated {
     :output {
       :aromatic-systems [{:atoms [6 7 8 9 10] :attrs "[2,1,1,1,1]"}]
-      :atoms ["Cd#c+" "C#h" "C#h" "C#h" "C#h" "C#h" "C#c-#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "Cd#c+"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#c-#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :single]
         [1 2 :single]
@@ -26,7 +37,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :atom-typing-strict {
     :output {
       :aromatic-systems [{:atoms [6 7 8 9 10] :attrs "[2,1,1,1,1]"}]
-      :atoms ["Cd#c+" "C#h" "C#h" "C#h" "C#h" "C#h" "C#c-#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "Cd#c+"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#c-#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :single]
         [1 2 :single]
@@ -45,7 +67,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :counts-most-saturated {
     :output {
       :aromatic-systems [{:atoms [6 7 8 9 10] :attrs "[2,1,1,1,1]"}]
-      :atoms ["Cd#c+" "C#h" "C#h" "C#h" "C#h" "C#h" "C#c-#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "Cd#c+"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#c-#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :single]
         [1 2 :single]
@@ -64,7 +97,18 @@ expression: "results.to_edn().to_string_with(&FormatConfig::default())"
   :counts-strict {
     :output {
       :aromatic-systems [{:atoms [6 7 8 9 10] :attrs "[2,1,1,1,1]"}]
-      :atoms ["Cd#c+" "C#h" "C#h" "C#h" "C#h" "C#h" "C#c-#h" "C#h" "C#h" "C#h" "C#h"]
+      :atoms [
+        "Cd#c+"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#c-#h"
+        "C#h"
+        "C#h"
+        "C#h"
+        "C#h"]
       :bonds [
         [0 1 :single]
         [1 2 :single]
