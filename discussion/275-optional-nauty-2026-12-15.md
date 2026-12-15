@@ -181,12 +181,17 @@ case counts and independent expected results.
   tests passed with both backends. All 22 transform benchmark records
   reporting an algorithm showed `TrailIr` by default and switched to
   `Nauty` when configured in a separate temporary build.
-- **S1e** (graph-core `tests/property.rs` and `tests/property/automorphism.rs`)
-  — **additive (green)** [dep: S1a]. Generate varied vertex and edge colorings
-  and include graphs with known nontrivial symmetries. Check generator validity
-  and relabeling invariance per algorithm, then compare the resulting groups.
-  Sample the generator to check how often symmetries survive coloring.
-  Run the automorphism property tests.
+- **S1e** *(done)* (graph-core `tests/property.rs`, `tests/property/automorphism.rs`
+  and `tests/property/automorphism/parity.rs`) — **additive (green)** [dep: S1a].
+  Each backend checks generators, orbits, group transport and canonical
+  invariance under relabeling on colored simple graphs through 12 vertices.
+  The private `parity` module compares groups from both public operations.
+  Of 4,096 generated graphs (seed 275), 3,054 had nontrivial symmetry before
+  coloring and 2,367 retained it. These included all 2,017 graphs with a
+  planted symmetry and 350 of 2,079 unrestricted graphs. Both properties
+  passed 4,096 cases each with seeds 275 and 167. The independent property
+  also passed 4,096 cases in each temporary single-backend build. All 2,225
+  unit tests and 252 tests in the property target passed with both backends.
 - **S1f** (Rust unit and property tests) — **additive (green)** [dep: none].
   Align the 16 test names below with the
   [`_parity` convention](../docs/development/nomenclature.md#module-names).
