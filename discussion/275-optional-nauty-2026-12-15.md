@@ -1,17 +1,17 @@
 # 275 — Optional nauty backend
 
-Status: In Progress
+Status: Completed
 Date: 2026-12-15
 Relates: [254](254-edge-colored-automorphisms-2026-11-26.md),
 [269](269-stabilized-target-symmetry-2026-12-11.md)
 
 ## Scope and decisions
 
-Make the vendored nauty backend opt-in for Rust. The `umol-graph-core`,
-`umol-graph-ir`, `umol-io` and `umol-graph` libraries should compile for
+The vendored nauty backend is opt-in for Rust. The `umol-graph-core`,
+`umol-graph-ir`, `umol-io` and `umol-graph` libraries compile for
 `wasm32-unknown-unknown` with default features and no target C compiler.
-Start from `main` and use the optional dependency proposed by Jason W. Rocks in
-[PR #70](https://github.com/dayhofflabs/umol/pull/70).
+The implementation started from `main` and adopted the optional dependency
+proposed by Jason W. Rocks in [PR #70](https://github.com/dayhofflabs/umol/pull/70).
 
 | Crate | Feature policy |
 | --- | --- |
@@ -35,7 +35,7 @@ PR #70 keeps `Nauty` selectable and panics on dispatch when nauty is absent.
 The failure can depend on the molecule because `Molecule::graph_symmetry`
 skips dispatch when every partition cell is a singleton.
 
-Expose `Nauty` only when graph-core compiles the backend. Cargo combines
+`Nauty` is available only when graph-core compiles the backend. Cargo combines
 feature requests for graph-core across its dependents. A `cfg(feature = "nauty")`
 in graph-ir only sees graph-ir's own flag.
 
@@ -45,7 +45,7 @@ in graph-ir only sees graph-ir's own flag.
 | `umol-graph-ir/nauty` | On | On | `TrailIr`, `Nauty` |
 | Only `umol-graph-core/nauty` | Off | On | `TrailIr`, `Nauty` |
 
-Make `AutomorphismAlgorithm` non-exhaustive only when nauty is disabled.
+`AutomorphismAlgorithm` is non-exhaustive only when nauty is disabled.
 
 ```rust
 use strum::VariantArray;
@@ -243,7 +243,7 @@ case counts and independent expected results.
   in the rebuilt extension. The defaults remain `TrailIr`. The binding suite
   passed 1,808 Rust tests (2 ignored) and 3,926 Python tests (2 skipped).
 
-### S3 — Build coverage and documentation
+### S3 — Build coverage and documentation *(done)*
 
 - **S3a** *(done)* (`.github/workflows/ci.yml` and graph `fingerprint/bit_fp.rs`) —
   **additive (green)** [dep: S2b]. The `features` job runs the native tests
@@ -260,10 +260,16 @@ case counts and independent expected results.
   built locally for `wasm32-unknown-unknown` with target C and C++ compilers
   disabled. A local WASM run checked fingerprint operations at widths 1–130
   against sets of bit indices and TrailIr group orders on cycles of length 3–12.
-- **S3b** (`README.md`, `docs/development/operations.md`, rustdoc and this
-  record) — **additive (green)** [dep: S3a]. Document Rust opt-in, defaults
-  and feature unification. Check the examples, formatting, Clippy, rustdoc
-  and the full diff before closing 275 in the status index.
+- **S3b** *(done)* (workspace and graph-core READMEs, operations guide and
+  rustdoc) — **additive (green)** [dep: S3a]. The
+  [source build instructions](../README.md#building-from-source) cover
+  WebAssembly and native opt-in. The [operations guide](../docs/development/operations.md#automorphism-algorithms)
+  and rustdoc describe selection, defaults and feature unification. A downstream
+  crate verified the match rules with and without a second dependency enabling
+  nauty. Both documented builds, the Rust depiction example and all 19 Python
+  examples passed locally. Formatting, Clippy, all 28 doctests and rustdoc
+  with default and all features passed. The branch diff was reviewed against
+  `main`.
 
 ### Verification matrix
 

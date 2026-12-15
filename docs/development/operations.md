@@ -18,6 +18,23 @@ eligibility rules — belong in explicit chemistry models (`ChemistryModel`, `Va
 transforms, algorithms, or consumers. Pre-existing hardcoded chemistry tables are defects to flag,
 not precedent to emulate.
 
+### Automorphism algorithms
+
+Graph-core callers select an AutomorphismAlgorithm explicitly. TrailIr is always available.
+The `nauty` feature on `umol-graph-core` adds Nauty. `umol-graph` forwards the feature through
+`umol-graph-ir` to `umol-graph-core`. Higher-layer configs that provide a default select TrailIr
+even when both algorithms are available. Python enables both through the `graph` feature of
+`umol-py`. Stereo depiction in `umol-io` always uses TrailIr.
+
+Cargo unifies feature requests for the same graph-core dependency. A crate's
+`#[cfg(feature = "nauty")]` checks only that crate's feature. For example, enabling nauty
+directly on graph-core makes Nauty visible to graph-ir even if graph-ir's own feature is off.
+Downstream matches must include a catch-all arm when graph-core omits Nauty. With both variants
+available, a match can name them exhaustively.
+
+Both algorithms compute the same automorphism group. Generating sets, canonical labels and
+graph-core canonical key bytes can differ. Use the same algorithm when comparing those keys.
+
 ### Outcomes
 
 For operations using Result<Solution<T, C, U>, E>:
@@ -350,10 +367,10 @@ Failure channels remain owned by their respective stages.
 Substructure matching evaluates injective pattern-to-host embeddings under an explicit
 SubstructureMatchConfig selecting match_algorithm (GraphAndOverlays or Incidence),
 subgraph_isomorphism_algorithm (Vf2Rdkit, RayKirsch, BitsetRi, or Glasgow),
-relevant_cycle_algorithm, automorphism_algorithm (TrailIr or Nauty), reduce_pattern_symmetry, and
-reduce_host_symmetry. At the umol-graph-core layer callers always pass algorithms explicitly;
-higher-layer defaults (PatternFingerprinter and Python configs) select BitsetRi and TrailIr with
-both symmetry flags false.
+relevant_cycle_algorithm, automorphism_algorithm, reduce_pattern_symmetry, and
+reduce_host_symmetry. Python's SubstructureSearchConfig and ReactionApplicationConfig default
+to BitsetRi and TrailIr with both symmetry flags false. PatternFingerprinter defaults to
+BitsetRi and prepares its templates with TrailIr and both symmetry reductions disabled.
 
 ### Screening and enumeration
 

@@ -4,6 +4,10 @@
 //! copy-on-write), `FixedRelationSet` and `VarRelationSet` for N-ary relations
 //! over graph nodes, and graph algorithms (connected components, biconnected
 //! components, cycle enumeration, maximum independent set).
+//!
+//! For [graph automorphisms and canonical labeling](algorithms::automorphism),
+//! choose an [`AutomorphismAlgorithm`] explicitly. [`AutomorphismAlgorithm::TrailIr`]
+//! is always available. The `nauty` feature adds the vendored C backend.
 
 pub mod algorithms;
 pub(crate) mod compact;

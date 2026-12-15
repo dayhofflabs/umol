@@ -20,10 +20,11 @@ use trail_ir::TrailIrWorkspace;
 
 /// Selects the algorithm for graph automorphisms and canonical labeling.
 ///
-/// [`Self::TrailIr`] is always available. The `nauty` feature adds `Nauty`.
-/// Without `nauty` this enum is non-exhaustive. Downstream matches must then
-/// include a catch-all arm, which can receive `Nauty` if another dependency
-/// enables the feature.
+/// [`Self::TrailIr`] is always available. Without the `nauty` feature this
+/// enum is non-exhaustive, so downstream matches require a catch-all arm.
+/// That arm can receive `Nauty` if another dependency enables `nauty` on
+/// `umol-graph-core`. Callers that enable the feature can match both
+/// variants exhaustively.
 ///
 /// [`VariantArray::VARIANTS`] lists the compiled algorithms in unspecified order.
 #[cfg_attr(not(feature = "nauty"), non_exhaustive)]
