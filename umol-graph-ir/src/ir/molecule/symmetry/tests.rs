@@ -2,11 +2,15 @@
 //! Exhaustive enumeration uses dense, simple constraint-free graphs, literal binary
 //! configurations and literal incidence weights, independently of production colors and search.
 
+#[cfg(feature = "nauty")]
+mod parity;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, VecDeque};
 
 use pretty_assertions::assert_eq;
 use rstest::*;
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_perm::Orientation;
 
@@ -763,38 +767,53 @@ fn trimethylcyclohexane_cis_trans() -> Molecule {
 
 #[rstest]
 fn test_molecule_graph_symmetry_constitutional(benzene_ring: Molecule) {
-    let symmetry = benzene_ring.graph_symmetry(&GraphSymmetryConfig::default());
-    assert!(symmetry.same_proper_orbit(AtomId(0), AtomId(3)));
-    assert_eq!(
-        symmetry.proper_orbit_of(AtomId(0)),
-        vec![
-            AtomId(0),
-            AtomId(1),
-            AtomId(2),
-            AtomId(3),
-            AtomId(4),
-            AtomId(5),
-        ],
-    );
-    assert!(!symmetry.is_chiral());
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = benzene_ring.graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm,
+            ..Default::default()
+        });
+        assert!(symmetry.same_proper_orbit(AtomId(0), AtomId(3)));
+        assert_eq!(
+            symmetry.proper_orbit_of(AtomId(0)),
+            vec![
+                AtomId(0),
+                AtomId(1),
+                AtomId(2),
+                AtomId(3),
+                AtomId(4),
+                AtomId(5),
+            ],
+        );
+        assert!(!symmetry.is_chiral());
+    }
 }
 
 #[rstest]
 fn test_molecule_graph_symmetry_chiral() {
     // Four distinct ligands ⇒ a genuine stereocenter, no compensating symmetry.
     let mol = tetrahedral([Element::F, Element::Cl, Element::Br, Element::I]);
-    let symmetry = mol.graph_symmetry(&GraphSymmetryConfig::default());
-    assert!(symmetry.is_chiral());
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = mol.graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm,
+            ..Default::default()
+        });
+        assert!(symmetry.is_chiral());
+    }
 }
 
 #[rstest]
 fn test_molecule_graph_symmetry_enantiotopic() {
     // Two identical Cl ligands: enantiotopic — same star orbit, distinct proper.
     let mol = tetrahedral([Element::Cl, Element::Cl, Element::F, Element::Br]);
-    let symmetry = mol.graph_symmetry(&GraphSymmetryConfig::default());
-    assert!(!symmetry.is_chiral());
-    assert!(!symmetry.same_proper_orbit(AtomId(1), AtomId(2)));
-    assert!(symmetry.same_star_orbit(AtomId(1), AtomId(2)));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = mol.graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm,
+            ..Default::default()
+        });
+        assert!(!symmetry.is_chiral());
+        assert!(!symmetry.same_proper_orbit(AtomId(1), AtomId(2)));
+        assert!(symmetry.same_star_orbit(AtomId(1), AtomId(2)));
+    }
 }
 
 #[rstest]
@@ -844,14 +863,17 @@ fn test_molecule_graph_symmetry_kindless(
     #[case] expected_orbit: Vec<AtomId>,
 ) {
     let molecule = Molecule::try_from_entries(entries).expect("kindless stereo is admitted");
-    for include_constraints in [false, true] {
-        let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        });
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        for include_constraints in [false, true] {
+            let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            });
 
-        assert_eq!(symmetry.proper_orbit_of(atom), expected_orbit);
-        assert_eq!(symmetry.is_chiral(), false);
+            assert_eq!(symmetry.proper_orbit_of(atom), expected_orbit);
+            assert_eq!(symmetry.is_chiral(), false);
+        }
     }
 }
 
@@ -861,8 +883,13 @@ fn test_molecule_graph_symmetry_out_of_range_coset() {
     mol.stereo_atom_mut(StereoAtomId(0))
         .attributes_mut()
         .configuration = StereoConfigurationForm::kinded(StereoKind::Tetrahedral, 9);
-    let symmetry = mol.graph_symmetry(&GraphSymmetryConfig::default());
-    assert_eq!(symmetry.proper_orbit_of(AtomId(0)), vec![AtomId(0)]);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = mol.graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm,
+            ..Default::default()
+        });
+        assert_eq!(symmetry.proper_orbit_of(AtomId(0)), vec![AtomId(0)]);
+    }
 }
 
 #[rstest]
@@ -897,46 +924,49 @@ fn test_molecule_graph_symmetry(
     let original = molecule.clone();
     assert_eq!(molecule.check_integrity(), Ok(()));
     assert_eq!(exhaustive_symmetry(&molecule), expected);
-    let config = GraphSymmetryConfig {
-        include_constraints,
-        ..Default::default()
-    };
-    let symmetry = molecule.graph_symmetry(&config).into_graph_symmetry();
-    let owned = molecule.graph_symmetry(&config);
-    let borrowed = GraphSymmetryView::from_graph_symmetry(&symmetry, &molecule);
-    assert_eq!(molecule.is_chiral(&symmetry), expected.0);
-    for view in [owned, borrowed] {
-        assert_eq!(view.is_chiral(), expected.0);
-        for atom in molecule.atoms().ids() {
-            let proper = molecule
-                .atoms()
-                .ids()
-                .filter(|other| expected.1[atom.index()] == expected.1[other.index()])
-                .collect::<Vec<_>>();
-            let star = molecule
-                .atoms()
-                .ids()
-                .filter(|other| expected.2[atom.index()] == expected.2[other.index()])
-                .collect::<Vec<_>>();
-            assert_eq!(molecule.proper_orbit_of(&symmetry, atom), proper);
-            assert_eq!(molecule.star_orbit_of(&symmetry, atom), star);
-            assert_eq!(view.proper_orbit_of(atom), proper);
-            assert_eq!(view.star_orbit_of(atom), star);
-            for other in molecule.atoms().ids() {
-                assert_eq!(
-                    molecule.same_proper_orbit(&symmetry, atom, other),
-                    proper.contains(&other)
-                );
-                assert_eq!(
-                    molecule.same_star_orbit(&symmetry, atom, other),
-                    star.contains(&other)
-                );
-                assert_eq!(view.same_proper_orbit(atom, other), proper.contains(&other));
-                assert_eq!(view.same_star_orbit(atom, other), star.contains(&other));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let config = GraphSymmetryConfig {
+            automorphism_algorithm,
+            include_constraints,
+            ..Default::default()
+        };
+        let symmetry = molecule.graph_symmetry(&config).into_graph_symmetry();
+        let owned = molecule.graph_symmetry(&config);
+        let borrowed = GraphSymmetryView::from_graph_symmetry(&symmetry, &molecule);
+        assert_eq!(molecule.is_chiral(&symmetry), expected.0);
+        for view in [owned, borrowed] {
+            assert_eq!(view.is_chiral(), expected.0);
+            for atom in molecule.atoms().ids() {
+                let proper = molecule
+                    .atoms()
+                    .ids()
+                    .filter(|other| expected.1[atom.index()] == expected.1[other.index()])
+                    .collect::<Vec<_>>();
+                let star = molecule
+                    .atoms()
+                    .ids()
+                    .filter(|other| expected.2[atom.index()] == expected.2[other.index()])
+                    .collect::<Vec<_>>();
+                assert_eq!(molecule.proper_orbit_of(&symmetry, atom), proper);
+                assert_eq!(molecule.star_orbit_of(&symmetry, atom), star);
+                assert_eq!(view.proper_orbit_of(atom), proper);
+                assert_eq!(view.star_orbit_of(atom), star);
+                for other in molecule.atoms().ids() {
+                    assert_eq!(
+                        molecule.same_proper_orbit(&symmetry, atom, other),
+                        proper.contains(&other)
+                    );
+                    assert_eq!(
+                        molecule.same_star_orbit(&symmetry, atom, other),
+                        star.contains(&other)
+                    );
+                    assert_eq!(view.same_proper_orbit(atom, other), proper.contains(&other));
+                    assert_eq!(view.same_star_orbit(atom, other), star.contains(&other));
+                }
             }
         }
+        assert_eq!(molecule, original);
     }
-    assert_eq!(molecule, original);
 }
 
 #[rstest]
@@ -952,19 +982,22 @@ fn test_molecule_graph_symmetry_raw(
         .attributes_mut()
         .configuration = StereoConfigurationForm::kinded(StereoKind::Tetrahedral, coset);
     let original = molecule.clone();
-    let config = GraphSymmetryConfig {
-        include_constraints,
-        ..Default::default()
-    };
-    let view = molecule.graph_symmetry(&config);
-    assert_eq!(view.is_chiral(), true);
-    for atom in molecule.atoms().ids() {
-        assert_eq!(view.proper_orbit_of(atom), vec![atom]);
-        assert_eq!(view.star_orbit_of(atom), vec![atom]);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let config = GraphSymmetryConfig {
+            automorphism_algorithm,
+            include_constraints,
+            ..Default::default()
+        };
+        let view = molecule.graph_symmetry(&config);
+        assert_eq!(view.is_chiral(), true);
+        for atom in molecule.atoms().ids() {
+            assert_eq!(view.proper_orbit_of(atom), vec![atom]);
+            assert_eq!(view.star_orbit_of(atom), vec![atom]);
+        }
+        let normalized = molecule.clone().normalize().unwrap();
+        assert_eq!(normalized.graph_symmetry(&config).is_chiral(), false);
+        assert_eq!(molecule, original);
     }
-    let normalized = molecule.clone().normalize().unwrap();
-    assert_eq!(normalized.graph_symmetry(&config).is_chiral(), false);
-    assert_eq!(molecule, original);
 }
 
 #[rstest]
@@ -972,19 +1005,25 @@ fn test_molecule_graph_symmetry_raw_element() {
     let mut molecule = dichlorodifluoroethane_meso();
     molecule.atom_mut(AtomId(0)).attributes_mut().element = ElementForm::lit_set([Element::C]);
     let original = molecule.clone();
-    let view = molecule.graph_symmetry(&GraphSymmetryConfig::default());
-    assert_eq!(view.is_chiral(), true);
-    assert_eq!(view.star_orbit_of(AtomId(0)), vec![AtomId(0)]);
-    assert_eq!(
-        molecule
-            .clone()
-            .normalize()
-            .unwrap()
-            .graph_symmetry(&GraphSymmetryConfig::default())
-            .is_chiral(),
-        false
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let config = GraphSymmetryConfig {
+            automorphism_algorithm,
+            ..Default::default()
+        };
+        let view = molecule.graph_symmetry(&config);
+        assert_eq!(view.is_chiral(), true);
+        assert_eq!(view.star_orbit_of(AtomId(0)), vec![AtomId(0)]);
+        assert_eq!(
+            molecule
+                .clone()
+                .normalize()
+                .unwrap()
+                .graph_symmetry(&config)
+                .is_chiral(),
+            false
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1006,21 +1045,24 @@ fn test_molecule_graph_symmetry_constraints(
             .set(constraint.clone());
     }
     let original = molecule.clone();
-    for include_constraints in [false, true] {
-        let view = molecule.graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        });
-        assert_eq!(
-            view.is_chiral(),
-            expected_chiral[usize::from(include_constraints)]
-        );
-        assert_eq!(
-            view.same_star_orbit(AtomId(0), AtomId(1)),
-            !expected_chiral[usize::from(include_constraints)]
-        );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        for include_constraints in [false, true] {
+            let view = molecule.graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            });
+            assert_eq!(
+                view.is_chiral(),
+                expected_chiral[usize::from(include_constraints)]
+            );
+            assert_eq!(
+                view.same_star_orbit(AtomId(0), AtomId(1)),
+                !expected_chiral[usize::from(include_constraints)]
+            );
+        }
+        assert_eq!(molecule, original);
     }
-    assert_eq!(molecule, original);
 }
 
 #[rstest]
@@ -1045,15 +1087,18 @@ fn test_molecule_graph_symmetry_constraint_frame(
             pair: StereoLigandPair::new(StereoLigandPosition(0), StereoLigandPosition(2)),
             relation: TopicityRelationForm::Lit(Topicity::Homotopic),
         }));
-    assert_eq!(
-        molecule
-            .graph_symmetry(&GraphSymmetryConfig {
-                include_constraints,
-                ..Default::default()
-            })
-            .is_chiral(),
-        expected_chiral
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            molecule
+                .graph_symmetry(&GraphSymmetryConfig {
+                    automorphism_algorithm,
+                    include_constraints,
+                    ..Default::default()
+                })
+                .is_chiral(),
+            expected_chiral
+        );
+    }
 }
 
 #[rstest]
@@ -1068,14 +1113,17 @@ fn test_molecule_graph_symmetry_molecule_constraints(
             sum: NumForm::lit_set([]),
         }));
     let original = molecule.clone();
-    let view = molecule.graph_symmetry(&GraphSymmetryConfig {
-        include_constraints,
-        ..Default::default()
-    });
-    assert_eq!(view.is_chiral(), false);
-    assert_eq!(view.proper_orbit_of(AtomId(0)), vec![AtomId(0)]);
-    assert_eq!(view.star_orbit_of(AtomId(0)), vec![AtomId(0), AtomId(1)]);
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let view = molecule.graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm,
+            include_constraints,
+            ..Default::default()
+        });
+        assert_eq!(view.is_chiral(), false);
+        assert_eq!(view.proper_orbit_of(AtomId(0)), vec![AtomId(0)]);
+        assert_eq!(view.star_orbit_of(AtomId(0)), vec![AtomId(0), AtomId(1)]);
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1089,13 +1137,16 @@ fn test_molecule_graph_symmetry_encoding(
     #[values(false, true)] include_constraints: bool,
 ) {
     let original = molecule.clone();
-    let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
-        include_constraints,
-        ..Default::default()
-    });
-    assert_eq!(symmetry.is_chiral(), true);
-    assert_eq!(symmetry.proper_orbit_of(AtomId(0)), vec![AtomId(0)]);
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm,
+            include_constraints,
+            ..Default::default()
+        });
+        assert_eq!(symmetry.is_chiral(), true);
+        assert_eq!(symmetry.proper_orbit_of(AtomId(0)), vec![AtomId(0)]);
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1116,15 +1167,20 @@ fn test_molecule_graph_symmetry_encoding(
     vec![0, 0, 0, 1, 1, 1, 1, 1, 1],
 )]
 fn test_molecule_same_proper_orbit(#[case] molecule: Molecule, #[case] orbit_classes: Vec<u32>) {
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    for (a, &a_class) in orbit_classes.iter().enumerate() {
-        for (b, &b_class) in orbit_classes.iter().enumerate() {
-            assert_eq!(
-                molecule.same_proper_orbit(&symmetry, AtomId(a as u32), AtomId(b as u32)),
-                a_class == b_class,
-            );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        for (a, &a_class) in orbit_classes.iter().enumerate() {
+            for (b, &b_class) in orbit_classes.iter().enumerate() {
+                assert_eq!(
+                    molecule.same_proper_orbit(&symmetry, AtomId(a as u32), AtomId(b as u32)),
+                    a_class == b_class,
+                );
+            }
         }
     }
 }
@@ -1169,14 +1225,17 @@ fn test_molecule_stereogenic_site_kinds(
 ) {
     let molecule = mol_dsl_concrete!(dsl);
     let original = molecule.clone();
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        })
-        .into_graph_symmetry();
-    assert_eq!(molecule.stereogenic_site_kinds(&symmetry), expected);
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(molecule.stereogenic_site_kinds(&symmetry), expected);
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1194,20 +1253,23 @@ fn test_molecule_stereogenic_site_kinds_encoding(
         .attributes_mut()
         .configuration = configuration;
     let original = molecule.clone();
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        })
-        .into_graph_symmetry();
-    assert_eq!(
-        molecule.stereogenic_site_kinds(&symmetry),
-        vec![(
-            Entity::StereoAtom(StereoAtomId(0)),
-            StereogenicSiteKind::Constitutional
-        )]
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            molecule.stereogenic_site_kinds(&symmetry),
+            vec![(
+                Entity::StereoAtom(StereoAtomId(0)),
+                StereogenicSiteKind::Constitutional
+            )]
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1228,34 +1290,42 @@ fn test_molecule_stereogenic_site_kinds_constraints(
         .constraints
         .set(AtomConstraintForm::valence(1));
     let original = molecule.clone();
-    let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
-        include_constraints,
-        ..Default::default()
-    });
-    assert_eq!(
-        symmetry.stereogenic_site_kinds(),
-        vec![(Entity::StereoAtom(StereoAtomId(0)), expected)]
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm,
+            include_constraints,
+            ..Default::default()
+        });
+        assert_eq!(
+            symmetry.stereogenic_site_kinds(),
+            vec![(Entity::StereoAtom(StereoAtomId(0)), expected)]
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
 fn test_remapping_exists_at_constitution() {
     let molecule = chlorofluoropropane_without_c1();
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        remapping_exists_at(
-            &molecule,
-            &symmetry,
-            DescriptionLevel::Constitution,
-            Orientation::Proper,
-            &[AtomId(1), AtomId(6)],
-            &[AtomId(1), AtomId(7)]
-        ),
-        true
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            remapping_exists_at(
+                &molecule,
+                &symmetry,
+                DescriptionLevel::Constitution,
+                Orientation::Proper,
+                &[AtomId(1), AtomId(6)],
+                &[AtomId(1), AtomId(7)]
+            ),
+            true
+        );
+    }
 }
 
 #[rstest]
@@ -1269,19 +1339,24 @@ fn test_remapping_exists_for(#[case] fixed: Vec<AtomId>, #[case] expected: bool)
         :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"}]
     }"#
     );
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        remapping_exists_for(
-            &molecule,
-            &symmetry,
-            Entity::StereoAtom(StereoAtomId(0)),
-            1,
-            &fixed
-        ),
-        expected
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            remapping_exists_for(
+                &molecule,
+                &symmetry,
+                Entity::StereoAtom(StereoAtomId(0)),
+                1,
+                &fixed
+            ),
+            expected
+        );
+    }
 }
 
 #[rstest]
@@ -1320,25 +1395,28 @@ fn test_remapping_exists_for_cosets(
     #[values(false, true)] include_constraints: bool,
 ) {
     let original = molecule.clone();
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        })
-        .into_graph_symmetry();
-    let actual = (0..expected.len())
-        .map(|coset| {
-            remapping_exists_for(
-                &molecule,
-                &symmetry,
-                Entity::StereoAtom(StereoAtomId(0)),
-                coset as u32,
-                &[],
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(actual, expected);
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let actual = (0..expected.len())
+            .map(|coset| {
+                remapping_exists_for(
+                    &molecule,
+                    &symmetry,
+                    Entity::StereoAtom(StereoAtomId(0)),
+                    coset as u32,
+                    &[],
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -1414,8 +1492,8 @@ fn test_remapping_exists_individualized(
     )
     .unwrap();
     let adapter = AutomorphismAdapter::new(&incidence_graph, &colors);
-    let partition = |atoms: Vec<u32>| {
-        atoms.into_iter().fold(
+    let partition = |atoms: &[u32]| {
+        atoms.iter().copied().fold(
             OrderedPartition::from_descriptors(adapter.node_colors()),
             |partition, atom| {
                 let node =
@@ -1430,24 +1508,31 @@ fn test_remapping_exists_individualized(
         )
     };
 
-    assert_eq!(
-        remapping_exists(
-            &adapter,
-            partition(source),
-            &adapter,
-            partition(target),
-            AutomorphismAlgorithm::Nauty,
-            &|images: &[NodeId]| {
-                remapping_preserves_incidences(&adapter, &adapter, images)
-                    && remapping_preserves_stereo(&molecule, &molecule, &incidence_graph, images)
-            },
-            true,
-            &|generators: &mut Vec<Vec<NodeId>>| {
-                retain_stereo_preserving_generators(&molecule, &incidence_graph, generators);
-            },
-        ),
-        expected,
-    );
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            remapping_exists(
+                &adapter,
+                partition(&source),
+                &adapter,
+                partition(&target),
+                algorithm,
+                &|images: &[NodeId]| {
+                    remapping_preserves_incidences(&adapter, &adapter, images)
+                        && remapping_preserves_stereo(
+                            &molecule,
+                            &molecule,
+                            &incidence_graph,
+                            images,
+                        )
+                },
+                true,
+                &|generators: &mut Vec<Vec<NodeId>>| {
+                    retain_stereo_preserving_generators(&molecule, &incidence_graph, generators);
+                },
+            ),
+            expected,
+        );
+    }
 }
 
 #[rstest]
@@ -1635,16 +1720,19 @@ fn test_remapping_mirrors_stereo_frame(
         ),
         true
     );
-    assert_eq!(
-        molecule
-            .graph_symmetry(&GraphSymmetryConfig {
-                include_constraints,
-                ..Default::default()
-            })
-            .is_chiral(),
-        false
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            molecule
+                .graph_symmetry(&GraphSymmetryConfig {
+                    automorphism_algorithm,
+                    include_constraints,
+                    ..Default::default()
+                })
+                .is_chiral(),
+            false
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -2799,377 +2887,392 @@ fn subgroup_elements(node_count: usize, generators: &[Vec<NodeId>]) -> BTreeSet<
     seen
 }
 
-#[rstest]
-#[case::benzene(
-    mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [3 4 "2"] [4 5 "1"] [5 0 "2"]]}"#),
-    6
-)]
-#[case::cyclohexane(
-    mol_dsl!(r#"{:atoms ["C" "C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]}"#),
-    12
-)]
-#[case::chiral_tetrahedral(
-    mol_dsl!(r#"{:atoms ["C #h1" "F" "Cl" "Br"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th1"}]}"#),
-    1
-)]
-#[case::tetrahedral_methane_a4(
-    mol_dsl!(r#"{:atoms ["C" "H" "H" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#),
-    12
-)]
-#[case::tetrahedral_methane_with_methyl_stabilizer(
-    mol_dsl!(r#"{:atoms ["C" "H" "H" "H" "C" "H" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"] [4 5 "1"] [4 6 "1"] [4 7 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#),
-    18
-)]
-#[case::rr_tartaric_c2(
-    mol_dsl!(r#"{:atoms ["C #h1" "O #h1" "C #h0" "C #h1" "O #h1" "C #h0"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [3 4 "1"] [3 5 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"} {:site 3 :ligands [4 5 0 [:h 3]] :attrs "Th0"}]}"#),
-    2
-)]
-#[case::meso_tartaric_trivial(
-    mol_dsl!(r#"{:atoms ["C #h1" "O #h1" "C #h0" "C #h1" "O #h1" "C #h0"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [3 4 "1"] [3 5 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"} {:site 3 :ligands [4 5 0 [:h 3]] :attrs "Th1"}]}"#),
-    1
-)]
-#[case::cis_trans_symmetric_alkene_c2(
-    mol_dsl!(r#"{:atoms ["C" "C" "F" "Cl" "F" "Cl"] :bonds [[0 1 "2"] [0 2 "1"] [0 3 "1"] [1 4 "1"] [1 5 "1"]] :stereo-bonds [{:site 0 :ligands [2 3 4 5] :attrs "Ct0"}]}"#),
-    2
-)]
-#[case::cis_trans_single_end_swap_excluded(
-    mol_dsl!(r#"{:atoms ["C" "C" "F" "F" "Cl" "Br"] :bonds [[0 1 "2"] [0 2 "1"] [0 3 "1"] [1 4 "1"] [1 5 "1"]] :stereo-bonds [{:site 0 :ligands [2 3 4 5] :attrs "Ct0"}]}"#),
-    1
-)]
-#[case::aromatic_nonuniform_electrons(
-    mol_dsl!(r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#),
-    2
-)]
-#[case::atom_constraint_included(
-    mol_dsl!(r#"{:atoms ["C#R1" "C"] :bonds [[0 1 "1"]]}"#),
-    1
-)]
-#[case::malformed_aromatic_electron_length_fallback(
-    Molecule::from_entries(MoleculeEntries {
-        atoms: vec![AtomForm::from_element(Element::C); 3],
-        aromatic: vec![(
-            vec![AtomId(0), AtomId(1), AtomId(2)],
-            AromaticSystemForm::new(ElectronCountsForm::Lit(vec![1, 1])),
-        )],
-        ..Default::default()
-    }),
-    1
-)]
-fn test_molecule_proper_generators(#[case] molecule: Molecule, #[case] expected_order: usize) {
-    let atom_count = molecule.atoms().count();
-    let incidence = molecule.incidence_graph(IncidenceLevel::Constitution);
+#[fixture]
+fn proper_generator_cases() -> Vec<(&'static str, Molecule, usize)> {
+    vec![
+        (
+            "benzene",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"] [3 4 "2"] [4 5 "1"] [5 0 "2"]]}"#
+            ),
+            6,
+        ),
+        (
+            "cyclohexane",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C" "C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]}"#
+            ),
+            12,
+        ),
+        (
+            "chiral_tetrahedral",
+            mol_dsl!(
+                r#"{:atoms ["C #h1" "F" "Cl" "Br"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th1"}]}"#
+            ),
+            1,
+        ),
+        (
+            "tetrahedral_methane_a4",
+            mol_dsl!(
+                r#"{:atoms ["C" "H" "H" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#
+            ),
+            12,
+        ),
+        (
+            "tetrahedral_methane_with_methyl_stabilizer",
+            mol_dsl!(
+                r#"{:atoms ["C" "H" "H" "H" "C" "H" "H" "H"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"] [4 5 "1"] [4 6 "1"] [4 7 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#
+            ),
+            18,
+        ),
+        (
+            "rr_tartaric_c2",
+            mol_dsl!(
+                r#"{:atoms ["C #h1" "O #h1" "C #h0" "C #h1" "O #h1" "C #h0"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [3 4 "1"] [3 5 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"} {:site 3 :ligands [4 5 0 [:h 3]] :attrs "Th0"}]}"#
+            ),
+            2,
+        ),
+        (
+            "meso_tartaric_trivial",
+            mol_dsl!(
+                r#"{:atoms ["C #h1" "O #h1" "C #h0" "C #h1" "O #h1" "C #h0"] :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [3 4 "1"] [3 5 "1"]] :stereo-atoms [{:site 0 :ligands [1 2 3 [:h 0]] :attrs "Th0"} {:site 3 :ligands [4 5 0 [:h 3]] :attrs "Th1"}]}"#
+            ),
+            1,
+        ),
+        (
+            "cis_trans_symmetric_alkene_c2",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "F" "Cl" "F" "Cl"] :bonds [[0 1 "2"] [0 2 "1"] [0 3 "1"] [1 4 "1"] [1 5 "1"]] :stereo-bonds [{:site 0 :ligands [2 3 4 5] :attrs "Ct0"}]}"#
+            ),
+            2,
+        ),
+        (
+            "cis_trans_single_end_swap_excluded",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "F" "F" "Cl" "Br"] :bonds [[0 1 "2"] [0 2 "1"] [0 3 "1"] [1 4 "1"] [1 5 "1"]] :stereo-bonds [{:site 0 :ligands [2 3 4 5] :attrs "Ct0"}]}"#
+            ),
+            1,
+        ),
+        (
+            "aromatic_nonuniform_electrons",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C"] :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]] :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#
+            ),
+            2,
+        ),
+        (
+            "atom_constraint_included",
+            mol_dsl!(r#"{:atoms ["C#R1" "C"] :bonds [[0 1 "1"]]}"#),
+            1,
+        ),
+        (
+            "malformed_aromatic_electron_length_fallback",
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C); 3],
+                aromatic: vec![(
+                    vec![AtomId(0), AtomId(1), AtomId(2)],
+                    AromaticSystemForm::new(ElectronCountsForm::Lit(vec![1, 1])),
+                )],
+                ..Default::default()
+            }),
+            1,
+        ),
+    ]
+}
 
-    let trail_atom_gens = molecule.proper_generators(
-        DescriptionLevel::Structure,
-        IncidenceLevel::Topology,
-        AutomorphismAlgorithm::TrailIr,
-    );
-    let nauty_atom_gens = molecule.proper_generators(
-        DescriptionLevel::Structure,
-        IncidenceLevel::Topology,
-        AutomorphismAlgorithm::Nauty,
-    );
-    assert_eq!(trail_atom_gens.level(), DescriptionLevel::Structure);
-    assert_eq!(trail_atom_gens.domain(), IncidenceLevel::Topology);
-    assert_eq!(trail_atom_gens.node_count(), atom_count);
-    let trail_atoms = subgroup_elements(atom_count, trail_atom_gens.as_raw());
-    let nauty_atoms = subgroup_elements(atom_count, nauty_atom_gens.as_raw());
-    assert_eq!(trail_atoms, nauty_atoms);
-    assert_eq!(trail_atoms.len(), expected_order);
-
-    let trail_inc_gens = molecule.proper_generators(
-        DescriptionLevel::Structure,
-        IncidenceLevel::Constitution,
-        AutomorphismAlgorithm::TrailIr,
-    );
-    let nauty_inc_gens = molecule.proper_generators(
-        DescriptionLevel::Structure,
-        IncidenceLevel::Constitution,
-        AutomorphismAlgorithm::Nauty,
-    );
-    assert_eq!(trail_inc_gens.level(), DescriptionLevel::Structure);
-    assert_eq!(trail_inc_gens.domain(), IncidenceLevel::Constitution);
-    assert_eq!(trail_inc_gens.node_count(), incidence.node_count());
-    let trail_inc = subgroup_elements(incidence.node_count(), trail_inc_gens.as_raw());
-    let nauty_inc = subgroup_elements(incidence.node_count(), nauty_inc_gens.as_raw());
-    assert_eq!(trail_inc, nauty_inc);
-    assert_eq!(trail_inc.len(), expected_order);
-
-    let trail_sym = molecule
+fn assert_proper_orbits(
+    molecule: &Molecule,
+    automorphism_algorithm: AutomorphismAlgorithm,
+    group: &BTreeSet<Vec<u32>>,
+    label: &str,
+) {
+    let symmetry = molecule
         .graph_symmetry(&GraphSymmetryConfig {
-            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
+            automorphism_algorithm,
             include_constraints: true,
-            ..GraphSymmetryConfig::default()
+            ..Default::default()
         })
         .into_graph_symmetry();
-
-    // Every orbit induced by `proper_generators(Structure, Topology)` agrees with `proper_orbit_of`.
     for atom in molecule.atoms().ids() {
-        let mut from_gens: Vec<AtomId> = trail_atoms
+        let orbit = group
             .iter()
             .map(|perm| AtomId(perm[atom.index()]))
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .collect();
-        from_gens.sort();
-        assert_eq!(from_gens, molecule.proper_orbit_of(&trail_sym, atom));
+            .collect::<Vec<_>>();
+        assert_eq!(
+            molecule.proper_orbit_of(&symmetry, atom),
+            orbit,
+            "{label}, {automorphism_algorithm:?}"
+        );
     }
-
-    let q_atom_trail = trail_atom_gens
-        .to_query_symmetry(molecule.raw_graph())
-        .map(|s| s.constraints().to_vec());
-    let q_atom_nauty = nauty_atom_gens
-        .to_query_symmetry(molecule.raw_graph())
-        .map(|s| s.constraints().to_vec());
-    assert_eq!(q_atom_trail, q_atom_nauty);
-
-    let q_inc_trail = trail_inc_gens
-        .to_query_symmetry(incidence.raw_graph())
-        .map(|s| s.constraints().to_vec());
-    let q_inc_nauty = nauty_inc_gens
-        .to_query_symmetry(incidence.raw_graph())
-        .map(|s| s.constraints().to_vec());
-    assert_eq!(q_inc_trail, q_inc_nauty);
 }
 
 #[rstest]
-#[case::aromatic_overlay_splits_at_constitution(
-    mol_dsl!(r#"{:atoms ["C" "C" "C"]
+fn test_molecule_proper_generators(proper_generator_cases: Vec<(&'static str, Molecule, usize)>) {
+    for (label, molecule, expected_order) in proper_generator_cases {
+        let incidence = molecule.incidence_graph(IncidenceLevel::Constitution);
+        for &algorithm in AutomorphismAlgorithm::VARIANTS {
+            for (domain, count) in [
+                (IncidenceLevel::Topology, molecule.atoms().count()),
+                (IncidenceLevel::Constitution, incidence.node_count()),
+            ] {
+                let generators =
+                    molecule.proper_generators(DescriptionLevel::Structure, domain, algorithm);
+                assert_eq!(generators.level(), DescriptionLevel::Structure, "{label}");
+                assert_eq!(generators.domain(), domain, "{label}");
+                assert_eq!(generators.node_count(), count, "{label}");
+                let group = subgroup_elements(count, generators.as_raw());
+                assert_eq!(
+                    group.len(),
+                    expected_order,
+                    "{label}, {algorithm:?}, {domain:?}"
+                );
+                if domain == IncidenceLevel::Topology {
+                    assert_proper_orbits(&molecule, algorithm, &group, label);
+                }
+            }
+        }
+    }
+}
+
+#[fixture]
+fn proper_generator_level_cases() -> Vec<(&'static str, Molecule, [usize; 4])> {
+    vec![
+        (
+            "aromatic_overlay_splits_at_constitution",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C"]
                  :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]]
-                 :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#),
-    [6, 2, 2, 2],
-)]
-#[case::tetrahedral_stereo_splits_at_structure(
-    mol_dsl!(r#"{:atoms ["C" "H" "H" "H" "H"]
+                 :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]}"#
+            ),
+            [6, 2, 2, 2],
+        ),
+        (
+            "tetrahedral_stereo_splits_at_structure",
+            mol_dsl!(
+                r#"{:atoms ["C" "H" "H" "H" "H"]
                  :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
-                 :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#),
-    [24, 24, 12, 12],
-)]
-#[case::overlay_free_asymmetric_path_splits_at_full(
-    mol_dsl!(r#"{:atoms ["C" "C" "C" "C"]
+                 :stereo-atoms [{:site 0 :ligands [1 2 3 4] :attrs "Th0"}]}"#
+            ),
+            [24, 24, 12, 12],
+        ),
+        (
+            "overlay_free_asymmetric_path_splits_at_full",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C" "C"]
                  :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]
-                 :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#),
-    [2, 2, 2, 1],
-)]
-#[case::overlay_free_endpoint_swap_path_preserved(
-    mol_dsl!(r#"{:atoms ["C" "C" "C" "C"]
+                 :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#
+            ),
+            [2, 2, 2, 1],
+        ),
+        (
+            "overlay_free_endpoint_swap_path_preserved",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C" "C"]
                  :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]
-                 :constraints [{:intramolecular [0 3]}]}"#),
-    [2, 2, 2, 2],
-)]
-#[case::overlay_free_symmetric_path_pair_preserved(
-    mol_dsl!(r#"{:atoms ["C" "C" "C" "C"]
+                 :constraints [{:intramolecular [0 3]}]}"#
+            ),
+            [2, 2, 2, 2],
+        ),
+        (
+            "overlay_free_symmetric_path_pair_preserved",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C" "C"]
                  :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 0 "1"]]
                  :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}
-                               {:path {:start 2 :end 3 :expr {:bond "*"}}}]}"#),
-    [8, 8, 8, 4],
-)]
-#[case::overlay_bearing_asymmetric_path_splits_at_full(
-    mol_dsl!(r#"{:atoms ["C" "C" "C" "C"]
+                               {:path {:start 2 :end 3 :expr {:bond "*"}}}]}"#
+            ),
+            [8, 8, 8, 4],
+        ),
+        (
+            "overlay_bearing_asymmetric_path_splits_at_full",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C" "C"]
                  :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 0 "1"]]
                  :aromatic-systems [{:atoms [0 1 2 3] :attrs "[1,1,1,1]"}]
-                 :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#),
-    [8, 8, 8, 2],
-)]
-#[case::overlay_bearing_endpoint_swap_path_preserved(
-    mol_dsl!(r#"{:atoms ["C" "C" "C"]
+                 :constraints [{:path {:start 0 :end 1 :expr {:bond "*"}}}]}"#
+            ),
+            [8, 8, 8, 2],
+        ),
+        (
+            "overlay_bearing_endpoint_swap_path_preserved",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C"]
                  :bonds [[0 1 "1"] [1 2 "1"] [2 0 "1"]]
                  :aromatic-systems [{:atoms [0 1 2] :attrs "[2,1,1]"}]
-                 :constraints [{:path {:start 1 :end 2 :expr {:bond "*"}}}]}"#),
-    [6, 2, 2, 2],
-)]
-#[case::global_connected_preserves_full_symmetry(
-    mol_dsl!(r#"{:atoms ["C" "C" "C" "C"]
+                 :constraints [{:path {:start 1 :end 2 :expr {:bond "*"}}}]}"#
+            ),
+            [6, 2, 2, 2],
+        ),
+        (
+            "global_connected_preserves_full_symmetry",
+            mol_dsl!(
+                r#"{:atoms ["C" "C" "C" "C"]
                  :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"]]
-                 :constraints [:connected]}"#),
-    [2, 2, 2, 2],
-)]
-#[case::stereo_referencing_constraint_splits_at_full(
-    Molecule::from_entries(MoleculeEntries {
-        atoms: vec![
-            AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
-            AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
-            AtomForm::from_element(Element::C).with_implicit_hydrogens(0),
-            AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
-            AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
-            AtomForm::from_element(Element::C).with_implicit_hydrogens(0),
-        ],
-        bonds: vec![
-            (AtomId(0), AtomId(1), BondForm::from_order(1)),
-            (AtomId(0), AtomId(2), BondForm::from_order(1)),
-            (AtomId(0), AtomId(3), BondForm::from_order(1)),
-            (AtomId(3), AtomId(4), BondForm::from_order(1)),
-            (AtomId(3), AtomId(5), BondForm::from_order(1)),
-        ],
-        stereo_atoms: vec![
-            (
-                AtomId(0),
-                vec![
-                    StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                 :constraints [:connected]}"#
+            ),
+            [2, 2, 2, 2],
+        ),
+        (
+            "stereo_referencing_constraint_splits_at_full",
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(0),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::O).with_implicit_hydrogens(1),
+                    AtomForm::from_element(Element::C).with_implicit_hydrogens(0),
                 ],
-                StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
-            ),
-            (
-                AtomId(3),
-                vec![
-                    StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(5), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
-                    StereoLigand::new(AtomId(3), StereoLigandKind::ImplicitHydrogen),
+                bonds: vec![
+                    (AtomId(0), AtomId(1), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(2), BondForm::from_order(1)),
+                    (AtomId(0), AtomId(3), BondForm::from_order(1)),
+                    (AtomId(3), AtomId(4), BondForm::from_order(1)),
+                    (AtomId(3), AtomId(5), BondForm::from_order(1)),
                 ],
-                StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
-            ),
-        ],
-        constraints: vec![Constraint::StereoAtom(
-            StereoAtomId(0),
-            StereoKind::Tetrahedral,
-            StereoAtomConstraintForm::Stereogenicity(StereogenicityForm::Lit(
-                Stereogenicity::Stereogenic,
-            )),
-        )]
-        .into(),
-        ..Default::default()
-    }),
-    [2, 2, 2, 1],
-)]
-#[case::invalid_path_atom_reference_fallback(
-    {
-        let mut molecule = mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#);
-        molecule.push_constraint(Constraint::Molecule(MoleculeConstraint::Path {
-            start: AtomId(0),
-            end: AtomId(99),
-            expr: PathExpr::bond(BondForm::default()),
-        }));
-        molecule
-    },
-    [2, 2, 2, 1],
-)]
-#[case::invalid_stereo_constraint_reference_fallback(
-    {
-        let mut molecule = mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#);
-        molecule.push_constraint(Constraint::StereoAtom(
-            StereoAtomId(0),
-            StereoKind::Tetrahedral,
-            StereoAtomConstraintForm::Stereogenicity(StereogenicityForm::Lit(
-                Stereogenicity::Stereogenic,
-            )),
-        ));
-        molecule
-    },
-    [2, 2, 2, 1],
-)]
-#[case::contradictory_path_constraint_fallback(
-    Molecule::from_entries(MoleculeEntries {
-        atoms: vec![AtomForm::from_element(Element::C); 2],
-        bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
-        constraints: vec![Constraint::Molecule(MoleculeConstraint::Path {
-            start: AtomId(0),
-            end: AtomId(1),
-            expr: PathExpr::repeat(
-                PathExpr::bond(BondForm::default()),
-                NumForm::LitSet(Box::default()),
-            ),
-        })]
-        .into(),
-        ..Default::default()
-    }),
-    [2, 2, 2, 1],
-)]
-fn test_molecule_proper_generators_levels(
-    #[case] molecule: Molecule,
-    #[case] expected_orders: [usize; 4],
-) {
+                stereo_atoms: vec![
+                    (
+                        AtomId(0),
+                        vec![
+                            StereoLigand::new(AtomId(1), StereoLigandKind::Atom),
+                            StereoLigand::new(AtomId(2), StereoLigandKind::Atom),
+                            StereoLigand::new(AtomId(3), StereoLigandKind::Atom),
+                            StereoLigand::new(AtomId(0), StereoLigandKind::ImplicitHydrogen),
+                        ],
+                        StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                    ),
+                    (
+                        AtomId(3),
+                        vec![
+                            StereoLigand::new(AtomId(4), StereoLigandKind::Atom),
+                            StereoLigand::new(AtomId(5), StereoLigandKind::Atom),
+                            StereoLigand::new(AtomId(0), StereoLigandKind::Atom),
+                            StereoLigand::new(AtomId(3), StereoLigandKind::ImplicitHydrogen),
+                        ],
+                        StereoAtomForm::new(StereoKind::Tetrahedral, 0_u32),
+                    ),
+                ],
+                constraints: vec![Constraint::StereoAtom(
+                    StereoAtomId(0),
+                    StereoKind::Tetrahedral,
+                    StereoAtomConstraintForm::Stereogenicity(StereogenicityForm::Lit(
+                        Stereogenicity::Stereogenic,
+                    )),
+                )]
+                .into(),
+                ..Default::default()
+            }),
+            [2, 2, 2, 1],
+        ),
+        (
+            "invalid_path_atom_reference_fallback",
+            {
+                let mut molecule = mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#);
+                molecule.push_constraint(Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(99),
+                    expr: PathExpr::bond(BondForm::default()),
+                }));
+                molecule
+            },
+            [2, 2, 2, 1],
+        ),
+        (
+            "invalid_stereo_constraint_reference_fallback",
+            {
+                let mut molecule = mol_dsl!(r#"{:atoms ["C" "C"] :bonds [[0 1 "1"]]}"#);
+                molecule.push_constraint(Constraint::StereoAtom(
+                    StereoAtomId(0),
+                    StereoKind::Tetrahedral,
+                    StereoAtomConstraintForm::Stereogenicity(StereogenicityForm::Lit(
+                        Stereogenicity::Stereogenic,
+                    )),
+                ));
+                molecule
+            },
+            [2, 2, 2, 1],
+        ),
+        (
+            "contradictory_path_constraint_fallback",
+            Molecule::from_entries(MoleculeEntries {
+                atoms: vec![AtomForm::from_element(Element::C); 2],
+                bonds: vec![(AtomId(0), AtomId(1), BondForm::from_order(1))],
+                constraints: vec![Constraint::Molecule(MoleculeConstraint::Path {
+                    start: AtomId(0),
+                    end: AtomId(1),
+                    expr: PathExpr::repeat(
+                        PathExpr::bond(BondForm::default()),
+                        NumForm::LitSet(Box::default()),
+                    ),
+                })]
+                .into(),
+                ..Default::default()
+            }),
+            [2, 2, 2, 1],
+        ),
+    ]
+}
+
+fn proper_generator_domains(
+    molecule: &Molecule,
+    orders: [usize; 4],
+) -> impl Iterator<Item = (DescriptionLevel, IncidenceLevel, usize, usize)> {
     let levels = [
         DescriptionLevel::Topology,
         DescriptionLevel::Constitution,
         DescriptionLevel::Structure,
         DescriptionLevel::Full,
     ];
-    let atom_count = molecule.atoms().count();
-    let const_count = molecule
-        .incidence_graph(IncidenceLevel::Constitution)
-        .node_count();
-    let full_count = molecule.incidence_graph(IncidenceLevel::Full).node_count();
-
-    for (level, expected_order) in levels.into_iter().zip(expected_orders) {
-        let trail_atoms = molecule.proper_generators(
-            level,
+    let domains = [
+        (
+            DescriptionLevel::Topology,
             IncidenceLevel::Topology,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let nauty_atoms = molecule.proper_generators(
-            level,
-            IncidenceLevel::Topology,
-            AutomorphismAlgorithm::Nauty,
-        );
-        let trail_atom_group = subgroup_elements(atom_count, trail_atoms.as_raw());
-        let nauty_atom_group = subgroup_elements(atom_count, nauty_atoms.as_raw());
-        assert_eq!(trail_atom_group, nauty_atom_group);
-        assert_eq!(trail_atom_group.len(), expected_order);
-
-        if level >= DescriptionLevel::Constitution {
-            let trail_const = molecule.proper_generators(
-                level,
-                IncidenceLevel::Constitution,
-                AutomorphismAlgorithm::TrailIr,
-            );
-            let nauty_const = molecule.proper_generators(
-                level,
-                IncidenceLevel::Constitution,
-                AutomorphismAlgorithm::Nauty,
-            );
-            let trail_const_group = subgroup_elements(const_count, trail_const.as_raw());
-            let nauty_const_group = subgroup_elements(const_count, nauty_const.as_raw());
-            assert_eq!(trail_const_group, nauty_const_group);
-            assert_eq!(trail_const_group.len(), expected_order);
-        }
-
-        if level >= DescriptionLevel::Structure {
-            let trail_full = molecule.proper_generators(
-                level,
-                IncidenceLevel::Full,
-                AutomorphismAlgorithm::TrailIr,
-            );
-            let nauty_full = molecule.proper_generators(
-                level,
-                IncidenceLevel::Full,
-                AutomorphismAlgorithm::Nauty,
-            );
-            let trail_full_group = subgroup_elements(full_count, trail_full.as_raw());
-            let nauty_full_group = subgroup_elements(full_count, nauty_full.as_raw());
-            assert_eq!(trail_full_group, nauty_full_group);
-            assert_eq!(trail_full_group.len(), expected_order);
-        }
-    }
-
-    // Public `GraphSymmetry` remains at `DescriptionLevel::Structure` and excludes molecule-level
-    // constraints.
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            include_constraints: true,
-            ..GraphSymmetryConfig::default()
+            molecule.atoms().count(),
+        ),
+        (
+            DescriptionLevel::Constitution,
+            IncidenceLevel::Constitution,
+            molecule
+                .incidence_graph(IncidenceLevel::Constitution)
+                .node_count(),
+        ),
+        (
+            DescriptionLevel::Structure,
+            IncidenceLevel::Full,
+            molecule.incidence_graph(IncidenceLevel::Full).node_count(),
+        ),
+    ];
+    levels
+        .into_iter()
+        .zip(orders)
+        .flat_map(move |(level, order)| {
+            domains
+                .into_iter()
+                .filter(move |&(minimum, _, _)| level >= minimum)
+                .map(move |(_, domain, count)| (level, domain, count, order))
         })
-        .into_graph_symmetry();
-    let structure_group = subgroup_elements(
-        atom_count,
-        molecule
-            .proper_generators(
-                DescriptionLevel::Structure,
-                IncidenceLevel::Topology,
-                AutomorphismAlgorithm::TrailIr,
-            )
-            .as_raw(),
-    );
-    for atom in molecule.atoms().ids() {
-        let expected_orbit: Vec<AtomId> = structure_group
-            .iter()
-            .map(|perm| AtomId(perm[atom.index()]))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        assert_eq!(molecule.proper_orbit_of(&symmetry, atom), expected_orbit);
+}
+
+#[rstest]
+fn test_molecule_proper_generators_levels(
+    proper_generator_level_cases: Vec<(&'static str, Molecule, [usize; 4])>,
+) {
+    for (label, molecule, expected_orders) in proper_generator_level_cases {
+        for (level, domain, count, order) in proper_generator_domains(&molecule, expected_orders) {
+            for &algorithm in AutomorphismAlgorithm::VARIANTS {
+                let generators = molecule.proper_generators(level, domain, algorithm);
+                let group = subgroup_elements(count, generators.as_raw());
+                assert_eq!(
+                    group.len(),
+                    order,
+                    "{label}, {algorithm:?}, {level:?}, {domain:?}"
+                );
+                if level == DescriptionLevel::Structure && domain == IncidenceLevel::Topology {
+                    assert_proper_orbits(&molecule, algorithm, &group, label);
+                }
+            }
+        }
     }
 }

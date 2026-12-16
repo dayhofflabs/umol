@@ -1148,7 +1148,7 @@ mod tests {
     }
 
     #[rstest]
-    fn test_graph_visit_perfect_matchings_equivalence() {
+    fn test_graph_visit_perfect_matchings_parity() {
         let graph = Graph::new(6, &[[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3], [4, 5]]);
         let expected = graph.enumerate_perfect_matchings(BranchAndBound);
         let mut visited = Vec::new();
@@ -1198,7 +1198,7 @@ mod tests {
     }
 
     #[rstest]
-    fn test_graph_visit_maximum_matchings_equivalence() {
+    fn test_graph_visit_maximum_matchings_parity() {
         let graph = Graph::new(4, &[[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]]);
         let expected = graph.enumerate_maximum_matchings(BranchAndBound);
         let mut visited = Vec::new();

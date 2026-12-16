@@ -213,7 +213,7 @@ proptest! {
     }
 
     #[test]
-    fn test_smiles_wildcard_chain_differential(input in wildcard_chain()) {
+    fn test_smiles_wildcard_chain_parity(input in wildcard_chain()) {
         let basic = Smiles::parse_bytes(&input)
             .expect("generated wildcard chain should parse")
             .into_table_ir();

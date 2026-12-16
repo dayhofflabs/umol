@@ -10,8 +10,7 @@ use criterion::{BenchmarkId, Criterion};
 use umol_chem::element::Element;
 use umol_graph::ops::model::StereoModel;
 use umol_graph::ops::stereo::{StereoDerivation, StereoPerceiver, StereoSelection, StereoSite};
-use umol_graph::ops::validate::StereoConformanceValidator;
-use umol_graph_core::AutomorphismAlgorithm;
+use umol_graph::ops::validate::{StereoConformanceValidator, StereoValidateConfig};
 use umol_graph_ir::ir::{
     AtomConstraintForm, AtomForm, AtomId, BondConstraintForm, BondForm, BondId, CisTransStereoForm,
     ElementForm, Entity, GraphSymmetryConfig, LigandPermutation, Molecule, MoleculeEntries,
@@ -292,7 +291,8 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
     let model = StereoModel::default();
     let perceiver = StereoPerceiver::new(&model);
     let config = GraphSymmetryConfig::default();
-    eprintln!("stereo_config\talgorithm=Nauty\tinclude_constraints=false\tmax_classification_trials=4096\tminimum_ring_size={}", model.stereo_bond_min_ring_size);
+    eprintln!("stereo_config\talgorithm={:?}\tinclude_constraints={}\tmax_classification_trials={}\tminimum_ring_size={}",
+        config.automorphism_algorithm, config.include_constraints, config.max_classification_trials, model.stereo_bond_min_ring_size);
     eprintln!("stereo_columns\tcase\tatoms\tbonds\tstereo_atoms\tstereo_bonds\tring_size\tproper_atom_orbits_size_count\tconfigurations\tperceived_atoms\tperceived_bonds\tinconsistencies\tclassifications");
     let mut recognition_cases = Vec::new();
     for (name, molecule, ring_size, _) in &cases {
@@ -360,9 +360,9 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
             perceiver.recognize(
                 &source,
                 &selection,
-                AutomorphismAlgorithm::TrailIr,
+                config.automorphism_algorithm,
                 RingConfig::default(),
-                4096
+                config.max_classification_trials
             ),
             Ok(expected.clone()),
             "{name}"
@@ -702,9 +702,9 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
             perceiver.recognize(
                 &source,
                 &filtered_selection,
-                AutomorphismAlgorithm::TrailIr,
+                config.automorphism_algorithm,
                 RingConfig::default(),
-                4096
+                config.max_classification_trials
             ),
             Ok(filtered)
         );
@@ -719,9 +719,9 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
                         .recognize(
                             black_box(&source),
                             black_box(&selection),
-                            AutomorphismAlgorithm::TrailIr,
+                            config.automorphism_algorithm,
                             RingConfig::default(),
-                            4096,
+                            config.max_classification_trials,
                         )
                         .unwrap(),
                 )
@@ -734,9 +734,9 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
                         .recognize(
                             black_box(&source),
                             black_box(&filtered_selection),
-                            AutomorphismAlgorithm::TrailIr,
+                            config.automorphism_algorithm,
                             RingConfig::default(),
-                            4096,
+                            config.max_classification_trials,
                         )
                         .unwrap(),
                 )
@@ -782,7 +782,13 @@ pub(super) fn bench_stereo(c: &mut Criterion) {
             });
         });
     }
-    let validator = StereoConformanceValidator::new(&model);
+    let validator = StereoConformanceValidator::with_config(
+        &model,
+        StereoValidateConfig {
+            automorphism_algorithm: config.automorphism_algorithm,
+            ..Default::default()
+        },
+    );
     for (name, molecule) in [
         (
             "chlorofluoropropane",

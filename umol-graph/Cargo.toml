@@ -66,6 +66,7 @@ bench = false
 
 [features]
 conformance = []
+nauty = ["umol-graph-ir/nauty"]
 proptest = []
 
 [dependencies]
@@ -75,7 +76,7 @@ clap = { version = "4", features = ["derive"] }
 murmur3 = "0.5"
 nalgebra = "0.34.0"
 smallvec = "1.15.1"
-rand = "0.10.3"
+rand = { version = "0.10.3", default-features = false }
 rand_chacha = "0.10"
 regex = "1.11.2"
 serde = { version = "1.0.221", features = ["derive"] }

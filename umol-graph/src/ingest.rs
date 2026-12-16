@@ -369,8 +369,9 @@ mod tests {
     use std::error::Error as _;
 
     use rstest::rstest;
+    use strum::VariantArray;
     use umol_chem::element::Element;
-    use umol_graph_core::{NodeId, Remapping};
+    use umol_graph_core::{AutomorphismAlgorithm, NodeId, Remapping};
     use umol_graph_ir::ir::{
         AromaticSystemId, AromaticValenceForm, AtomForm, AtomId, BondId, BooleanForm, Canonicalize,
         CanonicalizeContext, CisTransStereoForm, Deltas, ElectronCountsForm, Entity,
@@ -1052,9 +1053,7 @@ mod tests {
             valence: ValenceModel::smiles(),
             ..ChemistryModel::default()
         };
-        let context = CanonicalizeContext {
-            automorphism_algorithm: umol_graph_core::AutomorphismAlgorithm::Nauty,
-        };
+
         for is_reverse in [true, false] {
             let mut reordered = table.clone();
             if is_reverse {
@@ -1070,7 +1069,12 @@ mod tests {
                 }
             }
             let actual = interpret_molecule(&reordered, &model, &ResolveConfig::default()).unwrap();
-            assert!(actual.canonical_eq(&expected, &context));
+            for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+                let context = CanonicalizeContext {
+                    automorphism_algorithm,
+                };
+                assert!(actual.canonical_eq(&expected, &context));
+            }
         }
     }
 
@@ -1101,10 +1105,13 @@ mod tests {
             ..ChemistryModel::default()
         };
         let actual = interpret_molecule(&table, &model, &ResolveConfig::default()).unwrap();
-        let context = CanonicalizeContext {
-            automorphism_algorithm: umol_graph_core::AutomorphismAlgorithm::Nauty,
-        };
-        assert!(actual.canonical_eq(&expected, &context));
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            assert!(actual.canonical_eq(&expected, &context));
+        }
     }
 
     #[rstest]
@@ -1370,10 +1377,13 @@ mod tests {
     fn test_ingest_smiles_stereo(#[case] left: &str, #[case] right: &str, #[case] expected: bool) {
         let left = ingest_smiles(left).unwrap();
         let right = ingest_smiles(right).unwrap();
-        let context = CanonicalizeContext {
-            automorphism_algorithm: umol_graph_core::AutomorphismAlgorithm::Nauty,
-        };
-        assert_eq!(left.canonical_eq(&right, &context), expected);
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            assert_eq!(left.canonical_eq(&right, &context), expected);
+        }
     }
 
     #[rstest]
@@ -2330,10 +2340,13 @@ mod tests {
     fn test_ingest_reaction_smiles_stereo(#[case] input: &str, #[case] expected: bool) {
         let reaction = ingest_reaction_smiles(input).unwrap();
         let span = reaction.to_reaction_span().unwrap();
-        let context = CanonicalizeContext {
-            automorphism_algorithm: umol_graph_core::AutomorphismAlgorithm::Nauty,
-        };
-        assert_eq!(span.lhs().canonical_eq(&span.rhs(), &context), expected);
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            assert_eq!(span.lhs().canonical_eq(&span.rhs(), &context), expected);
+        }
     }
 
     #[rstest]

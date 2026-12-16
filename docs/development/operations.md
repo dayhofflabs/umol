@@ -18,6 +18,23 @@ eligibility rules — belong in explicit chemistry models (`ChemistryModel`, `Va
 transforms, algorithms, or consumers. Pre-existing hardcoded chemistry tables are defects to flag,
 not precedent to emulate.
 
+### Automorphism algorithms
+
+Graph-core callers select an AutomorphismAlgorithm explicitly. TrailIr is always available.
+The `nauty` feature on `umol-graph-core` adds Nauty. `umol-graph` forwards the feature through
+`umol-graph-ir` to `umol-graph-core`. Higher-layer configs that provide a default select TrailIr
+even when both algorithms are available. Python enables both through the `graph` feature of
+`umol-py`. Stereo depiction in `umol-io` always uses TrailIr.
+
+Cargo unifies feature requests for the same graph-core dependency. A crate's
+`#[cfg(feature = "nauty")]` checks only that crate's feature. For example, enabling nauty
+directly on graph-core makes Nauty visible to graph-ir even if graph-ir's own feature is off.
+Downstream matches must include a catch-all arm when graph-core omits Nauty. With both variants
+available, a match can name them exhaustively.
+
+Both algorithms compute the same automorphism group. Generating sets, canonical labels and
+graph-core canonical key bytes can differ. Use the same algorithm when comparing those keys.
+
 ### Outcomes
 
 For operations using Result<Solution<T, C, U>, E>:
@@ -350,10 +367,10 @@ Failure channels remain owned by their respective stages.
 Substructure matching evaluates injective pattern-to-host embeddings under an explicit
 SubstructureMatchConfig selecting match_algorithm (GraphAndOverlays or Incidence),
 subgraph_isomorphism_algorithm (Vf2Rdkit, RayKirsch, BitsetRi, or Glasgow),
-relevant_cycle_algorithm, automorphism_algorithm (TrailIr or Nauty), reduce_pattern_symmetry, and
-reduce_host_symmetry. At the umol-graph-core layer callers always pass algorithms explicitly;
-higher-layer defaults (PatternFingerprinter and Python configs) select BitsetRi and TrailIr with
-both symmetry flags false.
+relevant_cycle_algorithm, automorphism_algorithm, reduce_pattern_symmetry, and
+reduce_host_symmetry. Python's SubstructureSearchConfig and ReactionApplicationConfig default
+to BitsetRi and TrailIr with both symmetry flags false. PatternFingerprinter defaults to
+BitsetRi and prepares its templates with TrailIr and both symmetry reductions disabled.
 
 ### Screening and enumeration
 
@@ -394,7 +411,7 @@ embedding per orbit under proper stereo-, overlay-, and constraint-preserving au
   `PreparedSubstructureHost::symmetry`, `PreparedSubstructureHost::trivial_symmetry`,
   `HostSymmetry::stabilize`, `HostSymmetry::map`, and `PreparedSubstructureHost::with_symmetry`.
   A single `HostSymmetry` instance is strategy-independent and yields identical match-orbit sets
-  across `GraphAndOverlays` and `Incidence`, all four `SubgraphIsomorphismAlgorithm` variants, both
+  across `GraphAndOverlays` and `Incidence`, all four `SubgraphIsomorphismAlgorithm` variants, all
   `AutomorphismAlgorithm` variants, all `PreparedSubstructurePattern::*_in_host` methods, and all
   `Reaction` / `PreparedReaction` `*_to_host` methods. Attached symmetry takes effect whenever
   `reduce_host_symmetry` is `true` (independently of `reduce_pattern_symmetry`, including
@@ -405,17 +422,21 @@ embedding per orbit under proper stereo-, overlay-, and constraint-preserving au
 
 ### Prepared carriers
 
-PreparedSubstructurePattern, PreparedSubstructureHost, and PreparedReaction are immutable,
-Arc-snapshotted carriers (`Send + Sync`, `O(1)` clone for PreparedSubstructureHost and
-PreparedReaction) that precompute query plans, predicate classes, screening masks, target bitsets,
-transparent lazy caches (incidence graph, relevant rings, localized-bond connected components via
-`ConnectedComponentsAlgorithm::Bfs`, and one unified `HostSymmetry` cache per
-`AutomorphismAlgorithm` shared across both matching strategies and `host.symmetry` without
-populating the incidence cache), and validated/normalized reaction deltas.
-`PreparedSubstructureHost::with_symmetry` shares the underlying snapshot and lazy caches in `O(1)`
-without populating any cache or mutating clones. Mutating source inputs after preparation has no
-effect, and prepared matching or application produces the exact same match order, products,
-correspondences, and error channels as the corresponding one-shot operations.
+PreparedSubstructurePattern, PreparedSubstructureHost, and PreparedReaction hold immutable
+snapshots and implement `Send + Sync`. PreparedSubstructureHost and PreparedReaction share
+their snapshots via `Arc` for `O(1)` cloning. Preparation precomputes query plans, predicate
+classes, screening masks and target bitsets. Reaction preparation also validates and normalizes
+deltas. Mutating source inputs after preparation has no effect. Prepared matching and application
+preserve the match order, products, correspondences and error channels of the corresponding
+one-shot operations.
+
+PreparedSubstructureHost lazily caches the incidence graph, relevant rings, localized-bond
+connected components via `ConnectedComponentsAlgorithm::Bfs`, and one `HostSymmetry`. The first
+call to `PreparedSubstructureHost::symmetry` or match that needs to compute host symmetry selects
+the automorphism algorithm. Both matching strategies and all clones reuse that result even when
+later calls select another algorithm. Calling `symmetry` leaves the incidence cache unchanged.
+`PreparedSubstructureHost::with_symmetry` shares the snapshot and caches in `O(1)` without
+populating them or mutating other clones. The attached symmetry bypasses the shared symmetry cache.
 
 PreparedReaction::new validates reaction-wide preconditions before preparing lhs, so
 ApplyPreconditionError is reported at construction and subsequent apply*, apply_to_host*, and

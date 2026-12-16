@@ -1,6 +1,7 @@
 //! Public construction and first-use boundaries for entity attributes.
 
 use rstest::rstest;
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_edn::{FromEdn, ToEdn};
 use umol_graph_core::{
@@ -80,18 +81,19 @@ fn test_molecule_electron_attributes(
     };
     assert_eq!(stored, &ElectronCountsForm::Lit(counts.clone()));
     assert_eq!(sum, NumForm::Lit(total));
-    assert_eq!(
-        molecule.clone().canonicalize(&CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty
-        }),
-        Err(MoleculeCanonicalizeError::Contradiction(Contradiction))
-    );
-    assert_eq!(
-        span.canonicalize(&CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty
-        }),
-        Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction))
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            molecule.clone().canonicalize(&context),
+            Err(MoleculeCanonicalizeError::Contradiction(Contradiction))
+        );
+        assert_eq!(
+            span.clone().canonicalize(&context),
+            Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction))
+        );
+    }
     assert_eq!(
         ElectronCountsForm::Lit(counts).reframe_by(&DynPermutation::identity(3)),
         None
@@ -178,27 +180,32 @@ fn test_molecule_stereo_attributes(#[case] degree: u32, #[case] form: StereoAtom
     assert_eq!(span.lhs(), molecule);
     assert_eq!(span.rhs(), molecule);
     assert_eq!(molecule.clone().edit().finish().unwrap(), molecule);
-    let context = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let canonical_molecule = molecule.clone().canonicalize(&context);
-    let canonical_span = span.canonicalize(&context);
-    // Malformed symbolic actions require panic freedom, not a particular result.
-    if !matches!(
-        form.configuration,
-        StereoConfigurationForm::Kinded(_, StereoCoset::Term(_))
-    ) {
-        assert_eq!(
-            canonical_molecule,
-            Err(MoleculeCanonicalizeError::Contradiction(Contradiction))
-        );
-        assert_eq!(
-            canonical_span,
-            Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction))
-        );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let canonical_molecule = molecule.clone().canonicalize(&context);
+        let canonical_span = span.clone().canonicalize(&context);
+        // Malformed symbolic actions require panic freedom, not a particular result.
+        if !matches!(
+            form.configuration,
+            StereoConfigurationForm::Kinded(_, StereoCoset::Term(_))
+        ) {
+            assert_eq!(
+                canonical_molecule,
+                Err(MoleculeCanonicalizeError::Contradiction(Contradiction))
+            );
+            assert_eq!(
+                canonical_span,
+                Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction))
+            );
+        }
+        // Symmetry is infallible; malformed attributes have no classification guarantee.
+        molecule.graph_symmetry(&GraphSymmetryConfig {
+            automorphism_algorithm,
+            ..Default::default()
+        });
     }
-    // Symmetry is infallible; malformed attributes have no classification guarantee.
-    molecule.graph_symmetry(&GraphSymmetryConfig::default());
 }
 
 #[rstest]
@@ -251,10 +258,12 @@ fn test_reaction_span_electron_attributes(
         };
         assert_eq!(stored, &ElectronCountsForm::Lit(expected));
     }
-    assert_eq!(
-        span.canonicalize(&CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        }),
-        Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction))
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            span.clone().canonicalize(&CanonicalizeContext {
+                automorphism_algorithm,
+            }),
+            Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction))
+        );
+    }
 }

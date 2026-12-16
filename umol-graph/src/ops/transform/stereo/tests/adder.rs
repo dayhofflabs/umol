@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use rstest::{fixture, rstest};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::{
@@ -20,7 +21,8 @@ use crate::ops::stereo::{
     StereoSite,
 };
 use crate::ops::transform::{
-    AddStereoConfig, AddStereoError, StereoAdder, StereoEnumerator, StereoRemover, Transformer,
+    AddStereoConfig, AddStereoError, EnumerateStereoConfig, StereoAdder, StereoEnumerator,
+    StereoRemover, Transformer,
 };
 
 #[fixture]
@@ -1099,45 +1101,57 @@ fn test_stereo_adder_transform_stereoisomers(#[case] dsl: &str, #[case] expected
         ..Default::default()
     });
     let model = StereoModel::default();
-    let added = StereoAdder::new(&model).transform(source).unwrap();
-    let sites = added
-        .stereo_atoms()
-        .iter()
-        .map(|stereo| StereoSite::Atom(stereo.site_id()))
-        .chain(
-            added
-                .stereo_bonds()
-                .iter()
-                .map(|stereo| StereoSite::Bond(stereo.site_id())),
-        )
-        .collect();
-    let context = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let mut distinct = Vec::new();
-    for molecule in StereoEnumerator::new(&model, sites).transform_iter(&added) {
-        assert_eq!(
-            StereoAdder::new(&model)
-                .transform(molecule.clone())
-                .unwrap(),
-            molecule
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let adder = StereoAdder::with_config(
+            &model,
+            AddStereoConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            },
         );
-        let canonical = molecule.canonicalize(&context).unwrap();
-        if !distinct.contains(&canonical) {
-            distinct.push(canonical);
+        let added = adder.transform(source.clone()).unwrap();
+        let sites = added
+            .stereo_atoms()
+            .iter()
+            .map(|stereo| StereoSite::Atom(stereo.site_id()))
+            .chain(
+                added
+                    .stereo_bonds()
+                    .iter()
+                    .map(|stereo| StereoSite::Bond(stereo.site_id())),
+            )
+            .collect();
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let mut distinct = Vec::new();
+        let enumerator = StereoEnumerator::with_config(
+            &model,
+            EnumerateStereoConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            },
+            sites,
+        );
+        for molecule in enumerator.transform_iter(&added) {
+            assert_eq!(adder.transform(molecule.clone()).unwrap(), molecule);
+            let canonical = molecule.canonicalize(&context).unwrap();
+            if !distinct.contains(&canonical) {
+                distinct.push(canonical);
+            }
         }
+        let chiral = distinct
+            .iter()
+            .filter(|molecule| {
+                molecule
+                    .graph_symmetry(&GraphSymmetryConfig {
+                        automorphism_algorithm,
+                        ..Default::default()
+                    })
+                    .is_chiral()
+            })
+            .count();
+        assert_eq!([distinct.len(), chiral, distinct.len() - chiral], expected);
+        assert_eq!(adder.transform(added.clone()).unwrap(), added);
     }
-    let chiral = distinct
-        .iter()
-        .filter(|molecule| {
-            molecule
-                .graph_symmetry(&GraphSymmetryConfig::default())
-                .is_chiral()
-        })
-        .count();
-    assert_eq!([distinct.len(), chiral, distinct.len() - chiral], expected);
-    assert_eq!(
-        StereoAdder::new(&model).transform(added.clone()).unwrap(),
-        added
-    );
 }

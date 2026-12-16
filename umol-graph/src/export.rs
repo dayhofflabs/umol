@@ -795,6 +795,7 @@ mod tests {
     use std::error::Error as _;
 
     use rstest::rstest;
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_graph_core::AutomorphismAlgorithm;
     use umol_graph_ir::ir::{
@@ -921,12 +922,12 @@ mod tests {
         let text = smiles.render().unwrap();
         assert_eq!(text, expected);
         let restored = ingest_smiles_with(&text, &io, &model, &config).unwrap();
-        assert!(original.canonical_eq(
-            &restored,
-            &CanonicalizeContext {
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            }
-        ));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            assert!(original.canonical_eq(&restored, &context));
+        }
     }
 
     #[rstest]
@@ -1280,12 +1281,12 @@ mod tests {
         let text = boundary.render().unwrap();
         assert_eq!(text, expected);
         let restored = ingest_reaction_smiles(&text).unwrap();
-        assert!(source.canonical_eq(
-            &restored,
-            &CanonicalizeContext {
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            }
-        ));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            assert!(source.canonical_eq(&restored, &context));
+        }
         assert_eq!(
             ReactionSmiles::convey(&restored, &model, &config, &SmilesIoConfig::opensmiles())
                 .unwrap(),
@@ -1414,10 +1415,13 @@ mod tests {
         );
         assert_eq!(export_smiles(&source), Ok(output.clone()));
         let restored = ingest_smiles(&output).unwrap();
-        let context = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        };
-        assert!(source.canonical_eq(&restored, &context));
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            assert!(source.canonical_eq(&restored, &context));
+        }
         assert_eq!(source, original);
     }
 
@@ -1516,10 +1520,13 @@ mod tests {
         );
         assert_eq!(export_reaction_smiles(&source), Ok(output.clone()));
         let restored = ingest_reaction_smiles(&output).unwrap();
-        let context = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        };
-        assert!(source.canonical_eq(&restored, &context));
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            assert!(source.canonical_eq(&restored, &context));
+        }
         assert_eq!(source, original);
     }
 

@@ -4,6 +4,8 @@
 //! in `strategy`, and operation-specific validation facilities remain under
 //! their operation module.
 
+#[path = "property/automorphism.rs"]
+mod automorphism;
 #[path = "property/common_subgraph.rs"]
 mod common_subgraph;
 #[path = "property/compact.rs"]

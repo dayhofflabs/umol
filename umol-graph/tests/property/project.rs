@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 use rstest::rstest;
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_chem::spin::SpinMultiplicity;
 use umol_graph::export::{
@@ -87,10 +88,11 @@ proptest! {
         prop_assert_eq!(&source, &original);
         let restored = ingest_smiles_with(&text, &io, &model, &config).unwrap();
         prop_assert_eq!(Validator::new(&model).validate(&restored), Ok(Solution::Determined(())));
-        let context = CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        };
-        prop_assert!(source.canonical_eq(&restored, &context));
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert!(source.canonical_eq(&restored, &context));
+        }
         let repeated = Smiles::convey(&restored, &model, &config, &io).unwrap().render_with(&io).unwrap();
         prop_assert_eq!(text, repeated);
     }
@@ -130,8 +132,11 @@ proptest! {
         prop_assert_eq!(export_reaction_smiles_with(&source, &io, &model, &config).unwrap(), text.as_str());
         prop_assert_eq!(&source, &original);
         let restored = ingest_reaction_smiles_with(&text, &io, &model, &config).unwrap();
-        let context = CanonicalizeContext { automorphism_algorithm: AutomorphismAlgorithm::Nauty };
-        prop_assert!(source.canonical_eq(&restored, &context));
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert!(source.canonical_eq(&restored, &context));
+        }
         let repeated = ReactionSmiles::convey(&restored, &model, &config, &io).unwrap().render().unwrap();
         prop_assert_eq!(text, repeated);
     }
@@ -714,7 +719,7 @@ proptest! {
         };
         let io = SmilesIoConfig::opensmiles();
         let raised = parse_mol_to_ir(&input).unwrap();
-        let context = CanonicalizeContext { automorphism_algorithm: AutomorphismAlgorithm::Nauty };
+
         for wildcards in [WildcardPolicy::Strict, WildcardPolicy::Admit] {
             let config = ResolveConfig { isotope: IsotopePolicy::Natural, wildcards, ..Default::default() };
             let mut source = raised.clone();
@@ -731,7 +736,10 @@ proptest! {
                 let expected = mol_dsl_concrete!(r#"{:atoms ["F#n3" "C#h" "C#h" "F#n3"]
                     :bonds [[0 1 "1"] [1 2 "2"] [2 3 "1"]]
                     :stereo-bonds [{:site 1 :ligands [0 [:h 1] 3 [:h 2]] :attrs "Ct*"}]}"#);
-                prop_assert!(source.canonical_eq(&expected, &context));
+                for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+                    let context = CanonicalizeContext { automorphism_algorithm };
+                    prop_assert!(source.canonical_eq(&expected, &context));
+                }
                 prop_assert_eq!(output, Err(SmilesOutputError::Render(
                     SmilesRenderError::UnsupportedBond { bond: 1, field: "Either" })));
             } else {
@@ -739,8 +747,11 @@ proptest! {
                 let expected = match state { 1 => "F/C=C\\F", 2 => "F/C=C/F", _ => "FC=CF" };
                 let expected = ingest_smiles_with(expected, &io, &model, &config).unwrap();
                 let restored = ingest_smiles_with(&text, &io, &model, &config).unwrap();
-                prop_assert!(source.canonical_eq(&expected, &context));
-                prop_assert!(source.canonical_eq(&restored, &context));
+                for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+                    let context = CanonicalizeContext { automorphism_algorithm };
+                    prop_assert!(source.canonical_eq(&expected, &context));
+                    prop_assert!(source.canonical_eq(&restored, &context));
+                }
                 prop_assert_eq!(export_smiles_with(&source, &io, &model, &config).unwrap(), text);
             }
             prop_assert_eq!(source, original);
@@ -774,8 +785,11 @@ proptest! {
         let original = source.clone();
         let text = export_reaction_smiles_with(&source, &io, &model, &config).unwrap();
         let restored = ingest_reaction_smiles_with(&text, &io, &model, &config).unwrap();
-        let context = CanonicalizeContext { automorphism_algorithm: AutomorphismAlgorithm::Nauty };
-        prop_assert!(source.canonical_eq(&restored, &context));
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert!(source.canonical_eq(&restored, &context));
+        }
         prop_assert_eq!(export_reaction_smiles_with(&source, &io, &model, &config).unwrap(), text.as_str());
         prop_assert_eq!(export_reaction_smiles_with(&restored, &io, &model, &config).unwrap(), text);
         prop_assert_eq!(source, original);
@@ -832,17 +846,25 @@ fn test_export_smiles_with_order(
         ..Default::default()
     };
     let io = SmilesIoConfig::opensmiles();
-    let context = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
+
     let first = ingest_smiles_with(first, &io, &model, &config).unwrap();
     let second = ingest_smiles_with(second, &io, &model, &config).unwrap();
-    assert!(first.canonical_eq(&second, &context));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert!(first.canonical_eq(&second, &context));
+    }
     for source in [first, second] {
         let original = source.clone();
         let text = export_smiles_with(&source, &io, &model, &config).unwrap();
         let restored = ingest_smiles_with(&text, &io, &model, &config).unwrap();
-        assert!(source.canonical_eq(&restored, &context), "{text}");
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            assert!(source.canonical_eq(&restored, &context), "{text}");
+        }
         assert_eq!(
             export_smiles_with(&source, &io, &model, &config),
             Ok(text.clone())
@@ -882,15 +904,23 @@ fn test_export_smiles_with_hydrogens(
     let io = SmilesIoConfig::opensmiles();
     let implicit = ingest_smiles_with(implicit, &io, &model, &config).unwrap();
     let actual = ingest_smiles_with(actual, &io, &model, &config).unwrap();
-    let context = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    assert!(!implicit.canonical_eq(&actual, &context));
+
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert!(!implicit.canonical_eq(&actual, &context));
+    }
     let implicit_text = export_smiles_with(&implicit, &io, &model, &config).unwrap();
     let actual_text = export_smiles_with(&actual, &io, &model, &config).unwrap();
     let implicit_restored = ingest_smiles_with(&implicit_text, &io, &model, &config).unwrap();
     let actual_restored = ingest_smiles_with(&actual_text, &io, &model, &config).unwrap();
-    assert!(implicit.canonical_eq(&implicit_restored, &context));
-    assert!(actual.canonical_eq(&actual_restored, &context));
-    assert!(!implicit_restored.canonical_eq(&actual_restored, &context));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert!(implicit.canonical_eq(&implicit_restored, &context));
+        assert!(actual.canonical_eq(&actual_restored, &context));
+        assert!(!implicit_restored.canonical_eq(&actual_restored, &context));
+    }
 }

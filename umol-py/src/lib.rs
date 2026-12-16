@@ -203,6 +203,7 @@ mod num;
 mod reaction;
 #[cfg(feature = "graph")]
 mod reaction_span;
+#[cfg(feature = "graph")]
 mod remap;
 #[cfg(feature = "graph")]
 mod resolve;

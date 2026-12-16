@@ -215,7 +215,7 @@ fn test_molecule_dsl_from_edn_atom_aliases() {
 }
 
 #[rstest]
-fn test_molecule_dsl_tree_streaming_metadata_equivalence() {
+fn test_molecule_dsl_tree_streaming_metadata_parity() {
     let source = r##"{:atoms [[:a "C"] :x] :bonds [{:id :b :atoms [:a 1] :attrs :single}] :atom-aliases [:x "N"]}"##;
     let tree = MoleculeDsl::from_edn(&read_string(source).unwrap()).unwrap();
     let streaming = MoleculeDsl::from_edn_str(source).unwrap();

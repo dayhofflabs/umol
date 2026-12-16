@@ -16,13 +16,15 @@ autobenches = false
 bench = false
 
 [features]
+nauty = ["dep:umol-nauty-sys"]
 proptest = []
 
 [dependencies]
 bitvec = "1.0.1"
 foldhash = "0.2.0"
 num-bigint = "0.4"
-umol-nauty-sys = { path = "../umol-nauty-sys", version = "0.12.0" }
+strum = { version = "0.28.0", features = ["derive"] }
+umol-nauty-sys = { path = "../umol-nauty-sys", version = "0.12.0", optional = true }
 
 [dev-dependencies]
 criterion = "0.8.1"
@@ -42,6 +44,7 @@ required-features = ["proptest"]
 [[bench]]
 name = "automorphism"
 harness = false
+required-features = ["nauty"]
 
 [[bench]]
 name = "common_subgraph"

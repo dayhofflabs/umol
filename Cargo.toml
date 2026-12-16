@@ -32,9 +32,6 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/dayhofflabs/umol"
 readme = "README.md"
 
-[workspace.dependencies]
-cc = "1.2.60"
-
 [profile.bench]
 debug = true
 

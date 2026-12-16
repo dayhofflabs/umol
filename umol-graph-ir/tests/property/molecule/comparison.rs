@@ -11,6 +11,7 @@ use std::fmt::Debug;
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence};
+use strum::VariantArray;
 use umol_graph_core::{AutomorphismAlgorithm, EdgeId, GraphRemapping, NodeId, Remapping};
 use umol_graph_ir::ir::{
     AromaticSystemId, AtomId, Canonicalize, CanonicalizeContext, Contradiction, DativeBondId,
@@ -23,12 +24,6 @@ use crate::strategies::{
     molecule_with_constraints_strategy, standardization_scenario_strategy,
     stereo_reframed_molecule_pair_strategy,
 };
-
-fn context() -> CanonicalizeContext {
-    CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    }
-}
 
 fn identity_remapping(molecule: &Molecule) -> MoleculeRemapping {
     fn identity<Id>(count: usize) -> Remapping<Id>
@@ -269,7 +264,6 @@ proptest! {
     fn test_molecule_canonical_eq_standardization(
         scenario in standardization_scenario_strategy(),
     ) {
-        let context = context();
         let source = scenario.molecule;
         let identical = source.clone();
         let normalized = source
@@ -284,16 +278,11 @@ proptest! {
             .clone()
             .reframe()
             .map_err(|_| TestCaseError::fail("generated molecule is intrinsically contradictory"))?;
-        let canonical = source.clone().canonicalize(&context).map_err(|error| {
-            TestCaseError::fail(format!("generated molecule did not canonicalize: {error}"))
-        })?;
         let renumbered = source.clone().remap(&scenario.remapping);
 
         prop_assert_eq!(&source, &identical);
         prop_assert!(source.normalized_eq(&identical));
         prop_assert!(source.framed_eq(&identical));
-        prop_assert!(source.canonical_eq(&identical, &context));
-
         prop_assert!(source.normalized_eq(&normalized));
         prop_assert_eq!(
             source.normalized_eq(&normalized),
@@ -306,21 +295,28 @@ proptest! {
         prop_assert!(source.framed_eq(&reframed));
         prop_assert_eq!(source.framed_eq(&reframed), reframed.framed_eq(&source),);
 
-        prop_assert!(source.canonical_eq(&reframed, &context));
-        prop_assert_eq!(
-            source.canonical_eq(&reframed, &context),
-            reframed.canonical_eq(&source, &context),
-        );
-        prop_assert!(reframed.canonical_eq(&renumbered, &context));
-        prop_assert!(source.canonical_eq(&renumbered, &context));
-        prop_assert!(renumbered.canonical_eq(&canonical, &context));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let canonical = source.clone().canonicalize(&context).map_err(|error| {
+                TestCaseError::fail(format!("generated molecule did not canonicalize: {error}"))
+            })?;
+            prop_assert!(source.canonical_eq(&identical, &context));
+
+            prop_assert!(source.canonical_eq(&reframed, &context));
+            prop_assert_eq!(
+                source.canonical_eq(&reframed, &context),
+                reframed.canonical_eq(&source, &context),
+            );
+            prop_assert!(reframed.canonical_eq(&renumbered, &context));
+            prop_assert!(source.canonical_eq(&renumbered, &context));
+            prop_assert!(renumbered.canonical_eq(&canonical, &context));
+        }
     }
 
     #[test]
     fn test_molecule_canonical_eq_contradiction(
         scenario in intrinsic_contradiction_scenario_strategy(),
     ) {
-        let context = context();
         let [first, second, third] = scenario.molecules;
 
         prop_assert_ne!(&first, &second);
@@ -333,13 +329,17 @@ proptest! {
         prop_assert!(!first.framed_eq(&second));
         prop_assert!(!second.framed_eq(&third));
         prop_assert!(!first.framed_eq(&third));
-        prop_assert!(first.canonical_eq(&first.clone(), &context));
-        prop_assert!(!first.canonical_eq(&second, &context));
-        prop_assert!(!second.canonical_eq(&third, &context));
-        prop_assert!(!first.canonical_eq(&third, &context));
-        prop_assert_eq!(
-            first.tracked_canonicalize(&context),
-            Err(MoleculeCanonicalizeError::Contradiction(Contradiction)),
-        );
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert!(first.canonical_eq(&first.clone(), &context));
+            prop_assert!(!first.canonical_eq(&second, &context));
+            prop_assert!(!second.canonical_eq(&third, &context));
+            prop_assert!(!first.canonical_eq(&third, &context));
+            prop_assert_eq!(
+                first.clone().tracked_canonicalize(&context),
+                Err(MoleculeCanonicalizeError::Contradiction(Contradiction)),
+            );
+        }
     }
 }

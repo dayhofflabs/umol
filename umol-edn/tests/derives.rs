@@ -906,7 +906,7 @@ fn test_record_from_edn_str_skipped(#[case] input: &str, #[case] offset: usize) 
 #[case::minimal(r#"{:name "a"}"#)]
 #[case::with_items(r#"{:name "a" :items [1 2]}"#)]
 #[case::all_fields(r#"{:name "a" :items [1] :tags #{"x"} :metadata {"k" 3} :label "l"}"#)]
-fn test_from_edn_str_agrees_with_from_edn_struct(#[case] input: &str) {
+fn test_config_from_edn_str_parity(#[case] input: &str) {
     let tree = read_string(input).unwrap();
     let via_tree = Config::from_edn(&tree).unwrap();
     let via_str = Config::from_edn_str(input).unwrap();
@@ -915,7 +915,7 @@ fn test_from_edn_str_agrees_with_from_edn_struct(#[case] input: &str) {
 
 #[rstest]
 #[case::renamed(r#"{:full-name "y" :qty 7}"#)]
-fn test_from_edn_str_agrees_with_from_edn_renamed(#[case] input: &str) {
+fn test_renamed_from_edn_str_parity(#[case] input: &str) {
     let tree = read_string(input).unwrap();
     let via_tree = Renamed::from_edn(&tree).unwrap();
     let via_str = Renamed::from_edn_str(input).unwrap();

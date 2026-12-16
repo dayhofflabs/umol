@@ -386,11 +386,37 @@ The Rust API references are organized by crate:
 [graph algorithms](https://docs.rs/umol-graph-core), and
 [format IO and depiction](https://docs.rs/umol-io).
 
+### Building from source
+
+With default features, the four libraries below build for WebAssembly without
+a target C or C++ compiler. Select them explicitly because a workspace build
+also includes native libraries and the Python bindings.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --locked --target wasm32-unknown-unknown --lib \
+    -p umol-graph-core -p umol-graph-ir -p umol-io -p umol-graph
+```
+
+The pure Rust `TrailIr` algorithm is always available for graph automorphisms
+and canonical labeling. For native builds, add `features = ["nauty"]` to a
+path dependency on `umol-graph`, `umol-graph-ir` or `umol-graph-core` to compile
+the vendored C backend. To build `umol-graph` with both algorithms, run
+
+```sh
+cargo build --locked -p umol-graph --lib --features nauty
+```
+
+Graph-core callers select an algorithm explicitly. Import `AutomorphismAlgorithm`
+from `umol_graph_core` and pass `AutomorphismAlgorithm::Nauty` to use the C
+backend. Higher-level configs still default to `TrailIr`. The Python bindings
+include both algorithms.
+
 ## External libraries
 
-umol uses [nauty](https://pallini.di.uniroma1.it/) (licensed under Apache 2.0 license),
-from Brendan McKay and Adolfo Piperno's nauty and Traces project, for graph automorphism
-computation and canonical labeling. Two-dimensional molecular layouts use
+The optional [nauty](https://pallini.di.uniroma1.it/) backend (Apache 2.0)
+comes from Brendan McKay and Adolfo Piperno's nauty and Traces project.
+Two-dimensional molecular layouts use
 [CoordGen](https://github.com/schrodinger/coordgenlibs) (licensed under BSD 3 Clause
 license), developed by Schrödinger. Versions, source provenance, and license locations are
 recorded in the [third-party code inventory](docs/third-party-code.md).

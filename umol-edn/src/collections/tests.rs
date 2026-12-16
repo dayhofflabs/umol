@@ -144,7 +144,7 @@ fn test_edn_set_contains_ref_cross_lifetime() {
 #[case::str(Edn::Str(Cow::Borrowed("test")))]
 #[case::keyword(Edn::Keyword(EdnKeyword::new("k")))]
 #[case::symbol(Edn::Symbol(EdnSymbol::new("s")))]
-fn test_edn_map_get_ref_agrees_with_get(#[case] key: Edn<'static>) {
+fn test_edn_map_get_ref_parity(#[case] key: Edn<'static>) {
     let mut m = EdnMap::new();
     m.insert(key.clone(), Edn::Int(1));
 
@@ -158,7 +158,7 @@ fn test_edn_map_get_ref_agrees_with_get(#[case] key: Edn<'static>) {
 #[case::int(Edn::Int(0))]
 #[case::float(Edn::Float(1.0))]
 #[case::keyword(Edn::Keyword(EdnKeyword::new("k")))]
-fn test_edn_set_contains_ref_agrees_with_contains(#[case] val: Edn<'static>) {
+fn test_edn_set_contains_ref_parity(#[case] val: Edn<'static>) {
     let mut s = EdnSet::new();
     s.insert(val.clone());
 

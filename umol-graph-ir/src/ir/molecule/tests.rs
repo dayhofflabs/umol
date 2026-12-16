@@ -7,6 +7,7 @@ use std::{io, iter};
 
 use pretty_assertions::assert_eq;
 use rstest::*;
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::{
     AutomorphismAlgorithm, BiconnectedComponentsAlgorithm, BipartiteMaximumMatchingAlgorithm,
@@ -3928,11 +3929,11 @@ fn test_molecule_enumerate_perfect_matchings(#[case] molecule: Molecule, #[case]
 #[case::ring_6(ring(6), 1)]
 #[case::chain_3(chain(3), 2)]
 fn test_molecule_automorphisms(#[case] molecule: Molecule, #[case] expected_orbits: usize) {
-    let auto = molecule
-        .graph()
-        .automorphisms(|_| 0u8, |_| 0u8, AutomorphismAlgorithm::Nauty);
-    assert_eq!(auto.orbit_count(), expected_orbits);
-    assert_eq!(auto.atom_count(), molecule.atoms().count());
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let auto = molecule.graph().automorphisms(|_| 0u8, |_| 0u8, algorithm);
+        assert_eq!(auto.orbit_count(), expected_orbits);
+        assert_eq!(auto.atom_count(), molecule.atoms().count());
+    }
 }
 
 #[rstest]
@@ -3943,10 +3944,10 @@ fn test_atom_automorphism_group_same_orbit(
     #[case] second: AtomId,
     #[case] expected: bool,
 ) {
-    let auto = molecule
-        .graph()
-        .automorphisms(|_| 0u8, |_| 0u8, AutomorphismAlgorithm::Nauty);
-    assert_eq!(auto.same_orbit(first, second), expected);
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let auto = molecule.graph().automorphisms(|_| 0u8, |_| 0u8, algorithm);
+        assert_eq!(auto.same_orbit(first, second), expected);
+    }
 }
 
 #[rstest]

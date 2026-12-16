@@ -3,6 +3,7 @@
 use std::ops::ControlFlow;
 
 use rstest::rstest;
+use strum::VariantArray;
 use umol_chem::element::Element;
 
 use super::*;
@@ -239,7 +240,7 @@ fn test_ordered_partition_refine(
         .collect::<Vec<_>>(),
     (0_u32..76).map(|index| (index * 3 + 1) % 5).collect(),
 )]
-fn test_ordered_partition_refine_active_cell_equivalence(
+fn test_ordered_partition_refine_active_cell_parity(
     #[case] atom_count: usize,
     #[case] edges: &[(u32, u32)],
     #[case] edge_colors: Vec<u32>,
@@ -321,14 +322,11 @@ fn test_canonical_search_stats(#[case] node_count: usize, #[case] expected: Cano
         key: order.to_vec(),
         entity_order: order.to_vec(),
     };
-    let actual = canonical_search(
-        &adapter,
-        adapter.node_colors(),
-        AutomorphismAlgorithm::Nauty,
-        &leaf_candidate,
-    );
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let actual = canonical_search(&adapter, adapter.node_colors(), algorithm, &leaf_candidate);
 
-    assert_eq!(actual.stats, expected);
+        assert_eq!(actual.stats, expected);
+    }
 }
 
 #[rstest]
@@ -350,24 +348,26 @@ fn test_visit_remapping_candidates(
         node_colors: vec![0; source_colors.len()],
         edge_colors: Vec::new(),
     };
-    let mut actual = Vec::new();
-    let flow: ControlFlow<()> = visit_remapping_candidates(
-        &adapter,
-        OrderedPartition::from_descriptors(&source_colors),
-        &adapter,
-        OrderedPartition::from_descriptors(&target_colors),
-        AutomorphismAlgorithm::Nauty,
-        &mut |images: &[NodeId]| {
-            actual.push(images.iter().map(|node| node.0).collect::<Vec<_>>());
-            ControlFlow::Continue(())
-        },
-        true,
-        &|generators| generators.clear(),
-    );
-    actual.sort();
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let mut actual = Vec::new();
+        let flow: ControlFlow<()> = visit_remapping_candidates(
+            &adapter,
+            OrderedPartition::from_descriptors(&source_colors),
+            &adapter,
+            OrderedPartition::from_descriptors(&target_colors),
+            algorithm,
+            &mut |images: &[NodeId]| {
+                actual.push(images.iter().map(|node| node.0).collect::<Vec<_>>());
+                ControlFlow::Continue(())
+            },
+            true,
+            &|generators| generators.clear(),
+        );
+        actual.sort();
 
-    assert_eq!(flow, ControlFlow::Continue(()));
-    assert_eq!(actual, expected);
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(actual, expected);
+    }
 }
 
 #[rstest]
@@ -379,34 +379,36 @@ fn test_visit_remapping_candidates_termination(#[case] accepted: Vec<NodeId>) {
         node_colors: vec![0; 3],
         edge_colors: Vec::new(),
     };
-    let partition = OrderedPartition {
-        cells: vec![vec![NodeId(0), NodeId(1), NodeId(2)]],
-    };
-    let mut found = false;
-    let mut calls_after_break = 0;
-    let flow = visit_remapping_candidates(
-        &adapter,
-        partition.clone(),
-        &adapter,
-        partition,
-        AutomorphismAlgorithm::Nauty,
-        &mut |images: &[NodeId]| {
-            if found {
-                calls_after_break += 1;
-            }
-            if images == accepted {
-                found = true;
-                ControlFlow::Break(images.to_vec())
-            } else {
-                ControlFlow::Continue(())
-            }
-        },
-        true,
-        &|generators| generators.clear(),
-    );
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let partition = OrderedPartition {
+            cells: vec![vec![NodeId(0), NodeId(1), NodeId(2)]],
+        };
+        let mut found = false;
+        let mut calls_after_break = 0;
+        let flow = visit_remapping_candidates(
+            &adapter,
+            partition.clone(),
+            &adapter,
+            partition,
+            algorithm,
+            &mut |images: &[NodeId]| {
+                if found {
+                    calls_after_break += 1;
+                }
+                if images == accepted {
+                    found = true;
+                    ControlFlow::Break(images.to_vec())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+            true,
+            &|generators| generators.clear(),
+        );
 
-    assert_eq!(flow, ControlFlow::Break(accepted));
-    assert_eq!((found, calls_after_break), (true, 0));
+        assert_eq!(flow, ControlFlow::Break(accepted.clone()));
+        assert_eq!((found, calls_after_break), (true, 0));
+    }
 }
 
 #[rstest]
@@ -562,26 +564,28 @@ fn test_automorphism_generators_project_incidence() {
         )],
         ..Default::default()
     });
-    let (span_incidence, span_gens) = span
-        .proper_generators(AutomorphismAlgorithm::TrailIr)
-        .expect("valid span yields generators");
-    let lhs_incidence = lhs.incidence_graph(IncidenceLevel::Constitution);
+    for &algorithm in AutomorphismAlgorithm::VARIANTS {
+        let (span_incidence, span_gens) = span
+            .proper_generators(algorithm)
+            .expect("valid span yields generators");
+        let lhs_incidence = lhs.incidence_graph(IncidenceLevel::Constitution);
 
-    let projected = span_gens.project_incidence(
-        &span_incidence,
-        &lhs_incidence,
-        IncidenceLevel::Constitution,
-    );
-    assert_eq!(projected.level(), DescriptionLevel::Full);
-    assert_eq!(projected.domain(), IncidenceLevel::Constitution);
-    assert_eq!(projected.node_count(), lhs_incidence.node_count());
-    assert!(!projected.is_trivial());
-    assert!(projected
-        .to_query_symmetry(lhs_incidence.raw_graph())
-        .is_some());
-    assert!(!projected
-        .to_target_symmetry(lhs_incidence.raw_graph())
-        .is_trivial());
+        let projected = span_gens.project_incidence(
+            &span_incidence,
+            &lhs_incidence,
+            IncidenceLevel::Constitution,
+        );
+        assert_eq!(projected.level(), DescriptionLevel::Full);
+        assert_eq!(projected.domain(), IncidenceLevel::Constitution);
+        assert_eq!(projected.node_count(), lhs_incidence.node_count());
+        assert!(!projected.is_trivial());
+        assert!(projected
+            .to_query_symmetry(lhs_incidence.raw_graph())
+            .is_some());
+        assert!(!projected
+            .to_target_symmetry(lhs_incidence.raw_graph())
+            .is_trivial());
+    }
 }
 
 #[rstest]

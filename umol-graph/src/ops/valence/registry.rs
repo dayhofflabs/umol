@@ -316,7 +316,9 @@ fn parse_entry(
 ///
 /// Panics if parsing fails or a pattern violates the registry entry invariant.
 ///
-/// ```ignore
+/// ```
+/// use umol_graph::registry;
+///
 /// let reg = registry!["H#v", "C#v4", "C#c+#v3"];
 /// ```
 #[macro_export]

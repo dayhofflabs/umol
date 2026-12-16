@@ -1,14 +1,18 @@
 //! Unit tests for reaction-span and reaction canonicalization.
 
+#[cfg(feature = "nauty")]
+mod parity;
+
 use std::ops::RangeInclusive;
 
 use rstest::{fixture, rstest};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_edn::FromEdn;
 use umol_graph_core::AutomorphismAlgorithm;
 
 use super::*;
-use crate::ir::canonicalize::tests::{canonicalize_context, explicitly_dense_equivalent};
+use crate::ir::canonicalize::tests::explicitly_dense_equivalent;
 use crate::ir::incidence::{IncidenceLevel, IncidenceNodeId};
 use crate::ir::{
     ArithExpr, AromaticSystemForm, AromaticSystemId, AtomConstraintForm, AtomDelta,
@@ -420,7 +424,6 @@ fn initial_color_span() -> ReactionSpan {
     }
 )]
 fn test_reaction_span_canonicalize_colors(
-    canonicalize_context: CanonicalizeContext,
     #[case] atom: EntitySpan<AtomForm>,
     #[case] expected_atom: EntitySpan<AtomForm>,
 ) {
@@ -432,11 +435,13 @@ fn test_reaction_span_canonicalize_colors(
         atoms: vec![expected_atom],
         ..Default::default()
     });
-    assert_eq!(
-        span.clone().canonicalize(&canonicalize_context),
-        Ok(expected.clone())
-    );
-    assert!(span.canonical_eq(&expected, &canonicalize_context));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(span.clone().canonicalize(&context), Ok(expected.clone()));
+        assert!(span.canonical_eq(&expected, &context));
+    }
 }
 
 #[rstest]
@@ -1198,359 +1203,423 @@ fn test_entity_order(#[case] span: ReactionSpan, #[case] expected: Vec<Entity>) 
     );
 }
 
-#[rstest]
-#[case::unchanged_atoms(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
-        ..Default::default()
-    }),
-    DescriptionLevel::Topology,
-    1..=1,
-)]
-#[case::added_atoms(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Added(AtomForm::from_element(Element::C)); 3],
-        ..Default::default()
-    }),
-    DescriptionLevel::Topology,
-    1..=1,
-)]
-#[case::removed_atoms(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Removed(AtomForm::from_element(Element::C)); 3],
-        ..Default::default()
-    }),
-    DescriptionLevel::Topology,
-    1..=1,
-)]
-#[case::modified_atom(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
-            EntitySpan::Modified {
-                lhs: AtomForm::from_element(Element::C),
-                rhs: AtomForm::from_element(Element::N),
-            },
-        ],
-        ..Default::default()
-    }),
-    DescriptionLevel::Topology,
-    1..=1,
-)]
-#[case::removed_and_added_bond(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
-        bonds: vec![
-            (AtomId(0), AtomId(1), EntitySpan::Added(BondForm::from_order(2))),
-            (AtomId(1), AtomId(2), EntitySpan::Removed(BondForm::from_order(1))),
-        ],
-        ..Default::default()
-    }),
-    DescriptionLevel::Topology,
-    1..=1,
-)]
-#[case::unchanged_dative_bond(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::N, Element::N, Element::B]
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .into(),
-        dative: vec![(
-            vec![AtomId(0), AtomId(1)],
-            AtomId(2),
-            EntitySpan::Unchanged(DativeBondForm::from_order(1)),
-        )],
-        ..Default::default()
-    }),
-    DescriptionLevel::Constitution,
-    1..=1,
-)]
-#[case::modified_dative_bond(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::N, Element::N, Element::B]
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .into(),
-        dative: vec![(
-            vec![AtomId(0), AtomId(1)],
-            AtomId(2),
-            EntitySpan::Modified {
-                lhs: DativeBondForm::from_order(1),
-                rhs: DativeBondForm::from_order(2),
-            },
-        )],
-        ..Default::default()
-    }),
-    DescriptionLevel::Constitution,
-    1..=1,
-)]
-#[case::unchanged_aromatic_system(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
-        aromatic: vec![(
-            vec![AtomId(0), AtomId(1), AtomId(2)],
-            EntitySpan::Unchanged(AromaticSystemForm::default()),
-        )],
-        ..Default::default()
-    }),
-    DescriptionLevel::Constitution,
-    1..=1,
-)]
-#[case::modified_aromatic_system(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
-        aromatic: vec![(
-            vec![AtomId(0), AtomId(1), AtomId(2)],
-            EntitySpan::Modified {
-                lhs: AromaticSystemForm::from_electrons(vec![1, 1, 1]),
-                rhs: AromaticSystemForm::from_electrons(vec![1, 1, 2]),
-            },
-        )],
-        ..Default::default()
-    }),
-    DescriptionLevel::Constitution,
-    1..=1,
-)]
-#[case::aromatic_electron_counts(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 5],
-        bonds: vec![
-            (AtomId(0), AtomId(1), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(1), AtomId(2), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(2), AtomId(3), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(3), AtomId(4), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(4), AtomId(0), EntitySpan::Unchanged(BondForm::from_order(1))),
-        ],
-        aromatic: vec![(
-            vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4)],
-            EntitySpan::Unchanged(AromaticSystemForm::from_electrons(vec![2, 1, 1, 1, 1])),
-        )],
-        ..Default::default()
-    }),
-    DescriptionLevel::Constitution,
-    1..=1,
-)]
-#[case::equal_stereocentres(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::C, Element::F, Element::Cl, Element::Br, Element::I]
-            .repeat(3)
-            .into_iter()
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .collect(),
-        bonds: [0, 5, 10]
-            .into_iter()
-            .flat_map(|site| {
-                (1..=4).map(move |ligand| {
+#[fixture]
+fn canonical_candidate_cases() -> Vec<(
+    &'static str,
+    ReactionSpan,
+    DescriptionLevel,
+    RangeInclusive<usize>,
+)> {
+    vec![
+        (
+            "unchanged_atoms",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
+                ..Default::default()
+            }),
+            DescriptionLevel::Topology,
+            1..=1,
+        ),
+        (
+            "added_atoms",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Added(AtomForm::from_element(Element::C)); 3],
+                ..Default::default()
+            }),
+            DescriptionLevel::Topology,
+            1..=1,
+        ),
+        (
+            "removed_atoms",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Removed(AtomForm::from_element(Element::C)); 3],
+                ..Default::default()
+            }),
+            DescriptionLevel::Topology,
+            1..=1,
+        ),
+        (
+            "modified_atom",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Unchanged(AtomForm::from_element(Element::C)),
+                    EntitySpan::Modified {
+                        lhs: AtomForm::from_element(Element::C),
+                        rhs: AtomForm::from_element(Element::N),
+                    },
+                ],
+                ..Default::default()
+            }),
+            DescriptionLevel::Topology,
+            1..=1,
+        ),
+        (
+            "removed_and_added_bond",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
+                bonds: vec![
                     (
-                        AtomId(site),
-                        AtomId(site + ligand),
-                        EntitySpan::Unchanged(BondForm::from_order(1)),
-                    )
-                })
-            })
-            .collect(),
-        stereo_atoms: vec![
-            (
-                AtomId(0),
-                [1, 2, 3, 4].map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-            (
-                AtomId(5),
-                [6, 7, 8, 9].map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-            (
-                AtomId(10),
-                [11, 12, 13, 14]
-                    .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
-                    .into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-        ],
-        ..Default::default()
-    }),
-    DescriptionLevel::Structure,
-    1..=1,
-)]
-#[case::lhs_configuration(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::C, Element::F, Element::Cl, Element::Br, Element::I]
-            .repeat(3)
-            .into_iter()
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .collect(),
-        bonds: [0, 5, 10]
-            .into_iter()
-            .flat_map(|site| {
-                (1..=4).map(move |ligand| {
+                        AtomId(0),
+                        AtomId(1),
+                        EntitySpan::Added(BondForm::from_order(2)),
+                    ),
                     (
-                        AtomId(site),
-                        AtomId(site + ligand),
-                        EntitySpan::Unchanged(BondForm::from_order(1)),
-                    )
-                })
-            })
-            .collect(),
-        stereo_atoms: vec![
-            (
-                AtomId(0),
-                [1, 2, 3, 4].map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-            (
-                AtomId(5),
-                [6, 7, 8, 9].map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-            (
-                AtomId(10),
-                [11, 12, 13, 14]
-                    .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                        AtomId(1),
+                        AtomId(2),
+                        EntitySpan::Removed(BondForm::from_order(1)),
+                    ),
+                ],
+                ..Default::default()
+            }),
+            DescriptionLevel::Topology,
+            1..=1,
+        ),
+        (
+            "unchanged_dative_bond",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::N, Element::N, Element::B]
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
                     .into(),
-                EntitySpan::Modified {
-                    lhs: StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
-                    rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
-                },
-            ),
-        ],
-        ..Default::default()
-    }),
-    DescriptionLevel::Structure,
-    2..=6,
-)]
-#[case::rhs_configuration(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::C, Element::F, Element::Cl, Element::Br, Element::I]
-            .repeat(3)
-            .into_iter()
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .collect(),
-        bonds: [0, 5, 10]
-            .into_iter()
-            .flat_map(|site| {
-                (1..=4).map(move |ligand| {
+                dative: vec![(
+                    vec![AtomId(0), AtomId(1)],
+                    AtomId(2),
+                    EntitySpan::Unchanged(DativeBondForm::from_order(1)),
+                )],
+                ..Default::default()
+            }),
+            DescriptionLevel::Constitution,
+            1..=1,
+        ),
+        (
+            "modified_dative_bond",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::N, Element::N, Element::B]
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
+                    .into(),
+                dative: vec![(
+                    vec![AtomId(0), AtomId(1)],
+                    AtomId(2),
+                    EntitySpan::Modified {
+                        lhs: DativeBondForm::from_order(1),
+                        rhs: DativeBondForm::from_order(2),
+                    },
+                )],
+                ..Default::default()
+            }),
+            DescriptionLevel::Constitution,
+            1..=1,
+        ),
+        (
+            "unchanged_aromatic_system",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
+                aromatic: vec![(
+                    vec![AtomId(0), AtomId(1), AtomId(2)],
+                    EntitySpan::Unchanged(AromaticSystemForm::default()),
+                )],
+                ..Default::default()
+            }),
+            DescriptionLevel::Constitution,
+            1..=1,
+        ),
+        (
+            "modified_aromatic_system",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
+                aromatic: vec![(
+                    vec![AtomId(0), AtomId(1), AtomId(2)],
+                    EntitySpan::Modified {
+                        lhs: AromaticSystemForm::from_electrons(vec![1, 1, 1]),
+                        rhs: AromaticSystemForm::from_electrons(vec![1, 1, 2]),
+                    },
+                )],
+                ..Default::default()
+            }),
+            DescriptionLevel::Constitution,
+            1..=1,
+        ),
+        (
+            "aromatic_electron_counts",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 5],
+                bonds: vec![
                     (
-                        AtomId(site),
-                        AtomId(site + ligand),
+                        AtomId(0),
+                        AtomId(1),
                         EntitySpan::Unchanged(BondForm::from_order(1)),
-                    )
-                })
-            })
-            .collect(),
-        stereo_atoms: vec![
-            (
-                AtomId(0),
-                [1, 2, 3, 4].map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-            (
-                AtomId(5),
-                [6, 7, 8, 9].map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-            (
-                AtomId(10),
-                [11, 12, 13, 14]
-                    .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                    ),
+                    (
+                        AtomId(1),
+                        AtomId(2),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(2),
+                        AtomId(3),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(3),
+                        AtomId(4),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(4),
+                        AtomId(0),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                ],
+                aromatic: vec![(
+                    vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4)],
+                    EntitySpan::Unchanged(AromaticSystemForm::from_electrons(vec![2, 1, 1, 1, 1])),
+                )],
+                ..Default::default()
+            }),
+            DescriptionLevel::Constitution,
+            1..=1,
+        ),
+        (
+            "equal_stereocentres",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::C, Element::F, Element::Cl, Element::Br, Element::I]
+                    .repeat(3)
+                    .into_iter()
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
+                    .collect(),
+                bonds: [0, 5, 10]
+                    .into_iter()
+                    .flat_map(|site| {
+                        (1..=4).map(move |ligand| {
+                            (
+                                AtomId(site),
+                                AtomId(site + ligand),
+                                EntitySpan::Unchanged(BondForm::from_order(1)),
+                            )
+                        })
+                    })
+                    .collect(),
+                stereo_atoms: vec![
+                    (
+                        AtomId(0),
+                        [1, 2, 3, 4]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                    (
+                        AtomId(5),
+                        [6, 7, 8, 9]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                    (
+                        AtomId(10),
+                        [11, 12, 13, 14]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                ],
+                ..Default::default()
+            }),
+            DescriptionLevel::Structure,
+            1..=1,
+        ),
+        (
+            "lhs_configuration",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::C, Element::F, Element::Cl, Element::Br, Element::I]
+                    .repeat(3)
+                    .into_iter()
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
+                    .collect(),
+                bonds: [0, 5, 10]
+                    .into_iter()
+                    .flat_map(|site| {
+                        (1..=4).map(move |ligand| {
+                            (
+                                AtomId(site),
+                                AtomId(site + ligand),
+                                EntitySpan::Unchanged(BondForm::from_order(1)),
+                            )
+                        })
+                    })
+                    .collect(),
+                stereo_atoms: vec![
+                    (
+                        AtomId(0),
+                        [1, 2, 3, 4]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                    (
+                        AtomId(5),
+                        [6, 7, 8, 9]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                    (
+                        AtomId(10),
+                        [11, 12, 13, 14]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Modified {
+                            lhs: StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
+                            rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
+                        },
+                    ),
+                ],
+                ..Default::default()
+            }),
+            DescriptionLevel::Structure,
+            2..=6,
+        ),
+        (
+            "rhs_configuration",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::C, Element::F, Element::Cl, Element::Br, Element::I]
+                    .repeat(3)
+                    .into_iter()
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
+                    .collect(),
+                bonds: [0, 5, 10]
+                    .into_iter()
+                    .flat_map(|site| {
+                        (1..=4).map(move |ligand| {
+                            (
+                                AtomId(site),
+                                AtomId(site + ligand),
+                                EntitySpan::Unchanged(BondForm::from_order(1)),
+                            )
+                        })
+                    })
+                    .collect(),
+                stereo_atoms: vec![
+                    (
+                        AtomId(0),
+                        [1, 2, 3, 4]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                    (
+                        AtomId(5),
+                        [6, 7, 8, 9]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                    (
+                        AtomId(10),
+                        [11, 12, 13, 14]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Modified {
+                            lhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
+                            rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
+                        },
+                    ),
+                ],
+                ..Default::default()
+            }),
+            DescriptionLevel::Structure,
+            2..=6,
+        ),
+        (
+            "prostereogenic_rhs_configuration",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::C, Element::H, Element::H, Element::F, Element::Cl]
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
                     .into(),
-                EntitySpan::Modified {
-                    lhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
-                    rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
-                },
-            ),
-        ],
-        ..Default::default()
-    }),
-    DescriptionLevel::Structure,
-    2..=6,
-)]
-#[case::prostereogenic_rhs_configuration(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::C, Element::H, Element::H, Element::F, Element::Cl]
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .into(),
-        bonds: (1..=4)
-            .map(|ligand| {
-                (AtomId(0), AtomId(ligand), EntitySpan::Unchanged(BondForm::from_order(1)))
-            })
-            .collect(),
-        stereo_atoms: vec![(
-            AtomId(0),
-            (1..=4)
-                .map(|ligand| StereoLigand::new(AtomId(ligand), StereoLigandKind::Atom))
-                .collect(),
-            EntitySpan::Modified {
-                lhs: StereoAtomForm::default(),
-                rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
-            },
-        )],
-        ..Default::default()
-    }),
-    DescriptionLevel::Structure,
-    2..=2,
-)]
-#[case::symmetric_constraint(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
-        constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
-            MoleculeConstraint::ChargeSum {
-                atoms: None,
-                sum: NumForm::Lit(0),
-            },
-        ))],
-        ..Default::default()
-    }),
-    DescriptionLevel::Full,
-    1..=1,
-)]
-#[case::asymmetric_constraint(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
-        constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
-            MoleculeConstraint::ChargeSum {
-                atoms: Some(vec![AtomId(0)]),
-                sum: NumForm::Lit(0),
-            },
-        ))],
-        ..Default::default()
-    }),
-    DescriptionLevel::Full,
-    2..=6,
-)]
-fn test_canonical_candidate(
-    #[case] span: ReactionSpan,
-    #[case] level: DescriptionLevel,
-    #[case] expected_visited_leaves: RangeInclusive<usize>,
-) {
-    let span = span.normalize().expect("fixed span normalizes");
-    let nauty = canonical_candidate(
-        &span,
-        level,
-        &CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-        },
-    )
-    .expect("fixed span has colors");
-    let trail_ir = canonical_candidate(
-        &span,
-        level,
-        &CanonicalizeContext {
-            automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-        },
-    )
-    .expect("fixed span has colors");
+                bonds: (1..=4)
+                    .map(|ligand| {
+                        (
+                            AtomId(0),
+                            AtomId(ligand),
+                            EntitySpan::Unchanged(BondForm::from_order(1)),
+                        )
+                    })
+                    .collect(),
+                stereo_atoms: vec![(
+                    AtomId(0),
+                    (1..=4)
+                        .map(|ligand| StereoLigand::new(AtomId(ligand), StereoLigandKind::Atom))
+                        .collect(),
+                    EntitySpan::Modified {
+                        lhs: StereoAtomForm::default(),
+                        rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
+                    },
+                )],
+                ..Default::default()
+            }),
+            DescriptionLevel::Structure,
+            2..=2,
+        ),
+        (
+            "symmetric_constraint",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
+                constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
+                    MoleculeConstraint::ChargeSum {
+                        atoms: None,
+                        sum: NumForm::Lit(0),
+                    },
+                ))],
+                ..Default::default()
+            }),
+            DescriptionLevel::Full,
+            1..=1,
+        ),
+        (
+            "asymmetric_constraint",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
+                constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
+                    MoleculeConstraint::ChargeSum {
+                        atoms: Some(vec![AtomId(0)]),
+                        sum: NumForm::Lit(0),
+                    },
+                ))],
+                ..Default::default()
+            }),
+            DescriptionLevel::Full,
+            2..=6,
+        ),
+    ]
+}
 
-    assert!(expected_visited_leaves.contains(&nauty.stats.visited_leaves));
-    assert!(expected_visited_leaves.contains(&trail_ir.stats.visited_leaves));
-    assert_eq!(
-        nauty.candidate.key.is_some(),
-        nauty.stats.visited_leaves > 1
-    );
-    assert_eq!(
-        trail_ir.candidate.key.is_some(),
-        trail_ir.stats.visited_leaves > 1
-    );
-    assert_eq!(trail_ir.candidate.key, nauty.candidate.key);
+#[rstest]
+fn test_canonical_candidate(
+    canonical_candidate_cases: Vec<(
+        &'static str,
+        ReactionSpan,
+        DescriptionLevel,
+        RangeInclusive<usize>,
+    )>,
+) {
+    for (label, span, level, expected) in canonical_candidate_cases {
+        let span = span.normalize().expect(label);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            let result = canonical_candidate(&span, level, &context).expect(label);
+            let leaves = result.stats.visited_leaves;
+            assert!(
+                expected.contains(&leaves),
+                "{label}, {automorphism_algorithm:?}, {leaves} leaves"
+            );
+            assert_eq!(
+                result.candidate.key.is_some(),
+                leaves > 1,
+                "{label}, {automorphism_algorithm:?}"
+            );
+        }
+    }
 }
 
 #[rstest]
@@ -1558,10 +1627,7 @@ fn test_canonical_candidate(
 #[case::constitution(DescriptionLevel::Constitution)]
 #[case::structure(DescriptionLevel::Structure)]
 #[case::full(DescriptionLevel::Full)]
-fn test_canonicalize_checked_reaction_span_modified(
-    canonicalize_context: CanonicalizeContext,
-    #[case] level: DescriptionLevel,
-) {
+fn test_canonicalize_checked_reaction_span_modified(#[case] level: DescriptionLevel) {
     let lhs_atom = AtomForm::from_element(Element::C).with_charge(NumForm::Lit(1));
     let rhs_atom = AtomForm::from_element(Element::C).with_charge(NumForm::lit_set([1_i64]));
     let source = ReactionSpan::from_entries(ReactionSpanEntries {
@@ -1576,17 +1642,22 @@ fn test_canonicalize_checked_reaction_span_modified(
         ..Default::default()
     });
 
-    assert_eq!(
-        source
-            .clone()
-            .tracked_canonicalize_at(level, &canonicalize_context)
-            .map(|(canonical, _)| canonical),
-        Ok(expected),
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            source
+                .clone()
+                .tracked_canonicalize_at(level, &context)
+                .map(|(canonical, _)| canonical),
+            Ok(expected.clone()),
+        );
+    }
 }
 
 #[rstest]
-fn test_reaction_span_canonicalize_contradiction(canonicalize_context: CanonicalizeContext) {
+fn test_reaction_span_canonicalize_contradiction() {
     let span = ReactionSpan::from_entries(ReactionSpanEntries {
         atoms: vec![EntitySpan::Unchanged(
             AtomForm::from_element(Element::C).with_charge(NumForm::lit_set(Vec::<i64>::new())),
@@ -1594,10 +1665,15 @@ fn test_reaction_span_canonicalize_contradiction(canonicalize_context: Canonical
         ..Default::default()
     });
 
-    assert_eq!(
-        span.canonicalize(&canonicalize_context),
-        Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction)),
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            span.clone().canonicalize(&context),
+            Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction)),
+        );
+    }
 }
 
 #[rstest]
@@ -2627,7 +2703,6 @@ fn test_reaction_span_canonicalize_contradiction(canonicalize_context: Canonical
     false
 )]
 fn test_reaction_span_canonicalize_placement(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: &str,
     #[case] right: &str,
     #[case] expected: bool,
@@ -2635,17 +2710,21 @@ fn test_reaction_span_canonicalize_placement(
     let [left, right] =
         [left, right].map(|source| ReactionSpan::from_edn_str(source).expect("case span parses"));
 
-    assert_eq!(
-        left.clone().canonicalize(&canonicalize_context)
-            == right.clone().canonicalize(&canonicalize_context),
-        expected
-    );
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
-    if expected {
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
         assert_eq!(
-            left.canonical_hash(&canonicalize_context),
-            right.canonical_hash(&canonicalize_context),
+            left.clone().canonicalize(&context) == right.clone().canonicalize(&context),
+            expected
         );
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+        if expected {
+            assert_eq!(
+                left.canonical_hash(&context),
+                right.canonical_hash(&context),
+            );
+        }
     }
 }
 
@@ -2696,14 +2775,17 @@ fn reaction_canonicalization_fixture() -> Reaction {
     ..Default::default()
 }))]
 fn test_reaction_span_canonical_eq_renumbering(
-    canonicalize_context: CanonicalizeContext,
+
     #[case] span: ReactionSpan,
 ) {
     let images = span.entity_counts().map(|count| (0..count).rev().collect::<Vec<_>>());
     let renumbered = span.clone().remap(&molecule_remapping(&images));
 
-    assert!(span.canonical_eq(&renumbered, &canonicalize_context));
-    assert!(span.to_reaction().canonical_eq(&renumbered.to_reaction(), &canonicalize_context));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext { automorphism_algorithm };
+        assert!(span.canonical_eq(&renumbered, &context));
+        assert!(span.to_reaction().canonical_eq(&renumbered.to_reaction(), &context));
+    }
 }
 
 #[rstest]
@@ -2823,12 +2905,16 @@ fn test_reaction_span_canonical_eq_renumbering(
     false
 )]
 fn test_reaction_span_canonical_eq_contradiction(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: ReactionSpan,
     #[case] right: ReactionSpan,
     #[case] expected: bool,
 ) {
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+    }
 }
 
 #[rstest]
@@ -3248,13 +3334,17 @@ fn test_reaction_span_canonical_eq_contradiction(
     false
 )]
 fn test_reaction_span_canonical_eq_compounds(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: ReactionSpan,
     #[case] right: ReactionSpan,
     #[case] expected: bool,
 ) {
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
-    assert_eq!(right.canonical_eq(&left, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+        assert_eq!(right.canonical_eq(&left, &context), expected);
+    }
 }
 
 #[rstest]
@@ -3446,20 +3536,24 @@ fn test_reaction_span_canonical_eq_compounds(
     false
 )]
 fn test_reaction_span_canonical_eq_remapping_witness(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: ReactionSpan,
     #[case] right: ReactionSpan,
     #[case] expected: bool,
 ) {
-    assert!(left.clone().canonicalize(&canonicalize_context).is_ok());
-    assert!(right.clone().canonicalize(&canonicalize_context).is_ok());
-    assert_eq!(
-        explicitly_dense_equivalent(left.entity_counts(), |remapping| {
-            left.framed_eq_under(&right, remapping)
-        }),
-        expected
-    );
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert!(left.clone().canonicalize(&context).is_ok());
+        assert!(right.clone().canonicalize(&context).is_ok());
+        assert_eq!(
+            explicitly_dense_equivalent(left.entity_counts(), |remapping| {
+                left.framed_eq_under(&right, remapping)
+            }),
+            expected
+        );
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+    }
 }
 
 #[rstest]
@@ -3480,11 +3574,18 @@ fn test_reaction_span_canonical_eq_remapping_witness(
         ReactionCanonicalizeError::Contradiction(Contradiction),
     )]
 fn test_reaction_canonicalize_error(
-    canonicalize_context: CanonicalizeContext,
     #[case] reaction: Reaction,
     #[case] expected: ReactionCanonicalizeError,
 ) {
-    assert_eq!(reaction.canonicalize(&canonicalize_context), Err(expected));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            reaction.clone().canonicalize(&context),
+            Err(expected.clone())
+        );
+    }
 }
 
 #[rstest]
@@ -3504,25 +3605,32 @@ fn test_reaction_canonicalize_error(
         )],
         ..Default::default()
 }))]
-fn test_reaction_span_canonical_hash_error(
-    canonicalize_context: CanonicalizeContext,
-    #[case] span: ReactionSpan,
-) {
-    assert_eq!(
-        span.canonical_hash(&canonicalize_context),
-        Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction)),
-    );
+fn test_reaction_span_canonical_hash_error(#[case] span: ReactionSpan) {
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(
+            span.canonical_hash(&context),
+            Err(ReactionSpanCanonicalizeError::Contradiction(Contradiction)),
+        );
+    }
 }
 
 #[rstest]
-fn test_reaction_canonical_eq(canonicalize_context: CanonicalizeContext) {
+fn test_reaction_canonical_eq() {
     let source = reaction_canonicalization_fixture();
-    let canonical = source
-        .clone()
-        .canonicalize(&canonicalize_context)
-        .expect("fixed reaction canonicalizes");
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        let canonical = source
+            .clone()
+            .canonicalize(&context)
+            .expect("fixed reaction canonicalizes");
 
-    assert!(source.canonical_eq(&canonical, &canonicalize_context));
+        assert!(source.canonical_eq(&canonical, &context));
+    }
 }
 
 #[rstest]
@@ -3660,13 +3768,17 @@ fn test_reaction_canonical_eq(canonicalize_context: CanonicalizeContext) {
     false
 )]
 fn test_reaction_canonical_eq_compounds(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: Reaction,
     #[case] right: Reaction,
     #[case] expected: bool,
 ) {
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
-    assert_eq!(right.canonical_eq(&left, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+        assert_eq!(right.canonical_eq(&left, &context), expected);
+    }
 }
 
 #[rstest]
@@ -3899,155 +4011,198 @@ fn test_reaction_canonical_eq_compounds(
     false
 )]
 fn test_reaction_canonical_eq_contradiction(
-    canonicalize_context: CanonicalizeContext,
     #[case] left: Reaction,
     #[case] right: Reaction,
     #[case] expected: bool,
 ) {
-    assert_eq!(left.canonical_eq(&right, &canonicalize_context), expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let context = CanonicalizeContext {
+            automorphism_algorithm,
+        };
+        assert_eq!(left.canonical_eq(&right, &context), expected);
+    }
+}
+
+#[fixture]
+fn canonicalization_spans() -> Vec<(&'static str, ReactionSpan)> {
+    vec![
+        (
+            "modified_bond",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 4],
+                bonds: vec![
+                    (
+                        AtomId(0),
+                        AtomId(1),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(1),
+                        AtomId(2),
+                        EntitySpan::Unchanged(BondForm::from_order(2)),
+                    ),
+                    (
+                        AtomId(2),
+                        AtomId(3),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(3),
+                        AtomId(0),
+                        EntitySpan::Modified {
+                            lhs: BondForm::from_order(1),
+                            rhs: BondForm::from_order(2),
+                        },
+                    ),
+                ],
+                ..Default::default()
+            }),
+        ),
+        (
+            "removed_and_added_bond",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
+                bonds: vec![
+                    (
+                        AtomId(0),
+                        AtomId(1),
+                        EntitySpan::Added(BondForm::from_order(2)),
+                    ),
+                    (
+                        AtomId(1),
+                        AtomId(2),
+                        EntitySpan::Removed(BondForm::from_order(1)),
+                    ),
+                ],
+                ..Default::default()
+            }),
+        ),
+        (
+            "aromatic_electron_counts",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 5],
+                bonds: vec![
+                    (
+                        AtomId(0),
+                        AtomId(1),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(1),
+                        AtomId(2),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(2),
+                        AtomId(3),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(3),
+                        AtomId(4),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                    (
+                        AtomId(4),
+                        AtomId(0),
+                        EntitySpan::Unchanged(BondForm::from_order(1)),
+                    ),
+                ],
+                aromatic: vec![(
+                    vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4)],
+                    EntitySpan::Unchanged(AromaticSystemForm::from_electrons(vec![2, 1, 1, 1, 1])),
+                )],
+                ..Default::default()
+            }),
+        ),
+        (
+            "lhs_configuration",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: [Element::C, Element::F, Element::Cl, Element::Br, Element::I]
+                    .repeat(3)
+                    .into_iter()
+                    .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
+                    .collect(),
+                bonds: [0, 5, 10]
+                    .into_iter()
+                    .flat_map(|site| {
+                        (1..=4).map(move |ligand| {
+                            (
+                                AtomId(site),
+                                AtomId(site + ligand),
+                                EntitySpan::Unchanged(BondForm::from_order(1)),
+                            )
+                        })
+                    })
+                    .collect(),
+                stereo_atoms: vec![
+                    (
+                        AtomId(0),
+                        [1, 2, 3, 4]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                    (
+                        AtomId(5),
+                        [6, 7, 8, 9]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
+                    ),
+                    (
+                        AtomId(10),
+                        [11, 12, 13, 14]
+                            .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
+                            .into(),
+                        EntitySpan::Modified {
+                            lhs: StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
+                            rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
+                        },
+                    ),
+                ],
+                ..Default::default()
+            }),
+        ),
+        (
+            "asymmetric_constraint",
+            ReactionSpan::from_entries(ReactionSpanEntries {
+                atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
+                constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
+                    MoleculeConstraint::ChargeSum {
+                        atoms: Some(vec![AtomId(0)]),
+                        sum: NumForm::Lit(0),
+                    },
+                ))],
+                ..Default::default()
+            }),
+        ),
+    ]
 }
 
 #[rstest]
-#[case::modified_bond(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 4],
-        bonds: vec![
-            (AtomId(0), AtomId(1), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(1), AtomId(2), EntitySpan::Unchanged(BondForm::from_order(2))),
-            (AtomId(2), AtomId(3), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (
-                AtomId(3),
-                AtomId(0),
-                EntitySpan::Modified {
-                    lhs: BondForm::from_order(1),
-                    rhs: BondForm::from_order(2),
-                },
-            ),
-        ],
-        ..Default::default()
-    })
-)]
-#[case::removed_and_added_bond(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
-        bonds: vec![
-            (AtomId(0), AtomId(1), EntitySpan::Added(BondForm::from_order(2))),
-            (AtomId(1), AtomId(2), EntitySpan::Removed(BondForm::from_order(1))),
-        ],
-        ..Default::default()
-    })
-)]
-#[case::aromatic_electron_counts(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 5],
-        bonds: vec![
-            (AtomId(0), AtomId(1), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(1), AtomId(2), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(2), AtomId(3), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(3), AtomId(4), EntitySpan::Unchanged(BondForm::from_order(1))),
-            (AtomId(4), AtomId(0), EntitySpan::Unchanged(BondForm::from_order(1))),
-        ],
-        aromatic: vec![(
-            vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4)],
-            EntitySpan::Unchanged(AromaticSystemForm::from_electrons(vec![2, 1, 1, 1, 1])),
-        )],
-        ..Default::default()
-    })
-)]
-#[case::lhs_configuration(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: [Element::C, Element::F, Element::Cl, Element::Br, Element::I]
-            .repeat(3)
-            .into_iter()
-            .map(|element| EntitySpan::Unchanged(AtomForm::from_element(element)))
-            .collect(),
-        bonds: [0, 5, 10]
-            .into_iter()
-            .flat_map(|site| {
-                (1..=4).map(move |ligand| {
-                    (
-                        AtomId(site),
-                        AtomId(site + ligand),
-                        EntitySpan::Unchanged(BondForm::from_order(1)),
-                    )
-                })
-            })
-            .collect(),
-        stereo_atoms: vec![
-            (
-                AtomId(0),
-                [1, 2, 3, 4].map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-            (
-                AtomId(5),
-                [6, 7, 8, 9].map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom)).into(),
-                EntitySpan::Unchanged(StereoAtomForm::new(StereoKind::Tetrahedral, 0u32)),
-            ),
-            (
-                AtomId(10),
-                [11, 12, 13, 14]
-                    .map(|id| StereoLigand::new(AtomId(id), StereoLigandKind::Atom))
-                    .into(),
-                EntitySpan::Modified {
-                    lhs: StereoAtomForm::new(StereoKind::Tetrahedral, 1u32),
-                    rhs: StereoAtomForm::new(StereoKind::Tetrahedral, 0u32),
-                },
-            ),
-        ],
-        ..Default::default()
-    })
-)]
-#[case::asymmetric_constraint(
-    ReactionSpan::from_entries(ReactionSpanEntries {
-        atoms: vec![EntitySpan::Unchanged(AtomForm::from_element(Element::C)); 3],
-        constraints: vec![ConstraintSpan::Added(Constraint::Molecule(
-            MoleculeConstraint::ChargeSum {
-                atoms: Some(vec![AtomId(0)]),
-                sum: NumForm::Lit(0),
-            },
-        ))],
-        ..Default::default()
-    })
-)]
-fn test_reaction_span_canonicalize_algorithm_parity(#[case] span: ReactionSpan) {
-    let nauty = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let trail_ir = CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::TrailIr,
-    };
-    let images = span
-        .entity_counts()
-        .map(|count| (0..count).rev().collect::<Vec<_>>());
-    let renumbered = span.clone().remap(&molecule_remapping(&images));
-
-    for level in [
-        DescriptionLevel::Topology,
-        DescriptionLevel::Constitution,
-        DescriptionLevel::Structure,
-        DescriptionLevel::Full,
-    ] {
-        let (canonical_nauty, _) = span
-            .clone()
-            .tracked_canonicalize_at(level, &nauty)
-            .expect("fixture canonicalizes under Nauty");
-        let (canonical_trail_ir, _) = span
-            .clone()
-            .tracked_canonicalize_at(level, &trail_ir)
-            .expect("fixture canonicalizes under TrailIr");
-        assert_eq!(canonical_trail_ir, canonical_nauty);
+fn test_reaction_span_canonicalize_renumbering(
+    canonicalization_spans: Vec<(&'static str, ReactionSpan)>,
+) {
+    for (label, span) in canonicalization_spans {
+        let images = span
+            .entity_counts()
+            .map(|count| (0..count).rev().collect::<Vec<_>>());
+        let renumbered = span.clone().remap(&molecule_remapping(&images));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext {
+                automorphism_algorithm,
+            };
+            let canonical = span.clone().canonicalize(&context).expect(label);
+            assert_eq!(
+                renumbered.clone().canonicalize(&context),
+                Ok(canonical),
+                "{label}, {automorphism_algorithm:?}"
+            );
+            assert!(
+                span.canonical_eq(&renumbered, &context),
+                "{label}, {automorphism_algorithm:?}"
+            );
+        }
     }
-
-    assert_eq!(
-        span.clone().canonicalize(&trail_ir),
-        span.clone().canonicalize(&nauty),
-    );
-    assert_eq!(
-        renumbered.clone().canonicalize(&trail_ir),
-        span.clone().canonicalize(&nauty),
-    );
-    assert_eq!(span.canonical_hash(&trail_ir), span.canonical_hash(&nauty));
-    assert!(span.canonical_eq(&renumbered, &nauty));
-    assert!(span.canonical_eq(&renumbered, &trail_ir));
 }

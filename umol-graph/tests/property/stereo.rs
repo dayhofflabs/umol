@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::iter;
 
 use proptest::prelude::*;
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph::ops::model::StereoModel;
 use umol_graph::ops::stereo::{StereoDerivation, StereoPerceiver, StereoSelection, StereoSite};
@@ -51,25 +52,30 @@ proptest! {
                 vec![(AtomId(0), ligands.clone(), StereoAtomForm::new(StereoKind::Tetrahedral, StereoCoset::Undetermined))]
             } else { vec![] }, ..Default::default()
         };
-        prop_assert_eq!(perceiver.recognize(&molecule, &StereoSelection {
+        let selection = StereoSelection {
             sites: Some(BTreeSet::from([StereoSite::Atom(AtomId(0))])),
             kinds: Some(BTreeSet::from([StereoKind::Tetrahedral])), stereogenic_site_kinds: Some(selected),
-        }, AutomorphismAlgorithm::Nauty, RingConfig::default(), 16), Ok(expected));
+        };
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            prop_assert_eq!(perceiver.recognize(&molecule, &selection, automorphism_algorithm, RingConfig::default(), 16), Ok(expected.clone()));
+        }
         prop_assert_eq!(&molecule, &original);
 
         let mut editor = molecule.edit();
         editor.add_stereo_atom(AtomId(0), &ligands, StereoAtomForm::new(StereoKind::Tetrahedral, coset));
         let stored = editor.finish().unwrap();
         let original = stored.clone();
-        let symmetry = stored.graph_symmetry(&GraphSymmetryConfig {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            max_classification_trials: 16,
-            ..Default::default()
-        }).into_graph_symmetry();
-        prop_assert_eq!(
-            perceiver.classify(&stored, &[StereoSite::Atom(AtomId(0))], &symmetry),
-            Ok(vec![(StereoSite::Atom(AtomId(0)), class)])
-        );
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let symmetry = stored.graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                max_classification_trials: 16,
+                ..Default::default()
+            }).into_graph_symmetry();
+            prop_assert_eq!(
+                perceiver.classify(&stored, &[StereoSite::Atom(AtomId(0))], &symmetry),
+                Ok(vec![(StereoSite::Atom(AtomId(0)), class)])
+            );
+        }
         prop_assert_eq!(stored, original);
     }
 
@@ -105,25 +111,30 @@ proptest! {
                 vec![(BondId(0), ligands.clone(), StereoBondForm::new(StereoKind::CisTrans, StereoCoset::Undetermined))]
             } else { vec![] }, ..Default::default()
         };
-        prop_assert_eq!(perceiver.recognize(&molecule, &StereoSelection {
+        let selection = StereoSelection {
             sites: Some(BTreeSet::from([StereoSite::Bond(BondId(0))])),
             kinds: Some(BTreeSet::from([StereoKind::CisTrans])), stereogenic_site_kinds: Some(selected),
-        }, AutomorphismAlgorithm::Nauty, RingConfig::default(), 16), Ok(expected));
+        };
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            prop_assert_eq!(perceiver.recognize(&molecule, &selection, automorphism_algorithm, RingConfig::default(), 16), Ok(expected.clone()));
+        }
         prop_assert_eq!(&molecule, &original);
 
         let mut editor = molecule.edit();
         editor.add_stereo_bond(BondId(0), &ligands, StereoBondForm::new(StereoKind::CisTrans, coset));
         let stored = editor.finish().unwrap();
         let original = stored.clone();
-        let symmetry = stored.graph_symmetry(&GraphSymmetryConfig {
-            automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            max_classification_trials: 16,
-            ..Default::default()
-        }).into_graph_symmetry();
-        prop_assert_eq!(
-            perceiver.classify(&stored, &[StereoSite::Bond(BondId(0))], &symmetry),
-            Ok(vec![(StereoSite::Bond(BondId(0)), class)])
-        );
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let symmetry = stored.graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                max_classification_trials: 16,
+                ..Default::default()
+            }).into_graph_symmetry();
+            prop_assert_eq!(
+                perceiver.classify(&stored, &[StereoSite::Bond(BondId(0))], &symmetry),
+                Ok(vec![(StereoSite::Bond(BondId(0)), class)])
+            );
+        }
         prop_assert_eq!(stored, original);
     }
 }

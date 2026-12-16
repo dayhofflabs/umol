@@ -580,7 +580,7 @@ mod tests {
         vec![],
         EmbeddingKind::Monomorphism,
     )]
-    fn test_graph_enumerate_common_subgraphs_equivalence(
+    fn test_graph_enumerate_common_subgraphs_parity(
         #[case] left: Graph,
         #[case] right: Graph,
         #[case] left_node_labels: Vec<u8>,

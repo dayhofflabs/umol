@@ -71,6 +71,10 @@ Both `FixedRelationSet<R, N>` and `VarRelationSet<R>` carry
 
 Each algorithm in `algorithms/` is an enum dispatch over named implementations. Consumers pick an algorithm variant explicitly; there is no silent default. See the per-module docs. Algorithms operate on `Graph` alone; relation sets are not traversed by the algorithms module.
 
+For graph automorphisms and canonical labeling, `AutomorphismAlgorithm::TrailIr` is always
+available. Enable the `nauty` feature to add `AutomorphismAlgorithm::Nauty`. Building this
+backend requires a C compiler.
+
 ## Mutation semantics
 
 - `Graph` mutations rebuild the `Topology` via `Arc::make_mut` semantics: other clones continue to see the old topology. There is no in-place edit path.

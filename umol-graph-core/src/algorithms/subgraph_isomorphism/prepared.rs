@@ -758,8 +758,11 @@ pub(crate) fn build_ray_kirsch_plan(query: &Graph, anchor_q: Option<usize>) -> V
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
-    use rstest::rstest;
+    use rstest::{fixture, rstest};
+    use strum::VariantArray;
 
+    use super::super::ClosureSubgraphIsomorphismPredicate;
+    use super::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
     use super::*;
     use crate::algorithms::automorphism::AutomorphismAlgorithm;
 
@@ -857,15 +860,25 @@ mod tests {
         assert_eq!(pt.satisfies_degree_sequence(pq.degree_hist()), expected);
     }
 
+    #[fixture]
+    fn cycle_4_query() -> (Graph, QuerySymmetryConstraints) {
+        let graph = Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]);
+        let symmetry = QuerySymmetryConstraints::try_from_generators(
+            &graph,
+            &[
+                vec![NodeId(1), NodeId(2), NodeId(3), NodeId(0)],
+                vec![NodeId(0), NodeId(3), NodeId(2), NodeId(1)],
+            ],
+        )
+        .unwrap();
+        (graph, symmetry)
+    }
+
     #[rstest]
-    fn test_prepared_subgraph_query_plans_and_symmetry() {
-        let mut source = Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]);
-        let sym = QuerySymmetryConstraints::from_graph(
-            &source,
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
+    fn test_prepared_subgraph_query_plans_and_symmetry(
+        cycle_4_query: (Graph, QuerySymmetryConstraints),
+    ) {
+        let (mut source, sym) = cycle_4_query;
         let pq_rk = PreparedSubgraphQuery::new(&source, SubgraphIsomorphismAlgorithm::RayKirsch)
             .with_symmetry(sym.clone());
         let pq_vf2 = PreparedSubgraphQuery::new(&source, SubgraphIsomorphismAlgorithm::Vf2Rdkit)
@@ -928,35 +941,29 @@ mod tests {
     }
 
     #[rstest]
-    fn test_prepared_subgraph_query_try_with_symmetry_error() {
+    fn test_prepared_subgraph_query_try_with_symmetry_error(
+        cycle_4_query: (Graph, QuerySymmetryConstraints),
+    ) {
         let path4 = Graph::new(4, &[[0, 1], [1, 2], [2, 3]]);
-        let cycle4 = Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]);
-        let triangle = Graph::new(3, &[[0, 1], [1, 2], [0, 2]]);
-
         let pq = PreparedSubgraphQuery::new(&path4, SubgraphIsomorphismAlgorithm::Vf2Rdkit);
+        let (_, cycle_sym) = cycle_4_query;
 
-        // Wrong node count rejected.
-        let tri_sym = QuerySymmetryConstraints::from_graph(
-            &triangle,
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
+        let tri_sym = QuerySymmetryConstraints::try_from_generators(
+            &Graph::new(3, &[[0, 1], [1, 2], [0, 2]]),
+            &[
+                vec![NodeId(1), NodeId(2), NodeId(0)],
+                vec![NodeId(1), NodeId(0), NodeId(2)],
+            ],
+        )
+        .unwrap();
         assert!(pq.clone().try_with_symmetry(tri_sym).is_none());
-
-        // Same node count but different degree-priority order rejected.
-        let cycle_sym = QuerySymmetryConstraints::from_graph(
-            &cycle4,
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
         assert!(pq.clone().try_with_symmetry(cycle_sym).is_none());
 
-        // Trivial symmetry with matching node count accepted.
-        assert!(pq
+        let prepared = pq
             .try_with_symmetry(QuerySymmetryConstraints::trivial(4))
-            .is_some());
+            .unwrap();
+        assert_eq!(prepared.symmetry().node_count(), 4);
+        assert!(prepared.symmetry().is_trivial());
     }
 
     #[rstest]
@@ -997,72 +1004,64 @@ mod tests {
         Graph::new(4, &[[0, 1], [2, 3]])
     )]
     fn test_prepared_subgraph_query_matches(#[case] target: Graph, #[case] query: Graph) {
-        use SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
-
-        use super::super::ClosureSubgraphIsomorphismPredicate;
-
         let pt = PreparedSubgraphTarget::new(&target);
-        let q_sym = QuerySymmetryConstraints::from_graph(
-            &query,
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let t_sym =
-            TargetSymmetry::from_graph(&target, |_| 0u8, |_| 0u8, AutomorphismAlgorithm::TrailIr);
-        let mut scratch = SubgraphIsomorphismScratch::new();
-        let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
+        for &aut_alg in AutomorphismAlgorithm::VARIANTS {
+            let q_sym = QuerySymmetryConstraints::from_graph(&query, |_| 0u8, |_| 0u8, aut_alg);
+            let t_sym = TargetSymmetry::from_graph(&target, |_| 0u8, |_| 0u8, aut_alg);
+            let mut scratch = SubgraphIsomorphismScratch::new();
+            let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
 
-        for (use_q, use_h) in [(false, false), (true, false), (false, true), (true, true)] {
-            let mut baseline_embeddings: Option<Vec<Vec<usize>>> = None;
-            let ts = use_h.then_some(&t_sym);
+            for (use_q, use_h) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut baseline_embeddings: Option<Vec<Vec<usize>>> = None;
+                let ts = use_h.then_some(&t_sym);
 
-            for alg in [Vf2Rdkit, RayKirsch, BitsetRi, Glasgow] {
-                let mut pq = PreparedSubgraphQuery::new(&query, alg);
-                if use_q {
-                    pq = pq.with_symmetry(q_sym.clone());
-                }
-
-                let mut visited = Vec::new();
-                let _: ControlFlow<()> =
-                    pq.visit_matches(&pt, ts, &mut pred, &mut scratch, |emb| {
-                        visited.push(emb.iter().map(|n| n.index()).collect::<Vec<_>>());
-                        ControlFlow::Continue(())
-                    });
-                visited.sort_unstable();
-
-                let count = pq.count_matches(&pt, ts, &mut pred, &mut scratch);
-                let has = pq.has_match(&pt, ts, &mut pred, &mut scratch);
-                let first = pq.first_match(&pt, ts, &mut pred, &mut scratch);
-
-                assert_eq!(
-                    count,
-                    visited.len() as u64,
-                    "alg={alg:?} q={use_q} h={use_h}"
-                );
-                assert_eq!(has, !visited.is_empty(), "alg={alg:?} q={use_q} h={use_h}");
-                match first {
-                    None => assert!(visited.is_empty(), "alg={alg:?} q={use_q} h={use_h}"),
-                    Some(corr) => {
-                        let imgs: Vec<usize> = corr
-                            .matched_pairs()
-                            .iter()
-                            .map(|&(_, host)| host.index())
-                            .collect();
-                        assert!(
-                            visited.contains(&imgs),
-                            "first match {imgs:?} not in visited set for {alg:?}"
-                        );
+                for alg in [Vf2Rdkit, RayKirsch, BitsetRi, Glasgow] {
+                    let mut pq = PreparedSubgraphQuery::new(&query, alg);
+                    if use_q {
+                        pq = pq.with_symmetry(q_sym.clone());
                     }
-                }
 
-                if let Some(ref expected) = baseline_embeddings {
+                    let mut visited = Vec::new();
+                    let _: ControlFlow<()> =
+                        pq.visit_matches(&pt, ts, &mut pred, &mut scratch, |emb| {
+                            visited.push(emb.iter().map(|n| n.index()).collect::<Vec<_>>());
+                            ControlFlow::Continue(())
+                        });
+                    visited.sort_unstable();
+
+                    let count = pq.count_matches(&pt, ts, &mut pred, &mut scratch);
+                    let has = pq.has_match(&pt, ts, &mut pred, &mut scratch);
+                    let first = pq.first_match(&pt, ts, &mut pred, &mut scratch);
+
                     assert_eq!(
-                        &visited, expected,
-                        "embedding parity mismatch alg={alg:?} q={use_q} h={use_h}"
+                        count,
+                        visited.len() as u64,
+                        "alg={alg:?} q={use_q} h={use_h}"
                     );
-                } else {
-                    baseline_embeddings = Some(visited);
+                    assert_eq!(has, !visited.is_empty(), "alg={alg:?} q={use_q} h={use_h}");
+                    match first {
+                        None => assert!(visited.is_empty(), "alg={alg:?} q={use_q} h={use_h}"),
+                        Some(corr) => {
+                            let imgs: Vec<usize> = corr
+                                .matched_pairs()
+                                .iter()
+                                .map(|&(_, host)| host.index())
+                                .collect();
+                            assert!(
+                                visited.contains(&imgs),
+                                "first match {imgs:?} not in visited set for {alg:?}"
+                            );
+                        }
+                    }
+
+                    if let Some(ref expected) = baseline_embeddings {
+                        assert_eq!(
+                            &visited, expected,
+                            "embedding parity mismatch alg={alg:?} q={use_q} h={use_h}"
+                        );
+                    } else {
+                        baseline_embeddings = Some(visited);
+                    }
                 }
             }
         }
@@ -1076,33 +1075,32 @@ mod tests {
     fn test_prepared_subgraph_query_mismatched_target_symmetry(
         #[case] alg: SubgraphIsomorphismAlgorithm,
     ) {
-        use super::super::ClosureSubgraphIsomorphismPredicate;
-        use crate::algorithms::automorphism::AutomorphismAlgorithm;
-
         let target = Graph::new(3, &[[0, 1], [1, 2]]);
         let pt = PreparedSubgraphTarget::new(&target);
         let empty_q = PreparedSubgraphQuery::new(&Graph::new(0, &[]), alg);
         let edge_q = PreparedSubgraphQuery::new(&Graph::new(2, &[[0, 1]]), alg);
 
-        let smaller_sym = TargetSymmetry::from_graph(
+        let smaller_sym = TargetSymmetry::try_from_generators(
             &Graph::new(2, &[[0, 1]]),
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let larger_sym = TargetSymmetry::from_graph(
+            &[vec![NodeId(1), NodeId(0)]],
+        )
+        .unwrap();
+        let larger_sym = TargetSymmetry::try_from_generators(
             &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let non_aut_sym = TargetSymmetry::from_graph(
+            &[
+                vec![NodeId(1), NodeId(2), NodeId(3), NodeId(0)],
+                vec![NodeId(0), NodeId(3), NodeId(2), NodeId(1)],
+            ],
+        )
+        .unwrap();
+        let non_aut_sym = TargetSymmetry::try_from_generators(
             &Graph::new(3, &[[0, 1], [1, 2], [2, 0]]),
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
-
+            &[
+                vec![NodeId(1), NodeId(2), NodeId(0)],
+                vec![NodeId(1), NodeId(0), NodeId(2)],
+            ],
+        )
+        .unwrap();
         let mut scratch = SubgraphIsomorphismScratch::new();
         let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
 

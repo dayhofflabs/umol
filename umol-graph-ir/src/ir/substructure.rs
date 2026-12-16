@@ -57,7 +57,8 @@ pub struct SubstructureMatchConfig {
     /// Algorithm used to derive relevant-ring constraints requested by the pattern.
     pub relevant_cycle_algorithm: RelevantCycleEnumerationAlgorithm,
     /// Algorithm used to compute proper symmetry groups when pattern or host
-    /// symmetry reduction is enabled.
+    /// symmetry reduction is enabled. A prepared host uses this choice only
+    /// when it needs to compute its symmetry for the first time.
     pub automorphism_algorithm: AutomorphismAlgorithm,
     /// Emit one canonical representative per pattern-symmetry orbit instead of
     /// all pattern-symmetric embeddings.
@@ -552,6 +553,7 @@ mod tests {
     use std::ops::ControlFlow;
 
     use rstest::rstest;
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_graph_core::SubgraphIsomorphismAlgorithm::{BitsetRi, Glasgow, RayKirsch, Vf2Rdkit};
     use umol_graph_core::{
@@ -1278,9 +1280,7 @@ mod tests {
         for (reduce_pattern_symmetry, reduce_host_symmetry, expected) in modes {
             for strategy in STRATEGIES {
                 for subiso in SUBISO_ALGS {
-                    for automorphism_algorithm in
-                        [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty]
-                    {
+                    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
                         let config = SubstructureMatchConfig {
                             match_algorithm: strategy,
                             subgraph_isomorphism_algorithm: subiso,

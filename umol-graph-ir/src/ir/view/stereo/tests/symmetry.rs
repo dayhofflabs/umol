@@ -1,7 +1,9 @@
 use std::ops::Range;
 
 use rstest::*;
+use strum::VariantArray;
 use umol_chem::element::Element;
+use umol_graph_core::AutomorphismAlgorithm;
 use umol_perm::{Orientation, Permutation};
 
 use super::{molecule, virtual_ligand_molecule};
@@ -146,19 +148,22 @@ fn test_stereo_atom_view_stereogenicity(
     #[values(false, true)] include_constraints: bool,
 ) {
     let original = molecule.clone();
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        })
-        .into_graph_symmetry();
-    let actual = molecule
-        .stereo_atoms()
-        .iter()
-        .map(|stereo| stereo.with_symmetry(&symmetry).stereogenicity())
-        .collect::<Vec<_>>();
-    assert_eq!(actual, expected);
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let actual = molecule
+            .stereo_atoms()
+            .iter()
+            .map(|stereo| stereo.with_symmetry(&symmetry).stereogenicity())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -187,16 +192,21 @@ fn test_stereo_atom_view_stereogenicity_cosets(
             .stereo_atom_mut(StereoAtomId(0))
             .attributes_mut()
             .configuration = StereoConfigurationForm::kinded(kind, coset);
-        let symmetry = molecule
-            .graph_symmetry(&GraphSymmetryConfig::default())
-            .into_graph_symmetry();
-        assert_eq!(
-            molecule
-                .stereo_atom(StereoAtomId(0))
-                .with_symmetry(&symmetry)
-                .stereogenicity(),
-            Stereogenicity::Stereogenic
-        );
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let symmetry = molecule
+                .graph_symmetry(&GraphSymmetryConfig {
+                    automorphism_algorithm,
+                    ..Default::default()
+                })
+                .into_graph_symmetry();
+            assert_eq!(
+                molecule
+                    .stereo_atom(StereoAtomId(0))
+                    .with_symmetry(&symmetry)
+                    .stereogenicity(),
+                Stereogenicity::Stereogenic
+            );
+        }
     }
 }
 
@@ -215,17 +225,22 @@ fn test_stereo_atom_view_stereogenicity_replacement(
     #[case] molecule: Molecule,
     #[case] expected: Vec<Stereogenicity>,
 ) {
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        molecule
-            .stereo_atoms()
-            .iter()
-            .map(|stereo| stereo.with_symmetry(&symmetry).stereogenicity())
-            .collect::<Vec<_>>(),
-        expected
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            molecule
+                .stereo_atoms()
+                .iter()
+                .map(|stereo| stereo.with_symmetry(&symmetry).stereogenicity())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
 }
 
 #[rstest]
@@ -241,17 +256,22 @@ fn test_stereo_atom_view_stereogenicity_raw(
         .attributes_mut()
         .configuration = StereoConfigurationForm::kinded(StereoKind::Tetrahedral, coset);
     let original = dichlorofluoromethane.clone();
-    let symmetry = dichlorofluoromethane
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        dichlorofluoromethane
-            .stereo_atom(StereoAtomId(0))
-            .with_symmetry(&symmetry)
-            .stereogenicity(),
-        Stereogenicity::Prostereogenic
-    );
-    assert_eq!(dichlorofluoromethane, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = dichlorofluoromethane
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            dichlorofluoromethane
+                .stereo_atom(StereoAtomId(0))
+                .with_symmetry(&symmetry)
+                .stereogenicity(),
+            Stereogenicity::Prostereogenic
+        );
+        assert_eq!(dichlorofluoromethane, original);
+    }
 }
 
 #[rstest]
@@ -273,28 +293,31 @@ fn test_stereo_atom_view_stereogenicity_constraints(
             relation: TopicityRelationForm::Lit(Topicity::Homotopic),
         }));
     let original = dichlorofluoromethane.clone();
-    let symmetry = dichlorofluoromethane
-        .graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        })
-        .into_graph_symmetry();
-    let stereo = dichlorofluoromethane
-        .stereo_atom(StereoAtomId(0))
-        .with_symmetry(&symmetry);
-    assert_eq!(stereo.stereogenicity(), expected);
-    assert_eq!(
-        stereo.topicity(StereoLigandPosition(1), StereoLigandPosition(2)),
-        topicity
-    );
-    assert_eq!(
-        stereo.ligand_symmetry(OrientedLigandPermutation {
-            permutation: LigandPermutation(Permutation::from_image(&[0, 2, 1, 3])),
-            orientation: Orientation::Improper,
-        }),
-        action
-    );
-    assert_eq!(dichlorofluoromethane, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = dichlorofluoromethane
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let stereo = dichlorofluoromethane
+            .stereo_atom(StereoAtomId(0))
+            .with_symmetry(&symmetry);
+        assert_eq!(stereo.stereogenicity(), expected);
+        assert_eq!(
+            stereo.topicity(StereoLigandPosition(1), StereoLigandPosition(2)),
+            topicity
+        );
+        assert_eq!(
+            stereo.ligand_symmetry(OrientedLigandPermutation {
+                permutation: LigandPermutation(Permutation::from_image(&[0, 2, 1, 3])),
+                orientation: Orientation::Improper,
+            }),
+            action
+        );
+        assert_eq!(dichlorofluoromethane, original);
+    }
 }
 
 #[rstest]
@@ -308,21 +331,26 @@ fn test_stereo_atom_view_stereogenicity_encoding(
         .stereo_atom_mut(StereoAtomId(0))
         .attributes_mut()
         .configuration = configuration;
-    let symmetry = dichlorofluoromethane
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    let stereo = dichlorofluoromethane
-        .stereo_atom(StereoAtomId(0))
-        .with_symmetry(&symmetry);
-    assert_eq!(stereo.stereogenicity(), Stereogenicity::Stereogenic);
-    assert_eq!(
-        stereo.topicity(StereoLigandPosition(1), StereoLigandPosition(2)),
-        Topicity::Distinct
-    );
-    assert!(!stereo.ligand_symmetry(OrientedLigandPermutation {
-        permutation: LigandPermutation(Permutation::identity(4)),
-        orientation: Orientation::Proper,
-    }));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = dichlorofluoromethane
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let stereo = dichlorofluoromethane
+            .stereo_atom(StereoAtomId(0))
+            .with_symmetry(&symmetry);
+        assert_eq!(stereo.stereogenicity(), Stereogenicity::Stereogenic);
+        assert_eq!(
+            stereo.topicity(StereoLigandPosition(1), StereoLigandPosition(2)),
+            Topicity::Distinct
+        );
+        assert!(!stereo.ligand_symmetry(OrientedLigandPermutation {
+            permutation: LigandPermutation(Permutation::identity(4)),
+            orientation: Orientation::Proper,
+        }));
+    }
 }
 
 #[rstest]
@@ -399,24 +427,27 @@ fn test_stereo_atom_view_topicity(
     #[values(false, true)] include_constraints: bool,
 ) {
     let original = molecule.clone();
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        })
-        .into_graph_symmetry();
-    let stereo = molecule
-        .stereo_atom(StereoAtomId(record))
-        .with_symmetry(&symmetry);
-    assert_eq!(
-        stereo.topicity(StereoLigandPosition(first), StereoLigandPosition(second)),
-        expected
-    );
-    assert_eq!(
-        stereo.topicity(StereoLigandPosition(second), StereoLigandPosition(first)),
-        expected
-    );
-    assert_eq!(molecule, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let stereo = molecule
+            .stereo_atom(StereoAtomId(record))
+            .with_symmetry(&symmetry);
+        assert_eq!(
+            stereo.topicity(StereoLigandPosition(first), StereoLigandPosition(second)),
+            expected
+        );
+        assert_eq!(
+            stereo.topicity(StereoLigandPosition(second), StereoLigandPosition(first)),
+            expected
+        );
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]
@@ -429,16 +460,21 @@ fn test_stereo_atom_view_topicity_virtual(
     #[case] second: u32,
     #[case] expected: Topicity,
 ) {
-    let symmetry = virtual_ligand_molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        virtual_ligand_molecule
-            .stereo_atom(StereoAtomId(0))
-            .with_symmetry(&symmetry)
-            .topicity(StereoLigandPosition(first), StereoLigandPosition(second)),
-        expected
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = virtual_ligand_molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            virtual_ligand_molecule
+                .stereo_atom(StereoAtomId(0))
+                .with_symmetry(&symmetry)
+                .topicity(StereoLigandPosition(first), StereoLigandPosition(second)),
+            expected
+        );
+    }
 }
 
 #[rstest]
@@ -496,20 +532,25 @@ fn test_stereo_atom_view_ligand_symmetry(
     #[case] expected: bool,
 ) {
     let original = dichlorofluoromethane.clone();
-    let symmetry = dichlorofluoromethane
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    let stereo = dichlorofluoromethane
-        .stereo_atom(StereoAtomId(0))
-        .with_symmetry(&symmetry);
-    assert_eq!(
-        stereo.ligand_symmetry(OrientedLigandPermutation {
-            permutation: LigandPermutation(Permutation::from_image(&image)),
-            orientation,
-        }),
-        expected
-    );
-    assert_eq!(dichlorofluoromethane, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = dichlorofluoromethane
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let stereo = dichlorofluoromethane
+            .stereo_atom(StereoAtomId(0))
+            .with_symmetry(&symmetry);
+        assert_eq!(
+            stereo.ligand_symmetry(OrientedLigandPermutation {
+                permutation: LigandPermutation(Permutation::from_image(&image)),
+                orientation,
+            }),
+            expected
+        );
+        assert_eq!(dichlorofluoromethane, original);
+    }
 }
 
 #[rstest]
@@ -574,16 +615,21 @@ fn test_stereo_bond_view_stereogenicity(
     #[case] molecule: Molecule,
     #[case] expected: Stereogenicity,
 ) {
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        molecule
-            .stereo_bond(StereoBondId(0))
-            .with_symmetry(&symmetry)
-            .stereogenicity(),
-        expected
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            molecule
+                .stereo_bond(StereoBondId(0))
+                .with_symmetry(&symmetry)
+                .stereogenicity(),
+            expected
+        );
+    }
 }
 
 #[rstest]
@@ -619,20 +665,25 @@ fn test_stereo_bond_view_topicity(
     #[case] second: u32,
     #[case] expected: Topicity,
 ) {
-    let symmetry = difluorodichloroethene
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    let stereo = difluorodichloroethene
-        .stereo_bond(StereoBondId(0))
-        .with_symmetry(&symmetry);
-    assert_eq!(
-        stereo.topicity(StereoLigandPosition(first), StereoLigandPosition(second)),
-        expected
-    );
-    assert_eq!(
-        stereo.topicity(StereoLigandPosition(second), StereoLigandPosition(first)),
-        expected
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = difluorodichloroethene
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let stereo = difluorodichloroethene
+            .stereo_bond(StereoBondId(0))
+            .with_symmetry(&symmetry);
+        assert_eq!(
+            stereo.topicity(StereoLigandPosition(first), StereoLigandPosition(second)),
+            expected
+        );
+        assert_eq!(
+            stereo.topicity(StereoLigandPosition(second), StereoLigandPosition(first)),
+            expected
+        );
+    }
 }
 
 #[rstest]
@@ -689,20 +740,25 @@ fn test_stereo_bond_view_ligand_symmetry(
     #[case] expected: bool,
 ) {
     let original = difluorodichloroethene.clone();
-    let symmetry = difluorodichloroethene
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    assert_eq!(
-        difluorodichloroethene
-            .stereo_bond(StereoBondId(0))
-            .with_symmetry(&symmetry)
-            .ligand_symmetry(OrientedLigandPermutation {
-                permutation: LigandPermutation(Permutation::from_image(&image)),
-                orientation
-            }),
-        expected
-    );
-    assert_eq!(difluorodichloroethene, original);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = difluorodichloroethene
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        assert_eq!(
+            difluorodichloroethene
+                .stereo_bond(StereoBondId(0))
+                .with_symmetry(&symmetry)
+                .ligand_symmetry(OrientedLigandPermutation {
+                    permutation: LigandPermutation(Permutation::from_image(&image)),
+                    orientation
+                }),
+            expected
+        );
+        assert_eq!(difluorodichloroethene, original);
+    }
 }
 
 #[rstest]
@@ -714,28 +770,33 @@ fn test_stereo_bond_view_ligand_symmetry_virtual() {
         :stereo-bonds [{:site 0 :ligands [2 [:h 0] 3 [:h 1]] :attrs "Ct0"}]
     }"#
     );
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig::default())
-        .into_graph_symmetry();
-    let stereo = molecule
-        .stereo_bond(StereoBondId(0))
-        .with_symmetry(&symmetry);
-    assert!(stereo.ligand_symmetry(OrientedLigandPermutation {
-        permutation: LigandPermutation(Permutation::identity(4)),
-        orientation: Orientation::Proper,
-    }));
-    assert!(!stereo.ligand_symmetry(OrientedLigandPermutation {
-        permutation: LigandPermutation(Permutation::from_image(&[2, 3, 0, 1])),
-        orientation: Orientation::Proper,
-    }));
-    assert_eq!(
-        stereo.topicity(StereoLigandPosition(0), StereoLigandPosition(2)),
-        Topicity::Distinct
-    );
-    assert_eq!(
-        stereo.topicity(StereoLigandPosition(1), StereoLigandPosition(1)),
-        Topicity::Homotopic
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let stereo = molecule
+            .stereo_bond(StereoBondId(0))
+            .with_symmetry(&symmetry);
+        assert!(stereo.ligand_symmetry(OrientedLigandPermutation {
+            permutation: LigandPermutation(Permutation::identity(4)),
+            orientation: Orientation::Proper,
+        }));
+        assert!(!stereo.ligand_symmetry(OrientedLigandPermutation {
+            permutation: LigandPermutation(Permutation::from_image(&[2, 3, 0, 1])),
+            orientation: Orientation::Proper,
+        }));
+        assert_eq!(
+            stereo.topicity(StereoLigandPosition(0), StereoLigandPosition(2)),
+            Topicity::Distinct
+        );
+        assert_eq!(
+            stereo.topicity(StereoLigandPosition(1), StereoLigandPosition(1)),
+            Topicity::Homotopic
+        );
+    }
 }
 
 #[rstest]

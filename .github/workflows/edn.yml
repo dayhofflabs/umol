@@ -31,16 +31,16 @@ jobs:
           cargo +1.87.0 check --locked -p umol-edn --lib
       - name: Check the renamed dependency outside the workspace
         run: cargo run --manifest-path umol-edn/tests/renamed/Cargo.toml
-      - run: cargo test --locked -p umol-edn
-      - run: cargo test --locked -p umol-edn --features macros,indexmap
-      - run: cargo test --locked -p umol-edn --features serde
-      - run: cargo test --locked -p umol-edn --features jiff
-      - run: cargo test --locked -p umol-edn --features uuid
-      - run: cargo test --locked -p umol-edn --features serde,jiff
-      - run: cargo test --locked -p umol-edn --features serde,uuid
-      - run: cargo test --locked -p umol-edn --features bignum
-      - run: cargo test --locked -p umol-edn --features serde,bignum
-      - run: cargo test --locked -p umol-edn -p umol-edn-macros --all-features
+      - run: cargo test --locked --tests -p umol-edn
+      - run: cargo test --locked --tests -p umol-edn --features macros,indexmap
+      - run: cargo test --locked --tests -p umol-edn --features serde
+      - run: cargo test --locked --tests -p umol-edn --features jiff
+      - run: cargo test --locked --tests -p umol-edn --features uuid
+      - run: cargo test --locked --tests -p umol-edn --features serde,jiff
+      - run: cargo test --locked --tests -p umol-edn --features serde,uuid
+      - run: cargo test --locked --tests -p umol-edn --features bignum
+      - run: cargo test --locked --tests -p umol-edn --features serde,bignum
+      - run: cargo test --locked --tests -p umol-edn -p umol-edn-macros --all-features
       - name: Lint both crates
         run: |
           cargo clippy --locked -p umol-edn -p umol-edn-macros --all-targets -- -D warnings

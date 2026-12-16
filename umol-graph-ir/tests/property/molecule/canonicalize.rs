@@ -11,6 +11,7 @@
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence};
+use strum::VariantArray;
 use umol_chem::element::Element;
 use umol_graph_core::{AutomorphismAlgorithm, EdgeId, GraphRemapping, NodeId, Remapping};
 use umol_graph_ir::ir::{
@@ -24,12 +25,6 @@ use crate::strategies::{
     molecule_dense_renumbering_strategy, standardization_scenario_strategy,
     stereo_reframed_molecule_pair_strategy,
 };
-
-fn context() -> CanonicalizeContext {
-    CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    }
-}
 
 fn dense_renumbering_strategy(molecule: Molecule) -> BoxedStrategy<(Molecule, MoleculeRemapping)> {
     (
@@ -239,25 +234,28 @@ proptest! {
     fn test_molecule_canonicalize(
         (molecule, renumbering) in molecule_dense_renumbering_strategy(),
     ) {
-        let context = context();
         let renumbered = molecule.clone().remap(&renumbering);
-        let canonical = molecule.clone().canonicalize(&context);
-        let renumbered_canonical = renumbered.canonicalize(&context);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let canonical = molecule.clone().canonicalize(&context);
+            let renumbered_canonical = renumbered.clone().canonicalize(&context);
 
-        prop_assert_eq!(&renumbered_canonical, &canonical);
-        if let Ok(canonical) = canonical {
-            let (with_correspondence, correspondence) = molecule
-                .clone()
-                .tracked_canonicalize(&context)
-                .expect("successful canonicalization returns its correspondence");
-            let reframed = molecule
-                .clone().remap(&correspondence)
-                .reframe()
-                .expect("a canonical correspondence preserves molecule integrity");
+            prop_assert_eq!(&renumbered_canonical, &canonical);
+            if let Ok(canonical) = canonical {
+                let (with_correspondence, correspondence) = molecule
+                    .clone()
+                    .tracked_canonicalize(&context)
+                    .expect("successful canonicalization returns its correspondence");
+                let reframed = molecule
+                    .clone()
+                    .remap(&correspondence)
+                    .reframe()
+                    .expect("a canonical correspondence preserves molecule integrity");
 
-            prop_assert_eq!(&with_correspondence, &canonical);
-            prop_assert_eq!(&reframed, &canonical);
-            prop_assert!(molecule.framed_eq_under(&canonical, &correspondence));
+                prop_assert_eq!(&with_correspondence, &canonical);
+                prop_assert_eq!(&reframed, &canonical);
+                prop_assert!(molecule.framed_eq_under(&canonical, &correspondence));
+            }
         }
     }
 
@@ -268,45 +266,46 @@ proptest! {
             partially_featured_dense_renumbering_strategy(),
         ],
     ) {
-        let context = context();
         let renumbered = molecule.clone().remap(&renumbering);
-        let (canonical, correspondence) = molecule
-            .clone()
-            .tracked_canonicalize(&context)
-            .map_err(|error| {
-                TestCaseError::fail(format!("generated molecule did not canonicalize: {error}"))
-            })?;
-        let (renumbered_canonical, renumbered_correspondence) = renumbered
-            .clone()
-            .tracked_canonicalize(&context)
-            .map_err(|error| {
-                TestCaseError::fail(format!(
-                    "renumbered molecule did not canonicalize: {error}"
-                ))
-            })?;
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let (canonical, correspondence) = molecule
+                .clone()
+                .tracked_canonicalize(&context)
+                .map_err(|error| {
+                    TestCaseError::fail(format!("generated molecule did not canonicalize: {error}"))
+                })?;
+            let (renumbered_canonical, renumbered_correspondence) = renumbered
+                .clone()
+                .tracked_canonicalize(&context)
+                .map_err(|error| {
+                    TestCaseError::fail(format!(
+                        "renumbered molecule did not canonicalize: {error}"
+                    ))
+                })?;
 
-        prop_assert_eq!(&renumbered_canonical, &canonical);
-        prop_assert_eq!(molecule.clone().canonicalize(&context), Ok(canonical.clone()));
-        prop_assert_eq!(renumbered.clone().canonicalize(&context), Ok(canonical.clone()));
-        prop_assert_eq!(
-            molecule.canonical_hash(&context),
-            renumbered.canonical_hash(&context),
-        );
-        prop_assert_eq!(
-            molecule.remap(&correspondence).reframe(),
-            Ok(canonical.clone()),
-        );
-        prop_assert_eq!(
-            renumbered.remap(&renumbered_correspondence).reframe(),
-            Ok(canonical),
-        );
+            prop_assert_eq!(&renumbered_canonical, &canonical);
+            prop_assert_eq!(molecule.clone().canonicalize(&context), Ok(canonical.clone()));
+            prop_assert_eq!(renumbered.clone().canonicalize(&context), Ok(canonical.clone()));
+            prop_assert_eq!(
+                molecule.canonical_hash(&context),
+                renumbered.canonical_hash(&context),
+            );
+            prop_assert_eq!(
+                molecule.clone().remap(&correspondence).reframe(),
+                Ok(canonical.clone()),
+            );
+            prop_assert_eq!(
+                renumbered.clone().remap(&renumbered_correspondence).reframe(),
+                Ok(canonical),
+            );
+        }
     }
 
     #[test]
     fn test_molecule_canonicalize_standardization(
         scenario in standardization_scenario_strategy(),
     ) {
-        let context = context();
         let source = scenario.molecule;
         let normalized = source.clone().normalize().map_err(|_| {
             TestCaseError::fail("generated molecule is intrinsically contradictory")
@@ -314,37 +313,42 @@ proptest! {
         let reframed = source.clone().reframe().map_err(|_| {
             TestCaseError::fail("generated molecule is intrinsically contradictory")
         })?;
-        let canonical = source.clone().canonicalize(&context).map_err(|error| {
-            TestCaseError::fail(format!("generated molecule did not canonicalize: {error}"))
-        })?;
-
         prop_assert_eq!(normalized.clone().normalize(), Ok(normalized.clone()));
         prop_assert_eq!(reframed.clone().reframe(), Ok(reframed.clone()));
-        prop_assert_eq!(canonical.clone().canonicalize(&context), Ok(canonical.clone()));
         prop_assert_eq!(normalized.clone().reframe(), Ok(reframed.clone()));
         prop_assert_eq!(reframed.clone().normalize(), Ok(reframed.clone()));
-        prop_assert_eq!(normalized.canonicalize(&context), Ok(canonical.clone()));
-        prop_assert_eq!(reframed.canonicalize(&context), Ok(canonical.clone()));
-        prop_assert_eq!(canonical.clone().normalize(), Ok(canonical.clone()));
-        prop_assert_eq!(canonical.clone().reframe(), Ok(canonical));
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let canonical = source.clone().canonicalize(&context).map_err(|error| {
+                TestCaseError::fail(format!("generated molecule did not canonicalize: {error}"))
+            })?;
+
+            prop_assert_eq!(canonical.clone().canonicalize(&context), Ok(canonical.clone()));
+            prop_assert_eq!(normalized.clone().canonicalize(&context), Ok(canonical.clone()));
+            prop_assert_eq!(reframed.clone().canonicalize(&context), Ok(canonical.clone()));
+            prop_assert_eq!(canonical.clone().normalize(), Ok(canonical.clone()));
+            prop_assert_eq!(canonical.clone().reframe(), Ok(canonical));
+        }
     }
 
     #[test]
     fn test_molecule_canonical_hash(
         (molecule, renumbering) in molecule_dense_renumbering_strategy(),
     ) {
-        let context = context();
         let renumbered = molecule.clone().remap(&renumbering);
-
-        prop_assert_eq!(
-            molecule.canonical_hash(&context),
-            renumbered.canonical_hash(&context),
-        );
-        if let Ok(canonical) = molecule.clone().canonicalize(&context) {
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
             prop_assert_eq!(
                 molecule.canonical_hash(&context),
-                canonical.canonical_hash(&context),
+                renumbered.canonical_hash(&context),
             );
+            if let Ok(canonical) = molecule.clone().canonicalize(&context) {
+                prop_assert_eq!(
+                    molecule.canonical_hash(&context),
+                    canonical.canonical_hash(&context),
+                );
+            }
         }
     }
 
@@ -352,33 +356,36 @@ proptest! {
     fn test_molecule_canonicalize_reframed(
         (left, right) in stereo_reframed_molecule_pair_strategy(),
     ) {
-        let context = context();
-
-        prop_assert_eq!(
-            right.clone().canonicalize(&context),
-            left.clone().canonicalize(&context),
-        );
-        prop_assert!(left.canonical_eq(&right, &context));
-        prop_assert_eq!(right.canonical_hash(&context), left.canonical_hash(&context));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert_eq!(
+                right.clone().canonicalize(&context),
+                left.clone().canonicalize(&context),
+            );
+            prop_assert!(left.canonical_eq(&right, &context));
+            prop_assert_eq!(right.canonical_hash(&context), left.canonical_hash(&context));
+        }
     }
 
     #[test]
     fn test_molecule_canonical_eq(
         (molecule, renumbering) in molecule_dense_renumbering_strategy(),
     ) {
-        let context = context();
         let renumbered = molecule.clone().remap(&renumbering);
-        let canonical = molecule.clone().canonicalize(&context);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let canonical = molecule.clone().canonicalize(&context);
 
-        prop_assert!(molecule.canonical_eq(&molecule, &context));
-        prop_assert!(molecule.canonical_eq(&renumbered, &context));
-        prop_assert_eq!(
-            molecule.canonical_eq(&renumbered, &context),
-            renumbered.canonical_eq(&molecule, &context),
-        );
-        if let Ok(canonical) = canonical {
-            prop_assert!(renumbered.canonical_eq(&canonical, &context));
-            prop_assert!(molecule.canonical_eq(&canonical, &context));
+            prop_assert!(molecule.canonical_eq(&molecule, &context));
+            prop_assert!(molecule.canonical_eq(&renumbered, &context));
+            prop_assert_eq!(
+                molecule.canonical_eq(&renumbered, &context),
+                renumbered.canonical_eq(&molecule, &context),
+            );
+            if let Ok(canonical) = canonical {
+                prop_assert!(renumbered.canonical_eq(&canonical, &context));
+                prop_assert!(molecule.canonical_eq(&canonical, &context));
+            }
         }
     }
 
@@ -388,21 +395,23 @@ proptest! {
     fn test_molecule_canonical_eq_contract(
         (left, right) in molecule_canonical_pair_strategy(),
     ) {
-        let context = context();
-        let expected = match (
-            left.clone().canonicalize(&context),
-            right.clone().canonicalize(&context),
-        ) {
-            (Ok(left), Ok(right)) => left == right,
-            (Err(_), Err(_)) => left.framed_eq(&right),
-            _ => false,
-        };
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let expected = match (
+                left.clone().canonicalize(&context),
+                right.clone().canonicalize(&context),
+            ) {
+                (Ok(left), Ok(right)) => left == right,
+                (Err(_), Err(_)) => left.framed_eq(&right),
+                _ => false,
+            };
 
-        prop_assert_eq!(left.canonical_eq(&right, &context), expected);
-        match (left.canonical_hash(&context), right.canonical_hash(&context)) {
-            (Ok(left), Ok(right)) => prop_assert_eq!(left == right, expected),
-            (Err(_), Err(_)) => {}
-            _ => prop_assert!(!expected),
+            prop_assert_eq!(left.canonical_eq(&right, &context), expected);
+            match (left.canonical_hash(&context), right.canonical_hash(&context)) {
+                (Ok(left), Ok(right)) => prop_assert_eq!(left == right, expected),
+                (Err(_), Err(_)) => {}
+                _ => prop_assert!(!expected),
+            }
         }
     }
 
@@ -410,11 +419,12 @@ proptest! {
     fn test_molecule_canonical_eq_description_level(
         (lower, higher, renumbering) in canonical_eq_description_level_strategy(),
     ) {
-        let context = context();
         let renumbered_higher = higher.remap(&renumbering);
-
-        prop_assert!(!lower.canonical_eq(&renumbered_higher, &context));
-        prop_assert!(!renumbered_higher.canonical_eq(&lower, &context));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert!(!lower.canonical_eq(&renumbered_higher, &context));
+            prop_assert!(!renumbered_higher.canonical_eq(&lower, &context));
+        }
     }
 
 }

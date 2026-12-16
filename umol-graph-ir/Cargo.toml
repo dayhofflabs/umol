@@ -22,6 +22,7 @@ autotests = false
 bench = false
 
 [features]
+nauty = ["umol-graph-core/nauty"]
 proptest = []
 
 [dependencies]

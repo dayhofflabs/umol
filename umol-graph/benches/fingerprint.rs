@@ -5,7 +5,7 @@
 //! Two groups. `fingerprint` runs the circular featurizers — WL, ECFP4, Morgan
 //! (radius 2) — over the whole corpus; they are linear in graph size and fast.
 //! `fingerprint_structural` runs the heavier methods — the unhashed substructure
-//! screen (a nauty canonical form per enumerated subgraph) and the RDKit
+//! screen (one canonical key per enumerated subgraph) and the RDKit
 //! pattern-fingerprint replica (13 subgraph-isomorphism matches per molecule) —
 //! over a bounded prefix of the corpus with reduced sampling, since their
 //! per-molecule cost is far higher. Adjust the consts to widen either sweep.

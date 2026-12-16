@@ -9,7 +9,9 @@
 //! participant orders change, independently of the fixed-frame normalization law.
 
 use proptest::prelude::*;
+use strum::VariantArray;
 use umol_chem::element::Element;
+use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::{
     AtomConstraintForm, AtomConstraintKey, AtomForm, AtomId, BondConstraintKey, BondForm, BondId,
     BooleanForm, GraphSymmetryConfig, Lattice, LigandPermutation, Molecule, MoleculeEntries,
@@ -159,84 +161,87 @@ proptest! {
             ..Default::default()
         });
         let original = molecule.clone();
-        let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        }).into_graph_symmetry();
-        let stereo = molecule.stereo_atom(StereoAtomId(0));
-        let view = stereo.constraints().with_symmetry(&symmetry);
-        let keys = view.iter().map(|entry| entry.key()).chain([
-            StereoAtomConstraintKey::Stereogenicity,
-            StereoAtomConstraintKey::Topicity(StereoLigandPair::new(StereoLigandPosition(0), StereoLigandPosition(1))),
-            StereoAtomConstraintKey::LigandSymmetry(OrientedLigandPermutation {
-                permutation: LigandPermutation(Permutation::identity(stereo.ligand_count())),
-                orientation: Orientation::Proper,
-            }),
-        ]);
-        for key in keys {
-            let derived = view.derived(key);
-            if stereo.attributes().configuration.kind().is_none() {
-                let top = Some(StereoAtomConstraintForm::undetermined(key));
-                prop_assert_eq!(&derived, &top);
-                prop_assert_eq!(view.asserted(key), top);
-            } else {
-                match (key, &derived) {
-                    (StereoAtomConstraintKey::Stereogenicity, Some(StereoAtomConstraintForm::Stereogenicity(StereogenicityForm::Lit(_)))) => {},
-                    (StereoAtomConstraintKey::Topicity(pair), Some(StereoAtomConstraintForm::Topicity(value))) => {
-                        prop_assert_eq!(value.pair, pair);
-                        prop_assert!(matches!(value.relation, TopicityRelationForm::Lit(_)));
-                    },
-                    (StereoAtomConstraintKey::LigandSymmetry(permutation), Some(StereoAtomConstraintForm::LigandSymmetry(value))) => {
-                        prop_assert_eq!(value.permutation, permutation);
-                        prop_assert!(matches!(value.invariant, BooleanForm::Lit(_)));
-                    },
-                    _ => prop_assert!(false, "derived reading must be literal at its key"),
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let symmetry = molecule.graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            }).into_graph_symmetry();
+            let stereo = molecule.stereo_atom(StereoAtomId(0));
+            let view = stereo.constraints().with_symmetry(&symmetry);
+            let keys = view.iter().map(|entry| entry.key()).chain([
+                StereoAtomConstraintKey::Stereogenicity,
+                StereoAtomConstraintKey::Topicity(StereoLigandPair::new(StereoLigandPosition(0), StereoLigandPosition(1))),
+                StereoAtomConstraintKey::LigandSymmetry(OrientedLigandPermutation {
+                    permutation: LigandPermutation(Permutation::identity(stereo.ligand_count())),
+                    orientation: Orientation::Proper,
+                }),
+            ]);
+            for key in keys {
+                let derived = view.derived(key);
+                if stereo.attributes().configuration.kind().is_none() {
+                    let top = Some(StereoAtomConstraintForm::undetermined(key));
+                    prop_assert_eq!(&derived, &top);
+                    prop_assert_eq!(view.asserted(key), top);
+                } else {
+                    match (key, &derived) {
+                        (StereoAtomConstraintKey::Stereogenicity, Some(StereoAtomConstraintForm::Stereogenicity(StereogenicityForm::Lit(_)))) => {},
+                        (StereoAtomConstraintKey::Topicity(pair), Some(StereoAtomConstraintForm::Topicity(value))) => {
+                            prop_assert_eq!(value.pair, pair);
+                            prop_assert!(matches!(value.relation, TopicityRelationForm::Lit(_)));
+                        },
+                        (StereoAtomConstraintKey::LigandSymmetry(permutation), Some(StereoAtomConstraintForm::LigandSymmetry(value))) => {
+                            prop_assert_eq!(value.permutation, permutation);
+                            prop_assert!(matches!(value.invariant, BooleanForm::Lit(_)));
+                        },
+                        _ => prop_assert!(false, "derived reading must be literal at its key"),
+                    }
+                }
+                prop_assert_eq!(view.derived_complete(key), derived.clone());
+                let expected = view.asserted(key).and_then(|asserted| derived.as_ref().and_then(|value| asserted.meet(value)));
+                prop_assert_eq!(view.evidenced(key), expected.clone());
+                prop_assert_eq!(view.evidenced_complete(key), expected);
+                for value in [derived, view.evidenced(key)].into_iter().flatten() {
+                    prop_assert_eq!(value.clone().normalize(), Ok(value));
                 }
             }
-            prop_assert_eq!(view.derived_complete(key), derived.clone());
-            let expected = view.asserted(key).and_then(|asserted| derived.as_ref().and_then(|value| asserted.meet(value)));
-            prop_assert_eq!(view.evidenced(key), expected.clone());
-            prop_assert_eq!(view.evidenced_complete(key), expected);
-            for value in [derived, view.evidenced(key)].into_iter().flatten() {
-                prop_assert_eq!(value.clone().normalize(), Ok(value));
-            }
-        }
-        let stereo = molecule.stereo_bond(StereoBondId(0));
-        let view = stereo.constraints().with_symmetry(&symmetry);
-        let keys = view.iter().map(|entry| entry.key()).chain([
-            StereoBondConstraintKey::Stereogenicity,
-            StereoBondConstraintKey::Topicity(StereoLigandPair::new(StereoLigandPosition(0), StereoLigandPosition(1))),
-            StereoBondConstraintKey::LigandSymmetry(OrientedLigandPermutation {
-                permutation: LigandPermutation(Permutation::identity(stereo.ligand_count())),
-                orientation: Orientation::Proper,
-            }),
-        ]);
-        for key in keys {
-            let derived = view.derived(key);
-            if stereo.attributes().configuration.kind().is_none() {
-                let top = Some(StereoBondConstraintForm::undetermined(key));
-                prop_assert_eq!(&derived, &top);
-                prop_assert_eq!(view.asserted(key), top);
-            } else {
-                match (key, &derived) {
-                    (StereoBondConstraintKey::Stereogenicity, Some(StereoBondConstraintForm::Stereogenicity(StereogenicityForm::Lit(_)))) => {},
-                    (StereoBondConstraintKey::Topicity(pair), Some(StereoBondConstraintForm::Topicity(value))) => {
-                        prop_assert_eq!(value.pair, pair);
-                        prop_assert!(matches!(value.relation, TopicityRelationForm::Lit(_)));
-                    },
-                    (StereoBondConstraintKey::LigandSymmetry(permutation), Some(StereoBondConstraintForm::LigandSymmetry(value))) => {
-                        prop_assert_eq!(value.permutation, permutation);
-                        prop_assert!(matches!(value.invariant, BooleanForm::Lit(_)));
-                    },
-                    _ => prop_assert!(false, "derived reading must be literal at its key"),
+            let stereo = molecule.stereo_bond(StereoBondId(0));
+            let view = stereo.constraints().with_symmetry(&symmetry);
+            let keys = view.iter().map(|entry| entry.key()).chain([
+                StereoBondConstraintKey::Stereogenicity,
+                StereoBondConstraintKey::Topicity(StereoLigandPair::new(StereoLigandPosition(0), StereoLigandPosition(1))),
+                StereoBondConstraintKey::LigandSymmetry(OrientedLigandPermutation {
+                    permutation: LigandPermutation(Permutation::identity(stereo.ligand_count())),
+                    orientation: Orientation::Proper,
+                }),
+            ]);
+            for key in keys {
+                let derived = view.derived(key);
+                if stereo.attributes().configuration.kind().is_none() {
+                    let top = Some(StereoBondConstraintForm::undetermined(key));
+                    prop_assert_eq!(&derived, &top);
+                    prop_assert_eq!(view.asserted(key), top);
+                } else {
+                    match (key, &derived) {
+                        (StereoBondConstraintKey::Stereogenicity, Some(StereoBondConstraintForm::Stereogenicity(StereogenicityForm::Lit(_)))) => {},
+                        (StereoBondConstraintKey::Topicity(pair), Some(StereoBondConstraintForm::Topicity(value))) => {
+                            prop_assert_eq!(value.pair, pair);
+                            prop_assert!(matches!(value.relation, TopicityRelationForm::Lit(_)));
+                        },
+                        (StereoBondConstraintKey::LigandSymmetry(permutation), Some(StereoBondConstraintForm::LigandSymmetry(value))) => {
+                            prop_assert_eq!(value.permutation, permutation);
+                            prop_assert!(matches!(value.invariant, BooleanForm::Lit(_)));
+                        },
+                        _ => prop_assert!(false, "derived reading must be literal at its key"),
+                    }
                 }
-            }
-            prop_assert_eq!(view.derived_complete(key), derived.clone());
-            let expected = view.asserted(key).and_then(|asserted| derived.as_ref().and_then(|value| asserted.meet(value)));
-            prop_assert_eq!(view.evidenced(key), expected.clone());
-            prop_assert_eq!(view.evidenced_complete(key), expected);
-            for value in [derived, view.evidenced(key)].into_iter().flatten() {
-                prop_assert_eq!(value.clone().normalize(), Ok(value));
+                prop_assert_eq!(view.derived_complete(key), derived.clone());
+                let expected = view.asserted(key).and_then(|asserted| derived.as_ref().and_then(|value| asserted.meet(value)));
+                prop_assert_eq!(view.evidenced(key), expected.clone());
+                prop_assert_eq!(view.evidenced_complete(key), expected);
+                for value in [derived, view.evidenced(key)].into_iter().flatten() {
+                    prop_assert_eq!(value.clone().normalize(), Ok(value));
+                }
             }
         }
         prop_assert_eq!(molecule, original);

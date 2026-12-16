@@ -236,6 +236,16 @@ A module exporting a result-object noun is named that noun (`coloring`, `embeddi
 A data module may take a concise adjective when that is the most direct description of its
 content (`oriented`, `dynamic`). Related modules are named recognizably alike.
 
+**Parity.** Parity tests compare alternative implementations or execution paths of the same
+operation on the same inputs. Examples include different algorithms, prepared and one-shot
+operations, and streaming and tree parsers. Results must agree under the operation's documented
+equivalence relation. Details the contract leaves unspecified may differ.
+
+Name a submodule grouping these tests `parity`. When a comparison warrants a distinct test
+function, use the suffix `_parity`. Keep `_equivalence` for mathematical laws such as the
+equivalence of a single-bond path constraint and an adjacency requirement. Preserve domain
+terms such as permutation parity and CTfile stereo parity.
+
 ## Predicate prefixes
 
 Boolean queries use three distinct prefixes:

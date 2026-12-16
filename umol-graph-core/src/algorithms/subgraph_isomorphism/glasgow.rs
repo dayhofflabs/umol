@@ -1926,6 +1926,7 @@ mod tests {
 
     use pretty_assertions::assert_eq;
     use rstest::rstest;
+    use strum::VariantArray;
 
     use super::*;
     use crate::algorithms::automorphism::AutomorphismAlgorithm;
@@ -2670,14 +2671,14 @@ mod tests {
         let pt = PreparedSubgraphTarget::new(&target);
         let pq_base = PreparedSubgraphQuery::new(&query, SubgraphIsomorphismAlgorithm::Glasgow);
         let priority = pq_base.priority_order().to_vec();
-        let q_group = query.automorphisms(|_| 0u8, |_| 0u8, AutomorphismAlgorithm::TrailIr);
-        let t_group = target.automorphisms(|_| 0u8, |_| 0u8, AutomorphismAlgorithm::TrailIr);
 
         let mut scratch = SubgraphIsomorphismScratch::new();
         let mut closure_pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
         let mut undetermined_pred = UndeterminedPredicate;
 
-        for aut_alg in [AutomorphismAlgorithm::TrailIr, AutomorphismAlgorithm::Nauty] {
+        for &aut_alg in AutomorphismAlgorithm::VARIANTS {
+            let q_group = query.automorphisms(|_| 0u8, |_| 0u8, aut_alg);
+            let t_group = target.automorphisms(|_| 0u8, |_| 0u8, aut_alg);
             let q_sym = QuerySymmetryConstraints::from_graph(&query, |_| 0u8, |_| 0u8, aut_alg);
             let t_sym = TargetSymmetry::from_graph(&target, |_| 0u8, |_| 0u8, aut_alg);
 
@@ -2744,18 +2745,6 @@ mod tests {
         let all = collect_vf2rdkit(&target, &query, None, &mut nm, &mut em);
         assert!(!all.is_empty());
 
-        let q_group = query.automorphisms(q_color, |_| 0u8, AutomorphismAlgorithm::TrailIr);
-        let t_group = target.automorphisms(t_color, |_| 0u8, AutomorphismAlgorithm::TrailIr);
-        let q_sym = QuerySymmetryConstraints::from_graph(
-            &query,
-            q_color,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let t_sym =
-            TargetSymmetry::from_graph(&target, t_color, |_| 0u8, AutomorphismAlgorithm::TrailIr);
-        assert!(!t_sym.is_trivial());
-
         let pt = PreparedSubgraphTarget::new(&target);
         let pq_base = PreparedSubgraphQuery::new(&query, SubgraphIsomorphismAlgorithm::Glasgow);
         let priority = pq_base.priority_order().to_vec();
@@ -2767,36 +2756,44 @@ mod tests {
             |_, _| true,
         );
 
-        for (use_q, use_h) in [(false, true), (true, true)] {
-            let pq = if use_q {
-                pq_base.clone().with_symmetry(q_sym.clone())
-            } else {
-                pq_base.clone()
-            };
-            let expected = canonical_orbit_reps(
-                &all,
-                &priority,
-                if use_q { q_group.generators() } else { &[] },
-                if use_h { t_group.generators() } else { &[] },
-            );
-            let mut got = Vec::new();
-            let _: ControlFlow<()> = visit_prepared(
-                &pt,
-                &pq,
-                Some(&t_sym),
-                &mut pred,
-                &mut scratch,
-                &mut |emb| {
-                    got.push(emb.iter().map(|n| n.index()).collect::<Vec<_>>());
-                    ControlFlow::Continue(())
-                },
-            );
-            got.sort_unstable();
-            assert_eq!(got, expected);
-            assert_eq!(
-                count_prepared(&pt, &pq, Some(&t_sym), &mut pred, &mut scratch),
-                expected.len() as u64
-            );
+        for &aut_alg in AutomorphismAlgorithm::VARIANTS {
+            let q_group = query.automorphisms(q_color, |_| 0u8, aut_alg);
+            let t_group = target.automorphisms(t_color, |_| 0u8, aut_alg);
+            let q_sym = QuerySymmetryConstraints::from_graph(&query, q_color, |_| 0u8, aut_alg);
+            let t_sym = TargetSymmetry::from_graph(&target, t_color, |_| 0u8, aut_alg);
+            assert!(!t_sym.is_trivial());
+
+            for (use_q, use_h) in [(false, true), (true, true)] {
+                let pq = if use_q {
+                    pq_base.clone().with_symmetry(q_sym.clone())
+                } else {
+                    pq_base.clone()
+                };
+                let expected = canonical_orbit_reps(
+                    &all,
+                    &priority,
+                    if use_q { q_group.generators() } else { &[] },
+                    if use_h { t_group.generators() } else { &[] },
+                );
+                let mut got = Vec::new();
+                let _: ControlFlow<()> = visit_prepared(
+                    &pt,
+                    &pq,
+                    Some(&t_sym),
+                    &mut pred,
+                    &mut scratch,
+                    &mut |emb| {
+                        got.push(emb.iter().map(|n| n.index()).collect::<Vec<_>>());
+                        ControlFlow::Continue(())
+                    },
+                );
+                got.sort_unstable();
+                assert_eq!(got, expected);
+                assert_eq!(
+                    count_prepared(&pt, &pq, Some(&t_sym), &mut pred, &mut scratch),
+                    expected.len() as u64
+                );
+            }
         }
     }
 
@@ -2812,34 +2809,31 @@ mod tests {
 
         let prepared_targets: Vec<PreparedSubgraphTarget> =
             graphs.iter().map(PreparedSubgraphTarget::new).collect();
-        let target_groups: Vec<_> = graphs
-            .iter()
-            .map(|g| g.automorphisms(|_| 0u8, |_| 0u8, AutomorphismAlgorithm::TrailIr))
-            .collect();
-        let target_syms: Vec<TargetSymmetry> = target_groups
-            .iter()
-            .map(TargetSymmetry::from_automorphism_group)
-            .collect();
-        let query_syms: Vec<QuerySymmetryConstraints> = graphs
-            .iter()
-            .map(|g| {
-                QuerySymmetryConstraints::from_graph(
-                    g,
-                    |_| 0u8,
-                    |_| 0u8,
-                    AutomorphismAlgorithm::TrailIr,
-                )
-            })
-            .collect();
         let prepared_queries_plain: Vec<PreparedSubgraphQuery> = graphs
             .iter()
             .map(|g| PreparedSubgraphQuery::new(g, SubgraphIsomorphismAlgorithm::Glasgow))
             .collect();
-        let prepared_queries_sym: Vec<PreparedSubgraphQuery> = prepared_queries_plain
-            .iter()
-            .zip(query_syms.iter())
-            .map(|(pq, sym)| pq.clone().with_symmetry(sym.clone()))
-            .collect();
+        let mut symmetries = Vec::new();
+        for &aut_alg in AutomorphismAlgorithm::VARIANTS {
+            let target_groups: Vec<_> = graphs
+                .iter()
+                .map(|g| g.automorphisms(|_| 0u8, |_| 0u8, aut_alg))
+                .collect();
+            let target_syms: Vec<TargetSymmetry> = target_groups
+                .iter()
+                .map(TargetSymmetry::from_automorphism_group)
+                .collect();
+            let query_syms: Vec<QuerySymmetryConstraints> = graphs
+                .iter()
+                .map(|g| QuerySymmetryConstraints::from_graph(g, |_| 0u8, |_| 0u8, aut_alg))
+                .collect();
+            let prepared_queries_sym: Vec<PreparedSubgraphQuery> = prepared_queries_plain
+                .iter()
+                .zip(query_syms.iter())
+                .map(|(pq, sym)| pq.clone().with_symmetry(sym.clone()))
+                .collect();
+            symmetries.push((aut_alg, target_groups, target_syms, prepared_queries_sym));
+        }
 
         let mut scratch = SubgraphIsomorphismScratch::new();
         let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
@@ -2854,46 +2848,53 @@ mod tests {
                 let all = collect_vf2rdkit(target, query, None, &mut nm, &mut em);
                 let priority = prepared_queries_plain[qi].priority_order();
 
-                for (use_q, use_h) in [(false, false), (true, false), (false, true), (true, true)] {
-                    let pq = if use_q {
-                        &prepared_queries_sym[qi]
-                    } else {
-                        &prepared_queries_plain[qi]
-                    };
-                    let ts = use_h.then_some(&target_syms[ti]);
-                    let expected = canonical_orbit_reps(
-                        &all,
-                        priority,
-                        if use_q {
-                            target_groups[qi].generators()
+                for (aut_alg, target_groups, target_syms, prepared_queries_sym) in &symmetries {
+                    for (use_q, use_h) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        let pq = if use_q {
+                            &prepared_queries_sym[qi]
                         } else {
-                            &[]
-                        },
-                        if use_h {
-                            target_groups[ti].generators()
-                        } else {
-                            &[]
-                        },
-                    );
-                    let mut got = Vec::new();
-                    let _: ControlFlow<()> = visit_prepared(
-                        &prepared_targets[ti],
-                        pq,
-                        ts,
-                        &mut pred,
-                        &mut scratch,
-                        &mut |emb| {
-                            got.push(emb.iter().map(|n| n.index()).collect::<Vec<_>>());
-                            ControlFlow::Continue(())
-                        },
-                    );
-                    got.sort_unstable();
-                    assert_eq!(got, expected, "ti={ti} qi={qi} q={use_q} h={use_h}");
-                    assert_eq!(
-                        count_prepared(&prepared_targets[ti], pq, ts, &mut pred, &mut scratch),
-                        expected.len() as u64,
-                        "count ti={ti} qi={qi} q={use_q} h={use_h}"
-                    );
+                            &prepared_queries_plain[qi]
+                        };
+                        let ts = use_h.then_some(&target_syms[ti]);
+                        let expected = canonical_orbit_reps(
+                            &all,
+                            priority,
+                            if use_q {
+                                target_groups[qi].generators()
+                            } else {
+                                &[]
+                            },
+                            if use_h {
+                                target_groups[ti].generators()
+                            } else {
+                                &[]
+                            },
+                        );
+                        let mut got = Vec::new();
+                        let _: ControlFlow<()> = visit_prepared(
+                            &prepared_targets[ti],
+                            pq,
+                            ts,
+                            &mut pred,
+                            &mut scratch,
+                            &mut |emb| {
+                                got.push(emb.iter().map(|n| n.index()).collect::<Vec<_>>());
+                                ControlFlow::Continue(())
+                            },
+                        );
+                        got.sort_unstable();
+                        assert_eq!(
+                            got, expected,
+                            "aut={aut_alg:?} ti={ti} qi={qi} q={use_q} h={use_h}"
+                        );
+                        assert_eq!(
+                            count_prepared(&prepared_targets[ti], pq, ts, &mut pred, &mut scratch),
+                            expected.len() as u64,
+                            "count aut={aut_alg:?} ti={ti} qi={qi} q={use_q} h={use_h}"
+                        );
+                    }
                 }
             }
         }
@@ -2901,9 +2902,6 @@ mod tests {
 
     #[rstest]
     fn test_visit_prepared_scratch_reuse() {
-        let mut scratch = SubgraphIsomorphismScratch::new();
-        let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
-
         let pairs = [
             (
                 Graph::new(
@@ -2964,66 +2962,72 @@ mod tests {
             ),
         ];
 
-        for (target, query, use_sym) in pairs {
-            let pt = PreparedSubgraphTarget::new(&target);
-            let mut pq = PreparedSubgraphQuery::new(&query, SubgraphIsomorphismAlgorithm::Glasgow);
-            let t_sym = if use_sym {
-                pq = pq.with_symmetry(QuerySymmetryConstraints::from_graph(
-                    &query,
-                    |_| 0u8,
-                    |_| 0u8,
-                    AutomorphismAlgorithm::TrailIr,
-                ));
-                Some(TargetSymmetry::from_graph(
-                    &target,
-                    |_| 0u8,
-                    |_| 0u8,
-                    AutomorphismAlgorithm::TrailIr,
-                ))
-            } else {
-                None
-            };
+        for &aut_alg in AutomorphismAlgorithm::VARIANTS {
+            let mut scratch = SubgraphIsomorphismScratch::new();
+            let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
 
-            let early: ControlFlow<Vec<NodeId>> = visit_prepared(
-                &pt,
-                &pq,
-                t_sym.as_ref(),
-                &mut pred,
-                &mut scratch,
-                &mut |emb| ControlFlow::Break(emb.to_vec()),
-            );
-            assert!(matches!(early, ControlFlow::Break(_)));
+            for (target, query, use_sym) in &pairs {
+                let pt = PreparedSubgraphTarget::new(target);
+                let mut pq =
+                    PreparedSubgraphQuery::new(query, SubgraphIsomorphismAlgorithm::Glasgow);
+                let t_sym = if *use_sym {
+                    pq = pq.with_symmetry(QuerySymmetryConstraints::from_graph(
+                        query,
+                        |_| 0u8,
+                        |_| 0u8,
+                        aut_alg,
+                    ));
+                    Some(TargetSymmetry::from_graph(
+                        target,
+                        |_| 0u8,
+                        |_| 0u8,
+                        aut_alg,
+                    ))
+                } else {
+                    None
+                };
 
-            let mut reused_out = Vec::new();
-            let _: ControlFlow<()> = visit_prepared(
-                &pt,
-                &pq,
-                t_sym.as_ref(),
-                &mut pred,
-                &mut scratch,
-                &mut |emb| {
-                    reused_out.push(emb.to_vec());
-                    ControlFlow::Continue(())
-                },
-            );
-            let mut fresh = SubgraphIsomorphismScratch::new();
-            let mut fresh_out = Vec::new();
-            let _: ControlFlow<()> = visit_prepared(
-                &pt,
-                &pq,
-                t_sym.as_ref(),
-                &mut pred,
-                &mut fresh,
-                &mut |emb| {
-                    fresh_out.push(emb.to_vec());
-                    ControlFlow::Continue(())
-                },
-            );
-            assert_eq!(reused_out, fresh_out);
-            assert_eq!(
-                count_prepared(&pt, &pq, t_sym.as_ref(), &mut pred, &mut scratch),
-                fresh_out.len() as u64
-            );
+                let early: ControlFlow<Vec<NodeId>> = visit_prepared(
+                    &pt,
+                    &pq,
+                    t_sym.as_ref(),
+                    &mut pred,
+                    &mut scratch,
+                    &mut |emb| ControlFlow::Break(emb.to_vec()),
+                );
+                assert!(matches!(early, ControlFlow::Break(_)));
+
+                let mut reused_out = Vec::new();
+                let _: ControlFlow<()> = visit_prepared(
+                    &pt,
+                    &pq,
+                    t_sym.as_ref(),
+                    &mut pred,
+                    &mut scratch,
+                    &mut |emb| {
+                        reused_out.push(emb.to_vec());
+                        ControlFlow::Continue(())
+                    },
+                );
+                let mut fresh = SubgraphIsomorphismScratch::new();
+                let mut fresh_out = Vec::new();
+                let _: ControlFlow<()> = visit_prepared(
+                    &pt,
+                    &pq,
+                    t_sym.as_ref(),
+                    &mut pred,
+                    &mut fresh,
+                    &mut |emb| {
+                        fresh_out.push(emb.to_vec());
+                        ControlFlow::Continue(())
+                    },
+                );
+                assert_eq!(reused_out, fresh_out);
+                assert_eq!(
+                    count_prepared(&pt, &pq, t_sym.as_ref(), &mut pred, &mut scratch),
+                    fresh_out.len() as u64
+                );
+            }
         }
     }
 
@@ -3037,18 +3041,22 @@ mod tests {
             &Graph::new(2, &[[0, 1]]),
             SubgraphIsomorphismAlgorithm::Glasgow,
         );
-        let wrong_size = TargetSymmetry::from_graph(
+        let wrong_size = TargetSymmetry::try_from_generators(
             &Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
-        let non_aut = TargetSymmetry::from_graph(
+            &[
+                vec![NodeId(1), NodeId(2), NodeId(3), NodeId(0)],
+                vec![NodeId(0), NodeId(3), NodeId(2), NodeId(1)],
+            ],
+        )
+        .unwrap();
+        let non_aut = TargetSymmetry::try_from_generators(
             &Graph::new(3, &[[0, 1], [1, 2], [2, 0]]),
-            |_| 0u8,
-            |_| 0u8,
-            AutomorphismAlgorithm::TrailIr,
-        );
+            &[
+                vec![NodeId(1), NodeId(2), NodeId(0)],
+                vec![NodeId(1), NodeId(0), NodeId(2)],
+            ],
+        )
+        .unwrap();
         let mut scratch = SubgraphIsomorphismScratch::new();
         let mut pred = ClosureSubgraphIsomorphismPredicate::new(|_, _| true, |_, _| true);
 

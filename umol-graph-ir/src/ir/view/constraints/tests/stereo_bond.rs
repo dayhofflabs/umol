@@ -1,4 +1,6 @@
 use pretty_assertions::assert_eq;
+use strum::VariantArray;
+use umol_graph_core::AutomorphismAlgorithm;
 
 use super::*;
 use crate::ir::GraphSymmetryConfig;
@@ -183,36 +185,39 @@ fn test_stereo_bond_constraints_view_derived(
             .set(asserted.clone());
     }
     let original = molecule.clone();
-    let symmetry = molecule
-        .graph_symmetry(&GraphSymmetryConfig {
-            include_constraints,
-            ..Default::default()
-        })
-        .into_graph_symmetry();
-    let stereo = molecule.stereo_bond(StereoBondId(0));
-    let view = if attach_on_constraints {
-        stereo.constraints().with_symmetry(&symmetry)
-    } else {
-        stereo.with_symmetry(&symmetry).constraints()
-    };
     let key = expected.key();
-    assert_eq!(view.asserted(key), Some(asserted.clone()));
-    assert_eq!(view.asserted_complete(key), Some(asserted));
-    assert_eq!(view.derived(key), Some(expected.clone()));
-    assert_eq!(view.derived_complete(key), Some(expected.clone()));
     let evidence = if assertion == "conflicting" {
         None
     } else {
         Some(expected.clone())
     };
-    assert_eq!(view.evidenced(key), evidence);
-    assert_eq!(view.evidenced_complete(key), evidence);
-    let pattern = StereoBondConstraintsForm::from(expected);
-    assert_eq!(view.satisfies(&pattern), assertion != "conflicting");
-    assert_eq!(view.is_compatible(&pattern), assertion != "conflicting");
-    assert!(view.satisfies(&StereoBondConstraintsForm::default()));
-    assert!(view.is_compatible(&StereoBondConstraintsForm::default()));
-    assert_eq!(molecule, original);
+    let pattern = StereoBondConstraintsForm::from(expected.clone());
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let symmetry = molecule
+            .graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                include_constraints,
+                ..Default::default()
+            })
+            .into_graph_symmetry();
+        let stereo = molecule.stereo_bond(StereoBondId(0));
+        let view = if attach_on_constraints {
+            stereo.constraints().with_symmetry(&symmetry)
+        } else {
+            stereo.with_symmetry(&symmetry).constraints()
+        };
+        assert_eq!(view.asserted(key), Some(asserted.clone()));
+        assert_eq!(view.asserted_complete(key), Some(asserted.clone()));
+        assert_eq!(view.derived(key), Some(expected.clone()));
+        assert_eq!(view.derived_complete(key), Some(expected.clone()));
+        assert_eq!(view.evidenced(key), evidence);
+        assert_eq!(view.evidenced_complete(key), evidence);
+        assert_eq!(view.satisfies(&pattern), assertion != "conflicting");
+        assert_eq!(view.is_compatible(&pattern), assertion != "conflicting");
+        assert!(view.satisfies(&StereoBondConstraintsForm::default()));
+        assert!(view.is_compatible(&StereoBondConstraintsForm::default()));
+        assert_eq!(molecule, original);
+    }
 }
 
 #[rstest]

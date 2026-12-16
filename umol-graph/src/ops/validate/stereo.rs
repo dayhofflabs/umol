@@ -542,7 +542,8 @@ impl StereoConformanceValidator {
 mod tests {
     use std::collections::BTreeSet;
 
-    use rstest::rstest;
+    use rstest::{fixture, rstest};
+    use strum::VariantArray;
     use umol_chem::element::Element;
     use umol_graph_core::{GraphRemapping, NodeId, Remapping};
     use umol_graph_ir::ir::{
@@ -568,6 +569,22 @@ mod tests {
     const BUTENE: &str = r#"{:atoms ["C" "C" "F" "Cl" "Br" "I"]
         :bonds [[0 1 "2"] [0 2 "1"] [0 3 "1"] [1 4 "1"] [1 5 "1"]]
         :stereo-bonds [{:site 0 :ligands [2 3 4 5] :attrs "Ct1"}]}"#;
+
+    #[fixture]
+    fn validators() -> Vec<StereoConformanceValidator> {
+        AutomorphismAlgorithm::VARIANTS
+            .iter()
+            .map(|&automorphism_algorithm| {
+                StereoConformanceValidator::with_config(
+                    &StereoModel::default(),
+                    StereoValidateConfig {
+                        automorphism_algorithm,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect()
+    }
 
     #[rstest]
     #[case::literal(StereoCoset::Lit(2))]
@@ -702,15 +719,16 @@ mod tests {
         }) as fn(&mut Molecule)
     )]
     fn test_stereo_conformance_validator_validate(
+        validators: Vec<StereoConformanceValidator>,
         #[case] dsl: &str,
         #[case] mutate: fn(&mut Molecule),
     ) {
         let mut molecule = mol_dsl_concrete!(dsl);
         mutate(&mut molecule);
-        let solution = StereoConformanceValidator::new(&StereoModel::default())
-            .validate(&molecule)
-            .unwrap();
-        assert_eq!(solution, Solution::Determined(()));
+        for validator in validators {
+            let solution = validator.validate(&molecule).unwrap();
+            assert_eq!(solution, Solution::Determined(()));
+        }
     }
 
     #[rstest]
@@ -843,15 +861,13 @@ mod tests {
         Solution::Determined(()),
     )]
     fn test_stereo_conformance_validator_validate_constraint(
+        validators: Vec<StereoConformanceValidator>,
         #[case] molecule: Molecule,
         #[case] expected: Solution<(), StereoConformanceContradiction>,
     ) {
-        assert_eq!(
-            StereoConformanceValidator::new(&StereoModel::default())
-                .validate(&molecule)
-                .unwrap(),
-            expected
-        );
+        for validator in validators {
+            assert_eq!(validator.validate(&molecule).unwrap(), expected);
+        }
     }
 
     #[rstest]
@@ -1279,15 +1295,18 @@ mod tests {
         }) as fn(&mut Molecule)
     )]
     fn test_stereo_conformance_validator_validate_underdetermined(
+        validators: Vec<StereoConformanceValidator>,
         #[case] dsl: &str,
         #[case] mutate: fn(&mut Molecule),
     ) {
         let mut molecule = mol_dsl_concrete!(dsl);
         mutate(&mut molecule);
-        assert_eq!(
-            StereoConformanceValidator::new(&StereoModel::default()).validate(&molecule),
-            Ok(Solution::Underdetermined(())),
-        );
+        for validator in validators {
+            assert_eq!(
+                validator.validate(&molecule),
+                Ok(Solution::Underdetermined(())),
+            );
+        }
     }
 
     #[rstest]
@@ -1419,16 +1438,17 @@ mod tests {
         }
     )]
     fn test_stereo_conformance_validator_validate_error(
+        validators: Vec<StereoConformanceValidator>,
         #[case] dsl: &str,
         #[case] mutate: fn(&mut Molecule),
         #[case] expected: StereoConformanceContradiction,
     ) {
         let mut molecule = mol_dsl_concrete!(dsl);
         mutate(&mut molecule);
-        let solution = StereoConformanceValidator::new(&StereoModel::default())
-            .validate(&molecule)
-            .unwrap();
-        assert_eq!(solution, Solution::Contradictory(expected));
+        for validator in validators {
+            let solution = validator.validate(&molecule).unwrap();
+            assert_eq!(solution, Solution::Contradictory(expected.clone()));
+        }
     }
 
     #[rstest]
@@ -1458,6 +1478,7 @@ mod tests {
         },
     )]
     fn test_stereo_conformance_validator_validate_partial(
+        validators: Vec<StereoConformanceValidator>,
         #[case] known: &str,
         #[case] mutate: fn(&mut Molecule),
         #[case] expected: StereoConformanceContradiction,
@@ -1469,10 +1490,12 @@ mod tests {
             .implicit_hydrogens = NumForm::var("hydrogens");
         molecule.combine_from(&mol_dsl_concrete!(known));
         mutate(&mut molecule);
-        assert_eq!(
-            StereoConformanceValidator::new(&StereoModel::default()).validate(&molecule),
-            Ok(Solution::Contradictory(expected))
-        );
+        for validator in validators {
+            assert_eq!(
+                validator.validate(&molecule),
+                Ok(Solution::Contradictory(expected.clone()))
+            );
+        }
     }
 
     #[rstest]
@@ -1623,6 +1646,7 @@ mod tests {
     #[case::second_position(0, 4)]
     #[case::both_positions(4, 5)]
     fn test_stereo_conformance_validator_validate_topicity_error(
+        validators: Vec<StereoConformanceValidator>,
         #[case] first: u32,
         #[case] second: u32,
         #[values(false, true)] bond: bool,
@@ -1655,19 +1679,22 @@ mod tests {
                 .set(StereoAtomConstraintForm::Topicity(assertion));
         }
         let original = molecule.clone();
-        assert_eq!(
-            StereoConformanceValidator::new(&StereoModel::default()).validate(&molecule),
-            Ok(Solution::Contradictory(
-                StereoConformanceContradiction::TopicityPositionOutOfRange { pair, degree: 4 }
-            ))
-        );
-        assert_eq!(molecule, original);
+        for validator in validators {
+            assert_eq!(
+                validator.validate(&molecule),
+                Ok(Solution::Contradictory(
+                    StereoConformanceContradiction::TopicityPositionOutOfRange { pair, degree: 4 }
+                ))
+            );
+            assert_eq!(molecule, original);
+        }
     }
 
     #[rstest]
     #[case::short(3)]
     #[case::long(5)]
     fn test_stereo_conformance_validator_validate_ligand_symmetry_error(
+        validators: Vec<StereoConformanceValidator>,
         #[case] degree: usize,
         #[values(
             BooleanForm::Lit(false),
@@ -1707,12 +1734,14 @@ mod tests {
                 .set(StereoAtomConstraintForm::LigandSymmetry(asserted));
         }
         let original = molecule.clone();
-        assert_eq!(
-            StereoConformanceValidator::new(&StereoModel::default()).validate(&molecule),
-            Ok(Solution::Contradictory(
-                StereoConformanceContradiction::LigandSymmetryViolation { asserted }
-            ))
-        );
-        assert_eq!(molecule, original);
+        for validator in validators {
+            assert_eq!(
+                validator.validate(&molecule),
+                Ok(Solution::Contradictory(
+                    StereoConformanceContradiction::LigandSymmetryViolation { asserted }
+                ))
+            );
+            assert_eq!(molecule, original);
+        }
     }
 }

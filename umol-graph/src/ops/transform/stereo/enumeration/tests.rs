@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use rstest::{fixture, rstest};
+use strum::VariantArray;
 use umol_graph_core::AutomorphismAlgorithm;
 use umol_graph_ir::ir::{
     AtomConstraintForm, AtomId, BondConstraintForm, BondId, BooleanForm, CisTransStereoForm,
@@ -230,17 +231,19 @@ fn test_stereo_assignment_checks_new_expression(
     let checks =
         StereoAssignmentChecks::new(&molecule, &BTreeSet::from([StereoSite::Atom(AtomId(0))]))
             .unwrap();
-    assert_eq!(
-        checks.is_consistent(
-            &molecule,
-            &GraphSymmetryConfig {
-                max_classification_trials: 16,
-                include_constraints: false,
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            }
-        ),
-        Ok(true)
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            checks.is_consistent(
+                &molecule,
+                &GraphSymmetryConfig {
+                    max_classification_trials: 16,
+                    include_constraints: false,
+                    automorphism_algorithm,
+                }
+            ),
+            Ok(true)
+        );
+    }
 }
 
 #[rstest]
@@ -294,62 +297,63 @@ fn test_stereo_assignment_checks_is_consistent(
     let kinds = [StereoKind::Tetrahedral, StereoKind::CisTrans];
     let order = if reverse { vec![1, 0] } else { vec![0, 1] };
     let checks = StereoAssignmentChecks::new(&mixed_stereo, &sites.into()).unwrap();
-    let assignments = AbsoluteStereoAssignments::new(order.iter().map(|&index| {
-        (
-            sites[index],
-            StereoConfigurationForm::Kinded(kinds[index], source[index].clone()),
-        )
-    }))
-    .unwrap();
-    let config = GraphSymmetryConfig {
-        max_classification_trials: 16,
-        include_constraints: false,
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let mut actual = Vec::new();
-    for assignment in assignments {
-        let mut candidate = mixed_stereo.clone();
-        for (site, configuration) in assignment {
-            match site {
-                StereoSite::Atom(_) => {
-                    candidate
-                        .stereo_atom_mut(StereoAtomId(0))
-                        .attributes_mut()
-                        .configuration = configuration
-                }
-                StereoSite::Bond(_) => {
-                    candidate
-                        .stereo_bond_mut(StereoBondId(0))
-                        .attributes_mut()
-                        .configuration = configuration
+    let expected =
+        absolute_assignments(&source, &BTreeSet::from([0, 1]), &order, |_| admissible).unwrap();
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let assignments = AbsoluteStereoAssignments::new(order.iter().map(|&index| {
+            (
+                sites[index],
+                StereoConfigurationForm::Kinded(kinds[index], source[index].clone()),
+            )
+        }))
+        .unwrap();
+        let config = GraphSymmetryConfig {
+            max_classification_trials: 16,
+            include_constraints: false,
+            automorphism_algorithm,
+        };
+        let mut actual = Vec::new();
+        for assignment in assignments {
+            let mut candidate = mixed_stereo.clone();
+            for (site, configuration) in assignment {
+                match site {
+                    StereoSite::Atom(_) => {
+                        candidate
+                            .stereo_atom_mut(StereoAtomId(0))
+                            .attributes_mut()
+                            .configuration = configuration
+                    }
+                    StereoSite::Bond(_) => {
+                        candidate
+                            .stereo_bond_mut(StereoBondId(0))
+                            .attributes_mut()
+                            .configuration = configuration
+                    }
                 }
             }
+            if checks.is_consistent(&candidate, &config).unwrap() {
+                actual.push(vec![
+                    candidate
+                        .stereo_atom(StereoAtomId(0))
+                        .attributes()
+                        .configuration
+                        .coset()
+                        .unwrap()
+                        .clone(),
+                    candidate
+                        .stereo_bond(StereoBondId(0))
+                        .attributes()
+                        .configuration
+                        .coset()
+                        .unwrap()
+                        .clone(),
+                ]);
+                assert_eq!(candidate.clone().edit().finish(), Ok(candidate));
+            }
         }
-        if checks.is_consistent(&candidate, &config).unwrap() {
-            actual.push(vec![
-                candidate
-                    .stereo_atom(StereoAtomId(0))
-                    .attributes()
-                    .configuration
-                    .coset()
-                    .unwrap()
-                    .clone(),
-                candidate
-                    .stereo_bond(StereoBondId(0))
-                    .attributes()
-                    .configuration
-                    .coset()
-                    .unwrap()
-                    .clone(),
-            ]);
-            assert_eq!(candidate.clone().edit().finish(), Ok(candidate));
-        }
+        assert_eq!(actual, expected);
+        assert_eq!(mixed_stereo, original);
     }
-    assert_eq!(
-        actual,
-        absolute_assignments(&source, &BTreeSet::from([0, 1]), &order, |_| admissible).unwrap()
-    );
-    assert_eq!(mixed_stereo, original);
 }
 
 #[rstest]
@@ -383,38 +387,38 @@ fn test_stereo_assignment_checks_is_consistent_logical(mut mixed_stereo: Molecul
         &BTreeSet::from([StereoSite::Atom(AtomId(0)), StereoSite::Bond(BondId(4))]),
     )
     .unwrap();
-    let config = GraphSymmetryConfig {
-        max_classification_trials: 16,
-        include_constraints: false,
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let mut actual = Vec::new();
-    for atom in 0..2 {
-        for bond in 0..2 {
-            let mut candidate = mixed_stereo.clone();
-            candidate
-                .stereo_atom_mut(StereoAtomId(0))
-                .attributes_mut()
-                .configuration = (StereoKind::Tetrahedral, atom).into();
-            candidate
-                .stereo_bond_mut(StereoBondId(0))
-                .attributes_mut()
-                .configuration = (StereoKind::CisTrans, bond).into();
-            if checks.is_consistent(&candidate, &config).unwrap() {
-                actual.push(vec![StereoCoset::Lit(atom), StereoCoset::Lit(bond)]);
+    let expected = absolute_assignments(
+        &[StereoCoset::Undetermined, StereoCoset::Undetermined],
+        &BTreeSet::from([0, 1]),
+        &[0, 1],
+        |_| true,
+    )
+    .unwrap();
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let config = GraphSymmetryConfig {
+            max_classification_trials: 16,
+            include_constraints: false,
+            automorphism_algorithm,
+        };
+        let mut actual = Vec::new();
+        for atom in 0..2 {
+            for bond in 0..2 {
+                let mut candidate = mixed_stereo.clone();
+                candidate
+                    .stereo_atom_mut(StereoAtomId(0))
+                    .attributes_mut()
+                    .configuration = (StereoKind::Tetrahedral, atom).into();
+                candidate
+                    .stereo_bond_mut(StereoBondId(0))
+                    .attributes_mut()
+                    .configuration = (StereoKind::CisTrans, bond).into();
+                if checks.is_consistent(&candidate, &config).unwrap() {
+                    actual.push(vec![StereoCoset::Lit(atom), StereoCoset::Lit(bond)]);
+                }
             }
         }
+        assert_eq!(actual, expected);
     }
-    assert_eq!(
-        actual,
-        absolute_assignments(
-            &[StereoCoset::Undetermined, StereoCoset::Undetermined],
-            &BTreeSet::from([0, 1]),
-            &[0, 1],
-            |_| true
-        )
-        .unwrap()
-    );
 }
 
 #[rstest]
@@ -443,17 +447,19 @@ fn test_stereo_assignment_checks_is_consistent_stereogenicity(
             StereogenicityForm::Lit(asserted),
         ));
     let checks = StereoAssignmentChecks::new(&molecule, &BTreeSet::new()).unwrap();
-    assert_eq!(
-        checks.is_consistent(
-            &molecule,
-            &GraphSymmetryConfig {
-                max_classification_trials: 16,
-                include_constraints: false,
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            }
-        ),
-        Ok(expected)
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            checks.is_consistent(
+                &molecule,
+                &GraphSymmetryConfig {
+                    max_classification_trials: 16,
+                    include_constraints: false,
+                    automorphism_algorithm,
+                }
+            ),
+            Ok(expected)
+        );
+    }
 }
 
 #[rstest]
@@ -469,17 +475,19 @@ fn test_stereo_assignment_checks_is_consistent_partial(mut mixed_stereo: Molecul
         &BTreeSet::from([StereoSite::Atom(AtomId(0))]),
     )
     .unwrap();
-    assert_eq!(
-        checks.is_consistent(
-            &candidate,
-            &GraphSymmetryConfig {
-                max_classification_trials: 16,
-                include_constraints: false,
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            }
-        ),
-        Ok(true)
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            checks.is_consistent(
+                &candidate,
+                &GraphSymmetryConfig {
+                    max_classification_trials: 16,
+                    include_constraints: false,
+                    automorphism_algorithm,
+                }
+            ),
+            Ok(true)
+        );
+    }
     assert_eq!(
         candidate
             .stereo_bond(StereoBondId(0))
@@ -510,12 +518,6 @@ fn test_stereo_assignment_checks_is_consistent_frame(
     #[case] site: StereoSite,
 ) {
     let checks = StereoAssignmentChecks::new(&molecule, &BTreeSet::from([site])).unwrap();
-    let config = GraphSymmetryConfig {
-        max_classification_trials: 16,
-        include_constraints: false,
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    assert_eq!(checks.is_consistent(&molecule, &config), Ok(true));
     let mut opposite = molecule.clone();
     match site {
         StereoSite::Atom(_) => {
@@ -531,7 +533,15 @@ fn test_stereo_assignment_checks_is_consistent_frame(
                 .configuration = (StereoKind::CisTrans, 1).into()
         }
     }
-    assert_eq!(checks.is_consistent(&opposite, &config), Ok(true));
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let config = GraphSymmetryConfig {
+            max_classification_trials: 16,
+            include_constraints: false,
+            automorphism_algorithm,
+        };
+        assert_eq!(checks.is_consistent(&molecule, &config), Ok(true));
+        assert_eq!(checks.is_consistent(&opposite, &config), Ok(true));
+    }
 }
 
 #[rstest]
@@ -592,17 +602,19 @@ fn test_stereo_assignment_checks_is_consistent_constraint(
     editor.constraints_mut().push(constraint);
     let molecule = editor.finish().unwrap();
     let checks = StereoAssignmentChecks::new(&molecule, &BTreeSet::new()).unwrap();
-    assert_eq!(
-        checks.is_consistent(
-            &molecule,
-            &GraphSymmetryConfig {
-                max_classification_trials: 16,
-                include_constraints: false,
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            }
-        ),
-        Ok(expected)
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            checks.is_consistent(
+                &molecule,
+                &GraphSymmetryConfig {
+                    max_classification_trials: 16,
+                    include_constraints: false,
+                    automorphism_algorithm,
+                }
+            ),
+            Ok(expected)
+        );
+    }
 }
 
 #[rstest]
@@ -630,57 +642,57 @@ fn test_stereo_assignment_checks_is_consistent_context(
         &BTreeSet::from([StereoSite::Atom(AtomId(1)), StereoSite::Atom(AtomId(2))]),
     )
     .unwrap();
-    let assignments = AbsoluteStereoAssignments::new([1, 2].map(|atom| {
-        (
-            StereoSite::Atom(AtomId(atom)),
-            StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::Undetermined),
-        )
-    }))
+    let expected = absolute_assignments(
+        &[StereoCoset::Undetermined, StereoCoset::Undetermined],
+        &BTreeSet::from([0, 1]),
+        &[0, 1],
+        |_| expected,
+    )
     .unwrap();
-    let config = GraphSymmetryConfig {
-        max_classification_trials: 16,
-        include_constraints: false,
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let mut actual = Vec::new();
-    for assignment in assignments {
-        let mut candidate = molecule.clone();
-        for (site, configuration) in assignment {
-            let StereoSite::Atom(atom) = site else {
-                unreachable!()
-            };
-            candidate
-                .stereo_atom_mut(StereoAtomId(atom.0))
-                .attributes_mut()
-                .configuration = configuration;
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let assignments = AbsoluteStereoAssignments::new([1, 2].map(|atom| {
+            (
+                StereoSite::Atom(AtomId(atom)),
+                StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::Undetermined),
+            )
+        }))
+        .unwrap();
+        let config = GraphSymmetryConfig {
+            max_classification_trials: 16,
+            include_constraints: false,
+            automorphism_algorithm,
+        };
+        let mut actual = Vec::new();
+        for assignment in assignments {
+            let mut candidate = molecule.clone();
+            for (site, configuration) in assignment {
+                let StereoSite::Atom(atom) = site else {
+                    unreachable!()
+                };
+                candidate
+                    .stereo_atom_mut(StereoAtomId(atom.0))
+                    .attributes_mut()
+                    .configuration = configuration;
+            }
+            if checks.is_consistent(&candidate, &config).unwrap() {
+                actual.push(
+                    [1, 2]
+                        .map(|index| {
+                            candidate
+                                .stereo_atom(StereoAtomId(index))
+                                .attributes()
+                                .configuration
+                                .coset()
+                                .unwrap()
+                                .clone()
+                        })
+                        .to_vec(),
+                );
+            }
         }
-        if checks.is_consistent(&candidate, &config).unwrap() {
-            actual.push(
-                [1, 2]
-                    .map(|index| {
-                        candidate
-                            .stereo_atom(StereoAtomId(index))
-                            .attributes()
-                            .configuration
-                            .coset()
-                            .unwrap()
-                            .clone()
-                    })
-                    .to_vec(),
-            );
-        }
+        assert_eq!(actual, expected);
+        assert_eq!(molecule, original);
     }
-    assert_eq!(
-        actual,
-        absolute_assignments(
-            &[StereoCoset::Undetermined, StereoCoset::Undetermined],
-            &BTreeSet::from([0, 1]),
-            &[0, 1],
-            |_| expected
-        )
-        .unwrap()
-    );
-    assert_eq!(molecule, original);
 }
 
 #[rstest]
@@ -715,22 +727,24 @@ fn test_stereo_assignment_checks_is_consistent_evidence(
     let checks =
         StereoAssignmentChecks::new(&molecule, &BTreeSet::from([StereoSite::Atom(AtomId(0))]))
             .unwrap();
-    let config = GraphSymmetryConfig {
-        max_classification_trials: 16,
-        include_constraints: false,
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let actual: Vec<_> = (0..2)
-        .map(|value| {
-            let mut candidate = molecule.clone();
-            candidate
-                .stereo_atom_mut(StereoAtomId(0))
-                .attributes_mut()
-                .configuration = (StereoKind::Tetrahedral, value).into();
-            checks.is_consistent(&candidate, &config).unwrap()
-        })
-        .collect();
-    assert_eq!(actual, expected);
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let config = GraphSymmetryConfig {
+            max_classification_trials: 16,
+            include_constraints: false,
+            automorphism_algorithm,
+        };
+        let actual: Vec<_> = (0..2)
+            .map(|value| {
+                let mut candidate = molecule.clone();
+                candidate
+                    .stereo_atom_mut(StereoAtomId(0))
+                    .attributes_mut()
+                    .configuration = (StereoKind::Tetrahedral, value).into();
+                checks.is_consistent(&candidate, &config).unwrap()
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
 }
 
 #[rstest]
@@ -753,36 +767,38 @@ fn test_stereo_assignment_checks_is_consistent_assignments(
             StereogenicityForm::Lit(class),
         ));
     let checks = StereoAssignmentChecks::new(&molecule, &BTreeSet::from([site])).unwrap();
-    let assignments = AbsoluteStereoAssignments::new([(
-        site,
-        StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::Undetermined),
-    )])
-    .unwrap();
-    let config = GraphSymmetryConfig {
-        max_classification_trials: 16,
-        include_constraints: false,
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    };
-    let actual: Vec<_> = assignments
-        .filter_map(|assignment| {
-            let mut candidate = molecule.clone();
-            candidate
-                .stereo_atom_mut(StereoAtomId(0))
-                .attributes_mut()
-                .configuration = assignment[0].1.clone();
-            checks
-                .is_consistent(&candidate, &config)
-                .unwrap()
-                .then_some(assignment)
-        })
-        .collect();
-    assert_eq!(
-        actual,
-        vec![
-            vec![(site, (StereoKind::Tetrahedral, 0).into())],
-            vec![(site, (StereoKind::Tetrahedral, 1).into())]
-        ]
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        let assignments = AbsoluteStereoAssignments::new([(
+            site,
+            StereoConfigurationForm::Kinded(StereoKind::Tetrahedral, StereoCoset::Undetermined),
+        )])
+        .unwrap();
+        let config = GraphSymmetryConfig {
+            max_classification_trials: 16,
+            include_constraints: false,
+            automorphism_algorithm,
+        };
+        let actual: Vec<_> = assignments
+            .filter_map(|assignment| {
+                let mut candidate = molecule.clone();
+                candidate
+                    .stereo_atom_mut(StereoAtomId(0))
+                    .attributes_mut()
+                    .configuration = assignment[0].1.clone();
+                checks
+                    .is_consistent(&candidate, &config)
+                    .unwrap()
+                    .then_some(assignment)
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                vec![(site, (StereoKind::Tetrahedral, 0).into())],
+                vec![(site, (StereoKind::Tetrahedral, 1).into())]
+            ]
+        );
+    }
 }
 
 #[rstest]
@@ -831,19 +847,21 @@ fn test_stereo_assignment_checks_is_consistent_error(
     let checks =
         StereoAssignmentChecks::new(&molecule, &BTreeSet::from([StereoSite::Atom(AtomId(0))]))
             .unwrap();
-    assert_eq!(
-        checks.is_consistent(
-            &molecule,
-            &GraphSymmetryConfig {
-                max_classification_trials: 16,
-                include_constraints: false,
-                automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-            }
-        ),
-        Err(
-            ConstraintInvariantsError::DativeBondRingMembershipUnsupported {
-                bond: DativeBondId(0)
-            }
-        )
-    );
+    for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+        assert_eq!(
+            checks.is_consistent(
+                &molecule,
+                &GraphSymmetryConfig {
+                    max_classification_trials: 16,
+                    include_constraints: false,
+                    automorphism_algorithm,
+                }
+            ),
+            Err(
+                ConstraintInvariantsError::DativeBondRingMembershipUnsupported {
+                    bond: DativeBondId(0)
+                }
+            )
+        );
+    }
 }

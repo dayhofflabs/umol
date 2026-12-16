@@ -14,9 +14,9 @@ use umol_chem::element::Element;
 use umol_graph::ops::model::{AromaticityModel, StereoModel};
 use umol_graph::ops::stereo::{StereoSelection, StereoSite};
 use umol_graph::ops::transform::{
-    Aromatizer, EnumerateStereoConfig, FoldHydrogensSelection, HydrogenFolder, HydrogenUnfolder,
-    KekulizeConfig, Kekulizer, RemoveStereoConfig, RemoveStereoMode, StereoAdder, StereoEnumerator,
-    StereoRemover, Transformer, UnfoldHydrogensSelection,
+    AddStereoConfig, Aromatizer, EnumerateStereoConfig, FoldHydrogensSelection, HydrogenFolder,
+    HydrogenUnfolder, KekulizeConfig, Kekulizer, RemoveStereoConfig, RemoveStereoMode, StereoAdder,
+    StereoEnumerator, StereoRemover, Transformer, UnfoldHydrogensSelection,
 };
 use umol_graph::ops::validate::ValenceInvariantsValidator;
 use umol_graph_ir::dsl::{MoleculeDefaults, MoleculeDsl};
@@ -584,7 +584,9 @@ fn bench_hydrogens_scaling(c: &mut Criterion) {
 }
 
 fn bench_stereo_adder(c: &mut Criterion) {
-    let transformer = StereoAdder::new(&StereoModel::default());
+    let model = StereoModel::default();
+    let config = AddStereoConfig::default();
+    let transformer = StereoAdder::with_config(&model, config.clone());
     let retained = mol_dsl_concrete!(
         r#"{:atoms ["C#T+" "F" "Cl" "Br" "I"]
         :bonds [[0 1 "1"] [0 2 "1"] [0 3 "1"] [0 4 "1"]]
@@ -719,9 +721,10 @@ fn bench_stereo_adder(c: &mut Criterion) {
             Ok(expected.clone()),
             "{name}"
         );
-        eprintln!("stereo_adder_input\t{name}\tatoms={}\tbonds={}\tretained_atoms={}\tretained_bonds={}\tadded_atoms={}\tadded_bonds={}\talgorithm=Nauty\tmax_classification_trials=4096\tminimum_ring_size=8",
+        eprintln!("stereo_adder_input\t{name}\tatoms={}\tbonds={}\tretained_atoms={}\tretained_bonds={}\tadded_atoms={}\tadded_bonds={}\talgorithm={:?}\tmax_classification_trials={}\tminimum_ring_size={}",
             input.atoms().count(), input.bonds().count(), input.stereo_atoms().count(), input.stereo_bonds().count(),
-            expected.stereo_atoms().count() - input.stereo_atoms().count(), expected.stereo_bonds().count() - input.stereo_bonds().count());
+            expected.stereo_atoms().count() - input.stereo_atoms().count(), expected.stereo_bonds().count() - input.stereo_bonds().count(),
+            config.automorphism_algorithm, config.max_classification_trials, model.stereo_bond_min_ring_size);
 
         group.bench_function(BenchmarkId::new("transform_shared", name), |b| {
             b.iter_batched(
@@ -950,10 +953,11 @@ fn bench_stereo_remover(c: &mut Criterion) {
             Ok(expected.clone()),
             "{name}"
         );
-        eprintln!("stereo_remover_input\t{name}\tatoms={}\tbonds={}\tstereo_atoms={}\tstereo_bonds={}\tremoved_stereo_atoms={}\tremoved_stereo_bonds={}\tmode={:?}\tselected_sites={:?}\tclasses={:?}\talgorithm=Nauty\tmax_classification_trials=4096",
+        eprintln!("stereo_remover_input\t{name}\tatoms={}\tbonds={}\tstereo_atoms={}\tstereo_bonds={}\tremoved_stereo_atoms={}\tremoved_stereo_bonds={}\tmode={:?}\tselected_sites={:?}\tclasses={:?}\talgorithm={:?}\tmax_classification_trials={}",
             input.atoms().count(), input.bonds().count(), input.stereo_atoms().count(), input.stereo_bonds().count(),
             input.stereo_atoms().count() - expected.stereo_atoms().count(), input.stereo_bonds().count() - expected.stereo_bonds().count(),
-            config.mode, config.selection.sites.as_ref().map(BTreeSet::len), config.selection.stereogenic_site_kinds);
+            config.mode, config.selection.sites.as_ref().map(BTreeSet::len), config.selection.stereogenic_site_kinds,
+            config.automorphism_algorithm, config.max_classification_trials);
         group.bench_function(BenchmarkId::new("transform_shared", name), |b| {
             b.iter_batched(
                 || input.clone(),
@@ -1308,9 +1312,10 @@ fn bench_stereo_enumerator(c: &mut Criterion) {
             input.stereo_atoms().count() + input.stereo_bonds().count(),
             BTreeSet::len,
         );
-        eprintln!("stereo_enumerator_input\t{name}\tatoms={}\tbonds={}\tstereo_atoms={}\tstereo_bonds={}\tselected_sites={}\tdomain_product=2^{}\tfull_results={:?}\tprefix_results={}\tclasses={:?}\talgorithm=Nauty\tmax_classification_trials=4096",
+        eprintln!("stereo_enumerator_input\t{name}\tatoms={}\tbonds={}\tstereo_atoms={}\tstereo_bonds={}\tselected_sites={}\tdomain_product=2^{}\tfull_results={:?}\tprefix_results={}\tclasses={:?}\talgorithm={:?}\tmax_classification_trials={}",
             input.atoms().count(), input.bonds().count(), input.stereo_atoms().count(), input.stereo_bonds().count(), selected,
-            selected, full.then_some(expected.len()), expected.len().min(4), config.selection.stereogenic_site_kinds);
+            selected, full.then_some(expected.len()), expected.len().min(4), config.selection.stereogenic_site_kinds,
+            config.automorphism_algorithm, config.max_classification_trials);
         group.bench_function(BenchmarkId::new("transform_shared", name), |b| {
             b.iter_batched(
                 || input.clone(),

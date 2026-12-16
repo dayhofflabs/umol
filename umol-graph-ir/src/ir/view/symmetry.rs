@@ -82,6 +82,8 @@ impl<'a> GraphSymmetryView<'a> {
 #[cfg(test)]
 mod tests {
     use rstest::*;
+    use strum::VariantArray;
+    use umol_graph_core::AutomorphismAlgorithm;
 
     use super::*;
     use crate::ir::{Entity, GraphSymmetryConfig, StereoAtomId, StereogenicSiteKind};
@@ -123,27 +125,29 @@ mod tests {
 
     #[rstest]
     fn test_graph_symmetry_view_into_graph_symmetry(molecule: Molecule) {
-        let symmetry = {
-            let source = molecule.clone();
-            source
-                .graph_symmetry(&GraphSymmetryConfig::default())
-                .into_graph_symmetry()
-        };
-        let borrowed = GraphSymmetryView::from_graph_symmetry(&symmetry, &molecule);
-        let cloned = borrowed.into_graph_symmetry();
-        let moved = molecule
-            .graph_symmetry(&GraphSymmetryConfig::default())
-            .into_graph_symmetry();
-        for symmetry in [&symmetry, &cloned, &moved] {
-            assert!(!molecule.is_chiral(symmetry));
-            assert_eq!(
-                molecule.proper_orbit_of(symmetry, AtomId(0)),
-                vec![AtomId(0)]
-            );
-            assert_eq!(
-                molecule.star_orbit_of(symmetry, AtomId(0)),
-                vec![AtomId(0), AtomId(1)]
-            );
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let config = GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            };
+            let symmetry = {
+                let source = molecule.clone();
+                source.graph_symmetry(&config).into_graph_symmetry()
+            };
+            let borrowed = GraphSymmetryView::from_graph_symmetry(&symmetry, &molecule);
+            let cloned = borrowed.into_graph_symmetry();
+            let moved = molecule.graph_symmetry(&config).into_graph_symmetry();
+            for symmetry in [&symmetry, &cloned, &moved] {
+                assert!(!molecule.is_chiral(symmetry));
+                assert_eq!(
+                    molecule.proper_orbit_of(symmetry, AtomId(0)),
+                    vec![AtomId(0)]
+                );
+                assert_eq!(
+                    molecule.star_orbit_of(symmetry, AtomId(0)),
+                    vec![AtomId(0), AtomId(1)]
+                );
+            }
         }
     }
 
@@ -153,32 +157,43 @@ mod tests {
         :bonds [[0 1 "1"] [1 2 "1"] [2 3 "1"] [3 4 "1"] [4 5 "1"] [5 0 "1"]]
     }"#))]
     fn test_graph_symmetry_view_is_chiral(#[case] input: Molecule) {
-        assert!(!input
-            .graph_symmetry(&GraphSymmetryConfig::default())
-            .is_chiral());
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            assert!(!input
+                .graph_symmetry(&GraphSymmetryConfig {
+                    automorphism_algorithm,
+                    ..Default::default()
+                })
+                .is_chiral());
+        }
     }
     #[rstest]
     fn test_graph_symmetry_view_stereogenic_site_kinds(molecule: Molecule) {
         let original = molecule.clone();
-        let owned = molecule.graph_symmetry(&GraphSymmetryConfig::default());
-        let expected = vec![
-            (
-                Entity::StereoAtom(StereoAtomId(0)),
-                StereogenicSiteKind::Constitutional,
-            ),
-            (
-                Entity::StereoAtom(StereoAtomId(1)),
-                StereogenicSiteKind::Constitutional,
-            ),
-        ];
-        assert_eq!(owned.stereogenic_site_kinds(), expected);
-        let symmetry = owned.into_graph_symmetry();
-        assert_eq!(
-            GraphSymmetryView::from_graph_symmetry(&symmetry, &molecule).stereogenic_site_kinds(),
-            expected
-        );
-        assert_eq!(molecule.stereogenic_site_kinds(&symmetry), expected);
-        assert_eq!(molecule, original);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let owned = molecule.graph_symmetry(&GraphSymmetryConfig {
+                automorphism_algorithm,
+                ..Default::default()
+            });
+            let expected = vec![
+                (
+                    Entity::StereoAtom(StereoAtomId(0)),
+                    StereogenicSiteKind::Constitutional,
+                ),
+                (
+                    Entity::StereoAtom(StereoAtomId(1)),
+                    StereogenicSiteKind::Constitutional,
+                ),
+            ];
+            assert_eq!(owned.stereogenic_site_kinds(), expected);
+            let symmetry = owned.into_graph_symmetry();
+            assert_eq!(
+                GraphSymmetryView::from_graph_symmetry(&symmetry, &molecule)
+                    .stereogenic_site_kinds(),
+                expected
+            );
+            assert_eq!(molecule.stereogenic_site_kinds(&symmetry), expected);
+            assert_eq!(molecule, original);
+        }
     }
     #[rstest]
     #[case::empty(Molecule::default())]

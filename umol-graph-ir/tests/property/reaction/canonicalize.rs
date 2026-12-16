@@ -3,12 +3,11 @@
 //! Materializable reactions and independently renumbered reaction spans exercise exact canonical
 //! forms, the complete normalization/reframe/canonicalize law matrix, equality, canonical hashes,
 //! reversal, and covariant application. Named defects separately cover discontinuous deltas and
-//! intrinsically contradictory forms. Nauty is currently the only canonical-labeling selector;
-//! frozen canonical fixtures, rather than a tautological second case, remain the compatibility
-//! target for future algorithms.
+//! intrinsically contradictory forms.
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence};
+use strum::VariantArray;
 use umol_graph_core::{
     AutomorphismAlgorithm, Correspondence, EdgeId, GraphRemapping, NodeId, Remapping,
 };
@@ -25,12 +24,6 @@ use crate::strategies::*;
 enum Side {
     Left,
     Right,
-}
-
-fn context() -> CanonicalizeContext {
-    CanonicalizeContext {
-        automorphism_algorithm: AutomorphismAlgorithm::Nauty,
-    }
 }
 
 fn is_present<T>(value: &EntitySpan<T>, side: Side) -> bool {
@@ -193,41 +186,42 @@ proptest! {
 
     #[test]
     fn test_reaction_canonicalize(reaction in materializable_reaction_strategy()) {
-        let context = context();
-        let canonical = reaction.clone().canonicalize(&context).map_err(|error| {
-            TestCaseError::fail(format!("generated reaction did not canonicalize: {error}"))
-        })?;
-        let (with_correspondence, correspondence) = reaction
-            .clone()
-            .tracked_canonicalize(&context)
-            .map_err(|error| {
-                TestCaseError::fail(format!(
-                    "generated reaction did not canonicalize with a correspondence: {error}"
-                ))
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let canonical = reaction.clone().canonicalize(&context).map_err(|error| {
+                TestCaseError::fail(format!("generated reaction did not canonicalize: {error}"))
             })?;
-        let reconstructed = reaction
-            .to_reaction_span()
-            .map_err(|_| TestCaseError::fail("generated reaction did not materialize"))?
-            .remap(&correspondence)
-            .reframe()
-            .map_err(|_| {
-                TestCaseError::fail("canonical correspondence produced a contradiction")
-            })?
-            .to_reaction();
+            let (with_correspondence, correspondence) = reaction
+                .clone()
+                .tracked_canonicalize(&context)
+                .map_err(|error| {
+                    TestCaseError::fail(format!(
+                        "generated reaction did not canonicalize with a correspondence: {error}"
+                    ))
+                })?;
+            let reconstructed = reaction
+                .to_reaction_span()
+                .map_err(|_| TestCaseError::fail("generated reaction did not materialize"))?
+                .remap(&correspondence)
+                .reframe()
+                .map_err(|_| {
+                    TestCaseError::fail("canonical correspondence produced a contradiction")
+                })?
+                .to_reaction();
 
-        prop_assert_eq!(
-            Reaction::try_new(canonical.lhs().clone(), canonical.deltas().clone()),
-            Ok(canonical.clone()),
-        );
-        prop_assert_eq!(&with_correspondence, &canonical);
-        prop_assert_eq!(reconstructed, canonical);
+            prop_assert_eq!(
+                Reaction::try_new(canonical.lhs().clone(), canonical.deltas().clone()),
+                Ok(canonical.clone()),
+            );
+            prop_assert_eq!(&with_correspondence, &canonical);
+            prop_assert_eq!(reconstructed, canonical);
+        }
     }
 
     #[test]
     fn test_reaction_canonicalize_standardization(
         scenario in standardization_scenario_strategy(),
     ) {
-        let context = context();
         let source = scenario.reaction;
         let identical = source.clone();
         let normalized = source
@@ -242,34 +236,15 @@ proptest! {
             .clone()
             .reframe()
             .map_err(|_| TestCaseError::fail("generated reaction is intrinsically contradictory"))?;
-        let canonical = source.clone().canonicalize(&context).map_err(|error| {
-            TestCaseError::fail(format!("generated reaction did not canonicalize: {error}"))
-        })?;
         let renumbered = scenario.span.remap(&scenario.remapping).to_reaction();
 
         prop_assert_eq!(normalized.clone().normalize(), Ok(normalized.clone()));
         prop_assert_eq!(reframed.clone().reframe(), Ok(reframed.clone()));
-        prop_assert_eq!(
-            canonical.clone().canonicalize(&context),
-            Ok(canonical.clone())
-        );
         prop_assert_eq!(normalized.clone().reframe(), Ok(reframed.clone()));
         prop_assert_eq!(reframed.clone().normalize(), Ok(reframed.clone()));
-        prop_assert_eq!(
-            normalized.clone().canonicalize(&context),
-            Ok(canonical.clone())
-        );
-        prop_assert_eq!(
-            reframed.clone().canonicalize(&context),
-            Ok(canonical.clone())
-        );
-        prop_assert_eq!(canonical.clone().normalize(), Ok(canonical.clone()));
-        prop_assert_eq!(canonical.clone().reframe(), Ok(canonical.clone()));
-
         prop_assert_eq!(&source, &identical);
         prop_assert!(source.normalized_eq(&identical));
         prop_assert!(source.framed_eq(&identical));
-        prop_assert!(source.canonical_eq(&identical, &context));
         prop_assert!(source.normalized_eq(&normalized));
         prop_assert_eq!(
             source.normalized_eq(&normalized),
@@ -281,187 +256,216 @@ proptest! {
         prop_assert!(normalized.framed_eq(&reframed));
         prop_assert!(source.framed_eq(&reframed));
         prop_assert_eq!(source.framed_eq(&reframed), reframed.framed_eq(&source));
-        prop_assert!(source.canonical_eq(&reframed, &context));
-        prop_assert_eq!(
-            source.canonical_eq(&reframed, &context),
-            reframed.canonical_eq(&source, &context),
-        );
-        prop_assert!(reframed.canonical_eq(&renumbered, &context));
-        prop_assert!(source.canonical_eq(&renumbered, &context));
-        prop_assert!(renumbered.canonical_eq(&canonical, &context));
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let canonical = source.clone().canonicalize(&context).map_err(|error| {
+                TestCaseError::fail(format!("generated reaction did not canonicalize: {error}"))
+            })?;
+            prop_assert_eq!(
+                canonical.clone().canonicalize(&context),
+                Ok(canonical.clone())
+            );
+            prop_assert_eq!(
+                normalized.clone().canonicalize(&context),
+                Ok(canonical.clone())
+            );
+            prop_assert_eq!(
+                reframed.clone().canonicalize(&context),
+                Ok(canonical.clone())
+            );
+            prop_assert_eq!(canonical.clone().normalize(), Ok(canonical.clone()));
+            prop_assert_eq!(canonical.clone().reframe(), Ok(canonical.clone()));
+
+            prop_assert!(source.canonical_eq(&identical, &context));
+            prop_assert!(source.canonical_eq(&reframed, &context));
+            prop_assert_eq!(
+                source.canonical_eq(&reframed, &context),
+                reframed.canonical_eq(&source, &context),
+            );
+            prop_assert!(reframed.canonical_eq(&renumbered, &context));
+            prop_assert!(source.canonical_eq(&renumbered, &context));
+            prop_assert!(renumbered.canonical_eq(&canonical, &context));
+        }
     }
 
     #[test]
     fn test_reaction_canonical_hash(scenario in reaction_span_scenario_strategy()) {
-        let context = context();
         let source = scenario.span.to_reaction();
         let renumbered = scenario.span.remap(&scenario.first).to_reaction();
-
-        prop_assert_eq!(
-            source.canonical_hash(&context),
-            renumbered.canonical_hash(&context),
-        );
-        if let Ok(canonical) = source.clone().canonicalize(&context) {
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
             prop_assert_eq!(
                 source.canonical_hash(&context),
-                canonical.canonical_hash(&context),
+                renumbered.canonical_hash(&context),
             );
+            if let Ok(canonical) = source.clone().canonicalize(&context) {
+                prop_assert_eq!(
+                    source.canonical_hash(&context),
+                    canonical.canonical_hash(&context),
+                );
+            }
         }
     }
 
     #[test]
     fn test_reaction_canonicalize_roundtrip(reaction in materializable_reaction_strategy()) {
-        let context = context();
         let normalized = reaction
             .to_reaction_span()
             .expect("generated reaction materializes")
             .to_reaction();
-
-        prop_assert_eq!(
-            normalized.canonicalize(&context),
-            reaction.canonicalize(&context),
-        );
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert_eq!(
+                normalized.clone().canonicalize(&context),
+                reaction.clone().canonicalize(&context),
+            );
+        }
     }
 
     #[test]
     fn test_reaction_canonicalize_reversal(reaction in materializable_reaction_strategy()) {
-        let context = context();
-        let canonical = reaction.clone().canonicalize(&context).map_err(|error| {
-            TestCaseError::fail(format!("generated reaction did not canonicalize: {error}"))
-        })?;
-        let canonical_reversed = canonical
-            .reverse()
-            .map_err(|error| TestCaseError::fail(format!("canonical reversal failed: {error}")))?
-            .canonicalize(&context);
-        let reversed_canonical = reaction
-            .reverse()
-            .map_err(|error| TestCaseError::fail(format!("reaction reversal failed: {error}")))?
-            .canonicalize(&context);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let canonical = reaction.clone().canonicalize(&context).map_err(|error| {
+                TestCaseError::fail(format!("generated reaction did not canonicalize: {error}"))
+            })?;
+            let canonical_reversed = canonical
+                .reverse()
+                .map_err(|error| TestCaseError::fail(format!("canonical reversal failed: {error}")))?
+                .canonicalize(&context);
+            let reversed_canonical = reaction
+                .reverse()
+                .map_err(|error| TestCaseError::fail(format!("reaction reversal failed: {error}")))?
+                .canonicalize(&context);
 
-        prop_assert_eq!(canonical_reversed, reversed_canonical);
+            prop_assert_eq!(canonical_reversed, reversed_canonical);
+        }
     }
 
     #[test]
     fn test_reaction_canonicalize_application(
         (reaction, host, correspondence) in reaction_application_strategy(),
     ) {
-        let context = context();
         let source_span = reaction
             .to_reaction_span()
             .expect("generated reaction materializes");
-        let (canonical, union) = reaction
-            .clone()
-            .tracked_canonicalize(&context)
-            .map_err(|error| {
-                TestCaseError::fail(format!("generated reaction did not canonicalize: {error}"))
-            })?;
-        let canonical_span = canonical
-            .to_reaction_span()
-            .expect("canonical reaction materializes");
-        let union = MoleculeCorrespondence::from(&union);
-        let lhs_atoms = projected_atom_correspondence(&source_span, union.atoms(), Side::Left);
-        let lhs_action = MoleculeCorrespondence::induce(reaction.lhs(), canonical.lhs(), lhs_atoms)
-            .expect("canonical union action induces its lhs action");
-        let canonical_match = lhs_action.reverse().compose(&correspondence).unwrap();
-        let source_application = reaction.tracked_apply_at(&host, &correspondence);
-        let canonical_application = canonical.tracked_apply_at(&host, &canonical_match);
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let (canonical, union) = reaction
+                .clone()
+                .tracked_canonicalize(&context)
+                .map_err(|error| {
+                    TestCaseError::fail(format!("generated reaction did not canonicalize: {error}"))
+                })?;
+            let canonical_span = canonical
+                .to_reaction_span()
+                .expect("canonical reaction materializes");
+            let union = MoleculeCorrespondence::from(&union);
+            let lhs_atoms = projected_atom_correspondence(&source_span, union.atoms(), Side::Left);
+            let lhs_action = MoleculeCorrespondence::induce(reaction.lhs(), canonical.lhs(), lhs_atoms)
+                .expect("canonical union action induces its lhs action");
+            let canonical_match = lhs_action.reverse().compose(&correspondence).unwrap();
+            let source_application = reaction.tracked_apply_at(&host, &correspondence);
+            let canonical_application = canonical.tracked_apply_at(&host, &canonical_match);
 
-        match (source_application, canonical_application) {
-            // Application is a partial operation. Canonical relabeling preserves its domain, but
-            // the first diagnostic need not be stable when several embeddings or stereo frames
-            // fail and their entity order changes.
-            (Err(_), Err(_)) => {}
-            (Ok(None), Ok(None)) => {}
-            (Ok(Some(left)), Ok(Some(right))) => {
-                let products = product_correspondence(
-                    &source_span,
-                    &canonical_span,
-                    &union,
-                    &correspondence,
-                    &canonical_match,
-                    &left,
-                    &right,
-                );
-                prop_assert!(products.is_total());
-                let remapping = MoleculeRemapping::new(
-                    GraphRemapping::new(
+            match (source_application, canonical_application) {
+                // Application is a partial operation. Canonical relabeling preserves its domain, but
+                // the first diagnostic need not be stable when several embeddings or stereo frames
+                // fail and their entity order changes.
+                (Err(_), Err(_)) => {}
+                (Ok(None), Ok(None)) => {}
+                (Ok(Some(left)), Ok(Some(right))) => {
+                    let products = product_correspondence(
+                        &source_span,
+                        &canonical_span,
+                        &union,
+                        &correspondence,
+                        &canonical_match,
+                        &left,
+                        &right,
+                    );
+                    prop_assert!(products.is_total());
+                    let remapping = MoleculeRemapping::new(
+                        GraphRemapping::new(
+                            Remapping::new(
+                                products
+                                    .atoms()
+                                    .matched_pairs()
+                                    .iter()
+                                    .map(|&(_, right)| NodeId::from(right))
+                                    .collect(),
+                            )
+                            .unwrap(),
+                            Remapping::new(
+                                products
+                                    .bonds()
+                                    .matched_pairs()
+                                    .iter()
+                                    .map(|&(_, right)| EdgeId::from(right))
+                                    .collect(),
+                            )
+                            .unwrap(),
+                        ),
                         Remapping::new(
                             products
-                                .atoms()
+                                .dative_bonds()
                                 .matched_pairs()
                                 .iter()
-                                .map(|&(_, right)| NodeId::from(right))
+                                .map(|&(_, right)| right)
                                 .collect(),
                         )
                         .unwrap(),
                         Remapping::new(
                             products
-                                .bonds()
+                                .aromatic_systems()
                                 .matched_pairs()
                                 .iter()
-                                .map(|&(_, right)| EdgeId::from(right))
+                                .map(|&(_, right)| right)
                                 .collect(),
                         )
                         .unwrap(),
-                    ),
-                    Remapping::new(
-                        products
-                            .dative_bonds()
-                            .matched_pairs()
-                            .iter()
-                            .map(|&(_, right)| right)
-                            .collect(),
-                    )
-                    .unwrap(),
-                    Remapping::new(
-                        products
-                            .aromatic_systems()
-                            .matched_pairs()
-                            .iter()
-                            .map(|&(_, right)| right)
-                            .collect(),
-                    )
-                    .unwrap(),
-                    Remapping::new(
-                        products
-                            .multicenter_bonds()
-                            .matched_pairs()
-                            .iter()
-                            .map(|&(_, right)| right)
-                            .collect(),
-                    )
-                    .unwrap(),
-                    Remapping::new(
-                        products
-                            .noncovalent_bonds()
-                            .matched_pairs()
-                            .iter()
-                            .map(|&(_, right)| right)
-                            .collect(),
-                    )
-                    .unwrap(),
-                    Remapping::new(
-                        products
-                            .stereo_atoms()
-                            .matched_pairs()
-                            .iter()
-                            .map(|&(_, right)| right)
-                            .collect(),
-                    )
-                    .unwrap(),
-                    Remapping::new(
-                        products
-                            .stereo_bonds()
-                            .matched_pairs()
-                            .iter()
-                            .map(|&(_, right)| right)
-                            .collect(),
-                    )
-                    .unwrap(),
-                );
-                prop_assert!(left.0.framed_eq_under(&right.0, &remapping));
+                        Remapping::new(
+                            products
+                                .multicenter_bonds()
+                                .matched_pairs()
+                                .iter()
+                                .map(|&(_, right)| right)
+                                .collect(),
+                        )
+                        .unwrap(),
+                        Remapping::new(
+                            products
+                                .noncovalent_bonds()
+                                .matched_pairs()
+                                .iter()
+                                .map(|&(_, right)| right)
+                                .collect(),
+                        )
+                        .unwrap(),
+                        Remapping::new(
+                            products
+                                .stereo_atoms()
+                                .matched_pairs()
+                                .iter()
+                                .map(|&(_, right)| right)
+                                .collect(),
+                        )
+                        .unwrap(),
+                        Remapping::new(
+                            products
+                                .stereo_bonds()
+                                .matched_pairs()
+                                .iter()
+                                .map(|&(_, right)| right)
+                                .collect(),
+                        )
+                        .unwrap(),
+                    );
+                    prop_assert!(left.0.framed_eq_under(&right.0, &remapping));
+                }
+                (left, right) => prop_assert!(false, "application mismatch: {left:?} != {right:?}"),
             }
-            (left, right) => prop_assert!(false, "application mismatch: {left:?} != {right:?}"),
         }
     }
 
@@ -469,7 +473,10 @@ proptest! {
     fn test_reaction_canonicalize_error(
         (reaction, expected) in canonicalization_error_strategy(),
     ) {
-        prop_assert_eq!(reaction.canonicalize(&context()), Err(expected));
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert_eq!(reaction.clone().canonicalize(&context), Err(expected.clone()));
+        }
     }
 
     /// `canonical_eq` agrees with equality of the canonical forms, and with `framed_eq` when both
@@ -478,21 +485,23 @@ proptest! {
     fn test_reaction_canonical_eq_contract(
         (left, right) in reaction_canonical_pair_strategy(),
     ) {
-        let context = context();
-        let expected = match (
-            left.clone().canonicalize(&context),
-            right.clone().canonicalize(&context),
-        ) {
-            (Ok(left), Ok(right)) => left == right,
-            (Err(_), Err(_)) => left.framed_eq(&right),
-            _ => false,
-        };
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            let expected = match (
+                left.clone().canonicalize(&context),
+                right.clone().canonicalize(&context),
+            ) {
+                (Ok(left), Ok(right)) => left == right,
+                (Err(_), Err(_)) => left.framed_eq(&right),
+                _ => false,
+            };
 
-        prop_assert_eq!(left.canonical_eq(&right, &context), expected);
-        match (left.canonical_hash(&context), right.canonical_hash(&context)) {
-            (Ok(left), Ok(right)) => prop_assert_eq!(left == right, expected),
-            (Err(_), Err(_)) => {}
-            _ => prop_assert!(!expected),
+            prop_assert_eq!(left.canonical_eq(&right, &context), expected);
+            match (left.canonical_hash(&context), right.canonical_hash(&context)) {
+                (Ok(left), Ok(right)) => prop_assert_eq!(left == right, expected),
+                (Err(_), Err(_)) => {}
+                _ => prop_assert!(!expected),
+            }
         }
     }
 
@@ -500,7 +509,6 @@ proptest! {
     fn test_reaction_canonical_eq_contradiction(
         scenario in intrinsic_contradiction_scenario_strategy(),
     ) {
-        let context = context();
         let [first, second, third] = scenario.reactions;
 
         prop_assert_ne!(&first, &second);
@@ -513,13 +521,17 @@ proptest! {
         prop_assert!(!first.framed_eq(&second));
         prop_assert!(!second.framed_eq(&third));
         prop_assert!(!first.framed_eq(&third));
-        prop_assert!(first.canonical_eq(&first.clone(), &context));
-        prop_assert!(!first.canonical_eq(&second, &context));
-        prop_assert!(!second.canonical_eq(&third, &context));
-        prop_assert!(!first.canonical_eq(&third, &context));
-        prop_assert_eq!(
-            first.tracked_canonicalize(&context),
-            Err(ReactionCanonicalizeError::Contradiction(Contradiction)),
-        );
+
+        for &automorphism_algorithm in AutomorphismAlgorithm::VARIANTS {
+            let context = CanonicalizeContext { automorphism_algorithm };
+            prop_assert!(first.canonical_eq(&first.clone(), &context));
+            prop_assert!(!first.canonical_eq(&second, &context));
+            prop_assert!(!second.canonical_eq(&third, &context));
+            prop_assert!(!first.canonical_eq(&third, &context));
+            prop_assert_eq!(
+                first.clone().tracked_canonicalize(&context),
+                Err(ReactionCanonicalizeError::Contradiction(Contradiction)),
+            );
+        }
     }
 }
