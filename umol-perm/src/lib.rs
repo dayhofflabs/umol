@@ -16,7 +16,7 @@ mod permutation;
 pub use class::ClassKey;
 pub use coset::{Coset, CosetSpace};
 pub use dynamic::DynPermutation;
-pub use error::{ParseClassKeyError, PermutationError};
+pub use error::{ParseClassKeyError, PermutationError, PermutationGroupError};
 pub use group::PermutationGroup;
 pub use order::GroupOrder;
 pub use oriented::{Orientation, OrientedPermutation, OrientedPermutationGroup};

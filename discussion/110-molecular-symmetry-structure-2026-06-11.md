@@ -537,7 +537,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
     `from_scientific`, `exact_value`, `multiply`, `Display`, and `rstest` unit tests covering
     `<= 2^53` promotion, `34!` exact / `35!` overflow / `1000!` scaling, `factor == 0`, and
     non-finite mantissa guards.
-- **S0b — `PermutationGroupError`** (`umol-perm/src/error.rs`, `umol-perm/src/lib.rs`) — **additive (green)** `[dep: none]`
+- **S0b — `PermutationGroupError` *(done)*** (`umol-perm/src/error.rs`, `umol-perm/src/lib.rs`) — **additive (green)** `[dep: none]`
   - Add `PermutationGroupError` (`DegreeMismatch`, `PointOutOfRange`) with `Display`, `Error`, and
     `rstest` unit tests.
 - **S0c — `umol-perm` `representative` naming alignment** (`umol-perm/src/{coset.rs, oriented.rs}`, `umol-perm/tests/property.rs`) — **breaking (red→green)** `[dep: none]`
