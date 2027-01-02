@@ -299,7 +299,6 @@ text changes at the same time.
 | # | Issue | Where | Kind |
 | --- | --- | --- | --- |
 | 3 | One patch law, two spellings: `apply`/`diff` on `EntityPatch`, `update`/`difference_to` on the entity update surface. | *Patch algebra* | naming split |
-| 4 | `umol-perm/src/coset.rs` line 1 says the coset space is `R\P`; the `CosetSpace` doc on line 25 says `P/R`. The prose establishes right cosets `Rσ`, so line 25 is wrong. | *Coset* | doc error |
 | 6 | `*Failure` is named in settled vocabulary but has no members yet, so the convention is untested. | *Suffixes* | latent |
 | 7 | Six of eleven `Solution` accessors have no call sites outside `umol-utils`: `into_determined`, `into_data`, `into_contradiction`, `is_determined`, `is_underdetermined`, `contradiction`. API surface rather than nomenclature, but cheap to trim now. | *Solution* | unused surface |
 | 8 | `Derivation`, `Failure` and `Projection` have no `In code` names. | those entries | incomplete |
@@ -648,10 +647,6 @@ The scalar #T and #C constraints carry only kind information.
 acts, but the stored descriptor is a coset of the rotation subgroup.
 **In code:** `CosetSpace`, `coset_representative`, `observable_coset`, `orbit_representatives`; the coset index in
 StereoConfigurationForm and the Th/Ct explicit stereo strings.
-
-**Notation slip to fix:** `umol-perm/src/coset.rs` line 1 says the coset space is `R\P`, and the
-`CosetSpace` doc comment on line 25 says `P/R`. The prose establishes right cosets `Rσ`, so `R\P` is
-correct and the struct comment is wrong.
 
 ### Covalence
 
@@ -1513,14 +1508,22 @@ entities. It produces a policy-free derivation.
 ### Permutation and dynamic permutation
 
 A **permutation** is a bijective action on the integer positions of one frame. Both carriers use a
-one-line image with the direction `new[i] = old[action[i]]`; `between(from, to)` derives the unique
-action carrying `from` to `to` and returns `None` when no unique action exists.
+one-line image with the direction `new[i] = old[action[i]]` and composition `(f ∘ g)(x) = f(g(x))`;
+`between(from, to)` derives the unique action carrying `from` to `to` and returns `None` when no
+unique action exists.
 
 `Permutation` stores up to `MAX_DEGREE` positions in a fixed array and is `Copy`. It supports the
-bounded permutation-group, coset, and stereo algebra. `DynPermutation` owns a `Vec<usize>`, has no
-fixed maximum degree, and is not `Copy`; it carries actions for ordinary relation frames such as an
-aromatic system with arbitrarily many participants. The two names distinguish representation and
-degree, not two action conventions.
+bounded permutation-group (`PermutationGroup`, `OrientedPermutationGroup`), coset (`CosetSpace`),
+and stereo algebra. `DynPermutation` owns compact `Vec<u32>` storage, has no fixed maximum degree,
+and is not `Copy`; it carries actions for ordinary relation frames and arbitrary-degree permutation
+groups (`DynPermutationGroup`, lazy `DynPermutationGroupIter`, `GroupOrder`, `PermutationGroupError`,
+`SimsFilter`, `SchreierTree`, `StabilizerChain`, and `SubgroupGenerators`). Across the arbitrary-degree
+group surface, degrees, scalar point indices, point slices, and error fields use `usize`, while compact
+stored slices (`image`, `orbit`, `base`, `orbit_representatives`) return `&[u32]`. Orbit queries across
+`DynPermutationGroup`, `AutomorphismGroup`, `TargetSymmetry`, and `AtomAutomorphismGroup` use complete
+`representative` (`orbit_representative`, `orbit_representatives`, `is_orbit_representative`,
+`same_orbit`) alongside sorted member lists (`orbit_of`, `orbits`). The two permutation names
+distinguish representation and degree, not two action conventions.
 
 The image contains participant positions, never graph or entity ids. `ParticipantPosition` remains
 the graph-core storage-facing position type and does not enter either action carrier.
@@ -1528,7 +1531,9 @@ the graph-core storage-facing position type and does not enter either action car
 **Not:** a remapping, which relabels every source id into another id space; a correspondence, which
 pairs ids in two declared carriers and may be partial; or a compaction, which maps surviving ids and
 has no image for removals.
-**In code:** `Permutation`, `DynPermutation`, `MAX_DEGREE`, `FrameTransport::Action`.
+**In code:** `Permutation`, `DynPermutation`, `MAX_DEGREE`, `GroupOrder`, `PermutationGroupError`,
+`SimsFilter`, `SchreierTree`, `StabilizerChain`, `SubgroupGenerators`, `DynPermutationGroup`,
+`DynPermutationGroupIter`, `FrameTransport::Action`.
 
 ### Plan
 

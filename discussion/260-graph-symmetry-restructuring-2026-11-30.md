@@ -205,12 +205,14 @@ All current sites of `include_constraints` after Doc 219 `S1a`:
    passes `true`, should the `include_constraints: bool` parameter (and any span-only
    `as_field_color` plumbing used exclusively by it) be removed?
 5. **Moving BSGS / Schreier–Sims and subgroup extraction into `umol-perm` (Doc 110 Stages 2–4) —
-   *settled*:**
-   Recorded in [110](110-molecular-symmetry-structure-2026-06-11.md) (*Settled `umol-perm` BSGS
-   consolidation*): keep `DynPermutation` (`Vec<usize>`) for overlay frame actions; add
-   `u32`-backed `GroupOrder`, `SimsFilter`, `SchreierTree`, `DynPermutationGroup` (exact BSGS +
-   lazy element traversal), and budgeted predicate-filtered subgroup extraction returning an
-   explicit `Exact` vs. `StabilizerFallback` outcome in `umol-perm`; keep `QuerySymmetryConstraints`,
+   *completed*:**
+   Landed in [110](110-molecular-symmetry-structure-2026-06-11.md) (*Settled `umol-perm` BSGS
+   consolidation*): `DynPermutation` unified onto `Vec<u32>`; added `GroupOrder` (replacing
+   `AutomorphismGroupOrder`), `PermutationGroupError`, `SimsFilter`, `SchreierTree`,
+   `StabilizerChain`, `SubgroupGenerators::{Exact, StabilizerOnly}`, `DynPermutationGroup` (exact
+   BSGS + lazy `iter_elements` / `visit_elements`), and unified `representative` orbit queries
+   across `umol-perm`, `umol-graph-core`, and `umol-graph-ir`; deleted private Schreier–Sims
+   copies from `umol-graph-core` and `umol-graph-ir` while retaining `QuerySymmetryConstraints`,
    `TargetSymmetry`, and `TargetSchreierTree` / `TargetStabilizerChain` search scratch in
    `umol-graph-core`. Exactness (no silent fallback) and lazy BSGS traversal directly support
    `MoleculeAutomorphisms` / `MoleculeIsomorphisms` in
@@ -229,6 +231,17 @@ All current sites of `include_constraints` after Doc 219 `S1a`:
      proper/mirror/changed-coset) and `stereo_record_preserved` (`Full`, normalized equality,
      proper-only) share core frame-transport logic without blurring their raw vs. normalized
      contracts?
+8. **Disposition of hardcoded `SUBGROUP_SEARCH_NODE_BUDGET` (`8192`) in `umol-graph-ir/src/ir/symmetry.rs`.**
+   `umol_perm::StabilizerChain::subgroup_generators` takes an explicit `node_budget: Option<usize>`
+   and returns `SubgroupGenerators::{Exact, StabilizerOnly}`, leaving no hardcoded cutoff in
+   `umol-perm`. Inside `umol-graph-ir`, `Molecule::proper_generators` and
+   `ReactionSpan::proper_generators` still pass the private constant `SUBGROUP_SEARCH_NODE_BUDGET`
+   (`8192`) and discard exactness via `.into_generators()`. When unifying these drivers and wiring
+   `MoleculeAutomorphisms` / `GraphSymmetry` orbit queries:
+   - Exact consumers must pass `None` (or handle `SubgroupGenerators::StabilizerOnly` explicitly).
+   - Should pruning-only symmetry-breaking callers replace the magic constant with an explicit
+     config field (paralleling `GraphSymmetryConfig::max_classification_trials`) or keep an
+     explicitly documented internal pruning cap?
 
 ## Settled direction from [270](270-role-matching-reaction-pomsets-2026-12-22.md) §5.3 (full-molecule automorphisms and isomorphisms)
 
@@ -246,7 +259,7 @@ witness symmetry layer complementing raw-form `GraphSymmetry` and localized-bond
     lazy `iter`, omitting `PartialEq` so equality never conflates bases) and
     **`MoleculeIsomorphisms`** (compact `(representative: MoleculeRemapping, automorphisms:
     MoleculeAutomorphisms)` witness set of `framed_eq_under` / `Canonicalize`, lazy `iter`).
-    *(Renaming `AutomorphismGroupOrder` to `GroupOrder` is deferred to the implementation plan.)*
+    *(Completed in Doc 110: `AutomorphismGroupOrder` is replaced by `umol_perm::GroupOrder`.)*
 - **Methods on `Molecule`:** `automorphisms`, `colored_automorphisms`, `isomorphisms`, and
   `colored_isomorphisms`, taking `AutomorphismAlgorithm` and returning
   `Result<MoleculeAutomorphisms, Contradiction>` /

@@ -1,11 +1,14 @@
 # Molecular permutation analysis and scalable permutation groups
 
-Status: **Decision / staged roadmap.** Genesis: surfaced while designing the stereo ligand-symmetry
-constraints (doc 104 §C). Builds on the permutation/group infrastructure roadmap in
-[109-permutation-infrastructure-2026-06-09.md](109-permutation-infrastructure-2026-06-09.md).
+Status: Completed
+Date: 2026-06-11
 Relates: [109](109-permutation-infrastructure-2026-06-09.md),
 [260](260-graph-symmetry-restructuring-2026-11-30.md),
 [270](270-role-matching-reaction-pomsets-2026-12-22.md)
+
+Genesis: surfaced while designing the stereo ligand-symmetry constraints (doc 104 §C). Builds on
+the permutation/group infrastructure roadmap in
+[109-permutation-infrastructure-2026-06-09.md](109-permutation-infrastructure-2026-06-09.md).
 
 ## Decision summary
 
@@ -644,7 +647,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
 
 ### S4 — Normative docs and final verification
 
-- **S4a — Sync living guides and closeout verification** (`docs/development/nomenclature.md`, `discussion/110-molecular-symmetry-structure-2026-06-11.md`, `discussion/000-status.md`) — **additive (green)** `[dep: S2d, S3b, S3c]`
+- **S4a — Sync living guides and closeout verification *(done)*** (`docs/development/nomenclature.md`, `discussion/110-molecular-symmetry-structure-2026-06-11.md`, `discussion/000-status.md`) — **additive (green)** `[dep: S2d, S3b, S3c]`
   - Update `docs/development/nomenclature.md` for `DynPermutation` (`Vec<u32>`),
     `coset_representative` / `orbit_representatives`, and the new `umol-perm` public types.
   - Run full verification gate (`fmt`, `clippy --workspace --all-targets -- -D warnings`,
