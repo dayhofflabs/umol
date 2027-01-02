@@ -616,7 +616,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
 
 ### S3 — `umol-graph-core` and `umol-graph-ir` consolidation
 
-- **S3a — `GroupOrder` migration and `AutomorphismGroup` / `AtomAutomorphismGroup` orbit alignment** (`umol-graph-core/Cargo.toml`, `umol-graph-core/src/{lib.rs, algorithms/automorphism.rs, algorithms/automorphism/nauty.rs, algorithms/automorphism/trail_ir/search.rs}`, `umol-graph-ir/src/ir/view/graph.rs`, callers/tests) — **breaking (red→green)** `[dep: S0a]`
+- **S3a — `GroupOrder` migration and `AutomorphismGroup` / `AtomAutomorphismGroup` orbit alignment *(done)*** (`umol-graph-core/Cargo.toml`, `umol-graph-core/src/{lib.rs, algorithms/automorphism.rs, algorithms/automorphism/nauty.rs, algorithms/automorphism/trail_ir/search.rs}`, `umol-graph-ir/src/ir/view/graph.rs`, callers/tests) — **breaking (red→green)** `[dep: S0a]`
   - Add `umol-perm` dependency to `umol-graph-core` (cycle-free).
   - Remove `AutomorphismGroupOrder`; return `umol_perm::GroupOrder` from
     `AutomorphismGroup::group_order` and `AtomAutomorphismGroup::group_order`; migrate

@@ -133,7 +133,12 @@ impl Molecule {
             let descriptors = adapter
                 .graph()
                 .node_ids()
-                .map(|node| (adapter.node_color(node), automorphisms.orbit_of(node)))
+                .map(|node| {
+                    (
+                        adapter.node_color(node),
+                        automorphisms.orbit_representative(node),
+                    )
+                })
                 .collect::<Vec<_>>();
             let partition = OrderedPartition::from_descriptors(&descriptors);
             let automorphisms = partition

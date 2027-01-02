@@ -1548,7 +1548,7 @@ fn test_automorphism_adapter_canonical_labeling() {
         let orbits = adapter
             .graph()
             .node_ids()
-            .map(|node| labeling.automorphisms().orbit_of(node))
+            .map(|node| labeling.automorphisms().orbit_representative(node))
             .collect::<Vec<_>>();
 
         assert_eq!(orbits, vec![NodeId(0), NodeId(0)]);

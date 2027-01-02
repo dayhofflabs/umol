@@ -3,14 +3,14 @@
 use std::ops::ControlFlow;
 
 use umol_graph_core::{
-    AutomorphismAlgorithm, AutomorphismGroup, AutomorphismGroupOrder,
-    BiconnectedComponentsAlgorithm, BipartiteMaximumMatchingAlgorithm,
-    ConnectedComponentsAlgorithm, EdgeId, GeneralMaximumMatchingAlgorithm, Graph,
-    MatchingEnumerationAlgorithm, MaximumIndependentSetAlgorithm, NodeId, NonBipartiteGraphError,
-    PathEnumerationAlgorithm, PerfectMatchingAlgorithm, RelevantCycleEnumerationAlgorithm,
-    ShortestCycleAlgorithm, ShortestPathAlgorithm, SimpleCycleEnumerationAlgorithm,
-    SubgraphIsomorphismAlgorithm,
+    AutomorphismAlgorithm, AutomorphismGroup, BiconnectedComponentsAlgorithm,
+    BipartiteMaximumMatchingAlgorithm, ConnectedComponentsAlgorithm, EdgeId,
+    GeneralMaximumMatchingAlgorithm, Graph, MatchingEnumerationAlgorithm,
+    MaximumIndependentSetAlgorithm, NodeId, NonBipartiteGraphError, PathEnumerationAlgorithm,
+    PerfectMatchingAlgorithm, RelevantCycleEnumerationAlgorithm, ShortestCycleAlgorithm,
+    ShortestPathAlgorithm, SimpleCycleEnumerationAlgorithm, SubgraphIsomorphismAlgorithm,
 };
+use umol_perm::GroupOrder;
 
 use super::super::components::ConnectedComponents;
 use super::super::id::{AtomId, BondId};
@@ -642,8 +642,28 @@ impl AtomAutomorphismGroup {
     /// # Panics
     ///
     /// Panics if `atom.0 as usize >= self.atom_count()`.
-    pub fn orbit_of(&self, atom: AtomId) -> AtomId {
-        AtomId::from(self.0.orbit_of(NodeId::from(atom)))
+    pub fn orbit_representative(&self, atom: AtomId) -> AtomId {
+        AtomId::from(self.0.orbit_representative(NodeId::from(atom)))
+    }
+
+    /// Vector of length [`Self::atom_count`] mapping each atom to its minimum
+    /// orbit representative.
+    pub fn orbit_representatives(&self) -> Vec<AtomId> {
+        self.0
+            .orbit_representatives()
+            .iter()
+            .copied()
+            .map(AtomId::from)
+            .collect()
+    }
+
+    /// Whether `atom` is the minimum [`AtomId`] in its orbit.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `atom.0 as usize >= self.atom_count()`.
+    pub fn is_orbit_representative(&self, atom: AtomId) -> bool {
+        self.0.is_orbit_representative(NodeId::from(atom))
     }
 
     /// Whether `first` and `second` lie in the same automorphism orbit.
@@ -656,8 +676,31 @@ impl AtomAutomorphismGroup {
         self.0.same_orbit(NodeId::from(first), NodeId::from(second))
     }
 
+    /// Sorted list of all atoms in the orbit containing `atom`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `atom.0 as usize >= self.atom_count()`.
+    pub fn orbit_of(&self, atom: AtomId) -> Vec<AtomId> {
+        self.0
+            .orbit_of(NodeId::from(atom))
+            .into_iter()
+            .map(AtomId::from)
+            .collect()
+    }
+
+    /// Partition of `0..self.atom_count()` into sorted orbits, ordered by
+    /// minimum representative.
+    pub fn orbits(&self) -> Vec<Vec<AtomId>> {
+        self.0
+            .orbits()
+            .into_iter()
+            .map(|orbit| orbit.into_iter().map(AtomId::from).collect())
+            .collect()
+    }
+
     /// Order of the automorphism group.
-    pub fn group_order(&self) -> AutomorphismGroupOrder {
+    pub fn group_order(&self) -> GroupOrder {
         self.0.group_order()
     }
 
@@ -822,7 +865,7 @@ mod tests {
     #[case::cyclohexene_homoallylic(cyclohexene(), AtomId(4), AtomId(3))]
     #[case::chain_endpoint(chain_3(), AtomId(2), AtomId(0))]
     #[case::chain_center(chain_3(), AtomId(1), AtomId(1))]
-    fn test_atom_automorphism_group_orbit_of(
+    fn test_atom_automorphism_group_orbit_representative(
         #[case] molecule: Molecule,
         #[case] atom: AtomId,
         #[case] expected: AtomId,
@@ -833,7 +876,49 @@ mod tests {
                 |bond| bond_order_key(&molecule, bond),
                 alg,
             );
-            assert_eq!(group.orbit_of(atom), expected);
+            assert_eq!(group.orbit_representative(atom), expected);
+            assert_eq!(group.orbit_representatives()[atom.0 as usize], expected);
+            assert_eq!(group.is_orbit_representative(atom), atom == expected);
+        }
+    }
+
+    #[rstest]
+    #[case::hexagon(
+        hexagon(),
+        AtomId(3),
+        vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4), AtomId(5)],
+        vec![vec![AtomId(0), AtomId(1), AtomId(2), AtomId(3), AtomId(4), AtomId(5)]],
+    )]
+    #[case::cyclohexene(
+        cyclohexene(),
+        AtomId(5),
+        vec![AtomId(2), AtomId(5)],
+        vec![
+            vec![AtomId(0), AtomId(1)],
+            vec![AtomId(2), AtomId(5)],
+            vec![AtomId(3), AtomId(4)],
+        ],
+    )]
+    #[case::chain_3(
+        chain_3(),
+        AtomId(2),
+        vec![AtomId(0), AtomId(2)],
+        vec![vec![AtomId(0), AtomId(2)], vec![AtomId(1)]],
+    )]
+    fn test_atom_automorphism_group_orbits(
+        #[case] molecule: Molecule,
+        #[case] atom: AtomId,
+        #[case] expected_orbit: Vec<AtomId>,
+        #[case] expected_orbits: Vec<Vec<AtomId>>,
+    ) {
+        for &alg in AutomorphismAlgorithm::VARIANTS {
+            let group = molecule.graph().automorphisms(
+                |_| 0u8,
+                |bond| bond_order_key(&molecule, bond),
+                alg,
+            );
+            assert_eq!(group.orbit_of(atom), expected_orbit);
+            assert_eq!(group.orbits(), expected_orbits);
         }
     }
 
@@ -860,12 +945,12 @@ mod tests {
     }
 
     #[rstest]
-    #[case::hexagon(hexagon(), AutomorphismGroupOrder::Exact(12))]
-    #[case::cyclohexene(cyclohexene(), AutomorphismGroupOrder::Exact(2))]
-    #[case::chain_3(chain_3(), AutomorphismGroupOrder::Exact(2))]
+    #[case::hexagon(hexagon(), GroupOrder::Exact(12))]
+    #[case::cyclohexene(cyclohexene(), GroupOrder::Exact(2))]
+    #[case::chain_3(chain_3(), GroupOrder::Exact(2))]
     fn test_atom_automorphism_group_group_order(
         #[case] molecule: Molecule,
-        #[case] expected: AutomorphismGroupOrder,
+        #[case] expected: GroupOrder,
     ) {
         for &alg in AutomorphismAlgorithm::VARIANTS {
             let group = molecule.graph().automorphisms(
@@ -898,21 +983,29 @@ mod tests {
     }
 
     #[rstest]
-    #[case::orbit_of_oob(AtomId(3), None)]
-    #[case::same_orbit_first_oob(AtomId(3), Some(AtomId(0)))]
-    #[case::same_orbit_second_oob(AtomId(0), Some(AtomId(3)))]
-    fn test_atom_automorphism_group_out_of_bounds_panic(
-        #[case] first: AtomId,
-        #[case] second: Option<AtomId>,
-    ) {
+    #[case::orbit_representative_oob(0)]
+    #[case::is_orbit_representative_oob(1)]
+    #[case::orbit_of_oob(2)]
+    #[case::same_orbit_first_oob(3)]
+    #[case::same_orbit_second_oob(4)]
+    fn test_atom_automorphism_group_out_of_bounds_panic(#[case] which: usize) {
         for &algorithm in AutomorphismAlgorithm::VARIANTS {
             let group = chain_3().graph().automorphisms(|_| 0u8, |_| 0u8, algorithm);
-            let result = catch_unwind(|| match second {
-                None => {
-                    let _ = group.orbit_of(first);
+            let result = catch_unwind(|| match which {
+                0 => {
+                    let _ = group.orbit_representative(AtomId(3));
                 }
-                Some(second) => {
-                    let _ = group.same_orbit(first, second);
+                1 => {
+                    let _ = group.is_orbit_representative(AtomId(3));
+                }
+                2 => {
+                    let _ = group.orbit_of(AtomId(3));
+                }
+                3 => {
+                    let _ = group.same_orbit(AtomId(3), AtomId(0));
+                }
+                _ => {
+                    let _ = group.same_orbit(AtomId(0), AtomId(3));
                 }
             });
             assert!(result.is_err());
@@ -920,13 +1013,13 @@ mod tests {
     }
 
     #[rstest]
-    #[case::hexagon(hexagon(), 1, AutomorphismGroupOrder::Exact(12))]
-    #[case::cyclohexene(cyclohexene(), 3, AutomorphismGroupOrder::Exact(2))]
-    #[case::chain_3(chain_3(), 2, AutomorphismGroupOrder::Exact(2))]
+    #[case::hexagon(hexagon(), 1, GroupOrder::Exact(12))]
+    #[case::cyclohexene(cyclohexene(), 3, GroupOrder::Exact(2))]
+    #[case::chain_3(chain_3(), 2, GroupOrder::Exact(2))]
     fn test_atom_canonical_labeling(
         #[case] molecule: Molecule,
         #[case] expected_orbits: usize,
-        #[case] expected_order: AutomorphismGroupOrder,
+        #[case] expected_order: GroupOrder,
     ) {
         for &alg in AutomorphismAlgorithm::VARIANTS {
             let labeling = molecule.graph().canonical_labeling(

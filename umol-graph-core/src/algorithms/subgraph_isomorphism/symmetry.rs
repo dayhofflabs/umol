@@ -911,9 +911,7 @@ impl TargetSymmetry {
     pub fn from_automorphism_group(group: &AutomorphismGroup) -> Self {
         let node_count = group.node_count();
         let orbit_count = group.orbit_count();
-        let orbits: Vec<NodeId> = (0..node_count as u32)
-            .map(|v| group.orbit_of(NodeId(v)))
-            .collect();
+        let orbits: Vec<NodeId> = group.orbit_representatives().to_vec();
         let generators = if orbit_count == node_count {
             Vec::new()
         } else {

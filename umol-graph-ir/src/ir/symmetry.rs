@@ -699,7 +699,7 @@ fn search_partition<K, LeafCandidate, FilterGenerators>(
     for candidate in candidates {
         let orbit = match &filtered_orbits {
             Some(orbits) => orbits[candidate.index()],
-            None => labeling.automorphisms().orbit_of(candidate),
+            None => labeling.automorphisms().orbit_representative(candidate),
         };
         representatives
             .entry(orbit)
@@ -883,7 +883,7 @@ where
         for &candidate in &partition.cells[cell_index] {
             let orbit = match &filtered_orbits {
                 Some(orbits) => orbits[candidate.index()],
-                None => group.orbit_of(candidate),
+                None => group.orbit_representative(candidate),
             };
             representatives
                 .entry(orbit)

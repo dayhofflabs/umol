@@ -1925,6 +1925,7 @@ dependencies = [
  "strum",
  "toml",
  "umol-nauty-sys",
+ "umol-perm",
  "xxhash-rust",
 ]
 
