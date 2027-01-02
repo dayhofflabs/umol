@@ -6,7 +6,8 @@ use std::ptr;
 use proptest::prelude::*;
 use umol_perm::{
     ClassKey, Coset, DynPermutation, Orientation, OrientedPermutation, OrientedPermutationGroup,
-    Permutation, PermutationGroup, SchreierTree, SimsFilter, MAX_DEGREE,
+    Permutation, PermutationGroup, SchreierTree, SimsFilter, StabilizerChain, SubgroupGenerators,
+    MAX_DEGREE,
 };
 
 fn factorial(n: usize) -> usize {
@@ -516,5 +517,107 @@ proptest! {
             .collect();
         let stab_group = PermutationGroup::generate(degree, &stab_small);
         prop_assert_eq!(stab_group.elements(), expected_stab_elements.as_slice());
+    }
+
+    #[test]
+    fn test_stabilizer_chain_and_subgroup_laws(
+        (degree, generators, group, base, colors) in permutation_group().prop_flat_map(
+            |(degree, generators, group)| {
+                (
+                    Just(degree),
+                    Just(generators),
+                    Just(group),
+                    prop::collection::vec(0..degree, 0..=degree + 1),
+                    prop::collection::vec(0u8..3, degree),
+                )
+            },
+        ),
+    ) {
+        let to_dyn = |p: &Permutation| {
+            DynPermutation::try_from((0..degree).map(|i| p.apply(i) as u32).collect::<Vec<_>>())
+                .expect("Permutation is a valid DynPermutation")
+        };
+        let to_small = |p: &DynPermutation| {
+            Permutation::from_image(&p.image().iter().map(|&v| v as usize).collect::<Vec<_>>())
+        };
+
+        let dyn_gens: Vec<DynPermutation> = generators.iter().map(to_dyn).collect();
+        let chain = StabilizerChain::build(degree, &dyn_gens, &base);
+
+        let residual_small: Vec<Permutation> = chain.residual_generators().iter().map(to_small).collect();
+        let residual_group = PermutationGroup::generate(degree, &residual_small);
+        let expected_residual: Vec<Permutation> = group
+            .elements()
+            .iter()
+            .copied()
+            .filter(|p| base.iter().all(|&b| p.apply(b) == b))
+            .collect();
+        prop_assert_eq!(residual_group.elements(), expected_residual.as_slice());
+        prop_assert_eq!(chain.is_complete(), expected_residual.len() == 1);
+
+        let index_product: usize = chain
+            .levels()
+            .iter()
+            .filter_map(|level| level.as_ref().map(|tree| tree.orbit().len()))
+            .product();
+        prop_assert_eq!(index_product * residual_group.order(), group.order());
+
+        // Assign colors in `0..3` on points in `base` and sentinel `u8::MAX` outside `base`.
+        // Because `base` is then a union of color classes, `{g ∈ G : ∀b ∈ base, c[g(b)] == c[b]}`
+        // is guaranteed to be a true subgroup of `G` containing `Stab_G(base)`.
+        let mut effective_colors = vec![u8::MAX; degree];
+        for &b in &base {
+            effective_colors[b] = colors[b];
+        }
+
+        // Exact subgroup preserving `effective_colors[b]` for every `b` in `base`.
+        let exact = chain.subgroup_generators(None, |depth, perm| {
+            let b = base[depth];
+            effective_colors[perm.apply(b)] == effective_colors[b]
+        });
+        prop_assert!(exact.is_exact());
+        let exact_small: Vec<Permutation> = exact.generators().iter().map(to_small).collect();
+        let exact_group = PermutationGroup::generate(degree, &exact_small);
+        let expected_subgroup: Vec<Permutation> = group
+            .elements()
+            .iter()
+            .copied()
+            .filter(|p| {
+                base.iter()
+                    .all(|&b| effective_colors[p.apply(b)] == effective_colors[b])
+            })
+            .collect();
+        prop_assert_eq!(exact_group.elements(), expected_subgroup.as_slice());
+
+        // Reversed generating order produces the exact same subgroup (and exact same
+        // StabilizerOnly fallback under a tight budget).
+        let mut reversed_gens = dyn_gens;
+        reversed_gens.reverse();
+        let rev_chain = StabilizerChain::build(degree, &reversed_gens, &base);
+        for budget in [None, Some(0), Some(2)] {
+            let left = chain.subgroup_generators(budget, |depth, perm| {
+                let b = base[depth];
+                effective_colors[perm.apply(b)] == effective_colors[b]
+            });
+            let right = rev_chain.subgroup_generators(budget, |depth, perm| {
+                let b = base[depth];
+                effective_colors[perm.apply(b)] == effective_colors[b]
+            });
+            prop_assert_eq!(left.is_exact(), right.is_exact());
+            let left_group = PermutationGroup::generate(
+                degree,
+                &left.generators().iter().map(to_small).collect::<Vec<_>>(),
+            );
+            let right_group = PermutationGroup::generate(
+                degree,
+                &right.generators().iter().map(to_small).collect::<Vec<_>>(),
+            );
+            prop_assert_eq!(&left_group, &right_group);
+            if matches!(left, SubgroupGenerators::StabilizerOnly(_)) {
+                prop_assert_eq!(left_group.elements(), expected_residual.as_slice());
+            } else {
+                prop_assert_eq!(left_group.elements(), expected_subgroup.as_slice());
+            }
+        }
     }
 }

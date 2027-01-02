@@ -562,7 +562,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
     `coset_representative`, `coset_representative_into`, `compose_coset_representative_into`,
     `sift`, `stabilizer_generators`, `stabilizer_generators_into`), with exact unit tests and
     subgroup/stabilizer property laws checked against `PermutationGroup`.
-- **S1b — `StabilizerChain` and `SubgroupGenerators`** (`umol-perm/src/stabilizer_chain.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S1a]`
+- **S1b — `StabilizerChain` and `SubgroupGenerators` *(done)*** (`umol-perm/src/stabilizer_chain.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S1a]`
   - Implement `SubgroupGenerators` (`Exact` | `StabilizerOnly`, `is_exact`, `generators`,
     `into_generators`, `exact`) and `StabilizerChain` (`build`, `try_build`, `degree`, `base`,
     `levels`, `level`, `residual_generators`, `is_complete`, `subgroup_generators`), with unit
