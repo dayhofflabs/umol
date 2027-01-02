@@ -4,8 +4,10 @@ Status: Proposed
 Date: 2026-11-30
 Relates: [195](195-molecule-constraint-matching-2026-08-12.md),
 [219](219-path-constraints-2026-09-01.md),
+[255](255-reaction-span-bond-normalization-2026-11-26.md),
 [259](259-algorithm-config-policy-2026-11-29.md),
 [260](260-graph-symmetry-restructuring-2026-11-30.md),
+[270](270-role-matching-reaction-pomsets-2026-12-22.md),
 [DSL specification](../umol-graph-ir/spec/umol-dsl-spec.md),
 [nomenclature guide](../docs/development/nomenclature.md),
 [operations guide](../docs/development/operations.md)

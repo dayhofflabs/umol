@@ -27,15 +27,6 @@ the statuses recorded here remain authoritative.
 
 ## Current frontier
 
-- [265 — 0.12 release preparation](265-release-0-12-preparation-2026-12-09.md)
-  records completed preparation and local verification. Release CI and publication
-  follow the release workflow.
-- [249 — 0.11 release preparation](249-release-0-11-preparation-2026-11-16.md)
-  records completed preparation and local verification. Release CI and publication
-  follow the release workflow.
-- [237 — 0.10 release scope](237-release-0-10-scope-2026-10-15.md) records the
-  completed implementation scope and author-owned whitepaper updates.
-  Further 231 work and PR 29 are excluded from 0.10.
 - [231 — Python API semantic parity review](231-python-api-parity-2026-09-21.md)
   retains the outstanding Reaction ownership and broader parity review outside
   the remaining 0.10 scope.
@@ -162,7 +153,7 @@ the statuses recorded here remain authoritative.
 | [107-unconventional-stereochemistry-types-2026-06-08.md](107-unconventional-stereochemistry-types-2026-06-08.md) | Informational | 2026-06-08   |                                                                                                            |
 | [108-mcs-algorithms-2026-06-09.md](108-mcs-algorithms-2026-06-09.md)                                             | Completed     | 2026-06-09   |                                                                                                            |
 | [109-permutation-infrastructure-2026-06-09.md](109-permutation-infrastructure-2026-06-09.md)                     | Informational | 2026-06-09   |                                                                                                            |
-| [110-molecular-symmetry-structure-2026-06-11.md](110-molecular-symmetry-structure-2026-06-11.md)                 | Proposed      | 2026-07-27   | Decision record and staged roadmap; molecule-scale permutation work is future implementation.              |
+| [110-molecular-symmetry-structure-2026-06-11.md](110-molecular-symmetry-structure-2026-06-11.md)                 | In Progress   | 2027-01-02   | umol-perm BSGS consolidation (S0–S4) in progress. |
 | [111-stereo-phase-c-impl-2026-06-11.md](111-stereo-phase-c-impl-2026-06-11.md)                                   | Completed     | 2026-08-28   |                                                                                                            |
 | [112-winnow-unification-2026-06-13.md](112-winnow-unification-2026-06-13.md)                                     | Completed     | 2026-09-03   |                                                                                                            |
 | [113-ast-canonical-equality-and-lattice-2026-06-14.md](113-ast-canonical-equality-and-lattice-2026-06-14.md)     | Completed     | 2026-06-14   |                                                                                                            |
@@ -304,12 +295,12 @@ the statuses recorded here remain authoritative.
 | [250-stereo-frame-dependencies-2026-11-16.md](250-stereo-frame-dependencies-2026-11-16.md)                       | Completed     | 2026-11-28   | |
 | [253-resolver-undetermined-elements-2026-11-23.md](253-resolver-undetermined-elements-2026-11-23.md)             | Completed     | 2026-11-23   | |
 | [254-edge-colored-automorphisms-2026-11-26.md](254-edge-colored-automorphisms-2026-11-26.md)                     | Completed     | 2026-11-27   | |
-| [255-reaction-span-bond-normalization-2026-11-26.md](255-reaction-span-bond-normalization-2026-11-26.md)         | Proposed      | 2026-11-26   | Follow-up after 233 and 254: reconcile participant-key structural identity vs. 238 same-key Remove+Add across bonds and overlays, and revisit ReactionSpanIntegrityError::ParallelBonds. |
+| [255-reaction-span-bond-normalization-2026-11-26.md](255-reaction-span-bond-normalization-2026-11-26.md)         | Proposed      | 2027-01-01   | Participant-key identity settled and bond-dangling NACs provisionally settled via 270 §5.3; finalize Stereo*Count constraint design and integrate into staged impl plan. |
 | [256-subgraph-isomorphism-performance-2026-11-27.md](256-subgraph-isomorphism-performance-2026-11-27.md)         | Completed     | 2026-11-27   | |
 | [257-tier2-invariants-relocation-2026-11-28.md](257-tier2-invariants-relocation-2026-11-28.md)                   | Proposed      | 2026-11-29   | Review and relocate Tier-2 invariants validators to umol-graph-ir, design StereoInvariantsValidator, consolidate scattered checks and 195/219 molecule-constraint evaluation, and retire Doc 250's temporary helper. |
 | [258-graph-logic-constraint-basis-2026-11-29.md](258-graph-logic-constraint-basis-2026-11-29.md)                 | Informational | 2026-11-29   |                                                                                                            |
 | [259-algorithm-config-policy-2026-11-29.md](259-algorithm-config-policy-2026-11-29.md)                           | Proposed      | 2026-11-30   | Settle transparency-vs-configurability policy, Default consistency, and audit existing graph-ir/graph/py configs. |
-| [260-graph-symmetry-restructuring-2026-11-30.md](260-graph-symmetry-restructuring-2026-11-30.md)                 | Proposed      | 2026-11-30   | Settle GraphSymmetry naming, public level surface, include_constraints, umol-perm BSGS consolidation (110), and shared internals. |
+| [260-graph-symmetry-restructuring-2026-11-30.md](260-graph-symmetry-restructuring-2026-11-30.md)                 | Proposed      | 2027-01-01   | Full-molecule automorphisms/isomorphisms (270) and umol-perm BSGS consolidation (110) settled; open: GraphSymmetry naming, include_constraints, exact orbits, shared internals. |
 | [261-path-constraints-stage2-2026-11-30.md](261-path-constraints-stage2-2026-11-30.md)                           | Proposed      | 2026-11-30   | Deferred Stage 2 from 219: graph-core pair checks, domain restriction, component lowering, PathExpr Atom/Concat/Alt, and Reaction::compose Shift. |
 | [262-iupac-depiction-rules-2026-12-03.md](262-iupac-depiction-rules-2026-12-03.md)                               | Completed     | 2026-12-03   | |
 | [263-selective-hydrogen-transforms-2026-12-03.md](263-selective-hydrogen-transforms-2026-12-03.md)               | Completed     | 2026-12-03   | |

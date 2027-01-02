@@ -10,6 +10,7 @@ Relates: [109](109-permutation-infrastructure-2026-06-09.md),
 [259](259-algorithm-config-policy-2026-11-29.md),
 [261](261-path-constraints-stage2-2026-11-30.md),
 [269](269-stabilized-target-symmetry-2026-12-11.md),
+[270](270-role-matching-reaction-pomsets-2026-12-22.md),
 [data types guide](../docs/development/data-types.md),
 [nomenclature guide](../docs/development/nomenclature.md),
 [operations guide](../docs/development/operations.md),
@@ -203,16 +204,17 @@ All current sites of `include_constraints` after Doc 219 `S1a`:
    Since reaction spans have no inherent-only stereo perception consumer and every production caller
    passes `true`, should the `include_constraints: bool` parameter (and any span-only
    `as_field_color` plumbing used exclusively by it) be removed?
-5. **Moving BSGS / Schreier–Sims and subgroup extraction into `umol-perm` (Doc 110 Stages 2–4).**
-   Should the duplicated `SchreierTree`, `SimsFilter`, `stabilize_point`, and generic
-   predicate-filtered subgroup extraction move into `umol-perm` (with `umol-graph-core` and
-   `umol-graph-ir` depending on it, leaving graph-specific `QuerySymmetryConstraints`,
-   `TargetSymmetry`, and bitset-packed `TargetStabilizerChain` search scratch in `umol-graph-core`)?
-   If so:
-   - What backing representation (`u32` internal storage vs. `DynPermutation`'s `Vec<usize>`) keeps
-     `umol-graph-core` subgraph-isomorphism benchmarks regression-free?
-   - Should predicate-filtered subgroup extraction return an explicit exactness status (`Exact` vs.
-     `StabilizerFallback` on budget exhaustion)?
+5. **Moving BSGS / Schreier–Sims and subgroup extraction into `umol-perm` (Doc 110 Stages 2–4) —
+   *settled*:**
+   Recorded in [110](110-molecular-symmetry-structure-2026-06-11.md) (*Settled `umol-perm` BSGS
+   consolidation*): keep `DynPermutation` (`Vec<usize>`) for overlay frame actions; add
+   `u32`-backed `GroupOrder`, `SimsFilter`, `SchreierTree`, `DynPermutationGroup` (exact BSGS +
+   lazy element traversal), and budgeted predicate-filtered subgroup extraction returning an
+   explicit `Exact` vs. `StabilizerFallback` outcome in `umol-perm`; keep `QuerySymmetryConstraints`,
+   `TargetSymmetry`, and `TargetSchreierTree` / `TargetStabilizerChain` search scratch in
+   `umol-graph-core`. Exactness (no silent fallback) and lazy BSGS traversal directly support
+   `MoleculeAutomorphisms` / `MoleculeIsomorphisms` in
+   [270](270-role-matching-reaction-pomsets-2026-12-22.md) §5.3.
 6. **Exact orbit computation in `GraphSymmetry`.**
    Given an explicit exactness status from subgroup extraction, should `Molecule::proper_orbit_of`
    and `star_orbit_of` compute orbits once from exact generators when within budget (falling back
@@ -227,3 +229,32 @@ All current sites of `include_constraints` after Doc 219 `S1a`:
      proper/mirror/changed-coset) and `stereo_record_preserved` (`Full`, normalized equality,
      proper-only) share core frame-transport logic without blurring their raw vs. normalized
      contracts?
+
+## Settled direction from [270](270-role-matching-reaction-pomsets-2026-12-22.md) §5.3 (full-molecule automorphisms and isomorphisms)
+
+Three consumers in [270](270-role-matching-reaction-pomsets-2026-12-22.md) (§2.4 tag-preserving
+host symmetry $\mathrm{Aut}(G, A) \cap \mathrm{Aut}(G, \Lambda)$, §3.5 pomset equivalence, and §4
+equivariant boundary cancellation over $\mathrm{Iso}(U(C'), U(C))$) require a full-molecule
+witness symmetry layer complementing raw-form `GraphSymmetry` and localized-bond `GraphView`:
+
+- **Three-layer naming alignment** (parallel to `GraphCorrespondence`/`MoleculeCorrespondence` and
+  `GraphComponents`/`ConnectedComponents`/`MoleculeComponents`):
+  - `umol-graph-core`: **`GraphAutomorphisms`** *(renaming `AutomorphismGroup`)*
+  - `umol-graph-ir` (`GraphView`): **`AtomAutomorphisms`** *(renaming `AtomAutomorphismGroup`)*
+  - `umol-graph-ir` (`Molecule`): **`MoleculeAutomorphisms`** (compact BSGS/generator group over
+    `MoleculeRemapping`, entity orbits across all eight `Entity` kinds, `HostSymmetry` projection,
+    lazy `iter`, omitting `PartialEq` so equality never conflates bases) and
+    **`MoleculeIsomorphisms`** (compact `(representative: MoleculeRemapping, automorphisms:
+    MoleculeAutomorphisms)` witness set of `framed_eq_under` / `Canonicalize`, lazy `iter`).
+    *(Renaming `AutomorphismGroupOrder` to `GroupOrder` is deferred to the implementation plan.)*
+- **Methods on `Molecule`:** `automorphisms`, `colored_automorphisms`, `isomorphisms`, and
+  `colored_isomorphisms`, taking `AutomorphismAlgorithm` and returning
+  `Result<MoleculeAutomorphisms, Contradiction>` /
+  `Result<Option<MoleculeIsomorphisms>, Contradiction>` (agreeing with `Reframe` /
+  `framed_eq_under` on normalized, reframed `Full` molecules — proper symmetries only). The
+  `colored_*` forms accept `entity_color: impl Fn(Entity) -> C` (`C: Ord`, no `'static` bound so
+  enriched wrappers borrow keys like `Option<&TagsForm>` or `Option<PortId>` without cloning),
+  refining built-in molecule colors inside cell refinement rather than replacing them.
+- **Relationship to Open Questions 1–4, 6–7 above:** `GraphSymmetry` (raw unnormalized forms,
+  `Structure`, chirality/mirror/topicity queries), `include_constraints`, orbit caching, and
+  internal verifier deduplication remain open under this document.
