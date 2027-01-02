@@ -554,7 +554,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
 
 ### S1 — `umol-perm` Schreier–Sims primitives and `StabilizerChain`
 
-- **S1a — `SimsFilter` and `SchreierTree`** (`umol-perm/src/schreier.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S0b, S0d]`
+- **S1a — `SimsFilter` and `SchreierTree` *(done)*** (`umol-perm/src/schreier.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S0b, S0d]`
   - Implement `SimsFilter` (`new`, `Default`, `degree`, `reset`, `insert`, `try_insert`,
     `is_empty`, `generators`, cleanly resetting `take_generators`, `into_generators`),
     crate-private `Support` bitset for disjoint-support pruning, and `SchreierTree` (`build`,

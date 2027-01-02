@@ -12,6 +12,7 @@ mod group;
 mod order;
 mod oriented;
 mod permutation;
+mod schreier;
 
 pub use class::ClassKey;
 pub use coset::{Coset, CosetSpace};
@@ -21,3 +22,4 @@ pub use group::PermutationGroup;
 pub use order::GroupOrder;
 pub use oriented::{Orientation, OrientedPermutation, OrientedPermutationGroup};
 pub use permutation::{Permutation, MAX_DEGREE};
+pub use schreier::{SchreierTree, SimsFilter};

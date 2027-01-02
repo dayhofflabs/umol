@@ -6,7 +6,7 @@ use std::ptr;
 use proptest::prelude::*;
 use umol_perm::{
     ClassKey, Coset, DynPermutation, Orientation, OrientedPermutation, OrientedPermutationGroup,
-    Permutation, PermutationGroup, MAX_DEGREE,
+    Permutation, PermutationGroup, SchreierTree, SimsFilter, MAX_DEGREE,
 };
 
 fn factorial(n: usize) -> usize {
@@ -401,5 +401,120 @@ proptest! {
     fn test_coset_space_interning((key, index) in coset_index()) {
         let coset = Coset::new(key, index);
         prop_assert!(ptr::eq(coset.space(), key.space()));
+    }
+
+    #[test]
+    fn test_sims_filter_preserves_subgroup((degree, generators, group) in permutation_group()) {
+        let dyn_gens: Vec<DynPermutation> = generators
+            .iter()
+            .map(|p| {
+                let image: Vec<u32> = (0..degree).map(|i| p.apply(i) as u32).collect();
+                DynPermutation::try_from(image).expect("Permutation is a valid DynPermutation")
+            })
+            .collect();
+
+        let mut filter = SimsFilter::new(degree);
+        filter.insert(DynPermutation::identity(degree));
+        for perm in &dyn_gens {
+            filter.insert(perm.clone());
+            filter.insert(perm.clone());
+        }
+        prop_assert!(filter.generators().iter().all(|g| !g.is_identity()));
+
+        let filtered_small: Vec<Permutation> = filter
+            .generators()
+            .iter()
+            .map(|g| {
+                let image: Vec<usize> = g.image().iter().map(|&v| v as usize).collect();
+                Permutation::from_image(&image)
+            })
+            .collect();
+        prop_assert_eq!(PermutationGroup::generate(degree, &filtered_small), group);
+
+        // `take_generators` resets cleanly for reuse without stale bucket indices.
+        let taken = filter.take_generators();
+        prop_assert!(filter.is_empty());
+        for perm in &taken {
+            prop_assert!(filter.insert(perm.clone()));
+        }
+        prop_assert_eq!(filter.generators(), taken.as_slice());
+    }
+
+    #[test]
+    fn test_schreier_tree_laws(
+        ((degree, generators, group), base_seed) in (permutation_group(), any::<usize>()),
+    ) {
+        let base = base_seed % degree;
+        let dyn_gens: Vec<DynPermutation> = generators
+            .iter()
+            .map(|p| {
+                let image: Vec<u32> = (0..degree).map(|i| p.apply(i) as u32).collect();
+                DynPermutation::try_from(image).expect("Permutation is a valid DynPermutation")
+            })
+            .collect();
+        let tree = SchreierTree::build(degree, base, &dyn_gens);
+
+        let mut expected_orbit: Vec<u32> = group
+            .elements()
+            .iter()
+            .map(|p| p.apply(base) as u32)
+            .collect();
+        expected_orbit.sort_unstable();
+        expected_orbit.dedup();
+        if let Some(pos) = expected_orbit.iter().position(|&v| v == base as u32) {
+            expected_orbit.remove(pos);
+            expected_orbit.insert(0, base as u32);
+        }
+        prop_assert_eq!(tree.orbit(), expected_orbit.as_slice());
+
+        let mut buf = DynPermutation::identity(0);
+        let mut scratch = DynPermutation::identity(0);
+        for point in 0..degree {
+            let in_orbit = expected_orbit.contains(&(point as u32));
+            prop_assert_eq!(tree.contains(point), in_orbit);
+            if in_orbit {
+                let rep = tree
+                    .coset_representative(point)
+                    .expect("orbit point has a representative");
+                prop_assert_eq!(rep.apply(base), point);
+                let small_rep = Permutation::from_image(
+                    &rep.image().iter().map(|&v| v as usize).collect::<Vec<_>>(),
+                );
+                prop_assert!(group.contains(&small_rep));
+                prop_assert_eq!(tree.coset_representative_into(point, &mut buf, &mut scratch), Some(()));
+                prop_assert_eq!(&buf, &rep);
+            } else {
+                prop_assert_eq!(tree.coset_representative(point), None);
+            }
+        }
+
+        for &elem in group.elements() {
+            let mut dyn_elem = DynPermutation::try_from(
+                (0..degree).map(|i| elem.apply(i) as u32).collect::<Vec<_>>(),
+            )
+            .expect("group element is valid");
+            prop_assert_eq!(tree.sift(&mut dyn_elem), Some(()));
+            prop_assert_eq!(dyn_elem.apply(base), base);
+            let small_sifted = Permutation::from_image(
+                &dyn_elem.image().iter().map(|&v| v as usize).collect::<Vec<_>>(),
+            );
+            prop_assert!(group.contains(&small_sifted));
+        }
+
+        let stab_gens = tree.stabilizer_generators();
+        let stab_small: Vec<Permutation> = stab_gens
+            .iter()
+            .map(|g| {
+                Permutation::from_image(&g.image().iter().map(|&v| v as usize).collect::<Vec<_>>())
+            })
+            .collect();
+        let expected_stab_elements: Vec<Permutation> = group
+            .elements()
+            .iter()
+            .copied()
+            .filter(|p| p.apply(base) == base)
+            .collect();
+        let stab_group = PermutationGroup::generate(degree, &stab_small);
+        prop_assert_eq!(stab_group.elements(), expected_stab_elements.as_slice());
     }
 }
