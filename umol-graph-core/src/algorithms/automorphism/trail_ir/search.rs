@@ -3,7 +3,9 @@
 use std::cmp::Ordering;
 use std::mem;
 
-use super::super::{AutomorphismGroup, AutomorphismGroupOrder};
+use umol_perm::GroupOrder;
+
+use super::super::AutomorphismGroup;
 use super::components::{find_non_uniform_components, ComponentSolver, NucWorkspace};
 use super::partition::{common_prefix_len, EdgeColoredView, Partition};
 use super::preprocess::{collapse_twin_cells, TwinCell};
@@ -68,7 +70,7 @@ impl CanonicalGraph {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(in super::super) struct TrailIrWorkspace {
     partition: Partition,
     ws: RefineWorkspace,
@@ -96,14 +98,51 @@ pub(in super::super) struct TrailIrWorkspace {
     orbits: Vec<u32>,
     orbit_count: usize,
     generators: Vec<Vec<u32>>,
-    group_exact: Option<u128>,
-    group_mantissa: f64,
-    group_exponent: i32,
+    group_order: GroupOrder,
     row_buf: Vec<(u32, u32)>,
     perm_buf: Vec<u32>,
     aut_mark: Vec<u32>,
     aut_wmark: Vec<u32>,
     aut_epoch: u32,
+}
+
+impl Default for TrailIrWorkspace {
+    fn default() -> Self {
+        Self {
+            partition: Partition::default(),
+            ws: RefineWorkspace::default(),
+            initial_active: Vec::new(),
+            twin_buf: Vec::new(),
+            nuc_ws: NucWorkspace::default(),
+            comp_solver: ComponentSolver::default(),
+            path_fixed: Vec::new(),
+            path_codes: Vec::new(),
+            path_tcs: Vec::new(),
+            cand_stack: Vec::new(),
+            explored_stack: Vec::new(),
+            first_leaf: Vec::new(),
+            first_codes: Vec::new(),
+            first_tcs: Vec::new(),
+            first_path_fixed: Vec::new(),
+            best_leaf: Vec::new(),
+            best_inv: Vec::new(),
+            best_codes: Vec::new(),
+            best_tcs: Vec::new(),
+            best_path_fixed: Vec::new(),
+            best_graph: CanonicalGraph::default(),
+            best_version: 0,
+            has_first: false,
+            orbits: Vec::new(),
+            orbit_count: 0,
+            generators: Vec::new(),
+            group_order: GroupOrder::Exact(1),
+            row_buf: Vec::new(),
+            perm_buf: Vec::new(),
+            aut_mark: Vec::new(),
+            aut_wmark: Vec::new(),
+            aut_epoch: 0,
+        }
+    }
 }
 
 impl TrailIrWorkspace {
@@ -121,7 +160,7 @@ impl TrailIrWorkspace {
                     orbits: Vec::new(),
                     node_count: 0,
                     orbit_count: 0,
-                    group_order: AutomorphismGroupOrder::Exact(1),
+                    group_order: GroupOrder::Exact(1),
                     generators: Vec::new(),
                 },
                 Vec::new(),
@@ -149,7 +188,7 @@ impl TrailIrWorkspace {
                     orbits: (0..n as u32).map(NodeId).collect(),
                     node_count: n,
                     orbit_count: n,
-                    group_order: AutomorphismGroupOrder::Exact(1),
+                    group_order: GroupOrder::Exact(1),
                     generators: Vec::new(),
                 },
                 labels,
@@ -174,9 +213,7 @@ impl TrailIrWorkspace {
         self.orbits.clear();
         self.orbits.extend(0..n as u32);
         self.orbit_count = n;
-        self.group_exact = Some(1);
-        self.group_mantissa = 1.0;
-        self.group_exponent = 0;
+        self.group_order = GroupOrder::Exact(1);
 
         self.apply_twin_collapse(view, true);
         if !self.partition.is_discrete() {
@@ -188,13 +225,6 @@ impl TrailIrWorkspace {
                 let root = self.orbit_find(v as u32);
                 self.orbits[v] = root;
             }
-            let group_order = match self.group_exact {
-                Some(exact) => AutomorphismGroupOrder::Exact(exact),
-                None => AutomorphismGroupOrder::from_scientific(
-                    self.group_mantissa,
-                    self.group_exponent,
-                ),
-            };
             let labels = if get_canon {
                 self.partition.lab.iter().copied().map(NodeId).collect()
             } else {
@@ -205,7 +235,7 @@ impl TrailIrWorkspace {
                     orbits: self.orbits.iter().copied().map(NodeId).collect(),
                     node_count: n,
                     orbit_count: self.orbit_count,
-                    group_order,
+                    group_order: self.group_order,
                     generators: self
                         .generators
                         .iter()
@@ -229,12 +259,6 @@ impl TrailIrWorkspace {
             self.orbits[v] = root;
         }
 
-        let group_order = match self.group_exact {
-            Some(exact) => AutomorphismGroupOrder::Exact(exact),
-            None => {
-                AutomorphismGroupOrder::from_scientific(self.group_mantissa, self.group_exponent)
-            }
-        };
         let labels = if get_canon {
             self.best_leaf.iter().copied().map(NodeId).collect()
         } else {
@@ -246,7 +270,7 @@ impl TrailIrWorkspace {
                 orbits: self.orbits.iter().copied().map(NodeId).collect(),
                 node_count: n,
                 orbit_count: self.orbit_count,
-                group_order,
+                group_order: self.group_order,
                 generators: self
                     .generators
                     .iter()
@@ -261,14 +285,7 @@ impl TrailIrWorkspace {
         if factor <= 1 {
             return;
         }
-        if let Some(exact) = self.group_exact {
-            self.group_exact = exact.checked_mul(factor as u128);
-        }
-        self.group_mantissa *= factor as f64;
-        while self.group_mantissa >= 10.0 {
-            self.group_mantissa /= 10.0;
-            self.group_exponent += 1;
-        }
+        self.group_order = self.group_order.multiply(u128::from(factor));
     }
 
     #[inline]

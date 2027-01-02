@@ -1,10 +1,14 @@
 # Molecular permutation analysis and scalable permutation groups
 
-Status: **Decision / staged roadmap.** Genesis: surfaced while designing the stereo ligand-symmetry
-constraints (doc 104 §C). Builds on the permutation/group infrastructure roadmap in
-[109-permutation-infrastructure-2026-06-09.md](109-permutation-infrastructure-2026-06-09.md).
+Status: Completed
+Date: 2026-06-11
 Relates: [109](109-permutation-infrastructure-2026-06-09.md),
-[260](260-graph-symmetry-restructuring-2026-11-30.md)
+[260](260-graph-symmetry-restructuring-2026-11-30.md),
+[270](270-role-matching-reaction-pomsets-2026-12-22.md)
+
+Genesis: surfaced while designing the stereo ligand-symmetry constraints (doc 104 §C). Builds on
+the permutation/group infrastructure roadmap in
+[109-permutation-infrastructure-2026-06-09.md](109-permutation-infrastructure-2026-06-09.md).
 
 ## Decision summary
 
@@ -462,3 +466,204 @@ This placement preserves the general nature of the facility while respecting tha
 
 `umol-msym` remains complementary: it owns geometric point-group analysis, while this facility owns
 colored graph automorphism and permutation-action analysis.
+
+## Settled `umol-perm` BSGS consolidation (2027-01-02)
+
+Settled jointly with [260](260-graph-symmetry-restructuring-2026-11-30.md) (Open Question 5) and
+[270](270-role-matching-reaction-pomsets-2026-12-22.md) (§5.3), refined in the 2027-01-02 SIN
+review, to eliminate duplicated private Schreier–Sims implementations in
+`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs` and
+`umol-graph-ir/src/ir/symmetry.rs` and to support exact `MoleculeAutomorphisms` /
+`MoleculeIsomorphisms`:
+
+- **Unified `u32` storage on `DynPermutation`:** `DynPermutation` stores `Vec<u32>` with
+  `image(&self) -> &[u32]`, `from_image(&[u32])`, `TryFrom<&[u32]>`, and `TryFrom<Vec<u32>>`
+  (dropping the `usize` `TryFrom` impls to avoid literal-inference ambiguity). Composition
+  direction is `(f ∘ g)(x) = f(g(x))` throughout. Added operations: `apply`, `is_identity`,
+  `first_moved`, and buffer-reusing invariant-preserving mutators `set_identity`, `compose_into`,
+  and `compose_left_with` (`self <- left ∘ self`). All degrees, scalar point indices, point-slice
+  inputs (`stabilize(&[usize])`, `base: &[usize]`), and error fields stay `usize`; compact stored
+  slices (`image()`, `SchreierTree::orbit()`, `StabilizerChain::base()`,
+  `DynPermutationGroup::orbit_representatives()`) return `&[u32]`.
+- **`umol-perm` surface (zero crate dependencies):**
+  - **`GroupOrder`** (`Exact(u128)` | `Scientific { mantissa: f64, exponent: i32 }`): unified order
+    carrier with `from_scientific`, `exact_value`, `multiply(self, factor: u128) -> Self` (exact
+    through `u128::MAX` / `34!`, normalizing via `ilog10` into `[1.0, 10.0)` on overflow), and
+    `Display`. Replaces `umol-graph-core`'s `AutomorphismGroupOrder` directly with no re-export
+    and no alias; `TrailIrWorkspace` migrates to `GroupOrder::multiply`.
+  - **`PermutationGroupError`** (`DegreeMismatch { generator_index, expected, actual }` |
+    `PointOutOfRange { point, degree }`): checked construction error for group/chain builders.
+  - **`SimsFilter`** (`new`, `Default`, `degree`, `reset`, `insert` / `try_insert`, `is_empty`,
+    `generators`, `take_generators` resetting internal tables cleanly, `into_generators`).
+  - **`SchreierTree`** (`build` / `try_build`, `degree`, `base`, `orbit` with `orbit[0] == base`
+    and `orbit[1..]` sorted ascending, `contains`, `generators`, `coset_representative`,
+    `coset_representative_into`, `compose_coset_representative_into`, `sift`,
+    `stabilizer_generators`, `stabilizer_generators_into`).
+  - **`StabilizerChain`** (`build` / `try_build`, `degree`, `base`, `levels`, `level`,
+    `residual_generators`, `is_complete`, `subgroup_generators(node_budget, check_at_depth) ->
+    SubgroupGenerators`) and **`SubgroupGenerators`** (`Exact(Vec<DynPermutation>)` |
+    `StabilizerOnly(Vec<DynPermutation>)` with `is_exact`, `generators`, `into_generators`,
+    `exact`): partial or complete stabilizer chain `G = G^(0) >= ... >= G^(m) = Stab_G(base)`
+    unifying `QuerySymmetryConstraints`'s base-ordered chain and `umol-graph-ir`'s budgeted
+    predicate-filtered subgroup search without building a full BSGS of `Stab_G(base)`.
+  - **`DynPermutationGroup`** (parallel to enumerated `PermutationGroup`, sibling to
+    `StabilizerChain`): exact deterministic incremental Schreier–Sims BSGS over `0..degree`
+    supporting `trivial`, `generate` / `try_generate`, `degree`, `is_trivial`,
+    `order -> GroupOrder`, `generators`, `contains` (sifting), `is_subgroup_of`, exact mathematical
+    subgroup `PartialEq` / `Eq`, `stabilize(&[usize]) -> Option<Self>`, unified orbit queries
+    (`orbit_count`, `orbit_representative`, `orbit_representatives`, `is_orbit_representative`,
+    `same_orbit`, `orbit_of`, `orbits`), and lazy exact element traversal (`iter_elements ->
+    DynPermutationGroupIter<'_>`, `visit_elements`) with zero duplicates and zero upfront factorial
+    allocation.
+- **`representative` naming and orbit alignment across crates:** standardize on complete
+  `representative` (never clipped `rep`), renaming the three `umol-perm`-only methods
+  (`CosetSpace::coset_rep` → `coset_representative`, `CosetSpace::orbit_reps` →
+  `orbit_representatives`, `OrientedPermutationGroup::improper_rep` → `improper_representative`),
+  and aligning `AutomorphismGroup`, `TargetSymmetry`, and `AtomAutomorphismGroup` from `orbit_of`
+  (returning a representative) to `orbit_representative` alongside `orbit_representatives`,
+  `is_orbit_representative`, `orbit_of` (sorted members), and `orbits` (sorted partition).
+- **Crate boundary with `umol-graph-core`:** `umol-graph-core` depends on `umol-perm` (cycle-free;
+  `umol-perm` stays zero-dependency). Graph-specific `QuerySymmetryConstraints`, `TargetSymmetry`,
+  and the bitmask-packed `TargetSchreierTree` / `TargetStabilizerChain` search stack remain in
+  `umol-graph-core` and reuse `umol-perm`'s `DynPermutation`, `SimsFilter`, `SchreierTree`,
+  `StabilizerChain`, and `GroupOrder` without regressing subgraph-isomorphism benchmarks.
+
+## Staged implementation plan — `umol-perm` BSGS consolidation
+
+Every stage ends green (`cargo test --workspace` plus applicable feature-gated property/parity
+suites). Subitems are executed one at a time, stopping for approval between subitems.
+
+### S0 — `umol-perm` foundation and `DynPermutation` storage unification
+
+- **S0a — `GroupOrder` *(done)*** (`umol-perm/src/order.rs`, `umol-perm/src/lib.rs`) — **additive (green)** `[dep: none]`
+  - Add `GroupOrder` (`Exact(u128)` | `Scientific { mantissa: f64, exponent: i32 }`) with
+    `from_scientific`, `exact_value`, `multiply`, `Display`, and `rstest` unit tests covering
+    `<= 2^53` promotion, `34!` exact / `35!` overflow / `1000!` scaling, `factor == 0`, and
+    non-finite mantissa guards.
+- **S0b — `PermutationGroupError` *(done)*** (`umol-perm/src/error.rs`, `umol-perm/src/lib.rs`) — **additive (green)** `[dep: none]`
+  - Add `PermutationGroupError` (`DegreeMismatch`, `PointOutOfRange`) with `Display`, `Error`, and
+    `rstest` unit tests.
+- **S0c — `umol-perm` `representative` naming alignment *(done)*** (`umol-perm/src/{coset.rs, oriented.rs}`, `umol-perm/tests/property.rs`) — **breaking (red→green)** `[dep: none]`
+  - Rename `CosetSpace::coset_rep` → `coset_representative`, `CosetSpace::orbit_reps` →
+    `orbit_representatives`, and `OrientedPermutationGroup::improper_rep` →
+    `improper_representative`; migrate all `umol-perm` tests and property tests (zero external
+    callers).
+- **S0d — `DynPermutation` `Vec<u32>` unification and caller migration *(done)*** (`umol-perm/src/dynamic.rs`, `umol-perm/tests/property.rs`, `umol-graph-ir/src/ir/*`, `umol-graph-ir/tests/*`) — **breaking (red→green)** `[dep: none]`
+  - Switch `DynPermutation` storage to `Vec<u32>`, change `image() -> &[u32]` and
+    `TryFrom<&[u32]>` / `TryFrom<Vec<u32>>`, add `from_image`, `apply`, `is_identity`,
+    `first_moved`, `set_identity`, `compose_into`, `compose_left_with` (plus crate-private
+    `from_raw`), add unit and property tests, and migrate all `umol-graph-ir` call sites and tests
+    in the same subitem so the workspace ends green.
+
+### S1 — `umol-perm` Schreier–Sims primitives and `StabilizerChain`
+
+- **S1a — `SimsFilter` and `SchreierTree` *(done)*** (`umol-perm/src/schreier.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S0b, S0d]`
+  - Implement `SimsFilter` (`new`, `Default`, `degree`, `reset`, `insert`, `try_insert`,
+    `is_empty`, `generators`, cleanly resetting `take_generators`, `into_generators`),
+    crate-private `Support` bitset for disjoint-support pruning, and `SchreierTree` (`build`,
+    `try_build`, `degree`, `base`, sorted-tail `orbit`, `contains`, `generators`,
+    `coset_representative`, `coset_representative_into`, `compose_coset_representative_into`,
+    `sift`, `stabilizer_generators`, `stabilizer_generators_into`), with exact unit tests and
+    subgroup/stabilizer property laws checked against `PermutationGroup`.
+- **S1b — `StabilizerChain` and `SubgroupGenerators` *(done)*** (`umol-perm/src/stabilizer_chain.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S1a]`
+  - Implement `SubgroupGenerators` (`Exact` | `StabilizerOnly`, `is_exact`, `generators`,
+    `into_generators`, `exact`) and `StabilizerChain` (`build`, `try_build`, `degree`, `base`,
+    `levels`, `level`, `residual_generators`, `is_complete`, `subgroup_generators`), with unit
+    tests for empty/trivial/duplicate-base/budget-0/budget-exhausted/unlimited-exact boundaries
+    and property tests verifying exactness against exhaustive subgroup closure and basis invariance
+    of `StabilizerOnly`.
+
+### S2 — `umol-perm` `DynPermutationGroup` (BSGS)
+
+- **S2a — `DynPermutationGroup` BSGS core, orbits, membership, equality, and stabilization *(done)*** (`umol-perm/src/dyn_group.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S0a, S1a]`
+  - Implement exact deterministic incremental Schreier–Sims BSGS (`DynPermutationGroup`:
+    `trivial`, `generate`, `try_generate`, `degree`, `is_trivial`, `order`, `generators`,
+    `contains`, `is_subgroup_of`, `PartialEq`/`Eq`, `stabilize`, and unified orbit queries
+    `orbit_count`, `orbit_representative`, `orbit_representatives`, `is_orbit_representative`,
+    `same_orbit`, `orbit_of`, `orbits`), with unit tests (`degree == 0`, trivial, symmetric up to
+    `S_35+`, alternating, dihedral, wreath, polyhedral) and property tests cross-checking against
+    `PermutationGroup` on `n <= 6` and group/stabilizer laws on larger degrees.
+- **S2b — Lazy exact element traversal *(done)*** (`umol-perm/src/dyn_group.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S2a]`
+  - Implement `DynPermutationGroupIter<'a>` (`Iterator<Item = DynPermutation>` with accurate
+    `size_hint`, `FusedIterator`), `iter_elements`, and zero-allocation `visit_elements`, with unit
+    tests (trivial/`degree == 0`, `ControlFlow::Break`, exact cardinality, zero duplicates) and
+    property tests checking exact element-set agreement with `PermutationGroup` and sequence parity
+    between `iter_elements` and `visit_elements`.
+- **S2c — `umol-perm` module cleanup and crate/type rustdoc *(done)*** (`umol-perm/src/{lib.rs, chain.rs, dynamic.rs, order.rs, schreier.rs, dyn_group.rs}`, `umol-perm/Cargo.toml`) — **internal refactor / docs (green)** `[dep: S2b]`
+  - Rename private module `stabilizer_chain.rs` → `chain.rs` (keeping `pub struct StabilizerChain`
+    re-exported flat at crate root).
+  - Extend `umol-perm/src/lib.rs` crate-level rustdoc (covering both bounded stereochemical coset
+    algebra and arbitrary-degree BSGS/Schreier–Sims layers, composition/storage/representative
+    conventions, and runnable doctests) and `umol-perm/Cargo.toml` description.
+  - Add/align bidirectional `# Semantic properties` rustdoc on `GroupOrder`, `DynPermutation`,
+    `SimsFilter`, `SchreierTree`, `StabilizerChain`, `SubgroupGenerators`, and
+    `DynPermutationGroup` / `DynPermutationGroupIter`.
+- **S2d — `umol-perm` semantic property-test coverage across operational domains *(done)*** (`umol-perm/tests/property.rs`) — **additive tests (green)** `[dep: S2c]`
+  - Add `GroupOrder` property suite (`multiply` identity/zero/exact/associativity/commutativity/
+    overflow normalization accuracy, `Exact::exact_value`, `from_scientific` exact promotion
+    through `2^53`).
+  - Expand `DynPermutation` properties (`inverse` involution, `first_moved` minimality,
+    `set_identity` across changing degrees, `compose_into`/`compose_left_with` failure
+    preservation, `TryFrom` rejection).
+  - Add higher-degree and wide-support (`degree` covering `0`, `1`, `2..=25`, and `65..=140`
+    exercising `Support::U64`/`U128`/`Wide`) properties for `SimsFilter` (size bound, `reset`
+    across changing degrees, `try_insert` failure preservation, subgroup preservation),
+    `SchreierTree` (`compose_coset_representative_into`, failure preservation on
+    `coset_representative_into`/`compose_coset_representative_into`/`sift`, orbit ordering and
+    invariance, higher-degree Orbit–Stabilizer law), `StabilizerChain`/`SubgroupGenerators`
+    (higher-degree index law and `residual_generators == stabilize(&base)`, budget monotonicity,
+    `try_build` error boundaries), and `DynPermutationGroup`/`DynPermutationGroupIter`
+    (conjugation/relabeling equivariance, arbitrary-degree Orbit–Stabilizer theorem, stabilizer
+    composition/order-independence/OOB, generating-set invariance and subgroup partial-order laws,
+    medium-degree traversal + large-order `size_hint` overflow).
+
+### S3 — `umol-graph-core` and `umol-graph-ir` consolidation
+
+- **S3a — `GroupOrder` migration and `AutomorphismGroup` / `AtomAutomorphismGroup` orbit alignment *(done)*** (`umol-graph-core/Cargo.toml`, `umol-graph-core/src/{lib.rs, algorithms/automorphism.rs, algorithms/automorphism/nauty.rs, algorithms/automorphism/trail_ir/search.rs}`, `umol-graph-ir/src/ir/view/graph.rs`, callers/tests) — **breaking (red→green)** `[dep: S0a]`
+  - Add `umol-perm` dependency to `umol-graph-core` (cycle-free).
+  - Remove `AutomorphismGroupOrder`; return `umol_perm::GroupOrder` from
+    `AutomorphismGroup::group_order` and `AtomAutomorphismGroup::group_order`; migrate
+    `TrailIrWorkspace` to `group_order: GroupOrder` using `multiply`.
+  - Rename `orbit_of` → `orbit_representative` and add `orbit_representatives`,
+    `is_orbit_representative`, `orbit_of` (sorted members), and `orbits` on `AutomorphismGroup` and
+    `AtomAutomorphismGroup`; migrate all callers and tests.
+- **S3b — `umol-graph-core` subgraph-isomorphism symmetry consolidation and `TargetSymmetry` orbit alignment *(done)*** (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`, callers/tests) — **breaking (red→green)** `[dep: S1b, S3a]`
+  - Delete private `SchreierTree`, `SimsFilter`, `stabilize_point`, `invert_perm`, and
+    `first_moved` from `umol-graph-core`.
+  - Migrate `QuerySymmetryConstraints` to `umol_perm::StabilizerChain`; migrate `TargetSymmetry`
+    to `Vec<DynPermutation>`, `umol_perm::{SimsFilter, SchreierTree}`, and the aligned orbit
+    interface (`orbit_representative`, `orbit_representatives`, `is_orbit_representative`,
+    `orbit_of`, `orbits`); migrate `TargetStabilizerChain` to reuse `umol_perm::SimsFilter` and
+    `DynPermutation::{set_identity, compose_into, compose_left_with}` while retaining bitmask
+    `TargetSchreierTree` / `Level0`.
+  - Verify `cargo test --workspace`, feature-gated `nauty`/`proptest` parity suites, and
+    `subgraph_isomorphism` (`symmetry_reduced`) benchmarks for zero regression.
+- **S3c — `umol-graph-ir` Schreier–Sims deduplication *(done)*** (`umol-graph-ir/src/ir/{symmetry.rs, molecule/symmetry.rs, reaction_span/symmetry.rs}`, tests) — **internal refactor (green)** `[dep: S1b, S3a]`
+  - Delete private `SchreierTree`, `SimsFilter`, `stabilize_point`, `extract_subgroup_generators`,
+    `find_subgroup_extension`, `mark_orbit`, `invert_perm`, and `first_moved` from
+    `umol-graph-ir/src/ir/symmetry.rs`.
+  - Migrate `Molecule::proper_generators` and `ReactionSpan::proper_generators` to
+    `umol_perm::StabilizerChain::build(...).subgroup_generators(Some(SUBGROUP_SEARCH_NODE_BUDGET), ...)`.
+
+### S4 — Normative docs and final verification
+
+- **S4a — Sync living guides and closeout verification *(done)*** (`docs/development/nomenclature.md`, `discussion/110-molecular-symmetry-structure-2026-06-11.md`, `discussion/000-status.md`) — **additive (green)** `[dep: S2d, S3b, S3c]`
+  - Update `docs/development/nomenclature.md` for `DynPermutation` (`Vec<u32>`),
+    `coset_representative` / `orbit_representatives`, and the new `umol-perm` public types.
+  - Run full verification gate (`fmt`, `clippy --workspace --all-targets -- -D warnings`,
+    `cargo test --workspace`, and `proptest` / `nauty` suites across `umol-perm`,
+    `umol-graph-core`, and `umol-graph-ir`).
+  - Run benchmark regression gate: compare post-S3c `umol-graph` `substructure/symmetry` and
+    `umol-graph-ir` `canonicalize/{complete,reaction_span}/canonicalize` against the `pre_s3c`
+    Criterion baseline, plus sweep `umol-graph-core` `subgraph_isomorphism/symmetry_reduced` across
+    all targets, modes, and solvers and `umol-graph-core` `automorphism` (`TrailIr`) for zero
+    regressions.
+  - Mark completed subitems and update Doc 110 / Doc 000 status.
+
+### Critical path and deferrals
+
+- **Critical path:** `S0a`/`S0b`/`S0d` → `S1a` → `S1b` → `S3a` → `S3b` / `S3c` (and `S1a` → `S2a` → `S2b` → `S2c` → `S2d` in parallel with `S1b`/`S3*`) → `S4a`.
+- **Deferrable / explicitly out of scope:** `GraphSymmetry` renaming, `include_constraints`,
+  `GraphAutomorphisms` / `AtomAutomorphisms` / `MoleculeAutomorphisms` / `MoleculeIsomorphisms`,
+  and Doc 255 / 261 / 270 consumers stay in [260](260-graph-symmetry-restructuring-2026-11-30.md)
+  for the follow-on pass once this consolidation lands.

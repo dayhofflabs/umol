@@ -1,6 +1,7 @@
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rstest::rstest;
+use umol_perm::GroupOrder;
 
 use super::fixtures::{
     nucr_complex_fixtures, permute_colored_graph, representative_fixtures, simple_colored_graphs,
@@ -8,22 +9,18 @@ use super::fixtures::{
 };
 use super::{generated_subgroup, SUBGROUP_CLOSURE_LIMIT};
 use crate::algorithms::automorphism::AutomorphismAlgorithm::{Nauty, TrailIr};
-use crate::algorithms::automorphism::{AutomorphismGroup, AutomorphismGroupOrder};
+use crate::algorithms::automorphism::AutomorphismGroup;
 use crate::graph::Graph;
 use crate::id::{EdgeId, NodeId};
 
-fn assert_group_order_parity(
-    label: &str,
-    left: AutomorphismGroupOrder,
-    right: AutomorphismGroupOrder,
-) {
+fn assert_group_order_parity(label: &str, left: GroupOrder, right: GroupOrder) {
     match (left, right) {
         (
-            AutomorphismGroupOrder::Scientific {
+            GroupOrder::Scientific {
                 mantissa: lm,
                 exponent: le,
             },
-            AutomorphismGroupOrder::Scientific {
+            GroupOrder::Scientific {
                 mantissa: rm,
                 exponent: re,
             },
@@ -59,7 +56,11 @@ fn assert_group_parity(label: &str, left: &AutomorphismGroup, right: &Automorphi
     assert_eq!(left.orbit_count(), right.orbit_count(), "{label}");
     for v in 0..left.node_count() as u32 {
         let node = NodeId(v);
-        assert_eq!(left.orbit_of(node), right.orbit_of(node), "{label} at {v}");
+        assert_eq!(
+            left.orbit_representative(node),
+            right.orbit_representative(node),
+            "{label} at {v}"
+        );
     }
     assert_group_order_parity(label, left.group_order(), right.group_order());
     if left

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use umol_graph_core::{AutomorphismAlgorithm, AutomorphismGroup, NodeId};
-use umol_perm::{Orientation, Permutation};
+use umol_perm::{DynPermutation, Orientation, Permutation, StabilizerChain};
 
 use super::super::edit::collect_constraint_entities;
 use super::super::electrons::ElectronCountsForm;
@@ -20,9 +20,9 @@ use super::super::stereo::{
     coset_apply_permutation, StereoConfigurationForm, StereoCoset, StereoKind, StereogenicSiteKind,
 };
 use super::super::symmetry::{
-    extract_subgroup_generators, rank_colors, remapping_exists, remapping_preserves_incidences,
-    visit_remapping_candidates, AutomorphismAdapter, AutomorphismGenerators, InitialColors,
-    OrderedPartition,
+    rank_colors, remapping_exists, remapping_preserves_incidences, visit_remapping_candidates,
+    AutomorphismAdapter, AutomorphismGenerators, InitialColors, OrderedPartition,
+    SUBGROUP_SEARCH_NODE_BUDGET,
 };
 use super::super::traits::{AsColor, AsLit, FrameTransport, Normalize, Reframe};
 use super::super::view::GraphSymmetryView;
@@ -133,7 +133,12 @@ impl Molecule {
             let descriptors = adapter
                 .graph()
                 .node_ids()
-                .map(|node| (adapter.node_color(node), automorphisms.orbit_of(node)))
+                .map(|node| {
+                    (
+                        adapter.node_color(node),
+                        automorphisms.orbit_representative(node),
+                    )
+                })
                 .collect::<Vec<_>>();
             let partition = OrderedPartition::from_descriptors(&descriptors);
             let automorphisms = partition
@@ -495,22 +500,36 @@ impl Molecule {
             Vec::new()
         };
 
-        let proper = extract_subgroup_generators(node_count, generators, &base, |depth, images| {
-            let stereo_ok = records_at_depth[depth].iter().all(|&record| {
-                stereo_record_preserved(self, self, &incidence, |idx| images[idx], record)
-            });
-            if !stereo_ok {
-                return false;
-            }
-            if checks_constraints && depth == final_depth {
-                for (slot, &img) in node_buf.iter_mut().zip(images) {
-                    *slot = NodeId(img);
+        let generator_perms: Vec<DynPermutation> = generators
+            .iter()
+            .map(|generator| {
+                let image: Vec<u32> = generator.iter().map(|node| node.0).collect();
+                DynPermutation::try_from(image).expect("AutomorphismGroup generator is a bijection")
+            })
+            .collect();
+        let chain = StabilizerChain::build(node_count, &generator_perms, &base);
+        let proper: Vec<Vec<NodeId>> = chain
+            .subgroup_generators(Some(SUBGROUP_SEARCH_NODE_BUDGET), |depth, perm| {
+                let images = perm.image();
+                let stereo_ok = records_at_depth[depth].iter().all(|&record| {
+                    stereo_record_preserved(self, self, &incidence, |idx| images[idx], record)
+                });
+                if !stereo_ok {
+                    return false;
                 }
-                preserves_constraints(&node_buf)
-            } else {
-                true
-            }
-        });
+                if checks_constraints && depth == final_depth {
+                    for (slot, &img) in node_buf.iter_mut().zip(images) {
+                        *slot = NodeId(img);
+                    }
+                    preserves_constraints(&node_buf)
+                } else {
+                    true
+                }
+            })
+            .into_generators()
+            .into_iter()
+            .map(|perm| perm.image().iter().map(|&v| NodeId(v)).collect())
+            .collect();
 
         debug_assert!(proper.iter().all(|generator| {
             (!checks_stereo || remapping_preserves_stereo(self, self, &incidence, generator))

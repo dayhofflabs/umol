@@ -303,7 +303,7 @@ impl FrameTransport for NoncovalentBondEntry<'_> {
         if action.degree() != self.atoms.len() {
             return None;
         }
-        self.atoms = array::from_fn(|i| self.atoms[action.image()[i]]);
+        self.atoms = array::from_fn(|i| self.atoms[action.apply(i)]);
         self.attributes = Cow::Owned(self.attributes.into_owned().reframe_by(action)?);
         Some(self)
     }
@@ -809,15 +809,15 @@ pub(crate) fn reframe_noncovalent_bond_spans_with(
 }
 
 pub(crate) fn noncovalent_bond_representative_action(frame: [AtomId; 2]) -> DynPermutation {
-    let mut image = vec![0, 1];
-    image.sort_unstable_by_key(|&position| frame[position]);
-    DynPermutation::try_from(image).expect("sorted positions form a permutation")
+    let mut image = [0u32, 1];
+    image.sort_unstable_by_key(|&position| frame[position as usize]);
+    DynPermutation::from_image(&image)
 }
 
 fn participant_order(action: &DynPermutation) -> [ParticipantPosition; 2] {
     [
-        ParticipantPosition(action.image()[0] as u32),
-        ParticipantPosition(action.image()[1] as u32),
+        ParticipantPosition(action.image()[0]),
+        ParticipantPosition(action.image()[1]),
     ]
 }
 
@@ -863,10 +863,7 @@ mod tests {
 
     #[rstest]
     #[case::swap(vec![1, 0], [AtomId(0), AtomId(2)])]
-    fn test_noncovalent_bond_entry_reframe_by(
-        #[case] image: Vec<usize>,
-        #[case] atoms: [AtomId; 2],
-    ) {
+    fn test_noncovalent_bond_entry_reframe_by(#[case] image: Vec<u32>, #[case] atoms: [AtomId; 2]) {
         let attributes = NoncovalentBondForm::from_kind(NoncovalentBondKind::HydrogenBond)
             .with_constraint(NoncovalentBondConstraintForm::Intramolecular(
                 BooleanForm::Lit(true),
@@ -1717,7 +1714,7 @@ mod tests {
     )]
     fn test_noncovalent_bond_form_reframe_by(
         #[case] input: NoncovalentBondForm,
-        #[case] image: Vec<usize>,
+        #[case] image: Vec<u32>,
         #[case] expected: Option<NoncovalentBondForm>,
     ) {
         let action = DynPermutation::try_from(image).expect("case is a permutation");

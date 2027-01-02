@@ -92,12 +92,45 @@ impl fmt::Display for ParseClassKeyError {
 
 impl Error for ParseClassKeyError {}
 
+/// Invalid inputs supplied to a permutation-group or stabilizer-chain constructor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermutationGroupError {
+    /// A generator's degree differs from the declared group degree.
+    DegreeMismatch {
+        generator_index: usize,
+        expected: usize,
+        actual: usize,
+    },
+    /// A supplied domain point lies outside `0..degree`.
+    PointOutOfRange { point: usize, degree: usize },
+}
+
+impl fmt::Display for PermutationGroupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::DegreeMismatch {
+                generator_index,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "generator {generator_index} has degree {actual}, expected {expected}"
+            ),
+            Self::PointOutOfRange { point, degree } => {
+                write!(f, "point {point} is outside 0..{degree}")
+            }
+        }
+    }
+}
+
+impl Error for PermutationGroupError {}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
     use rstest::rstest;
 
-    use super::{ParseClassKeyError, PermutationError};
+    use super::{ParseClassKeyError, PermutationError, PermutationGroupError};
 
     #[rstest]
     #[case::image_too_long(
@@ -139,6 +172,26 @@ mod tests {
     )]
     fn test_parse_class_key_error_display(
         #[case] error: ParseClassKeyError,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(error.to_string(), expected);
+    }
+
+    #[rstest]
+    #[case::degree_mismatch(
+        PermutationGroupError::DegreeMismatch {
+            generator_index: 1,
+            expected: 4,
+            actual: 3,
+        },
+        "generator 1 has degree 3, expected 4",
+    )]
+    #[case::point_out_of_range(
+        PermutationGroupError::PointOutOfRange { point: 4, degree: 4 },
+        "point 4 is outside 0..4",
+    )]
+    fn test_permutation_group_error_display(
+        #[case] error: PermutationGroupError,
         #[case] expected: &str,
     ) {
         assert_eq!(error.to_string(), expected);

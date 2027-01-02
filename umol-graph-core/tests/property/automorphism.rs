@@ -136,10 +136,12 @@ fn assert_group(input: &ColoredGraph, group: &AutomorphismGroup, symmetry: &[Nod
     let mut representatives = BTreeMap::new();
     for v in graph.node_ids() {
         let first = representatives.entry(orbits.find(v.index())).or_insert(v);
-        assert_eq!(group.orbit_of(v), *first);
+        assert_eq!(group.orbit_representative(v), *first);
+        assert_eq!(group.is_orbit_representative(v), *first == v);
         assert!(group.same_orbit(v, symmetry[v.index()]));
     }
     assert_eq!(group.orbit_count(), representatives.len());
+    assert_eq!(group.orbits().len(), representatives.len());
 }
 
 proptest! {
@@ -161,7 +163,10 @@ proptest! {
             assert_group(&input, labeling.automorphisms(), &symmetry);
             prop_assert_eq!(group.group_order(), labeling.automorphisms().group_order());
             for v in input.graph.node_ids() {
-                prop_assert_eq!(group.orbit_of(v), labeling.automorphisms().orbit_of(v));
+                prop_assert_eq!(
+                    group.orbit_representative(v),
+                    labeling.automorphisms().orbit_representative(v),
+                );
             }
 
             let relabeled = reordered.graph.canonical_labeling(

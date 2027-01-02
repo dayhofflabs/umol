@@ -24,7 +24,7 @@ proptest! {
             prop_assert_eq!(left.group_order(), right.group_order());
             prop_assert_eq!(left.orbit_count(), right.orbit_count());
             for v in input.graph.node_ids() {
-                prop_assert_eq!(left.orbit_of(v), right.orbit_of(v));
+                prop_assert_eq!(left.orbit_representative(v), right.orbit_representative(v));
             }
             prop_assert_eq!(generated_subgroup(left), generated_subgroup(right));
         }

@@ -31,8 +31,8 @@ fn dynamic_action_pair_strategy(
     degree: usize,
 ) -> impl Strategy<Value = (DynPermutation, DynPermutation)> {
     (
-        Just((0..degree).collect::<Vec<_>>()).prop_shuffle(),
-        Just((0..degree).collect::<Vec<_>>()).prop_shuffle(),
+        Just((0..degree as u32).collect::<Vec<_>>()).prop_shuffle(),
+        Just((0..degree as u32).collect::<Vec<_>>()).prop_shuffle(),
     )
         .prop_map(|(first, second)| {
             (

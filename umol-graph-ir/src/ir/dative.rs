@@ -798,16 +798,16 @@ pub(crate) fn reframe_dative_bond_spans_with(
 }
 
 pub(crate) fn dative_bond_representative_action(frame: Vec<AtomId>) -> DynPermutation {
-    let mut image: Vec<usize> = (0..frame.len()).collect();
-    image.sort_unstable_by_key(|&position| frame[position]);
-    DynPermutation::try_from(image).expect("sorted positions form a permutation")
+    let mut image: Vec<u32> = (0..frame.len() as u32).collect();
+    image.sort_unstable_by_key(|&position| frame[position as usize]);
+    DynPermutation::from_image(&image)
 }
 
 fn participant_order(action: &DynPermutation) -> Vec<ParticipantPosition> {
     action
         .image()
         .iter()
-        .map(|&position| ParticipantPosition(position as u32))
+        .map(|&position| ParticipantPosition(position))
         .collect()
 }
 
@@ -868,7 +868,7 @@ mod tests {
     #[case::swap(vec![1, 0, 2])]
     #[case::cycle(vec![1, 2, 0])]
     #[case::reverse(vec![2, 1, 0])]
-    fn test_dative_bond_entry_reframe_by(#[case] image: Vec<usize>) {
+    fn test_dative_bond_entry_reframe_by(#[case] image: Vec<u32>) {
         let donors = [AtomId(3), AtomId(1), AtomId(2)];
         let attributes = DativeBondForm::from_order(1)
             .with_constraint(DativeBondConstraintForm::Aromatic(BooleanForm::Lit(true)));
@@ -879,7 +879,7 @@ mod tests {
         };
         let action = DynPermutation::try_from(image.clone()).unwrap();
         let expected = DativeBondEntry {
-            donors: Cow::Owned(image.iter().map(|&i| donors[i]).collect()),
+            donors: Cow::Owned(image.iter().map(|&i| donors[i as usize]).collect()),
             acceptor: AtomId(0),
             attributes: Cow::Borrowed(&attributes),
         };

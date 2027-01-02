@@ -1,6 +1,7 @@
 use umol_nauty_sys::{run_weighted, WeightedNautyInput};
+use umol_perm::GroupOrder;
 
-use super::{AutomorphismGroup, AutomorphismGroupOrder, AutomorphismScratch};
+use super::{AutomorphismGroup, AutomorphismScratch};
 use crate::graph::Graph;
 use crate::id::NodeId;
 
@@ -43,7 +44,7 @@ pub(super) fn solve(
         orbits: output.orbits.into_iter().map(NodeId).collect(),
         node_count,
         orbit_count,
-        group_order: AutomorphismGroupOrder::from_scientific(
+        group_order: GroupOrder::from_scientific(
             output.group_order.mantissa,
             output.group_order.exponent,
         ),

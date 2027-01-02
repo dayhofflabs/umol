@@ -50,7 +50,10 @@ fn test_symmetry_simple_through_8_parity() {
         assert_eq!(t_trail.orbit_count(), t_nauty.orbit_count());
         assert_eq!(t_trail.orbit_reps_u64(), t_nauty.orbit_reps_u64());
         for v in graph.node_ids() {
-            assert_eq!(t_trail.orbit_of(v), t_nauty.orbit_of(v));
+            assert_eq!(
+                t_trail.orbit_representative(v),
+                t_nauty.orbit_representative(v),
+            );
         }
     }
     // All 1 + 2 + 4 + 11 + 34 + 156 + 1,044 + 12,346 = 13,598 simple graphs through order 8.

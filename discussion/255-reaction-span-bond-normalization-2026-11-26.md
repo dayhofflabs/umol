@@ -6,6 +6,8 @@ Relates: [233](233-graph-ir-delta-review-2026-09-23.md),
 [238](238-non-cascading-removal-2026-10-16.md),
 [254](254-edge-colored-automorphisms-2026-11-26.md),
 [256](256-subgraph-isomorphism-performance-2026-11-27.md),
+[261](261-path-constraints-stage2-2026-11-30.md),
+[270](270-role-matching-reaction-pomsets-2026-12-22.md),
 [integrity guide](../docs/development/integrity.md)
 
 ## Purpose
@@ -63,4 +65,41 @@ participants; the DPO aromatic-bond dangling checks remain covered by
 6. **Pre-normalized `Deltas` caching (`PreparedReaction`, from [256](256-subgraph-isomorphism-performance-2026-11-27.md)):**
    once delta normalization semantics are settled, evaluate a prepared reaction carrier caching
    pre-normalized `Deltas` alongside `PreparedSubstructurePattern` so repeated reaction-template
-   application avoids calling `Reaction::prepare_deltas()` per host.
+   application avoids calling `Reaction::prepare_deltas()` per host. *(Implemented baseline:
+   `PreparedReaction` already caches pre-normalized `Deltas` in
+   `umol-graph-ir/src/ir/reaction.rs`.)*
+
+## Settled direction (from [270](270-role-matching-reaction-pomsets-2026-12-22.md) §5.3 design)
+
+- **Uniform participant-key structural identity (Scopes 1, 4, 5 — settled):** only atoms carry
+  independent token identity. Union-frame duplicate rows sharing the exact
+  `MoleculeCorrespondence::induce` structural key are rejected uniformly across all seven non-atom
+  entity kinds (`{u, v}` for `Bond`/`NoncovalentBond`, `(acceptor, donor multiset)` for
+  `DativeBond`, atom set for `AromaticSystem`/`MulticenterBond`, and `(site, ligand set)` with
+  compatible determined `StereoKind` for `StereoAtom`/`StereoBond`), retiring
+  [238](238-non-cascading-removal-2026-10-16.md)'s same-key `Remove + Add` replacement identity
+  and host-only-constraint reset on overlays. Two union-frame rows (`Removed` + `Added`) remain
+  valid only when structural identity genuinely differs (different atom sets on overlapping
+  `AromaticSystem`s, different ligand frames, or differing determined `StereoKind`s).
+  `ReactionSpan` keeps its simple union `Graph` and uniform 4-variant `EntitySpan<T>` (no
+  bond-only `Replaced` variant), and `ReactionSpan::superimpose` aligns with `induce` over
+  `&Correspondence<AtomId>`.
+- **Delta normalization & `bond_endpoints_are_disjoint` (Scope 2 — settled):** retire the
+  provisional `bond_endpoints_are_disjoint` check once delta normalization enforces uniform
+  same-key `Remove + Add` rejection across bonds and overlays.
+- **Same-endpoint bond `Remove(u, v) ; Add(u, v)` in `compose_overlap` (Scope 3 — provisionally
+  settled):** under participant-key structural identity, `Remove(u, v) ; Add(u, v)` reduces to
+  `Modified`/`Unchanged` on `{u, v}` paired with negative application conditions (NACs) forbidding
+  untouched host overlays dependent on `{u, v}`:
+  - `#a!` (`BondConstraintForm::Aromatic(Lit(false))`) when `A` removed no containing
+    `AromaticSystem`;
+  - preliminary bond incidence count constraints **`StereoAtomCount(NumForm)`** and
+    **`StereoBondCount(NumForm)`** (monotone `RangeFrom(count)` for `count > 0` / `Undetermined`
+    for `0` on open `derived`; exact `Lit(count)` on `derived_complete`; in `compose_overlap`,
+    meet `count == k` where `k` is the count of `A`-removed stereo dependents on `{u, v}`).
+    Recorded provisionally because neither a single combined `StereoCount` nor split
+    `StereoAtomCount` + `StereoBondCount` feels chemically natural; revisit before freezing DSL
+    syntax.
+  - Iterated `compose(C, A • B)` shifting inline derived constraints (`#d`, `#v`, `#a`, `#R`,
+    `Stereo*Count`) shares the general `Shift` mechanism with
+    [261](261-path-constraints-stage2-2026-11-30.md).

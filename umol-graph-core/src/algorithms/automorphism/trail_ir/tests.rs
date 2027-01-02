@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rstest::rstest;
+use umol_perm::GroupOrder;
 
 use super::super::tests::fixtures::{
     nucr_complex_fixtures, permute_colored_graph, representative_fixtures, simple_graphs,
@@ -11,7 +12,6 @@ use super::super::tests::fixtures::{
 use super::super::tests::{
     assert_automorphism_semantics, assert_labels, canonical_colored_adjacency,
 };
-use super::super::AutomorphismGroupOrder;
 use super::components::{find_non_uniform_components, NucWorkspace};
 use super::partition::{EdgeColoredView, Partition};
 use super::refine::{refine, RefineWorkspace};
@@ -201,28 +201,28 @@ fn test_find_non_uniform_components_root(nucr_complex_fixtures: Vec<ColoredGraph
     Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0]]),
     vec![0, 0, 0, 0],
     vec![u32::MAX, 0, u32::MAX, 0],
-    AutomorphismGroupOrder::Exact(4),
+    GroupOrder::Exact(4),
     1
 )]
 #[case::three_extreme_edge_colors_path(
     Graph::new(4, &[[0, 1], [1, 2], [2, 3]]),
     vec![0, 0, 0, 0],
     vec![0, u32::MAX - 1, u32::MAX],
-    AutomorphismGroupOrder::Exact(1),
+    GroupOrder::Exact(1),
     4
 )]
 #[case::u32_max_k4_matching(
     Graph::new(4, &[[0, 1], [1, 2], [2, 3], [3, 0], [0, 2], [1, 3]]),
     vec![0, 0, 0, 0],
     vec![u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX - 1, u32::MAX - 1],
-    AutomorphismGroupOrder::Exact(8),
+    GroupOrder::Exact(8),
     1
 )]
 fn test_trail_ir_workspace_solve_full_u32_edge_colors(
     #[case] graph: Graph,
     #[case] node_colors: Vec<u32>,
     #[case] edge_colors: Vec<u32>,
-    #[case] expected_order: AutomorphismGroupOrder,
+    #[case] expected_order: GroupOrder,
     #[case] expected_orbits: usize,
 ) {
     let mut workspace = TrailIrWorkspace::default();

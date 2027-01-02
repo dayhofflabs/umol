@@ -278,7 +278,7 @@ mod tests {
 
     use super::*;
 
-    fn dynamic(image: Vec<usize>) -> DynPermutation {
+    fn dynamic(image: Vec<u32>) -> DynPermutation {
         DynPermutation::try_from(image).expect("case image is a permutation")
     }
 
