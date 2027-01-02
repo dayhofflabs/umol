@@ -586,6 +586,33 @@ suites). Subitems are executed one at a time, stopping for approval between subi
     tests (trivial/`degree == 0`, `ControlFlow::Break`, exact cardinality, zero duplicates) and
     property tests checking exact element-set agreement with `PermutationGroup` and sequence parity
     between `iter_elements` and `visit_elements`.
+- **S2c — `umol-perm` module cleanup and crate/type rustdoc *(done)*** (`umol-perm/src/{lib.rs, chain.rs, dynamic.rs, order.rs, schreier.rs, dyn_group.rs}`, `umol-perm/Cargo.toml`) — **internal refactor / docs (green)** `[dep: S2b]`
+  - Rename private module `stabilizer_chain.rs` → `chain.rs` (keeping `pub struct StabilizerChain`
+    re-exported flat at crate root).
+  - Extend `umol-perm/src/lib.rs` crate-level rustdoc (covering both bounded stereochemical coset
+    algebra and arbitrary-degree BSGS/Schreier–Sims layers, composition/storage/representative
+    conventions, and runnable doctests) and `umol-perm/Cargo.toml` description.
+  - Add/align bidirectional `# Semantic properties` rustdoc on `GroupOrder`, `DynPermutation`,
+    `SimsFilter`, `SchreierTree`, `StabilizerChain`, `SubgroupGenerators`, and
+    `DynPermutationGroup` / `DynPermutationGroupIter`.
+- **S2d — `umol-perm` semantic property-test coverage across operational domains** (`umol-perm/tests/property.rs`) — **additive tests (green)** `[dep: S2c]`
+  - Add `GroupOrder` property suite (`multiply` identity/zero/exact/associativity/commutativity/
+    overflow normalization accuracy, `Exact::exact_value`, `from_scientific` exact promotion
+    through `2^53`).
+  - Expand `DynPermutation` properties (`inverse` involution, `first_moved` minimality,
+    `set_identity` across changing degrees, `compose_into`/`compose_left_with` failure
+    preservation, `TryFrom` rejection).
+  - Add higher-degree and wide-support (`degree` covering `0`, `1`, `2..=25`, and `65..=140`
+    exercising `Support::U64`/`U128`/`Wide`) properties for `SimsFilter` (size bound, `reset`
+    across changing degrees, `try_insert` failure preservation, subgroup preservation),
+    `SchreierTree` (`compose_coset_representative_into`, failure preservation on
+    `coset_representative_into`/`compose_coset_representative_into`/`sift`, orbit ordering and
+    invariance, higher-degree Orbit–Stabilizer law), `StabilizerChain`/`SubgroupGenerators`
+    (higher-degree index law and `residual_generators == stabilize(&base)`, budget monotonicity,
+    `try_build` error boundaries), and `DynPermutationGroup`/`DynPermutationGroupIter`
+    (conjugation/relabeling equivariance, arbitrary-degree Orbit–Stabilizer theorem, stabilizer
+    composition/order-independence/OOB, generating-set invariance and subgroup partial-order laws,
+    medium-degree traversal + large-order `size_hint` overflow).
 
 ### S3 — `umol-graph-core` and `umol-graph-ir` consolidation
 
@@ -617,7 +644,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
 
 ### S4 — Normative docs and final verification
 
-- **S4a — Sync living guides and closeout verification** (`docs/development/nomenclature.md`, `discussion/110-molecular-symmetry-structure-2026-06-11.md`, `discussion/000-status.md`) — **additive (green)** `[dep: S2b, S3b, S3c]`
+- **S4a — Sync living guides and closeout verification** (`docs/development/nomenclature.md`, `discussion/110-molecular-symmetry-structure-2026-06-11.md`, `discussion/000-status.md`) — **additive (green)** `[dep: S2d, S3b, S3c]`
   - Update `docs/development/nomenclature.md` for `DynPermutation` (`Vec<u32>`),
     `coset_representative` / `orbit_representatives`, and the new `umol-perm` public types.
   - Run full verification gate (`fmt`, `clippy --workspace --all-targets -- -D warnings`,
@@ -627,7 +654,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
 
 ### Critical path and deferrals
 
-- **Critical path:** `S0a`/`S0b`/`S0d` → `S1a` → `S1b` → `S3a` → `S3b` / `S3c` (and `S1a` → `S2a` → `S2b` in parallel with `S1b`/`S3*`) → `S4a`.
+- **Critical path:** `S0a`/`S0b`/`S0d` → `S1a` → `S1b` → `S3a` → `S3b` / `S3c` (and `S1a` → `S2a` → `S2b` → `S2c` → `S2d` in parallel with `S1b`/`S3*`) → `S4a`.
 - **Deferrable / explicitly out of scope:** `GraphSymmetry` renaming, `include_constraints`,
   `GraphAutomorphisms` / `AtomAutomorphisms` / `MoleculeAutomorphisms` / `MoleculeIsomorphisms`,
   and Doc 255 / 261 / 270 consumers stay in [260](260-graph-symmetry-restructuring-2026-11-30.md)

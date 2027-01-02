@@ -66,10 +66,12 @@ impl Support {
 /// # Semantic properties
 ///
 /// - For any sequence of degree-compatible permutations, [`Self::generators`] contains only
-///   non-identity permutations and generates the same subgroup of `S_degree` as the inserted
-///   sequence.
-/// - [`Self::reset`] and [`Self::take_generators`] leave the filter empty and ready for further
-///   insertions without carrying stale state from prior calls.
+///   non-identity permutations, has length at most `degree * (degree.saturating_sub(1)) / 2`, and
+///   generates the same subgroup of `S_degree` as the inserted sequence.
+/// - [`Self::try_insert`] returns `None` and leaves stored generators unchanged when
+///   `perm.degree() != self.degree()`.
+/// - [`Self::reset`] (including across changing degrees) and [`Self::take_generators`] leave the
+///   filter empty and equivalent to a freshly constructed filter of the target degree.
 #[derive(Clone, Debug, Default)]
 pub struct SimsFilter {
     degree: usize,
@@ -181,14 +183,19 @@ impl SimsFilter {
 ///
 /// # Semantic properties
 ///
-/// - [`Self::orbit`] equals `{ g(base) : g ∈ ⟨generators⟩ }` and is independent of generator
-///   order or generating basis.
+/// - [`Self::orbit`] equals `{ g(base) : g ∈ ⟨generators⟩ }` with `orbit()[0] == base` and
+///   `orbit()[1..]` strictly increasing, independent of generator order or generating basis.
 /// - For every `target` in [`Self::orbit`], `u = self.coset_representative(target).unwrap()`
-///   lies in `⟨generators⟩` and satisfies `u(base) == target`.
+///   lies in `⟨generators⟩`, satisfies `u(base) == target`, agrees with
+///   [`Self::coset_representative_into`], and [`Self::compose_coset_representative_into`] writes
+///   `perm.compose(&u)`.
+/// - [`Self::coset_representative_into`], [`Self::compose_coset_representative_into`], and
+///   [`Self::sift`] return `None` and leave output/mutated buffers unchanged on degree mismatch
+///   or non-orbit target.
 /// - For every `g ∈ ⟨generators⟩`, [`Self::sift`] replaces `g` with `u_{g(base)}^{-1} ∘ g`,
 ///   which fixes `base` and lies in `Stab_{⟨generators⟩}(base)`.
-/// - [`Self::stabilizer_generators`] generates the exact point stabilizer
-///   `Stab_{⟨generators⟩}(base)`.
+/// - [`Self::stabilizer_generators`] and [`Self::stabilizer_generators_into`] generate the exact
+///   point stabilizer `Stab_{⟨generators⟩}(base)`.
 #[derive(Clone, Debug)]
 pub struct SchreierTree {
     degree: usize,

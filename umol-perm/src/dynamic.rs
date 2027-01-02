@@ -9,6 +9,21 @@ use crate::PermutationError;
 /// Unlike [`Permutation`](crate::Permutation), this action has no fixed maximum degree and is not
 /// `Copy`. Its direction is `new[i] = old[action[i]]`, and composition is `(f ∘ g)(x) = f(g(x))`.
 /// The ordering compares degree first, then the image lexicographically.
+///
+/// # Semantic properties
+///
+/// - [`Self::compose`] is associative with [`Self::identity`] as two-sided identity and
+///   [`Self::inverse`] as two-sided inverse; `inverse` is an involution and
+///   `self.apply(self.inverse().apply(x)) == x`.
+/// - [`Self::act`] satisfies `(f ∘ g).act(xs) == g.act(&f.act(xs))` and roundtrips with
+///   [`Self::between`] on slices of distinct values (`between(xs, &p.act(xs)) == Some(p)`).
+/// - [`Self::first_moved`] returns `None` iff [`Self::is_identity`] holds, and `Some(i)` iff
+///   `apply(i) != i` and `apply(j) == j` for all `j < i`.
+/// - [`Self::compose_into`] and [`Self::compose_left_with`] agree with [`Self::compose`] on
+///   matching degrees and return `None` without modifying the destination buffer on degree
+///   mismatch; [`Self::set_identity`] sets `self` to `DynPermutation::identity(degree)`.
+/// - `TryFrom<&[u32]>` and `TryFrom<Vec<u32>>` accept bijections of `0..len` and reject
+///   out-of-range or duplicate entries with the corresponding [`PermutationError`] variant.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DynPermutation {
     image: Vec<u32>,

@@ -22,14 +22,27 @@ const ROOT_GEN: u32 = u32::MAX;
 ///
 /// # Semantic properties
 ///
-/// - [`Self::order`], [`Self::is_trivial`], [`Self::contains`], [`Self::is_subgroup_of`],
-///   [`PartialEq`], [`Self::stabilize`], and all orbit queries depend only on the generated
-///   subgroup and are invariant across generating sets.
+/// - Group axioms and basis invariance: [`Self::order`], [`Self::is_trivial`], [`Self::contains`],
+///   [`Self::is_subgroup_of`], [`PartialEq`], [`Self::stabilize`], and all orbit queries depend
+///   only on the generated subgroup `G` and are invariant across generating sets; `G` contains
+///   identity and is closed under inversion and composition.
+/// - Conjugation / relabeling equivariance: conjugating generators by any `σ ∈ S_degree`
+///   preserves [`Self::order`] and [`Self::orbit_count`], transports membership
+///   (`contains(σ ∘ g ∘ σ^{-1}) == contains(g)`), and maps every orbit by `σ`.
+/// - Orbit--Stabilizer and stabilizer laws:
+///   `self.order() == self.stabilize(&[x]).unwrap().order().multiply(self.orbit_of(x).len() as u128)`,
+///   sequential stabilization agrees with joint stabilization
+///   (`self.stabilize(&a).stabilize(&b) == self.stabilize(&(a ++ b))`) independent of point order
+///   or duplicates, and any out-of-range point returns `None`.
+/// - Subgroup partial order: [`Self::is_subgroup_of`] is reflexive, antisymmetric with
+///   [`PartialEq`], and transitive.
 /// - [`Self::generators`] generates `self` and contains only non-identity permutations; its
 ///   specific basis may depend on construction input.
 /// - [`Self::iter_elements`] and [`Self::visit_elements`] emit every element of the group
-///   exactly once in the same deterministic order without duplicates; trivial groups (including
-///   `degree == 0`) emit the single identity permutation once.
+///   exactly once in the same deterministic order without duplicates, starting with identity;
+///   trivial groups (including `degree == 0`) emit the single identity permutation once;
+///   [`DynPermutationGroupIter::size_hint`] tracks the exact remaining count when it fits in
+///   `usize` and `(usize::MAX, None)` otherwise.
 #[derive(Clone, Debug)]
 pub struct DynPermutationGroup {
     degree: usize,

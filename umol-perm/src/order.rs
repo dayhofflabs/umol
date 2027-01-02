@@ -13,6 +13,19 @@ use std::fmt::{self, Display, Formatter};
 /// [`Self::from_scientific`] promotes floating-point scientific inputs to
 /// [`Self::Exact`] only when the `f64` representation proves the integer
 /// exactly (`<= 2^53`).
+///
+/// # Semantic properties
+///
+/// - `GroupOrder::Exact(n).exact_value() == Some(n)` for every `n: u128`.
+/// - `GroupOrder::from_scientific(n as f64, 0) == GroupOrder::Exact(n)` for
+///   every integer `n <= 2^53`.
+/// - For every finite `order`, `order.multiply(1) == order` and
+///   `order.multiply(0) == GroupOrder::Exact(0)`.
+/// - Exact products through `u128::MAX` agree with exact `u128` multiplication
+///   (commutative and associative).
+/// - Overflowing products of positive finite orders produce normalized
+///   `Scientific { mantissa, exponent }` with `1.0 <= mantissa < 10.0` matching
+///   the exact product to `f64` precision.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GroupOrder {
     Exact(u128),

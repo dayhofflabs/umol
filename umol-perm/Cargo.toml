@@ -13,7 +13,7 @@ keywords = [
     "cheminformatics",
     "stereochemistry",
 ]
-description = "Permutation and stereochemical coset algebra for umol."
+description = "Permutation groups, Schreier-Sims BSGS, and stereochemical coset algebra for umol."
 
 [lib]
 bench = false

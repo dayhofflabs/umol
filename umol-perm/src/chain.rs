@@ -8,6 +8,12 @@ use crate::{DynPermutation, PermutationGroupError, SchreierTree, SimsFilter};
 /// subgroup `H <= G`. [`Self::Exact`] certifies that search completed within budget and
 /// generated all of `H`; [`Self::StabilizerOnly`] reports budget exhaustion and returns the
 /// basis-invariant pointwise stabilizer `Stab_G(base) <= H`.
+///
+/// # Semantic properties
+///
+/// - [`Self::is_exact`] is `true` iff [`Self::exact`] returns `Some(_)`.
+/// - [`Self::generators`] and [`Self::into_generators`] expose the exact same generating vector
+///   regardless of exactness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubgroupGenerators {
     /// Search completed within budget; the generators generate the exact predicate subgroup `H`.
@@ -62,6 +68,9 @@ impl SubgroupGenerators {
 ///   [`Self::subgroup_generators`] (both [`SubgroupGenerators::Exact`] and
 ///   [`SubgroupGenerators::StabilizerOnly`]) are invariant across generating sets of the same
 ///   group `G`.
+/// - [`Self::subgroup_generators`] with `node_budget: None` always returns
+///   [`SubgroupGenerators::Exact`], and budget satisfaction is monotone (`Exact` at `Some(b1)`
+///   implies `Exact` generating the same subgroup at `Some(b2)` for every `b2 >= b1` and `None`).
 #[derive(Clone, Debug)]
 pub struct StabilizerChain {
     degree: usize,
