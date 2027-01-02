@@ -178,7 +178,7 @@ mod tests {
     )]
     fn test_electron_counts_form_reframe_by(
         #[case] input: ElectronCountsForm,
-        #[case] image: Vec<usize>,
+        #[case] image: Vec<u32>,
         #[case] expected: Option<ElectronCountsForm>,
     ) {
         let action = DynPermutation::try_from(image).expect("case is a permutation");

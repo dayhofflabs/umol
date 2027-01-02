@@ -29,8 +29,8 @@ fn permutation_image() -> impl Strategy<Value = Vec<usize>> {
 
 fn dyn_permutation(degree: usize) -> impl Strategy<Value = DynPermutation> {
     prop::collection::vec(any::<u64>(), degree).prop_map(move |keys| {
-        let mut image: Vec<usize> = (0..degree).collect();
-        image.sort_by_key(|&position| (keys[position], position));
+        let mut image: Vec<u32> = (0..degree as u32).collect();
+        image.sort_by_key(|&position| (keys[position as usize], position));
         DynPermutation::try_from(image).expect("sorted positions form a permutation")
     })
 }
@@ -184,6 +184,20 @@ proptest! {
             .compose(&middle)
             .and_then(|action| action.act(&values));
         prop_assert_eq!(sequential, composed);
+
+        let expected_compose = left.compose(&middle).expect("matching degrees");
+        let mut into_buf = DynPermutation::identity(0);
+        prop_assert_eq!(left.compose_into(&middle, &mut into_buf), Some(()));
+        prop_assert_eq!(&into_buf, &expected_compose);
+
+        let mut in_place = middle.clone();
+        prop_assert_eq!(in_place.compose_left_with(&left), Some(()));
+        prop_assert_eq!(&in_place, &expected_compose);
+
+        for point in 0..left.degree() {
+            prop_assert_eq!(left.apply(point), left.image()[point] as usize);
+        }
+        prop_assert_eq!(left.is_identity(), left == DynPermutation::identity(left.degree()));
     }
 
     #[test]

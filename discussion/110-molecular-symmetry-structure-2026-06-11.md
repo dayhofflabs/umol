@@ -545,7 +545,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
     `orbit_representatives`, and `OrientedPermutationGroup::improper_rep` →
     `improper_representative`; migrate all `umol-perm` tests and property tests (zero external
     callers).
-- **S0d — `DynPermutation` `Vec<u32>` unification and caller migration** (`umol-perm/src/dynamic.rs`, `umol-perm/tests/property.rs`, `umol-graph-ir/src/ir/*`, `umol-graph-ir/tests/*`) — **breaking (red→green)** `[dep: none]`
+- **S0d — `DynPermutation` `Vec<u32>` unification and caller migration *(done)*** (`umol-perm/src/dynamic.rs`, `umol-perm/tests/property.rs`, `umol-graph-ir/src/ir/*`, `umol-graph-ir/tests/*`) — **breaking (red→green)** `[dep: none]`
   - Switch `DynPermutation` storage to `Vec<u32>`, change `image() -> &[u32]` and
     `TryFrom<&[u32]>` / `TryFrom<Vec<u32>>`, add `from_image`, `apply`, `is_identity`,
     `first_moved`, `set_identity`, `compose_into`, `compose_left_with` (plus crate-private

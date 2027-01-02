@@ -822,16 +822,16 @@ pub(crate) fn reframe_multicenter_bond_spans_with(
 }
 
 pub(crate) fn multicenter_bond_representative_action(frame: Vec<AtomId>) -> DynPermutation {
-    let mut image: Vec<usize> = (0..frame.len()).collect();
-    image.sort_unstable_by_key(|&position| frame[position]);
-    DynPermutation::try_from(image).expect("sorted positions form a permutation")
+    let mut image: Vec<u32> = (0..frame.len() as u32).collect();
+    image.sort_unstable_by_key(|&position| frame[position as usize]);
+    DynPermutation::from_image(&image)
 }
 
 fn participant_order(action: &DynPermutation) -> Vec<ParticipantPosition> {
     action
         .image()
         .iter()
-        .map(|&position| ParticipantPosition(position as u32))
+        .map(|&position| ParticipantPosition(position))
         .collect()
 }
 
@@ -888,7 +888,7 @@ mod tests {
     #[case::swap(vec![1, 0, 2])]
     #[case::cycle(vec![1, 2, 0])]
     #[case::reverse(vec![2, 1, 0])]
-    fn test_multicenter_bond_entry_reframe_by(#[case] image: Vec<usize>) {
+    fn test_multicenter_bond_entry_reframe_by(#[case] image: Vec<u32>) {
         let atoms = [AtomId(2), AtomId(0), AtomId(1)];
         let counts = [3, 1, 2];
         let attributes = MulticenterBondForm::from_electrons(counts.to_vec()).with_charge(1);
@@ -898,10 +898,12 @@ mod tests {
         };
         let action = DynPermutation::try_from(image.clone()).unwrap();
         let expected = MulticenterBondEntry {
-            atoms: Cow::Owned(image.iter().map(|&i| atoms[i]).collect()),
+            atoms: Cow::Owned(image.iter().map(|&i| atoms[i as usize]).collect()),
             attributes: Cow::Owned(
-                MulticenterBondForm::from_electrons(image.iter().map(|&i| counts[i]).collect())
-                    .with_charge(1),
+                MulticenterBondForm::from_electrons(
+                    image.iter().map(|&i| counts[i as usize]).collect(),
+                )
+                .with_charge(1),
             ),
         };
         assert_eq!(
@@ -1990,7 +1992,7 @@ mod tests {
     )]
     fn test_multicenter_bond_form_reframe_by(
         #[case] input: MulticenterBondForm,
-        #[case] image: Vec<usize>,
+        #[case] image: Vec<u32>,
         #[case] expected: Option<MulticenterBondForm>,
     ) {
         let action = DynPermutation::try_from(image).expect("case is a permutation");
