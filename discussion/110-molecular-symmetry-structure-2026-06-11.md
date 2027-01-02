@@ -595,7 +595,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
   - Add/align bidirectional `# Semantic properties` rustdoc on `GroupOrder`, `DynPermutation`,
     `SimsFilter`, `SchreierTree`, `StabilizerChain`, `SubgroupGenerators`, and
     `DynPermutationGroup` / `DynPermutationGroupIter`.
-- **S2d — `umol-perm` semantic property-test coverage across operational domains** (`umol-perm/tests/property.rs`) — **additive tests (green)** `[dep: S2c]`
+- **S2d — `umol-perm` semantic property-test coverage across operational domains *(done)*** (`umol-perm/tests/property.rs`) — **additive tests (green)** `[dep: S2c]`
   - Add `GroupOrder` property suite (`multiply` identity/zero/exact/associativity/commutativity/
     overflow normalization accuracy, `Exact::exact_value`, `from_scientific` exact promotion
     through `2^53`).

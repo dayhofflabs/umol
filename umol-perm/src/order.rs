@@ -19,8 +19,8 @@ use std::fmt::{self, Display, Formatter};
 /// - `GroupOrder::Exact(n).exact_value() == Some(n)` for every `n: u128`.
 /// - `GroupOrder::from_scientific(n as f64, 0) == GroupOrder::Exact(n)` for
 ///   every integer `n <= 2^53`.
-/// - For every finite `order`, `order.multiply(1) == order` and
-///   `order.multiply(0) == GroupOrder::Exact(0)`.
+/// - For every positive finite `order` (and `Exact(0)`), `order.multiply(1) == order`;
+///   for every finite `order`, `order.multiply(0) == GroupOrder::Exact(0)`.
 /// - Exact products through `u128::MAX` agree with exact `u128` multiplication
 ///   (commutative and associative).
 /// - Overflowing products of positive finite orders produce normalized
@@ -56,7 +56,7 @@ impl GroupOrder {
     ///
     /// # Semantic properties
     ///
-    /// - `order.multiply(1) == order` for every finite `order`.
+    /// - `order.multiply(1) == order` for every positive finite `order` (and `Exact(0)`).
     /// - `order.multiply(0) == GroupOrder::Exact(0)` for every finite `order`.
     /// - Exact products through `u128::MAX` agree with exact integer
     ///   multiplication.
