@@ -580,7 +580,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
     `same_orbit`, `orbit_of`, `orbits`), with unit tests (`degree == 0`, trivial, symmetric up to
     `S_35+`, alternating, dihedral, wreath, polyhedral) and property tests cross-checking against
     `PermutationGroup` on `n <= 6` and group/stabilizer laws on larger degrees.
-- **S2b — Lazy exact element traversal** (`umol-perm/src/dyn_group.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S2a]`
+- **S2b — Lazy exact element traversal *(done)*** (`umol-perm/src/dyn_group.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S2a]`
   - Implement `DynPermutationGroupIter<'a>` (`Iterator<Item = DynPermutation>` with accurate
     `size_hint`, `FusedIterator`), `iter_elements`, and zero-allocation `visit_elements`, with unit
     tests (trivial/`degree == 0`, `ControlFlow::Break`, exact cardinality, zero duplicates) and

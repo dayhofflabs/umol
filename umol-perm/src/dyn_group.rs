@@ -1,6 +1,8 @@
 //! Arbitrary-degree permutation groups backed by an exact deterministic Schreier--Sims BSGS.
 
+use std::iter::FusedIterator;
 use std::mem;
+use std::ops::ControlFlow;
 
 use crate::schreier::Support;
 use crate::{DynPermutation, GroupOrder, PermutationGroupError, SchreierTree};
@@ -25,6 +27,9 @@ const ROOT_GEN: u32 = u32::MAX;
 ///   subgroup and are invariant across generating sets.
 /// - [`Self::generators`] generates `self` and contains only non-identity permutations; its
 ///   specific basis may depend on construction input.
+/// - [`Self::iter_elements`] and [`Self::visit_elements`] emit every element of the group
+///   exactly once in the same deterministic order without duplicates; trivial groups (including
+///   `degree == 0`) emit the single identity permutation once.
 #[derive(Clone, Debug)]
 pub struct DynPermutationGroup {
     degree: usize,
@@ -243,6 +248,49 @@ impl DynPermutationGroup {
         }
         result
     }
+
+    /// Lazily iterate over every element of this group without upfront materialization.
+    ///
+    /// Visits every element of `self` exactly once without duplicates, starting with the
+    /// identity permutation. For trivial groups (including `degree == 0`), yields the single
+    /// identity permutation once. Each yielded item clones the current permutation; for
+    /// zero-allocation traversal over large groups, prefer [`Self::visit_elements`].
+    ///
+    /// # Semantic properties
+    ///
+    /// - Yields the exact same element sequence as [`Self::visit_elements`] on `self`.
+    /// - Exhausting the iterator visits every element of `self` exactly once, with count equal
+    ///   to [`Self::order`]. The traversal order follows the internal BSGS factorization and may
+    ///   differ across equal groups built from different generating sets.
+    pub fn iter_elements(&self) -> DynPermutationGroupIter<'_> {
+        DynPermutationGroupIter::new(self)
+    }
+
+    /// Visit every element of this group in place without per-element heap allocation.
+    ///
+    /// Calls `visitor` on each element of `self` in the same deterministic order as
+    /// [`Self::iter_elements`]. Returning [`ControlFlow::Break`] stops traversal immediately and
+    /// propagates the break value; returning [`ControlFlow::Continue`] advances to the next
+    /// element.
+    ///
+    /// # Semantic properties
+    ///
+    /// - Visits the exact same element sequence as [`Self::iter_elements`] on `self`.
+    /// - Without an early break, visits every element of `self` exactly once (starting with the
+    ///   identity permutation), including emitting the identity once for trivial groups and
+    ///   `degree == 0`.
+    pub fn visit_elements<B>(
+        &self,
+        mut visitor: impl FnMut(&DynPermutation) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let mut iter = self.iter_elements();
+        while let Some(element) = iter.next_ref() {
+            if let ControlFlow::Break(value) = visitor(element) {
+                return ControlFlow::Break(value);
+            }
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 impl PartialEq for DynPermutationGroup {
@@ -252,6 +300,112 @@ impl PartialEq for DynPermutationGroup {
 }
 
 impl Eq for DynPermutationGroup {}
+
+/// Lazy exact iterator over the elements of a [`DynPermutationGroup`], created by
+/// [`DynPermutationGroup::iter_elements`].
+///
+/// [`Iterator::size_hint`] returns `(remaining, Some(remaining))` whenever the exact remaining
+/// count fits in `usize`, and `(usize::MAX, None)` otherwise. This type intentionally does not
+/// implement [`ExactSizeIterator`] because group orders may exceed `usize::MAX`.
+#[derive(Clone, Debug)]
+pub struct DynPermutationGroupIter<'a> {
+    group: &'a DynPermutationGroup,
+    indices: Vec<usize>,
+    prefix: Vec<DynPermutation>,
+    scratch: DynPermutation,
+    remaining: Option<u128>,
+    needs_advance: bool,
+    exhausted: bool,
+}
+
+impl<'a> DynPermutationGroupIter<'a> {
+    fn new(group: &'a DynPermutationGroup) -> Self {
+        let depth = group.levels.len();
+        let identity = DynPermutation::identity(group.degree);
+        let remaining = match group.order {
+            GroupOrder::Exact(exact) => Some(exact),
+            GroupOrder::Scientific { .. } => None,
+        };
+        Self {
+            group,
+            indices: vec![0; depth],
+            prefix: vec![identity.clone(); depth + 1],
+            scratch: identity,
+            remaining,
+            needs_advance: false,
+            exhausted: false,
+        }
+    }
+
+    fn next_ref(&mut self) -> Option<&DynPermutation> {
+        if self.exhausted {
+            return None;
+        }
+        if self.needs_advance && !self.advance() {
+            self.exhausted = true;
+            return None;
+        }
+        self.needs_advance = true;
+        if let Some(remaining) = &mut self.remaining {
+            debug_assert!(*remaining > 0);
+            *remaining -= 1;
+        }
+        self.prefix.last()
+    }
+
+    fn advance(&mut self) -> bool {
+        let levels = &self.group.levels;
+        let Some(level) = (0..levels.len())
+            .rev()
+            .find(|&d| self.indices[d] + 1 < levels[d].orbit().len())
+        else {
+            return false;
+        };
+
+        self.indices[level] += 1;
+        let target = levels[level].orbit()[self.indices[level]] as usize;
+        let (left, right) = self.prefix.split_at_mut(level + 1);
+        let (updated, tail) = right
+            .split_first_mut()
+            .expect("prefix length is levels.len() + 1");
+        let ok = levels[level].compose_coset_representative_into(
+            &left[level],
+            target,
+            updated,
+            &mut self.scratch,
+        );
+        debug_assert!(ok.is_some());
+
+        for (offset, slot) in tail.iter_mut().enumerate() {
+            self.indices[level + 1 + offset] = 0;
+            slot.clone_from(updated);
+        }
+        true
+    }
+}
+
+impl Iterator for DynPermutationGroupIter<'_> {
+    type Item = DynPermutation;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_ref().cloned()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.exhausted {
+            return (0, Some(0));
+        }
+        match self.remaining {
+            Some(remaining) => match usize::try_from(remaining) {
+                Ok(exact) => (exact, Some(exact)),
+                Err(_) => (usize::MAX, None),
+            },
+            None => (usize::MAX, None),
+        }
+    }
+}
+
+impl FusedIterator for DynPermutationGroupIter<'_> {}
 
 /// Mutable BSGS level used during exact incremental Schreier--Sims construction.
 struct BsgsLevel {
@@ -562,6 +716,8 @@ fn compute_orbits(degree: usize, generators: &[DynPermutation]) -> (Vec<u32>, us
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use pretty_assertions::assert_eq;
     use rstest::rstest;
 
@@ -827,5 +983,136 @@ mod tests {
         // Stabilizing already-fixed point is a no-op; OOB returns None.
         assert_eq!(stab_0_2.stabilize(&[0]), Some(stab_0_2.clone()));
         assert_eq!(stab_0_2.stabilize(&[4]), None);
+    }
+
+    #[rstest]
+    #[case::zero_degree(0)]
+    #[case::singleton(1)]
+    #[case::four(4)]
+    fn test_dyn_permutation_group_iter_elements_trivial(#[case] degree: usize) {
+        let group = DynPermutationGroup::trivial(degree);
+        let identity = DynPermutation::identity(degree);
+
+        let mut iter = group.iter_elements();
+        assert_eq!(iter.size_hint(), (1, Some(1)));
+        assert_eq!(iter.next(), Some(identity.clone()));
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+        assert_eq!(iter.next(), None);
+
+        let mut visited = Vec::new();
+        let outcome: ControlFlow<()> = group.visit_elements(|elem| {
+            visited.push(elem.clone());
+            ControlFlow::Continue(())
+        });
+        assert_eq!(outcome, ControlFlow::Continue(()));
+        assert_eq!(visited, vec![identity]);
+    }
+
+    #[rstest]
+    #[case::c4(4, vec![vec![1, 2, 3, 0]], 4)]
+    #[case::d4(4, vec![vec![1, 2, 3, 0], vec![0, 3, 2, 1]], 8)]
+    #[case::a4(4, vec![vec![1, 2, 0, 3], vec![0, 2, 3, 1]], 12)]
+    #[case::s4(4, vec![vec![1, 0, 2, 3], vec![1, 2, 3, 0]], 24)]
+    #[case::cubane_oh(
+        8,
+        vec![
+            vec![1, 2, 3, 0, 5, 6, 7, 4],
+            vec![0, 3, 7, 4, 1, 2, 6, 5],
+            vec![4, 5, 6, 7, 0, 1, 2, 3],
+        ],
+        48,
+    )]
+    fn test_dyn_permutation_group_iter_elements(
+        #[case] degree: usize,
+        #[case] images: Vec<Vec<u32>>,
+        #[case] expected_order: usize,
+    ) {
+        let gens: Vec<DynPermutation> = images
+            .into_iter()
+            .map(|img| DynPermutation::try_from(img).expect("case is a permutation"))
+            .collect();
+        let group = DynPermutationGroup::generate(degree, &gens);
+
+        let mut iter = group.iter_elements();
+        let mut iterated = Vec::with_capacity(expected_order);
+        for remaining in (1..=expected_order).rev() {
+            assert_eq!(iter.size_hint(), (remaining, Some(remaining)));
+            let elem = iter.next().expect("iterator has remaining element");
+            assert!(group.contains(&elem));
+            iterated.push(elem);
+        }
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.next(), None);
+
+        assert_eq!(iterated[0], DynPermutation::identity(degree));
+        let unique: BTreeSet<&DynPermutation> = iterated.iter().collect();
+        assert_eq!(unique.len(), expected_order);
+
+        let mut visited = Vec::with_capacity(expected_order);
+        let outcome: ControlFlow<()> = group.visit_elements(|elem| {
+            visited.push(elem.clone());
+            ControlFlow::Continue(())
+        });
+        assert_eq!(outcome, ControlFlow::Continue(()));
+        assert_eq!(visited, iterated);
+    }
+
+    #[rstest]
+    fn test_dyn_permutation_group_iter_elements_size_hint_large() {
+        let s12 = DynPermutationGroup::generate(12, &symmetric_generators(12));
+        let mut iter_12 = s12.iter_elements();
+        assert_eq!(iter_12.size_hint(), (479_001_600, Some(479_001_600)));
+        assert_eq!(iter_12.next(), Some(DynPermutation::identity(12)));
+        assert_eq!(iter_12.size_hint(), (479_001_599, Some(479_001_599)));
+
+        for degree in [34, 35] {
+            let group = DynPermutationGroup::generate(degree, &symmetric_generators(degree));
+            let mut iter = group.iter_elements();
+            assert_eq!(iter.size_hint(), (usize::MAX, None));
+            let sample: Vec<DynPermutation> = (&mut iter).take(10).collect();
+            assert_eq!(sample.len(), 10);
+            assert_eq!(sample[0], DynPermutation::identity(degree));
+            assert_eq!(iter.size_hint(), (usize::MAX, None));
+            let unique: BTreeSet<&DynPermutation> = sample.iter().collect();
+            assert_eq!(unique.len(), 10);
+            assert!(sample.iter().all(|elem| group.contains(elem)));
+        }
+    }
+
+    #[rstest]
+    #[case::trivial_zero(0, 0)]
+    #[case::trivial_three(3, 0)]
+    #[case::s4_first(4, 0)]
+    #[case::s4_middle(4, 6)]
+    #[case::s4_last(4, 23)]
+    fn test_dyn_permutation_group_visit_elements_break(
+        #[case] degree: usize,
+        #[case] stop_index: usize,
+    ) {
+        let group = if degree <= 3 {
+            DynPermutationGroup::trivial(degree)
+        } else {
+            DynPermutationGroup::generate(degree, &symmetric_generators(degree))
+        };
+        let expected = group
+            .iter_elements()
+            .nth(stop_index)
+            .expect("stop_index is within group order");
+
+        let mut seen = 0usize;
+        let outcome = group.visit_elements(|elem| {
+            let current = seen;
+            seen += 1;
+            if current == stop_index {
+                ControlFlow::Break(elem.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(seen, stop_index + 1);
+        assert_eq!(outcome, ControlFlow::Break(expected));
     }
 }

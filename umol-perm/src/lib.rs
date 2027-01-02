@@ -18,7 +18,7 @@ mod stabilizer_chain;
 
 pub use class::ClassKey;
 pub use coset::{Coset, CosetSpace};
-pub use dyn_group::DynPermutationGroup;
+pub use dyn_group::{DynPermutationGroup, DynPermutationGroupIter};
 pub use dynamic::DynPermutation;
 pub use error::{ParseClassKeyError, PermutationError, PermutationGroupError};
 pub use group::PermutationGroup;

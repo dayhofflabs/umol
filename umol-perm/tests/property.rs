@@ -1,6 +1,8 @@
 //! Property tests for the permutation / coset algebra: structural round-trips
 //! and group / coset-space laws.
 
+use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::ptr;
 
 use proptest::prelude::*;
@@ -702,5 +704,73 @@ proptest! {
                 expected_stab.contains(&perm),
             );
         }
+    }
+
+    #[test]
+    fn test_dyn_permutation_group_traversal_agrees_with_enumerated(
+        (degree, generators, group, stop_index) in permutation_group().prop_flat_map(
+            |(degree, generators, group)| {
+                let order = group.order();
+                (
+                    Just(degree),
+                    Just(generators),
+                    Just(group),
+                    0..order,
+                )
+            },
+        ),
+    ) {
+        let to_dyn = |p: &Permutation| {
+            DynPermutation::try_from((0..degree).map(|i| p.apply(i) as u32).collect::<Vec<_>>())
+                .expect("Permutation is a valid DynPermutation")
+        };
+        let to_small = |p: &DynPermutation| {
+            Permutation::from_image(&p.image().iter().map(|&v| v as usize).collect::<Vec<_>>())
+        };
+
+        let dyn_gens: Vec<DynPermutation> = generators.iter().map(to_dyn).collect();
+        let dyn_group = DynPermutationGroup::generate(degree, &dyn_gens);
+        let expected_order = group.order();
+
+        let mut iter = dyn_group.iter_elements();
+        let mut iterated = Vec::with_capacity(expected_order);
+        for remaining in (1..=expected_order).rev() {
+            prop_assert_eq!(iter.size_hint(), (remaining, Some(remaining)));
+            let elem = iter.next().expect("iterator has remaining element");
+            iterated.push(elem);
+        }
+        prop_assert_eq!(iter.size_hint(), (0, Some(0)));
+        prop_assert_eq!(iter.next(), None);
+        prop_assert_eq!(iter.next(), None);
+
+        // Zero duplicates and exact element-set agreement with enumerated `PermutationGroup`.
+        let unique: BTreeSet<&DynPermutation> = iterated.iter().collect();
+        prop_assert_eq!(unique.len(), expected_order);
+        let mut small_iterated: Vec<Permutation> = iterated.iter().map(to_small).collect();
+        small_iterated.sort_unstable();
+        prop_assert_eq!(small_iterated, group.elements());
+
+        // Exact sequence parity between `iter_elements` and `visit_elements`.
+        let mut visited = Vec::with_capacity(expected_order);
+        let outcome: ControlFlow<()> = dyn_group.visit_elements(|elem| {
+            visited.push(elem.clone());
+            ControlFlow::Continue(())
+        });
+        prop_assert_eq!(outcome, ControlFlow::Continue(()));
+        prop_assert_eq!(&visited, &iterated);
+
+        // Early `ControlFlow::Break` stops at the exact requested index and value.
+        let mut count = 0usize;
+        let stopped = dyn_group.visit_elements(|elem| {
+            let current = count;
+            count += 1;
+            if current == stop_index {
+                ControlFlow::Break(elem.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        prop_assert_eq!(count, stop_index + 1);
+        prop_assert_eq!(stopped, ControlFlow::Break(iterated[stop_index].clone()));
     }
 }
