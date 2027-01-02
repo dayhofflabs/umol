@@ -624,7 +624,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
   - Rename `orbit_of` → `orbit_representative` and add `orbit_representatives`,
     `is_orbit_representative`, `orbit_of` (sorted members), and `orbits` on `AutomorphismGroup` and
     `AtomAutomorphismGroup`; migrate all callers and tests.
-- **S3b — `umol-graph-core` subgraph-isomorphism symmetry consolidation and `TargetSymmetry` orbit alignment** (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`, callers/tests) — **breaking (red→green)** `[dep: S1b, S3a]`
+- **S3b — `umol-graph-core` subgraph-isomorphism symmetry consolidation and `TargetSymmetry` orbit alignment *(done)*** (`umol-graph-core/src/algorithms/subgraph_isomorphism/symmetry.rs`, callers/tests) — **breaking (red→green)** `[dep: S1b, S3a]`
   - Delete private `SchreierTree`, `SimsFilter`, `stabilize_point`, `invert_perm`, and
     `first_moved` from `umol-graph-core`.
   - Migrate `QuerySymmetryConstraints` to `umol_perm::StabilizerChain`; migrate `TargetSymmetry`

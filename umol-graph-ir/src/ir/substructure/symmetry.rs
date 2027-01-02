@@ -364,9 +364,7 @@ mod tests {
     }
 
     fn orbit_vector(sym: &TargetSymmetry) -> Vec<NodeId> {
-        (0..sym.node_count() as u32)
-            .map(|v| sym.orbit_of(NodeId(v)))
-            .collect()
+        sym.orbit_representatives().to_vec()
     }
 
     #[rstest]
@@ -413,8 +411,8 @@ mod tests {
 
             let inc_sym = rings_sym.incidence_target_symmetry().unwrap();
             assert_eq!(inc_sym.node_count(), 8);
-            assert_eq!(inc_sym.orbit_of(NodeId(6)), NodeId(6));
-            assert_eq!(inc_sym.orbit_of(NodeId(7)), NodeId(6));
+            assert_eq!(inc_sym.orbit_representative(NodeId(6)), NodeId(6));
+            assert_eq!(inc_sym.orbit_representative(NodeId(7)), NodeId(6));
 
             // 3. Asymmetric atoms with two identical empty aromatic systems: constitutional symmetry
             // swaps the empty overlays, while atom projection collapses to trivial (`None`).

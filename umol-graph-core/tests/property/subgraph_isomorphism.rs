@@ -918,9 +918,7 @@ fn verify_prepared_modes_against_expected<P: SubgraphIsomorphismPredicate>(
 }
 
 fn target_orbits(sym: &TargetSymmetry) -> Vec<NodeId> {
-    (0..sym.node_count())
-        .map(|i| sym.orbit_of(NodeId(i as u32)))
-        .collect()
+    sym.orbit_representatives().to_vec()
 }
 
 fn orbits_of_perms(node_count: usize, perms: &[Vec<usize>]) -> Vec<NodeId> {
@@ -2185,7 +2183,10 @@ proptest! {
             prop_assert_eq!(target_orbits(&mapped_ab), exact_ab_orbits.clone());
             for r in 0..m {
                 if ab.left_of(NodeId(r as u32)).is_none() {
-                    prop_assert_eq!(mapped_ab.orbit_of(NodeId(r as u32)), NodeId(r as u32));
+                    prop_assert_eq!(
+                        mapped_ab.orbit_representative(NodeId(r as u32)),
+                        NodeId(r as u32),
+                    );
                 }
             }
 

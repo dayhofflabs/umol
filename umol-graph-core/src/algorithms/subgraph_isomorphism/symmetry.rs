@@ -14,6 +14,8 @@ use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 use std::mem;
 
+use umol_perm::{DynPermutation, SchreierTree, SimsFilter, StabilizerChain};
+
 use crate::algorithms::automorphism::{
     AutomorphismAlgorithm, AutomorphismGroup, AutomorphismScratch,
 };
@@ -156,11 +158,12 @@ enum Support {
 }
 
 impl Support {
-    fn from_perm(perm: &[u32]) -> Self {
-        let n = perm.len();
+    fn from_permutation(perm: &DynPermutation) -> Self {
+        let image = perm.image();
+        let n = image.len();
         if n <= 64 {
             let mut mask = 0u64;
-            for (i, &img) in perm.iter().enumerate() {
+            for (i, &img) in image.iter().enumerate() {
                 if img as usize != i {
                     mask |= 1u64 << i;
                 }
@@ -168,7 +171,7 @@ impl Support {
             Self::U64(mask)
         } else if n <= 128 {
             let mut mask = 0u128;
-            for (i, &img) in perm.iter().enumerate() {
+            for (i, &img) in image.iter().enumerate() {
                 if img as usize != i {
                     mask |= 1u128 << i;
                 }
@@ -176,7 +179,7 @@ impl Support {
             Self::U128(mask)
         } else {
             let mut words = vec![0u64; n.div_ceil(64)];
-            for (i, &img) in perm.iter().enumerate() {
+            for (i, &img) in image.iter().enumerate() {
                 if img as usize != i {
                     words[i / 64] |= 1u64 << (i % 64);
                 }
@@ -205,10 +208,12 @@ impl Support {
     }
 }
 
-fn is_involution(perm: &[u32]) -> bool {
-    perm.iter()
+fn is_involution(perm: &DynPermutation) -> bool {
+    let image = perm.image();
+    image
+        .iter()
         .enumerate()
-        .all(|(i, &img)| perm[img as usize] as usize == i)
+        .all(|(i, &img)| image[img as usize] as usize == i)
 }
 
 fn build_disjoint_masks(supports: &[Support]) -> Vec<u64> {
@@ -228,246 +233,11 @@ fn build_disjoint_masks(supports: &[Support]) -> Vec<u64> {
     masks
 }
 
-/// Schreier tree for one base point in a stabilizer chain.
-#[derive(Clone, Debug)]
-struct SchreierTree {
-    base: u32,
-    orbit: Vec<u32>,
-    parent_pt: Vec<u32>,
-    parent_gen: Vec<u32>,
-    generators: Vec<Vec<u32>>,
-    inv_generators: Vec<Vec<u32>>,
-}
-
 const UNVISITED: u32 = u32::MAX;
 const ROOT_GEN: u32 = u32::MAX;
 
-impl SchreierTree {
-    /// Build the exact orbit of `base` and its BFS Schreier tree under `generators`.
-    fn build(base: usize, node_count: usize, generators: &[Vec<u32>]) -> Self {
-        let mut parent_pt = vec![UNVISITED; node_count];
-        let mut parent_gen = vec![ROOT_GEN; node_count];
-        let mut orbit = Vec::new();
-        parent_pt[base] = base as u32;
-        orbit.push(base as u32);
-
-        let mut head = 0;
-        while head < orbit.len() {
-            let x = orbit[head] as usize;
-            head += 1;
-            for (gen_idx, gen) in generators.iter().enumerate() {
-                let y = gen[x] as usize;
-                if parent_pt[y] == UNVISITED {
-                    parent_pt[y] = x as u32;
-                    parent_gen[y] = gen_idx as u32;
-                    orbit.push(y as u32);
-                }
-            }
-        }
-
-        let inv_generators = generators.iter().map(|g| invert_perm(g)).collect();
-        Self {
-            base: base as u32,
-            orbit,
-            parent_pt,
-            parent_gen,
-            generators: generators.to_vec(),
-            inv_generators,
-        }
-    }
-
-    /// Reconstruct `u_x` (mapping `base -> x`) in `out`.
-    fn coset_rep_into(&self, target: usize, out: &mut [u32], tmp: &mut [u32]) {
-        for (i, slot) in out.iter_mut().enumerate() {
-            *slot = i as u32;
-        }
-        let mut cur = target;
-        while cur != self.base as usize {
-            let g = &self.generators[self.parent_gen[cur] as usize];
-            for (i, slot) in tmp.iter_mut().enumerate() {
-                *slot = out[g[i] as usize];
-            }
-            out.copy_from_slice(tmp);
-            cur = self.parent_pt[cur] as usize;
-        }
-    }
-
-    /// Compute `out = g_cur ∘ u_x` where `u_x(base) = x`.
-    fn compose_right_coset_rep(
-        &self,
-        g_cur: &[u32],
-        target: usize,
-        out: &mut [u32],
-        tmp: &mut [u32],
-    ) {
-        out.copy_from_slice(g_cur);
-        let mut cur = target;
-        while cur != self.base as usize {
-            let g = &self.generators[self.parent_gen[cur] as usize];
-            for (i, slot) in tmp.iter_mut().enumerate() {
-                *slot = out[g[i] as usize];
-            }
-            out.copy_from_slice(tmp);
-            cur = self.parent_pt[cur] as usize;
-        }
-    }
-
-    /// Apply `u_x^{-1}` (mapping `x -> base`) on the left to `perm` in place: `perm <- u_x^{-1} ∘ perm`.
-    fn apply_left_inv_coset_rep(&self, target: usize, perm: &mut [u32]) {
-        let mut cur = target;
-        while cur != self.base as usize {
-            let g_inv = &self.inv_generators[self.parent_gen[cur] as usize];
-            for slot in perm.iter_mut() {
-                *slot = g_inv[*slot as usize];
-            }
-            cur = self.parent_pt[cur] as usize;
-        }
-    }
-}
-
-fn invert_perm(perm: &[u32]) -> Vec<u32> {
-    let mut inv = vec![0u32; perm.len()];
-    for (i, &img) in perm.iter().enumerate() {
-        inv[img as usize] = i as u32;
-    }
-    inv
-}
-
-fn first_moved(perm: &[u32]) -> Option<usize> {
-    perm.iter()
-        .enumerate()
-        .find_map(|(i, &img)| (img as usize != i).then_some(i))
-}
-
-/// Sims's filter: maintains a small generating set with identical generated subgroup.
-#[derive(Clone, Debug, Default)]
-struct SimsFilter {
-    /// For each `i`, entries `(j, gen_idx)` where generator `gen_idx` fixes `0..i` and maps `i -> j`.
-    buckets: Vec<Vec<(u32, usize)>>,
-    dirty_buckets: Vec<usize>,
-    generators: Vec<Vec<u32>>,
-    inv_generators: Vec<Vec<u32>>,
-}
-
-impl SimsFilter {
-    fn new(node_count: usize) -> Self {
-        Self {
-            buckets: vec![Vec::new(); node_count],
-            dirty_buckets: Vec::new(),
-            generators: Vec::new(),
-            inv_generators: Vec::new(),
-        }
-    }
-
-    fn reset(&mut self, node_count: usize) {
-        if self.buckets.len() < node_count {
-            self.buckets.resize_with(node_count, Vec::new);
-        }
-        for &idx in &self.dirty_buckets {
-            self.buckets[idx].clear();
-        }
-        self.dirty_buckets.clear();
-        self.generators.clear();
-        self.inv_generators.clear();
-    }
-
-    fn insert(&mut self, mut perm: Vec<u32>) {
-        while let Some(i) = first_moved(&perm) {
-            let j = perm[i];
-            if let Some(&(_, gen_idx)) = self.buckets[i].iter().find(|&&(img, _)| img == j) {
-                let g_inv = &self.inv_generators[gen_idx];
-                for slot in &mut perm {
-                    *slot = g_inv[*slot as usize];
-                }
-            } else {
-                let gen_idx = self.generators.len();
-                let inv = invert_perm(&perm);
-                if self.buckets[i].is_empty() {
-                    self.dirty_buckets.push(i);
-                }
-                self.buckets[i].push((j, gen_idx));
-                self.generators.push(perm);
-                self.inv_generators.push(inv);
-                break;
-            }
-        }
-    }
-
-    fn take_generators(&mut self) -> Vec<Vec<u32>> {
-        mem::take(&mut self.generators)
-    }
-
-    fn into_generators(self) -> Vec<Vec<u32>> {
-        self.generators
-    }
-}
-
-/// Compute an exact Sims-filtered generating set for `Stab_<generators>(tree.base)`.
-fn stabilize_point(tree: &SchreierTree, node_count: usize) -> Vec<Vec<u32>> {
-    if tree.generators.is_empty() {
-        return Vec::new();
-    }
-    let base = tree.base as usize;
-    if tree.orbit.len() <= 1 {
-        return tree.generators.clone();
-    }
-
-    let mut filter = SimsFilter::new(node_count);
-    let gen_supports: Vec<Support> = tree
-        .generators
-        .iter()
-        .map(|g| Support::from_perm(g))
-        .collect();
-
-    // Seed existing generators that already fix `base` (the `x == base` Schreier generators).
-    for g in &tree.generators {
-        if g[base] as usize == base {
-            filter.insert(g.clone());
-        }
-    }
-
-    let mut u_x = vec![0u32; node_count];
-    let mut tmp = vec![0u32; node_count];
-    let mut candidate = vec![0u32; node_count];
-
-    for &x_u32 in &tree.orbit {
-        let x = x_u32 as usize;
-        tree.coset_rep_into(x, &mut u_x, &mut tmp);
-        let u_x_supp = (x != base).then(|| Support::from_perm(&u_x));
-
-        for (gen_idx, gen) in tree.generators.iter().enumerate() {
-            let y = gen[x] as usize;
-            // Skip `x == base` when `gen` fixes `base` (already seeded above).
-            if x == base && y == base {
-                continue;
-            }
-            // Skip Schreier tree edges (`u_y^{-1} ∘ gen ∘ u_x == id`).
-            if tree.parent_pt[y] as usize == x && tree.parent_gen[y] as usize == gen_idx {
-                continue;
-            }
-            // Disjoint supports commute (`u_x^{-1} ∘ gen ∘ u_x == gen`, already seeded).
-            if u_x_supp
-                .as_ref()
-                .is_some_and(|u_supp| gen_supports[gen_idx].is_disjoint(u_supp))
-            {
-                continue;
-            }
-
-            for v in 0..node_count {
-                candidate[v] = gen[u_x[v] as usize];
-            }
-            tree.apply_left_inv_coset_rep(y, &mut candidate);
-            if first_moved(&candidate).is_some() {
-                filter.insert(candidate.clone());
-            }
-        }
-    }
-
-    filter.into_generators()
-}
-
 /// Compute the minimum-`NodeId` orbit partition induced by `generators` on `0..node_count`.
-fn compute_orbits(node_count: usize, generators: &[Vec<u32>]) -> (Vec<NodeId>, usize) {
+fn compute_orbits(node_count: usize, generators: &[DynPermutation]) -> (Vec<NodeId>, usize) {
     let mut parent: Vec<usize> = (0..node_count).collect();
     fn find(parent: &mut [usize], mut x: usize) -> usize {
         while parent[x] != x {
@@ -477,7 +247,7 @@ fn compute_orbits(node_count: usize, generators: &[Vec<u32>]) -> (Vec<NodeId>, u
         x
     }
     for gen in generators {
-        for (v, &img) in gen.iter().enumerate() {
+        for (v, &img) in gen.image().iter().enumerate() {
             let rv = find(&mut parent, v);
             let ri = find(&mut parent, img as usize);
             if rv != ri {
@@ -501,11 +271,12 @@ fn compute_orbits(node_count: usize, generators: &[Vec<u32>]) -> (Vec<NodeId>, u
     (orbits, orbit_count)
 }
 
-/// Validate externally supplied generators against `graph` and convert to non-identity `u32` images.
+/// Validate externally supplied generators against `graph` and convert to non-identity
+/// [`DynPermutation`] values.
 fn validate_generators(
     graph: &Graph,
     generators: &[Vec<NodeId>],
-) -> Result<Vec<Vec<u32>>, SymmetryGeneratorError> {
+) -> Result<Vec<DynPermutation>, SymmetryGeneratorError> {
     let node_count = graph.node_count();
     let mut seen = vec![false; node_count];
     let mut result = Vec::new();
@@ -556,18 +327,20 @@ fn validate_generators(
                 });
             }
         }
-        result.push(perm);
+        result.push(DynPermutation::try_from(perm).expect("validated generator is a bijection"));
     }
 
     Ok(result)
 }
 
-fn generators_to_u32(generators: &[Vec<NodeId>]) -> Vec<Vec<u32>> {
+fn generators_to_dyn(generators: &[Vec<NodeId>]) -> Vec<DynPermutation> {
     generators
         .iter()
         .filter_map(|gen| {
-            let perm: Vec<u32> = gen.iter().map(|node| node.0).collect();
-            first_moved(&perm).map(|_| perm)
+            let image: Vec<u32> = gen.iter().map(|node| node.0).collect();
+            let perm = DynPermutation::try_from(image)
+                .expect("AutomorphismGroup generator is a bijection");
+            (!perm.is_identity()).then_some(perm)
         })
         .collect()
 }
@@ -591,9 +364,9 @@ pub struct QuerySymmetryConstraints {
     node_count: usize,
     constraints: Vec<(NodeId, NodeId)>,
     priority_order: Vec<u32>,
-    /// Non-trivial stabilizer-chain levels indexed by rank in `priority_order`.
-    levels: Vec<Option<SchreierTree>>,
-    /// Highest rank `r` with `levels[r].is_some()`, or `0` when trivial.
+    /// Stabilizer chain along `priority_order`, present iff non-trivial.
+    chain: Option<StabilizerChain>,
+    /// Highest rank `r` with `chain.level(r).is_some()`, or `0` when trivial.
     last_active_rank: usize,
 }
 
@@ -604,7 +377,7 @@ impl QuerySymmetryConstraints {
             node_count,
             constraints: Vec::new(),
             priority_order: (0..node_count as u32).collect(),
-            levels: Vec::new(),
+            chain: None,
             last_active_rank: 0,
         }
     }
@@ -630,7 +403,7 @@ impl QuerySymmetryConstraints {
         scratch: &mut AutomorphismScratch,
     ) -> Self {
         let group = query.automorphisms_with_scratch(node_color, edge_color, alg, scratch);
-        let generators = generators_to_u32(group.generators());
+        let generators = generators_to_dyn(group.generators());
         Self::from_validated_generators(query, generators)
     }
 
@@ -649,7 +422,7 @@ impl QuerySymmetryConstraints {
         Ok(Self::from_validated_generators(query, validated))
     }
 
-    fn from_validated_generators(query: &Graph, initial_generators: Vec<Vec<u32>>) -> Self {
+    fn from_validated_generators(query: &Graph, initial_generators: Vec<DynPermutation>) -> Self {
         let node_count = query.node_count();
         let priority_order = query_priority_order(query);
         if initial_generators.is_empty() || node_count <= 1 {
@@ -657,61 +430,34 @@ impl QuerySymmetryConstraints {
                 node_count,
                 constraints: Vec::new(),
                 priority_order,
-                levels: Vec::new(),
+                chain: None,
                 last_active_rank: 0,
             };
         }
 
-        // Sims-filter initial generators so redundant/large generating sets stay compact.
-        let mut filter = SimsFilter::new(node_count);
-        for gen in initial_generators {
-            filter.insert(gen);
-        }
-        let mut current_gens = filter.into_generators();
-
+        let base: Vec<usize> = priority_order.iter().map(|&u| u as usize).collect();
+        let chain = StabilizerChain::build(node_count, &initial_generators, &base);
         let mut constraints = Vec::new();
-        let mut levels: Vec<Option<SchreierTree>> = vec![None; node_count];
         let mut last_active_rank = 0;
 
-        for (rank, &base_u32) in priority_order.iter().enumerate() {
-            if current_gens.is_empty() {
-                break;
-            }
-            let base = base_u32 as usize;
-            let mut tree = SchreierTree::build(base, node_count, &current_gens);
-            if tree.orbit.len() <= 1 {
+        for (rank, level) in chain.levels().iter().enumerate() {
+            let Some(tree) = level else {
                 continue;
-            }
-            let mut others: Vec<u32> = tree
-                .orbit
-                .iter()
-                .copied()
-                .filter(|&u| u != base_u32)
-                .collect();
-            others.sort_unstable();
-            for u in others {
+            };
+            let base_u32 = priority_order[rank];
+            for &u in &tree.orbit()[1..] {
                 constraints.push((NodeId(base_u32), NodeId(u)));
             }
-            let next_gens = stabilize_point(&tree, node_count);
-            // Sort orbit deterministically (with `base` first) for reproducible traversal.
-            tree.orbit.sort_unstable();
-            if let Some(pos) = tree.orbit.iter().position(|&u| u == base_u32) {
-                tree.orbit.swap(0, pos);
-            }
-            levels[rank] = Some(tree);
             last_active_rank = rank;
-            current_gens = next_gens;
         }
 
-        if constraints.is_empty() {
-            levels.clear();
-        }
+        let chain = (!constraints.is_empty()).then_some(chain);
 
         Self {
             node_count,
             constraints,
             priority_order,
-            levels,
+            chain,
             last_active_rank,
         }
     }
@@ -753,13 +499,13 @@ enum TargetGeneratorMasks {
 }
 
 impl TargetGeneratorMasks {
-    fn build(node_count: usize, orbits: &[NodeId], generators: &[Vec<u32>]) -> Self {
+    fn build(node_count: usize, orbits: &[NodeId], generators: &[DynPermutation]) -> Self {
         if node_count <= 64 {
             let mut moved = 0u64;
             let mut gen_orbit_reps = Vec::with_capacity(generators.len());
             for gen in generators {
                 let mut reps = 0u64;
-                for (v, &img) in gen.iter().enumerate() {
+                for (v, &img) in gen.image().iter().enumerate() {
                     if img as usize != v {
                         moved |= 1u64 << v;
                         reps |= 1u64 << orbits[v].index();
@@ -776,7 +522,7 @@ impl TargetGeneratorMasks {
             let mut gen_orbit_reps = Vec::with_capacity(generators.len());
             for gen in generators {
                 let mut reps = 0u128;
-                for (v, &img) in gen.iter().enumerate() {
+                for (v, &img) in gen.image().iter().enumerate() {
                     if img as usize != v {
                         moved |= 1u128 << v;
                         reps |= 1u128 << orbits[v].index();
@@ -794,7 +540,7 @@ impl TargetGeneratorMasks {
             let mut gen_orbit_reps = Vec::with_capacity(generators.len());
             for gen in generators {
                 let mut reps = vec![0u64; words];
-                for (v, &img) in gen.iter().enumerate() {
+                for (v, &img) in gen.image().iter().enumerate() {
                     if img as usize != v {
                         moved[v / 64] |= 1u64 << (v % 64);
                         let rep = orbits[v].index();
@@ -827,9 +573,10 @@ impl TargetGeneratorMasks {
 ///
 /// # Semantic properties
 ///
-/// - [`Self::orbit_of`], [`Self::same_orbit`], [`Self::orbit_count`],
-///   [`Self::is_orbit_representative`], and emitted host-reduced canonical embedding sets are
-///   invariant across [`AutomorphismAlgorithm`] variants.
+/// - [`Self::orbit_representative`], [`Self::orbit_representatives`], [`Self::same_orbit`],
+///   [`Self::orbit_count`], [`Self::is_orbit_representative`], [`Self::orbit_of`], [`Self::orbits`],
+///   and emitted host-reduced canonical embedding sets are invariant across
+///   [`AutomorphismAlgorithm`] variants.
 /// - Asymmetric targets (`orbit_count == node_count`) satisfy [`Self::is_trivial`] and incur zero
 ///   search-time stabilizer work.
 #[derive(Clone, Debug)]
@@ -840,8 +587,8 @@ pub struct TargetSymmetry {
     orbit_reps_u64: u64,
     orbit_reps_u128: u128,
     orbit_reps_words: Vec<u64>,
-    generators: Vec<Vec<u32>>,
-    inv_generators: Vec<Vec<u32>>,
+    generators: Vec<DynPermutation>,
+    inv_generators: Vec<DynPermutation>,
     gen_supports: Vec<Support>,
     gen_is_involution: Vec<bool>,
     gen_disjoint_from: Vec<u64>,
@@ -853,12 +600,12 @@ impl TargetSymmetry {
         node_count: usize,
         orbit_count: usize,
         orbits: Vec<NodeId>,
-        generators: Vec<Vec<u32>>,
+        generators: Vec<DynPermutation>,
     ) -> Self {
         let (orbit_reps_u64, orbit_reps_u128, orbit_reps_words) = build_orbit_rep_masks(&orbits);
-        let inv_generators = generators.iter().map(|g| invert_perm(g)).collect();
-        let gen_supports: Vec<Support> = generators.iter().map(|g| Support::from_perm(g)).collect();
-        let gen_is_involution = generators.iter().map(|g| is_involution(g)).collect();
+        let inv_generators = generators.iter().map(DynPermutation::inverse).collect();
+        let gen_supports: Vec<Support> = generators.iter().map(Support::from_permutation).collect();
+        let gen_is_involution = generators.iter().map(is_involution).collect();
         let gen_disjoint_from = build_disjoint_masks(&gen_supports);
         let gen_masks = TargetGeneratorMasks::build(node_count, &orbits, &generators);
         Self {
@@ -916,7 +663,7 @@ impl TargetSymmetry {
             Vec::new()
         } else {
             let mut filter = SimsFilter::new(node_count);
-            for gen in generators_to_u32(group.generators()) {
+            for gen in generators_to_dyn(group.generators()) {
                 filter.insert(gen);
             }
             filter.into_generators()
@@ -987,17 +734,9 @@ impl TargetSymmetry {
 
         let n = self.node_count;
         let mut generators = self.generators.clone();
-        let mut inv_generators = self.inv_generators.clone();
         let mut gen_supports = self.gen_supports.clone();
         let mut gen_is_involution = self.gen_is_involution.clone();
-
-        let mut bfs_parent_pt = Vec::new();
-        let mut bfs_parent_gen = Vec::new();
-        let mut bfs_orbit = Vec::new();
-        let mut tmp_u_x = Vec::new();
-        let mut tmp_buf = Vec::new();
-        let mut tmp_cand = Vec::new();
-        let mut sims_filter = SimsFilter::default();
+        let mut sims_filter = SimsFilter::new(n);
 
         for (step_idx, &node) in fixed.iter().enumerate() {
             if generators.is_empty() {
@@ -1007,7 +746,7 @@ impl TargetSymmetry {
             let mut moving_count = 0usize;
             let mut single_mover = 0usize;
             for (gi, gen) in generators.iter().enumerate() {
-                if gen[base] as usize != base {
+                if gen.apply(base) != base {
                     moving_count += 1;
                     single_mover = gi;
                 }
@@ -1024,63 +763,21 @@ impl TargetSymmetry {
                     .all(|(i, other)| i == single_mover || supp.is_disjoint(other));
                 if disjoint_from_others {
                     generators.swap_remove(single_mover);
-                    inv_generators.swap_remove(single_mover);
                     gen_supports.swap_remove(single_mover);
                     gen_is_involution.swap_remove(single_mover);
                     continue;
                 }
             }
 
-            if bfs_parent_pt.is_empty() {
-                bfs_parent_pt.resize(n, UNVISITED);
-                bfs_parent_gen.resize(n, ROOT_GEN);
-                tmp_u_x.resize(n, 0);
-                tmp_buf.resize(n, 0);
-                tmp_cand.resize(n, 0);
-            } else {
-                bfs_parent_pt.fill(UNVISITED);
-                bfs_parent_gen.fill(ROOT_GEN);
-            }
-            bfs_orbit.clear();
-            bfs_parent_pt[base] = base as u32;
-            bfs_orbit.push(base as u32);
-
-            let mut head = 0;
-            while head < bfs_orbit.len() {
-                let x = bfs_orbit[head] as usize;
-                head += 1;
-                for (gi, gen) in generators.iter().enumerate() {
-                    let y = gen[x] as usize;
-                    if bfs_parent_pt[y] == UNVISITED {
-                        bfs_parent_pt[y] = x as u32;
-                        bfs_parent_gen[y] = gi as u32;
-                        bfs_orbit.push(y as u32);
-                    }
-                }
-            }
-
-            generators = stabilize_point_indexed_scratch(
-                base,
-                n,
-                &generators,
-                &inv_generators,
-                &gen_supports,
-                None,
-                &bfs_orbit,
-                &bfs_parent_pt,
-                &bfs_parent_gen,
-                &mut tmp_u_x,
-                &mut tmp_buf,
-                &mut tmp_cand,
-                &mut sims_filter,
-            );
+            let tree = SchreierTree::build(n, base, &generators);
+            tree.stabilizer_generators_into(&mut sims_filter);
+            generators = sims_filter.take_generators();
             if generators.is_empty() {
                 break;
             }
             if step_idx + 1 < fixed.len() {
-                inv_generators = generators.iter().map(|g| invert_perm(g)).collect();
-                gen_supports = generators.iter().map(|g| Support::from_perm(g)).collect();
-                gen_is_involution = generators.iter().map(|g| is_involution(g)).collect();
+                gen_supports = generators.iter().map(Support::from_permutation).collect();
+                gen_is_involution = generators.iter().map(is_involution).collect();
             }
         }
 
@@ -1215,14 +912,17 @@ impl TargetSymmetry {
         for gen in &self.generators {
             let mut conj: Vec<u32> = (0..right_count as u32).collect();
             for &(left, right) in correspondence.matched_pairs() {
-                let img = gen[left.index()] as usize;
+                let img = gen.apply(left.index());
                 if img != left.index() {
                     let mapped_img = left_to_right[img]
                         .expect("invariant matched domain guarantees image is matched");
                     conj[right.index()] = mapped_img;
                 }
             }
-            filter.insert(conj);
+            filter.insert(
+                DynPermutation::try_from(conj)
+                    .expect("conjugation across bijection produces a valid permutation"),
+            );
         }
         let filtered = filter.into_generators();
         if filtered.is_empty() {
@@ -1258,8 +958,14 @@ impl TargetSymmetry {
     /// # Panics
     ///
     /// Panics if `node.index() >= self.node_count()`.
-    pub fn orbit_of(&self, node: NodeId) -> NodeId {
+    pub fn orbit_representative(&self, node: NodeId) -> NodeId {
         self.orbits[node.index()]
+    }
+
+    /// Compact slice of length [`Self::node_count`] mapping each vertex to its minimum orbit
+    /// representative.
+    pub fn orbit_representatives(&self) -> &[NodeId] {
+        &self.orbits
     }
 
     /// Whether `first` and `second` lie in the same target symmetry orbit.
@@ -1278,6 +984,36 @@ impl TargetSymmetry {
     /// Panics if `node.index() >= self.node_count()`.
     pub fn is_orbit_representative(&self, node: NodeId) -> bool {
         self.orbits[node.index()] == node
+    }
+
+    /// Sorted list of all vertices in the target symmetry orbit containing `node`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `node.index() >= self.node_count()`.
+    pub fn orbit_of(&self, node: NodeId) -> Vec<NodeId> {
+        let rep = self.orbit_representative(node);
+        self.orbits
+            .iter()
+            .enumerate()
+            .filter_map(|(v, &r)| (r == rep).then_some(NodeId(v as u32)))
+            .collect()
+    }
+
+    /// Partition of `0..self.node_count()` into sorted orbits, ordered by minimum representative.
+    pub fn orbits(&self) -> Vec<Vec<NodeId>> {
+        let mut index_of_rep = vec![usize::MAX; self.node_count];
+        let mut result = Vec::with_capacity(self.orbit_count);
+        for (v, &rep) in self.orbits.iter().enumerate() {
+            let bucket = index_of_rep[rep.index()];
+            if bucket == usize::MAX {
+                index_of_rep[rep.index()] = result.len();
+                result.push(vec![NodeId(v as u32)]);
+            } else {
+                result[bucket].push(NodeId(v as u32));
+            }
+        }
+        result
     }
 
     pub(crate) fn orbit_reps_u64(&self) -> u64 {
@@ -1328,11 +1064,11 @@ enum TargetSchreierTree {
 }
 
 impl TargetSchreierTree {
-    fn apply_left_inv_coset_rep(
+    fn apply_left_inverse_coset_representative(
         &self,
         target: usize,
-        inv_generators: &[Vec<u32>],
-        perm: &mut [u32],
+        inv_generators: &[DynPermutation],
+        perm: &mut DynPermutation,
     ) {
         match self {
             Self::Involution {
@@ -1342,10 +1078,8 @@ impl TargetSchreierTree {
             } => {
                 if target != *base as usize {
                     debug_assert_eq!(target, *partner as usize);
-                    let g_inv = &inv_generators[*gen_idx as usize];
-                    for slot in perm.iter_mut() {
-                        *slot = g_inv[*slot as usize];
-                    }
+                    let ok = perm.compose_left_with(&inv_generators[*gen_idx as usize]);
+                    debug_assert!(ok.is_some());
                 }
             }
             Self::General {
@@ -1353,7 +1087,7 @@ impl TargetSchreierTree {
                 parent_pt,
                 parent_gen,
             } => {
-                apply_left_inv_coset_rep_slice(
+                apply_left_inverse_coset_representative(
                     *base as usize,
                     target,
                     parent_pt,
@@ -1366,43 +1100,38 @@ impl TargetSchreierTree {
     }
 }
 
-fn coset_rep_into_slice(
+fn coset_representative_into(
     base: usize,
     target: usize,
     parent_pt: &[u32],
     parent_gen: &[u32],
-    generators: &[Vec<u32>],
-    out: &mut [u32],
-    tmp: &mut [u32],
+    generators: &[DynPermutation],
+    out: &mut DynPermutation,
+    tmp: &mut DynPermutation,
 ) {
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = i as u32;
-    }
+    out.set_identity(parent_pt.len());
     let mut cur = target;
     while cur != base {
         let g = &generators[parent_gen[cur] as usize];
-        for (i, slot) in tmp.iter_mut().enumerate() {
-            *slot = out[g[i] as usize];
-        }
-        out.copy_from_slice(tmp);
+        let ok = out.compose_into(g, tmp);
+        debug_assert!(ok.is_some());
+        mem::swap(out, tmp);
         cur = parent_pt[cur] as usize;
     }
 }
 
-fn apply_left_inv_coset_rep_slice(
+fn apply_left_inverse_coset_representative(
     base: usize,
     target: usize,
     parent_pt: &[u32],
     parent_gen: &[u32],
-    inv_generators: &[Vec<u32>],
-    perm: &mut [u32],
+    inv_generators: &[DynPermutation],
+    perm: &mut DynPermutation,
 ) {
     let mut cur = target;
     while cur != base {
-        let g_inv = &inv_generators[parent_gen[cur] as usize];
-        for slot in perm.iter_mut() {
-            *slot = g_inv[*slot as usize];
-        }
+        let ok = perm.compose_left_with(&inv_generators[parent_gen[cur] as usize]);
+        debug_assert!(ok.is_some());
         cur = parent_pt[cur] as usize;
     }
 }
@@ -1411,21 +1140,21 @@ fn apply_left_inv_coset_rep_slice(
 fn stabilize_point_indexed_scratch(
     base: usize,
     node_count: usize,
-    generators: &[Vec<u32>],
-    inv_generators: &[Vec<u32>],
+    generators: &[DynPermutation],
+    inv_generators: &[DynPermutation],
     gen_supports: &[Support],
     active_mask: Option<u64>,
     orbit: &[u32],
     parent_pt: &[u32],
     parent_gen: &[u32],
-    u_x: &mut [u32],
-    tmp: &mut [u32],
-    candidate: &mut [u32],
+    u_x: &mut DynPermutation,
+    tmp: &mut DynPermutation,
+    candidate: &mut DynPermutation,
     sims_filter: &mut SimsFilter,
-) -> Vec<Vec<u32>> {
+) -> Vec<DynPermutation> {
     let mut filter_used = false;
-    let seed = |gen: &Vec<u32>, filter_used: &mut bool, sims_filter: &mut SimsFilter| {
-        if gen[base] as usize == base {
+    let seed = |gen: &DynPermutation, filter_used: &mut bool, sims_filter: &mut SimsFilter| {
+        if gen.apply(base) == base {
             if !*filter_used {
                 sims_filter.reset(node_count);
                 *filter_used = true;
@@ -1447,12 +1176,12 @@ fn stabilize_point_indexed_scratch(
 
     for &x_u32 in orbit {
         let x = x_u32 as usize;
-        coset_rep_into_slice(base, x, parent_pt, parent_gen, generators, u_x, tmp);
-        let u_x_supp = (x != base).then(|| Support::from_perm(u_x));
+        coset_representative_into(base, x, parent_pt, parent_gen, generators, u_x, tmp);
+        let u_x_supp = (x != base).then(|| Support::from_permutation(u_x));
 
         let mut try_gen = |gen_idx: usize| {
             let gen = &generators[gen_idx];
-            let y = gen[x] as usize;
+            let y = gen.apply(x);
             if x == base && y == base {
                 return;
             }
@@ -1466,10 +1195,9 @@ fn stabilize_point_indexed_scratch(
                 return;
             }
 
-            for v in 0..node_count {
-                candidate[v] = gen[u_x[v] as usize];
-            }
-            apply_left_inv_coset_rep_slice(
+            let ok = gen.compose_into(u_x, candidate);
+            debug_assert!(ok.is_some());
+            apply_left_inverse_coset_representative(
                 base,
                 y,
                 parent_pt,
@@ -1477,12 +1205,12 @@ fn stabilize_point_indexed_scratch(
                 inv_generators,
                 candidate,
             );
-            if first_moved(candidate).is_some() {
+            if !candidate.is_identity() {
                 if !filter_used {
                     sims_filter.reset(node_count);
                     filter_used = true;
                 }
-                sims_filter.insert(candidate.to_vec());
+                sims_filter.insert(candidate.clone());
             }
         };
 
@@ -1507,7 +1235,7 @@ fn stabilize_point_indexed_scratch(
 }
 
 #[inline]
-fn level0_orbit_of(target_sym: &TargetSymmetry, dropped_supp: u128, v: usize) -> usize {
+fn level0_orbit_representative(target_sym: &TargetSymmetry, dropped_supp: u128, v: usize) -> usize {
     if ((dropped_supp >> v) & 1) != 0 {
         v
     } else {
@@ -1519,18 +1247,18 @@ fn level0_orbit_of(target_sym: &TargetSymmetry, dropped_supp: u128, v: usize) ->
 #[derive(Clone, Debug)]
 struct TargetStabilizerGroup {
     orbits: Vec<NodeId>,
-    generators: Vec<Vec<u32>>,
-    inv_generators: Vec<Vec<u32>>,
+    generators: Vec<DynPermutation>,
+    inv_generators: Vec<DynPermutation>,
     gen_supports: Vec<Support>,
     gen_is_involution: Vec<bool>,
 }
 
 impl TargetStabilizerGroup {
-    fn from_generators(node_count: usize, generators: Vec<Vec<u32>>) -> Self {
+    fn from_generators(node_count: usize, generators: Vec<DynPermutation>) -> Self {
         let (orbits, _) = compute_orbits(node_count, &generators);
-        let inv_generators = generators.iter().map(|g| invert_perm(g)).collect();
-        let gen_supports = generators.iter().map(|g| Support::from_perm(g)).collect();
-        let gen_is_involution = generators.iter().map(|g| is_involution(g)).collect();
+        let inv_generators = generators.iter().map(DynPermutation::inverse).collect();
+        let gen_supports = generators.iter().map(Support::from_permutation).collect();
+        let gen_is_involution = generators.iter().map(is_involution).collect();
         Self {
             orbits,
             generators,
@@ -1566,7 +1294,7 @@ struct TargetStabilizerStep {
 
 /// Incremental target point-stabilizer chain supporting both push-down host-symmetry pruning
 /// and exact combined `G_Q × G_H` leaf canonicality checks.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct TargetStabilizerChain {
     node_count: usize,
     steps: Vec<TargetStabilizerStep>,
@@ -1575,10 +1303,28 @@ pub(crate) struct TargetStabilizerChain {
     bfs_parent_pt: Vec<u32>,
     bfs_parent_gen: Vec<u32>,
     bfs_orbit: Vec<u32>,
-    tmp_u_x: Vec<u32>,
-    tmp_buf: Vec<u32>,
-    tmp_cand: Vec<u32>,
+    tmp_u_x: DynPermutation,
+    tmp_buf: DynPermutation,
+    tmp_cand: DynPermutation,
     sims_filter: SimsFilter,
+}
+
+impl Default for TargetStabilizerChain {
+    fn default() -> Self {
+        Self {
+            node_count: 0,
+            steps: Vec::new(),
+            groups: Vec::new(),
+            trees: Vec::new(),
+            bfs_parent_pt: Vec::new(),
+            bfs_parent_gen: Vec::new(),
+            bfs_orbit: Vec::new(),
+            tmp_u_x: DynPermutation::identity(0),
+            tmp_buf: DynPermutation::identity(0),
+            tmp_cand: DynPermutation::identity(0),
+            sims_filter: SimsFilter::default(),
+        }
+    }
 }
 
 impl TargetStabilizerChain {
@@ -1958,7 +1704,8 @@ impl TargetStabilizerChain {
             Some(step) => match step.group {
                 TargetStepGroup::Trivial => true,
                 TargetStepGroup::Level0 { dropped_supp, .. } => {
-                    level0_orbit_of(target_sym, dropped_supp, target_node) == target_node
+                    level0_orbit_representative(target_sym, dropped_supp, target_node)
+                        == target_node
                 }
                 TargetStepGroup::Derived(idx) => {
                     self.groups[idx].orbits[target_node].index() == target_node
@@ -1988,7 +1735,8 @@ impl TargetStabilizerChain {
                 active_mask,
                 dropped_supp,
             } => {
-                if level0_orbit_of(target_sym, dropped_supp, target_node) != target_node {
+                if level0_orbit_representative(target_sym, dropped_supp, target_node) != target_node
+                {
                     return false;
                 }
 
@@ -1998,7 +1746,7 @@ impl TargetStabilizerChain {
                 while rem != 0 {
                     let gi = rem.trailing_zeros() as usize;
                     rem &= rem - 1;
-                    if target_sym.generators[gi][target_node] as usize != target_node {
+                    if target_sym.generators[gi].apply(target_node) != target_node {
                         moving_count += 1;
                         single_mover = gi;
                     }
@@ -2024,7 +1772,7 @@ impl TargetStabilizerChain {
                     && (other_mask & !target_sym.gen_disjoint_from[single_mover]) == 0
                 {
                     if keep_tree {
-                        let partner = target_sym.generators[single_mover][target_node];
+                        let partner = target_sym.generators[single_mover].image()[target_node];
                         let tree_idx = self.trees.len();
                         self.trees.push(TargetSchreierTree::Involution {
                             base: target_node as u32,
@@ -2069,7 +1817,7 @@ impl TargetStabilizerChain {
                     while mask != 0 {
                         let gi = mask.trailing_zeros() as usize;
                         mask &= mask - 1;
-                        let y = target_sym.generators[gi][x] as usize;
+                        let y = target_sym.generators[gi].apply(x);
                         if self.bfs_parent_pt[y] == UNVISITED {
                             self.bfs_parent_pt[y] = x as u32;
                             self.bfs_parent_gen[y] = gi as u32;
@@ -2078,9 +1826,6 @@ impl TargetStabilizerChain {
                     }
                 }
 
-                self.tmp_u_x.resize(n, 0);
-                self.tmp_buf.resize(n, 0);
-                self.tmp_cand.resize(n, 0);
                 let next_gens = stabilize_point_indexed_scratch(
                     target_node,
                     n,
@@ -2131,7 +1876,7 @@ impl TargetStabilizerChain {
                 let mut moving_count = 0usize;
                 let mut single_mover = 0usize;
                 for (gi, g) in self.groups[group_idx].generators.iter().enumerate() {
-                    if g[target_node] as usize != target_node {
+                    if g.apply(target_node) != target_node {
                         moving_count += 1;
                         single_mover = gi;
                     }
@@ -2158,8 +1903,8 @@ impl TargetStabilizerChain {
                     };
                     if disjoint_from_others {
                         if keep_tree {
-                            let partner =
-                                self.groups[group_idx].generators[single_mover][target_node];
+                            let partner = self.groups[group_idx].generators[single_mover].image()
+                                [target_node];
                             let tree_idx = self.trees.len();
                             self.trees.push(TargetSchreierTree::Involution {
                                 base: target_node as u32,
@@ -2173,7 +1918,7 @@ impl TargetStabilizerChain {
                         let next_group = if self.groups[group_idx].generators.len() == 1 {
                             TargetStepGroup::Trivial
                         } else {
-                            let next_gens: Vec<Vec<u32>> = self.groups[group_idx]
+                            let next_gens: Vec<DynPermutation> = self.groups[group_idx]
                                 .generators
                                 .iter()
                                 .enumerate()
@@ -2210,7 +1955,7 @@ impl TargetStabilizerChain {
                     let x = self.bfs_orbit[head] as usize;
                     head += 1;
                     for (gen_idx, gen) in group.generators.iter().enumerate() {
-                        let y = gen[x] as usize;
+                        let y = gen.apply(x);
                         if self.bfs_parent_pt[y] == UNVISITED {
                             self.bfs_parent_pt[y] = x as u32;
                             self.bfs_parent_gen[y] = gen_idx as u32;
@@ -2219,9 +1964,6 @@ impl TargetStabilizerChain {
                     }
                 }
 
-                self.tmp_u_x.resize(n, 0);
-                self.tmp_buf.resize(n, 0);
-                self.tmp_cand.resize(n, 0);
                 let next_gens = stabilize_point_indexed_scratch(
                     target_node,
                     n,
@@ -2300,9 +2042,9 @@ fn run_double_orbit_check(
 ) -> bool {
     let n1 = embedding.len();
     let n2 = target_sym.node_count;
-    let g_init: Vec<u32> = (0..n1 as u32).collect();
-    let h_init: Vec<u32> = (0..n2 as u32).collect();
-    let mut g_tmp = vec![0u32; n1];
+    let g_init = DynPermutation::identity(n1);
+    let h_init = DynPermutation::identity(n2);
+    let mut g_tmp = DynPermutation::identity(n1);
 
     check_double_orbit_recursive(
         0,
@@ -2404,14 +2146,14 @@ fn is_canonical_double_orbit_embedding(
 #[allow(clippy::too_many_arguments)]
 fn check_double_orbit_recursive(
     rank: usize,
-    g_cur: &[u32],
-    h_cur: &[u32],
+    g_cur: &DynPermutation,
+    h_cur: &DynPermutation,
     embedding: &[usize],
     query_sym: &QuerySymmetryConstraints,
     target_sym: &TargetSymmetry,
     target_chain: &TargetStabilizerChain,
     suffix_is_global_min: &[bool],
-    g_tmp: &mut [u32],
+    g_tmp: &mut DynPermutation,
 ) -> bool {
     let n1 = embedding.len();
     if rank == n1 || suffix_is_global_min[rank] {
@@ -2427,7 +2169,7 @@ fn check_double_orbit_recursive(
 
     if query_done && target_step.is_none() {
         for &p_j in &priority_order[rank..] {
-            let val = h_cur[embedding[g_cur[p_j as usize] as usize]] as usize;
+            let val = h_cur.apply(embedding[g_cur.apply(p_j as usize)]);
             let expected = embedding[p_j as usize];
             if val < expected {
                 return false;
@@ -2442,8 +2184,8 @@ fn check_double_orbit_recursive(
     let p_r = priority_order[rank] as usize;
     let t_r = embedding[p_r];
 
-    let check_branch = |g_next: &[u32], g_tmp: &mut [u32]| -> bool {
-        let w = h_cur[embedding[g_next[p_r] as usize]] as usize;
+    let check_branch = |g_next: &DynPermutation, g_tmp: &mut DynPermutation| -> bool {
+        let w = h_cur.apply(embedding[g_next.apply(p_r)]);
         match target_step {
             None => {
                 if w < t_r {
@@ -2467,7 +2209,7 @@ fn check_double_orbit_recursive(
             Some(step) => {
                 let (w_min, inv_generators) = match step.group {
                     TargetStepGroup::Level0 { dropped_supp, .. } => (
-                        level0_orbit_of(target_sym, dropped_supp, w),
+                        level0_orbit_representative(target_sym, dropped_supp, w),
                         target_sym.inv_generators.as_slice(),
                     ),
                     TargetStepGroup::Derived(idx) => {
@@ -2495,11 +2237,11 @@ fn check_double_orbit_recursive(
                         g_tmp,
                     )
                 } else {
-                    let mut h_next = h_cur.to_vec();
+                    let mut h_next = h_cur.clone();
                     let tree_idx = step
                         .tree_idx
                         .expect("non-fixed target step carries Schreier tree");
-                    target_chain.trees[tree_idx].apply_left_inv_coset_rep(
+                    target_chain.trees[tree_idx].apply_left_inverse_coset_representative(
                         w,
                         inv_generators,
                         &mut h_next,
@@ -2520,15 +2262,17 @@ fn check_double_orbit_recursive(
         }
     };
 
-    if let Some(Some(q_tree)) = query_sym.levels.get(rank) {
-        let mut g_next = vec![0u32; n1];
-        for &u in &q_tree.orbit {
+    if let Some(q_tree) = query_sym.chain.as_ref().and_then(|chain| chain.level(rank)) {
+        let mut g_next = DynPermutation::identity(n1);
+        for &u in q_tree.orbit() {
             if u as usize == p_r {
                 if !check_branch(g_cur, g_tmp) {
                     return false;
                 }
             } else {
-                q_tree.compose_right_coset_rep(g_cur, u as usize, &mut g_next, g_tmp);
+                let ok =
+                    q_tree.compose_coset_representative_into(g_cur, u as usize, &mut g_next, g_tmp);
+                debug_assert!(ok.is_some());
                 if !check_branch(&g_next, g_tmp) {
                     return false;
                 }
@@ -2676,7 +2420,7 @@ mod tests {
         queue.push_back(identity);
         while let Some(cur) = queue.pop_front() {
             for gen in &sym.generators {
-                let next: Vec<u32> = cur.iter().map(|&v| gen[v as usize]).collect();
+                let next: Vec<u32> = cur.iter().map(|&v| gen.image()[v as usize]).collect();
                 if seen.insert(next.clone()) {
                     queue.push_back(next);
                 }
@@ -2686,9 +2430,7 @@ mod tests {
     }
 
     fn orbit_vector(sym: &TargetSymmetry) -> Vec<NodeId> {
-        (0..sym.node_count() as u32)
-            .map(|v| sym.orbit_of(NodeId(v)))
-            .collect()
+        sym.orbit_representatives().to_vec()
     }
 
     #[rstest]
@@ -2866,10 +2608,20 @@ mod tests {
                 assert!(!sym.is_trivial());
                 assert_eq!(sym.node_count(), 4);
                 assert_eq!(sym.orbit_count(), 2);
-                assert_eq!(sym.orbit_of(NodeId(0)), NodeId(0));
-                assert_eq!(sym.orbit_of(NodeId(3)), NodeId(0));
-                assert_eq!(sym.orbit_of(NodeId(1)), NodeId(1));
-                assert_eq!(sym.orbit_of(NodeId(2)), NodeId(1));
+                assert_eq!(sym.orbit_representative(NodeId(0)), NodeId(0));
+                assert_eq!(sym.orbit_representative(NodeId(3)), NodeId(0));
+                assert_eq!(sym.orbit_representative(NodeId(1)), NodeId(1));
+                assert_eq!(sym.orbit_representative(NodeId(2)), NodeId(1));
+                assert_eq!(
+                    sym.orbit_representatives(),
+                    &[NodeId(0), NodeId(1), NodeId(1), NodeId(0)],
+                );
+                assert_eq!(sym.orbit_of(NodeId(3)), vec![NodeId(0), NodeId(3)]);
+                assert_eq!(sym.orbit_of(NodeId(2)), vec![NodeId(1), NodeId(2)]);
+                assert_eq!(
+                    sym.orbits(),
+                    vec![vec![NodeId(0), NodeId(3)], vec![NodeId(1), NodeId(2)]],
+                );
                 assert!(sym.same_orbit(NodeId(0), NodeId(3)));
                 assert!(!sym.same_orbit(NodeId(0), NodeId(1)));
                 assert!(sym.is_orbit_representative(NodeId(0)));
@@ -2916,6 +2668,38 @@ mod tests {
                     0x0000_0000_0000_5555u64,
                 ]
             );
+        }
+    }
+
+    #[rstest]
+    #[should_panic]
+    #[case::orbit_representative_oob(0)]
+    #[should_panic]
+    #[case::is_orbit_representative_oob(1)]
+    #[should_panic]
+    #[case::orbit_of_oob(2)]
+    #[should_panic]
+    #[case::same_orbit_first_oob(3)]
+    #[should_panic]
+    #[case::same_orbit_second_oob(4)]
+    fn test_target_symmetry_out_of_bounds_panic(#[case] which: usize) {
+        let sym = TargetSymmetry::trivial(2);
+        match which {
+            0 => {
+                let _ = sym.orbit_representative(NodeId(2));
+            }
+            1 => {
+                let _ = sym.is_orbit_representative(NodeId(2));
+            }
+            2 => {
+                let _ = sym.orbit_of(NodeId(2));
+            }
+            3 => {
+                let _ = sym.same_orbit(NodeId(2), NodeId(0));
+            }
+            _ => {
+                let _ = sym.same_orbit(NodeId(0), NodeId(2));
+            }
         }
     }
 
@@ -3122,14 +2906,14 @@ mod tests {
             assert_eq!(stabilized.node_count(), 144);
             assert_eq!(stabilized.orbit_count(), 74);
             assert!(!stabilized.is_trivial());
-            assert_eq!(stabilized.orbit_of(NodeId(0)), NodeId(0));
-            assert_eq!(stabilized.orbit_of(NodeId(1)), NodeId(1));
-            assert_eq!(stabilized.orbit_of(NodeId(2)), NodeId(2));
-            assert_eq!(stabilized.orbit_of(NodeId(3)), NodeId(2));
-            assert_eq!(stabilized.orbit_of(NodeId(140)), NodeId(140));
-            assert_eq!(stabilized.orbit_of(NodeId(141)), NodeId(141));
-            assert_eq!(stabilized.orbit_of(NodeId(142)), NodeId(142));
-            assert_eq!(stabilized.orbit_of(NodeId(143)), NodeId(141));
+            assert_eq!(stabilized.orbit_representative(NodeId(0)), NodeId(0));
+            assert_eq!(stabilized.orbit_representative(NodeId(1)), NodeId(1));
+            assert_eq!(stabilized.orbit_representative(NodeId(2)), NodeId(2));
+            assert_eq!(stabilized.orbit_representative(NodeId(3)), NodeId(2));
+            assert_eq!(stabilized.orbit_representative(NodeId(140)), NodeId(140));
+            assert_eq!(stabilized.orbit_representative(NodeId(141)), NodeId(141));
+            assert_eq!(stabilized.orbit_representative(NodeId(142)), NodeId(142));
+            assert_eq!(stabilized.orbit_representative(NodeId(143)), NodeId(141));
             assert_eq!(
                 stabilized.orbit_reps_words(),
                 &[
@@ -3479,14 +3263,14 @@ mod tests {
             assert_eq!(mapped.orbit_count(), 81);
             assert!(!mapped.is_trivial());
             for v in 0..10u32 {
-                assert_eq!(mapped.orbit_of(NodeId(v)), NodeId(v));
+                assert_eq!(mapped.orbit_representative(NodeId(v)), NodeId(v));
             }
             // Pair (2, 3) mapped to (10, 11); C_4's surviving (141, 142, 143) mapped to (148, 149, 150).
-            assert_eq!(mapped.orbit_of(NodeId(10)), NodeId(10));
-            assert_eq!(mapped.orbit_of(NodeId(11)), NodeId(10));
-            assert_eq!(mapped.orbit_of(NodeId(148)), NodeId(148));
-            assert_eq!(mapped.orbit_of(NodeId(149)), NodeId(149));
-            assert_eq!(mapped.orbit_of(NodeId(150)), NodeId(148));
+            assert_eq!(mapped.orbit_representative(NodeId(10)), NodeId(10));
+            assert_eq!(mapped.orbit_representative(NodeId(11)), NodeId(10));
+            assert_eq!(mapped.orbit_representative(NodeId(148)), NodeId(148));
+            assert_eq!(mapped.orbit_representative(NodeId(149)), NodeId(149));
+            assert_eq!(mapped.orbit_representative(NodeId(150)), NodeId(148));
             assert!(mapped.is_orbit_representative(NodeId(148)));
             assert!(!mapped.is_orbit_representative(NodeId(150)));
         }
@@ -3642,7 +3426,7 @@ mod tests {
             let mapped_gens: Vec<Vec<NodeId>> = mapped
                 .generators
                 .iter()
-                .map(|g| g.iter().map(|&v| NodeId(v)).collect())
+                .map(|g| g.image().iter().map(|&v| NodeId(v)).collect())
                 .collect();
 
             for use_query_sym in [false, true] {
@@ -3889,7 +3673,7 @@ mod tests {
             assert_eq!(restricted.orbit_count(), 71);
             assert!(!restricted.is_trivial());
             for v in 140..144u32 {
-                assert_eq!(restricted.orbit_of(NodeId(v)), NodeId(140));
+                assert_eq!(restricted.orbit_representative(NodeId(v)), NodeId(140));
             }
             assert_eq!(
                 restricted.orbit_reps_words(),
