@@ -318,7 +318,7 @@ proptest! {
     fn test_coset_space_observable_coset((key, index, generator_index) in coset_indices()) {
         let s = key.space();
         let generator = s.unindex(generator_index).unwrap();
-        let expected = s.orbit_reps(&[generator]).unwrap()[index as usize];
+        let expected = s.orbit_representatives(&[generator]).unwrap()[index as usize];
         prop_assert_eq!(s.observable_coset(index, &[generator]), Some(expected));
     }
 
@@ -336,18 +336,21 @@ proptest! {
     }
 
     #[test]
-    fn test_coset_space_orbit_reps_identity(key in geometry_class_key()) {
+    fn test_coset_space_orbit_representatives_identity(key in geometry_class_key()) {
         let s = key.space();
         let expected = (0..s.count() as u32).collect::<Vec<u32>>();
-        prop_assert_eq!(s.orbit_reps(&[]), Some(expected.clone()));
-        prop_assert_eq!(s.orbit_reps(&[Permutation::identity(s.degree())]), Some(expected));
+        prop_assert_eq!(s.orbit_representatives(&[]), Some(expected.clone()));
+        prop_assert_eq!(
+            s.orbit_representatives(&[Permutation::identity(s.degree())]),
+            Some(expected),
+        );
     }
 
     #[test]
-    fn test_coset_space_orbit_reps((key, generators) in coset_generators()) {
+    fn test_coset_space_orbit_representatives((key, generators) in coset_generators()) {
         let space = key.space();
         // Definition-level reference: BFS closure over the generators' right
-        // action on coset indices, independent of orbit_reps' implementation.
+        // action on coset indices, independent of orbit_representatives' implementation.
         let mut expected = Vec::with_capacity(space.count());
         for start in 0..space.count() as u32 {
             let mut reached = vec![start];
@@ -363,7 +366,7 @@ proptest! {
             }
             expected.push(*reached.iter().min().unwrap());
         }
-        prop_assert_eq!(space.orbit_reps(&generators), Some(expected));
+        prop_assert_eq!(space.orbit_representatives(&generators), Some(expected));
     }
 
     #[test]

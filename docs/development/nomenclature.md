@@ -646,7 +646,7 @@ The scalar #T and #C constraints carry only kind information.
 
 **Not:** *configuration*, which is one representative map. Not *orbit* — the ligand permutation group
 acts, but the stored descriptor is a coset of the rotation subgroup.
-**In code:** `CosetSpace`, `coset_rep`, `observable_coset`, `orbit_reps`; the coset index in
+**In code:** `CosetSpace`, `coset_representative`, `observable_coset`, `orbit_representatives`; the coset index in
 StereoConfigurationForm and the Th/Ct explicit stereo strings.
 
 **Notation slip to fix:** `umol-perm/src/coset.rs` line 1 says the coset space is `R\P`, and the

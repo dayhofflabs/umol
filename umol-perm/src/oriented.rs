@@ -112,12 +112,12 @@ impl OrientedPermutation {
 
 /// A subgroup of Sₙ×Z₂, stored as the proper subgroup plus (if present) one
 /// improper coset representative: the improper elements are
-/// `{ improper_rep ∘ p : p ∈ proper }`. The representative is canonical (the
-/// improper element of minimum Lehmer rank), so equal groups compare equal.
+/// `{ improper_representative ∘ p : p ∈ proper }`. The representative is canonical
+/// (the improper element of minimum Lehmer rank), so equal groups compare equal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrientedPermutationGroup {
     proper: PermutationGroup,
-    improper_rep: Option<OrientedPermutation>,
+    improper_representative: Option<OrientedPermutation>,
 }
 
 impl OrientedPermutationGroup {
@@ -146,19 +146,19 @@ impl OrientedPermutationGroup {
             }
         }
         let mut proper = Vec::new();
-        let mut improper_rep: Option<OrientedPermutation> = None;
+        let mut improper_representative: Option<OrientedPermutation> = None;
         for op in seen {
             if op.is_proper() {
                 proper.push(op.permutation());
-            } else if improper_rep
+            } else if improper_representative
                 .is_none_or(|rep| op.permutation().rank() < rep.permutation().rank())
             {
-                improper_rep = Some(op);
+                improper_representative = Some(op);
             }
         }
         Self {
             proper: PermutationGroup::generate(degree, &proper),
-            improper_rep,
+            improper_representative,
         }
     }
 
@@ -167,7 +167,7 @@ impl OrientedPermutationGroup {
     }
 
     pub fn order(&self) -> usize {
-        self.proper.order() * (1 + usize::from(self.improper_rep.is_some()))
+        self.proper.order() * (1 + usize::from(self.improper_representative.is_some()))
     }
 
     /// Whether `op` belongs to this group. An operation of another degree is not
@@ -179,7 +179,7 @@ impl OrientedPermutationGroup {
         if op.is_proper() {
             self.proper.contains(&op.permutation())
         } else {
-            match self.improper_rep {
+            match self.improper_representative {
                 Some(rep) => self
                     .proper
                     .contains(&rep.inverse().compose(op).permutation()),
@@ -196,7 +196,7 @@ impl OrientedPermutationGroup {
             .iter()
             .map(|&permutation| OrientedPermutation::proper(permutation))
             .collect();
-        if let Some(rep) = self.improper_rep {
+        if let Some(rep) = self.improper_representative {
             for &p in self.proper.elements() {
                 result.push(rep.compose(OrientedPermutation::proper(p)));
             }
@@ -208,8 +208,8 @@ impl OrientedPermutationGroup {
         &self.proper
     }
 
-    pub fn improper_rep(&self) -> Option<OrientedPermutation> {
-        self.improper_rep
+    pub fn improper_representative(&self) -> Option<OrientedPermutation> {
+        self.improper_representative
     }
 
     /// Orbit of `point` under the proper subgroup (homotopic positions).
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(group.order(), 4);
         assert_eq!(group.proper().order(), 2);
         assert_eq!(
-            group.improper_rep(),
+            group.improper_representative(),
             Some(OrientedPermutation::improper(Permutation::from_image(&[
                 2, 3, 0, 1
             ])))
@@ -327,7 +327,7 @@ mod tests {
         OrientedPermutation::proper(Permutation::from_image(&[1, 0, 3, 2])),
         true
     )]
-    #[case::improper_rep(
+    #[case::improper_representative(
         OrientedPermutation::improper(Permutation::from_image(&[2, 3, 0, 1])),
         true
     )]

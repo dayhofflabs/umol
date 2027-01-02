@@ -540,7 +540,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
 - **S0b — `PermutationGroupError` *(done)*** (`umol-perm/src/error.rs`, `umol-perm/src/lib.rs`) — **additive (green)** `[dep: none]`
   - Add `PermutationGroupError` (`DegreeMismatch`, `PointOutOfRange`) with `Display`, `Error`, and
     `rstest` unit tests.
-- **S0c — `umol-perm` `representative` naming alignment** (`umol-perm/src/{coset.rs, oriented.rs}`, `umol-perm/tests/property.rs`) — **breaking (red→green)** `[dep: none]`
+- **S0c — `umol-perm` `representative` naming alignment *(done)*** (`umol-perm/src/{coset.rs, oriented.rs}`, `umol-perm/tests/property.rs`) — **breaking (red→green)** `[dep: none]`
   - Rename `CosetSpace::coset_rep` → `coset_representative`, `CosetSpace::orbit_reps` →
     `orbit_representatives`, and `OrientedPermutationGroup::improper_rep` →
     `improper_representative`; migrate all `umol-perm` tests and property tests (zero external
