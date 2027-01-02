@@ -572,7 +572,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
 
 ### S2 — `umol-perm` `DynPermutationGroup` (BSGS)
 
-- **S2a — `DynPermutationGroup` BSGS core, orbits, membership, equality, and stabilization** (`umol-perm/src/dyn_group.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S0a, S1a]`
+- **S2a — `DynPermutationGroup` BSGS core, orbits, membership, equality, and stabilization *(done)*** (`umol-perm/src/dyn_group.rs`, `umol-perm/src/lib.rs`, `umol-perm/tests/property.rs`) — **additive (green)** `[dep: S0a, S1a]`
   - Implement exact deterministic incremental Schreier–Sims BSGS (`DynPermutationGroup`:
     `trivial`, `generate`, `try_generate`, `degree`, `is_trivial`, `order`, `generators`,
     `contains`, `is_subgroup_of`, `PartialEq`/`Eq`, `stabilize`, and unified orbit queries

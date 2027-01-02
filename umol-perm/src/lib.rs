@@ -6,6 +6,7 @@
 
 mod class;
 mod coset;
+mod dyn_group;
 mod dynamic;
 mod error;
 mod group;
@@ -17,6 +18,7 @@ mod stabilizer_chain;
 
 pub use class::ClassKey;
 pub use coset::{Coset, CosetSpace};
+pub use dyn_group::DynPermutationGroup;
 pub use dynamic::DynPermutation;
 pub use error::{ParseClassKeyError, PermutationError, PermutationGroupError};
 pub use group::PermutationGroup;

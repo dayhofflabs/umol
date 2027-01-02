@@ -5,9 +5,9 @@ use std::ptr;
 
 use proptest::prelude::*;
 use umol_perm::{
-    ClassKey, Coset, DynPermutation, Orientation, OrientedPermutation, OrientedPermutationGroup,
-    Permutation, PermutationGroup, SchreierTree, SimsFilter, StabilizerChain, SubgroupGenerators,
-    MAX_DEGREE,
+    ClassKey, Coset, DynPermutation, DynPermutationGroup, GroupOrder, Orientation,
+    OrientedPermutation, OrientedPermutationGroup, Permutation, PermutationGroup, SchreierTree,
+    SimsFilter, StabilizerChain, SubgroupGenerators, MAX_DEGREE,
 };
 
 fn factorial(n: usize) -> usize {
@@ -618,6 +618,89 @@ proptest! {
             } else {
                 prop_assert_eq!(left_group.elements(), expected_subgroup.as_slice());
             }
+        }
+    }
+
+    #[test]
+    fn test_dyn_permutation_group_agrees_with_enumerated(
+        (degree, generators, group, fixed) in permutation_group().prop_flat_map(
+            |(degree, generators, group)| {
+                (
+                    Just(degree),
+                    Just(generators),
+                    Just(group),
+                    prop::collection::vec(0..degree, 0..=degree + 1),
+                )
+            },
+        ),
+    ) {
+        let to_dyn = |p: &Permutation| {
+            DynPermutation::try_from((0..degree).map(|i| p.apply(i) as u32).collect::<Vec<_>>())
+                .expect("Permutation is a valid DynPermutation")
+        };
+
+        let dyn_gens: Vec<DynPermutation> = generators.iter().map(to_dyn).collect();
+        let dyn_group = DynPermutationGroup::generate(degree, &dyn_gens);
+
+        prop_assert_eq!(dyn_group.degree(), degree);
+        prop_assert_eq!(dyn_group.is_trivial(), group.order() == 1);
+        prop_assert_eq!(dyn_group.order(), GroupOrder::Exact(group.order() as u128));
+
+        // Membership must agree with enumerated `PermutationGroup` on EVERY element of S_degree.
+        let full_order = factorial(degree);
+        for rank in 0..full_order {
+            let perm = Permutation::unrank(degree, rank);
+            prop_assert_eq!(dyn_group.contains(&to_dyn(&perm)), group.contains(&perm));
+        }
+
+        // Orbit queries must match definition-level orbits from `group.elements()`.
+        for point in 0..degree {
+            let mut expected_orbit: Vec<usize> =
+                group.elements().iter().map(|p| p.apply(point)).collect();
+            expected_orbit.sort_unstable();
+            expected_orbit.dedup();
+            prop_assert_eq!(dyn_group.orbit_of(point), expected_orbit.clone());
+            prop_assert_eq!(dyn_group.orbit_representative(point), expected_orbit[0]);
+            prop_assert_eq!(dyn_group.is_orbit_representative(point), expected_orbit[0] == point);
+            for other in 0..degree {
+                prop_assert_eq!(
+                    dyn_group.same_orbit(point, other),
+                    expected_orbit.contains(&other),
+                );
+            }
+        }
+        let flattened: Vec<usize> = dyn_group.orbits().into_iter().flatten().collect();
+        let mut sorted_flat = flattened;
+        sorted_flat.sort_unstable();
+        prop_assert_eq!(sorted_flat, (0..degree).collect::<Vec<_>>());
+        prop_assert_eq!(dyn_group.orbits().len(), dyn_group.orbit_count());
+
+        // Equality is independent of generator order / duplication.
+        let mut scrambled = dyn_gens;
+        scrambled.reverse();
+        scrambled.push(DynPermutation::identity(degree));
+        let other = DynPermutationGroup::generate(degree, &scrambled);
+        prop_assert_eq!(&dyn_group, &other);
+
+        // Pointwise stabilizer matches definition-level filtering of `group.elements()`.
+        let stabilized = dyn_group.stabilize(&fixed).expect("fixed points are in range");
+        let expected_stab: Vec<Permutation> = group
+            .elements()
+            .iter()
+            .copied()
+            .filter(|p| fixed.iter().all(|&f| p.apply(f) == f))
+            .collect();
+        prop_assert_eq!(
+            stabilized.order(),
+            GroupOrder::Exact(expected_stab.len() as u128),
+        );
+        prop_assert!(stabilized.is_subgroup_of(&dyn_group));
+        for rank in 0..full_order {
+            let perm = Permutation::unrank(degree, rank);
+            prop_assert_eq!(
+                stabilized.contains(&to_dyn(&perm)),
+                expected_stab.contains(&perm),
+            );
         }
     }
 }
