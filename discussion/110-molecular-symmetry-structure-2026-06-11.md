@@ -635,7 +635,7 @@ suites). Subitems are executed one at a time, stopping for approval between subi
     `TargetSchreierTree` / `Level0`.
   - Verify `cargo test --workspace`, feature-gated `nauty`/`proptest` parity suites, and
     `subgraph_isomorphism` (`symmetry_reduced`) benchmarks for zero regression.
-- **S3c — `umol-graph-ir` Schreier–Sims deduplication** (`umol-graph-ir/src/ir/{symmetry.rs, molecule/symmetry.rs, reaction_span/symmetry.rs}`, tests) — **internal refactor (green)** `[dep: S1b, S3a]`
+- **S3c — `umol-graph-ir` Schreier–Sims deduplication *(done)*** (`umol-graph-ir/src/ir/{symmetry.rs, molecule/symmetry.rs, reaction_span/symmetry.rs}`, tests) — **internal refactor (green)** `[dep: S1b, S3a]`
   - Delete private `SchreierTree`, `SimsFilter`, `stabilize_point`, `extract_subgroup_generators`,
     `find_subgroup_extension`, `mark_orbit`, `invert_perm`, and `first_moved` from
     `umol-graph-ir/src/ir/symmetry.rs`.
@@ -650,6 +650,11 @@ suites). Subitems are executed one at a time, stopping for approval between subi
   - Run full verification gate (`fmt`, `clippy --workspace --all-targets -- -D warnings`,
     `cargo test --workspace`, and `proptest` / `nauty` suites across `umol-perm`,
     `umol-graph-core`, and `umol-graph-ir`).
+  - Run benchmark regression gate: compare post-S3c `umol-graph` `substructure/symmetry` and
+    `umol-graph-ir` `canonicalize/{complete,reaction_span}/canonicalize` against the `pre_s3c`
+    Criterion baseline, plus sweep `umol-graph-core` `subgraph_isomorphism/symmetry_reduced` across
+    all targets, modes, and solvers and `umol-graph-core` `automorphism` (`TrailIr`) for zero
+    regressions.
   - Mark completed subitems and update Doc 110 / Doc 000 status.
 
 ### Critical path and deferrals

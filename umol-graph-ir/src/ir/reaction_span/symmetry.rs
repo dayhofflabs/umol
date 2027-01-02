@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use umol_graph_core::{AutomorphismAlgorithm, EdgeId, NodeId};
-use umol_perm::Permutation;
+use umol_perm::{DynPermutation, Permutation, StabilizerChain};
 
 use super::super::edit::collect_constraint_entities;
 use super::super::electrons::ElectronCountsForm;
@@ -18,8 +18,8 @@ use super::super::span::{ConstraintSpan, EntitySpan};
 use super::super::stereo::integrity::{check_stereo_atom_kind, check_stereo_bond_kind};
 use super::super::stereo::StereoKind;
 use super::super::symmetry::{
-    extract_subgroup_generators, rank_colors, AutomorphismAdapter, AutomorphismGenerators,
-    InitialColors,
+    rank_colors, AutomorphismAdapter, AutomorphismGenerators, InitialColors,
+    SUBGROUP_SEARCH_NODE_BUDGET,
 };
 use super::super::traits::{AsColor, FrameTransport, Normalize, Reframe};
 use super::canonicalize::remapping_from_images;
@@ -376,22 +376,36 @@ impl ReactionSpan {
             Vec::new()
         };
 
-        let proper = extract_subgroup_generators(node_count, generators, &base, |depth, images| {
-            let stereo_ok = records_at_depth[depth].iter().all(|&record| {
-                stereo_record_preserved(self, self, &incidence, |idx| images[idx], record)
-            });
-            if !stereo_ok {
-                return false;
-            }
-            if has_constraints && depth == final_depth {
-                for (slot, &img) in node_buf.iter_mut().zip(images) {
-                    *slot = NodeId(img);
+        let generator_perms: Vec<DynPermutation> = generators
+            .iter()
+            .map(|generator| {
+                let image: Vec<u32> = generator.iter().map(|node| node.0).collect();
+                DynPermutation::try_from(image).expect("AutomorphismGroup generator is a bijection")
+            })
+            .collect();
+        let chain = StabilizerChain::build(node_count, &generator_perms, &base);
+        let proper: Vec<Vec<NodeId>> = chain
+            .subgroup_generators(Some(SUBGROUP_SEARCH_NODE_BUDGET), |depth, perm| {
+                let images = perm.image();
+                let stereo_ok = records_at_depth[depth].iter().all(|&record| {
+                    stereo_record_preserved(self, self, &incidence, |idx| images[idx], record)
+                });
+                if !stereo_ok {
+                    return false;
                 }
-                preserves_constraints(&node_buf)
-            } else {
-                true
-            }
-        });
+                if has_constraints && depth == final_depth {
+                    for (slot, &img) in node_buf.iter_mut().zip(images) {
+                        *slot = NodeId(img);
+                    }
+                    preserves_constraints(&node_buf)
+                } else {
+                    true
+                }
+            })
+            .into_generators()
+            .into_iter()
+            .map(|perm| perm.image().iter().map(|&v| NodeId(v)).collect())
+            .collect();
 
         debug_assert!(proper.iter().all(|generator| {
             (!has_stereo || remapping_preserves_stereo(self, self, &incidence, generator))
